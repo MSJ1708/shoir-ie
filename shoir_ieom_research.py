@@ -77,6 +77,23 @@ def build_supply_chain_template_bundle() -> bytes:
     return output.getvalue()
 
 
+def find_duplicate_csv_headers(source_bytes: bytes) -> list[str]:
+    """Return repeated first-row CSV headers before pandas can mangle their names."""
+    try:
+        text = source_bytes.decode("utf-8-sig")
+        header = next(csv.reader(io.StringIO(text, newline="")), [])
+    except (UnicodeDecodeError, csv.Error, StopIteration):
+        return []
+    seen: set[str] = set()
+    duplicates: set[str] = set()
+    for value in header:
+        label = str(value).strip()
+        if label in seen:
+            duplicates.add(label)
+        seen.add(label)
+    return sorted(duplicates)
+
+
 def _nonblank(series: pd.Series) -> pd.Series:
     return series.notna() & series.astype(str).str.strip().ne("")
 
