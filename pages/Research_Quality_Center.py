@@ -23,6 +23,7 @@ from shoir_ieom_research import (
     TEMPLATE_DEFINITIONS,
     build_dataset_evidence_bundle,
     build_dataset_manifest,
+    find_duplicate_csv_headers,
     build_supply_chain_template_bundle,
     validate_supply_chain_dataset,
 )
@@ -333,6 +334,15 @@ with tabs[6]:
             ):
                 try:
                     quality_report = validate_supply_chain_dataset(intake_frame, selected_template)
+                    raw_duplicate_headers = find_duplicate_csv_headers(source_bytes)
+                    if raw_duplicate_headers:
+                        quality_report["duplicate_column_names"] = sorted(
+                            set(quality_report["duplicate_column_names"]) | set(raw_duplicate_headers)
+                        )
+                        quality_report["errors"].append(
+                            "Repeated header(s) in original CSV: " + ", ".join(raw_duplicate_headers)
+                        )
+                        quality_report["status"] = "BLOCKED"
                     manifest = build_dataset_manifest(
                         intake_frame,
                         dataset_name=dataset_name,
