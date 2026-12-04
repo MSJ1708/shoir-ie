@@ -199,8 +199,9 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
 
     actual_present = "actual_delivery_date" in d.columns
     if actual_present:
-        d["actual_delivery_date"] = pd.to_datetime(d["actual_delivery_date"], errors="coerce", utc=True)
-        invalid_actual = frame["actual_delivery_date"].notna() & d["actual_delivery_date"].isna()
+        raw_actual = d["actual_delivery_date"].replace(r"^\\s*$", pd.NA, regex=True)
+        d["actual_delivery_date"] = pd.to_datetime(raw_actual, errors="coerce", utc=True)
+        invalid_actual = raw_actual.notna() & d["actual_delivery_date"].isna()
         if invalid_actual.any():
             raise ValueError("actual_delivery_date contains invalid non-empty dates.")
         delivered = d["actual_delivery_date"].notna()
@@ -251,7 +252,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
     }
     return {
         "status": "DELIVERY_METRICS_COMPUTED" if len(completed) else "NO_COMPLETED_DELIVERIES",
-        "purchase_orders": d.drop(columns=["actual_delivery_date"], errors="ignore"),
+        "purchase_orders": d,
         "supplier_summary": pd.DataFrame(supplier_rows),
         "summary": summary,
         "data_provenance": "INHERITED_FROM_UPLOADED_DATASET",
@@ -280,8 +281,9 @@ def analyze_stockout_events(frame: pd.DataFrame) -> dict[str, Any]:
     if d["event_start"].isna().any():
         raise ValueError("event_start contains invalid dates.")
     if "event_end" in d.columns:
-        d["event_end"] = pd.to_datetime(d["event_end"], errors="coerce", utc=True)
-        bad = frame["event_end"].notna() & d["event_end"].isna()
+        raw_end = d["event_end"].replace(r"^\\s*$", pd.NA, regex=True)
+        d["event_end"] = pd.to_datetime(raw_end, errors="coerce", utc=True)
+        bad = raw_end.notna() & d["event_end"].isna()
         if bad.any():
             raise ValueError("event_end contains invalid non-empty dates.")
         if (d.loc[d["event_end"].notna(), "event_end"] < d.loc[d["event_end"].notna(), "event_start"]).any():
@@ -499,7 +501,12 @@ def optimize_multi_period_inventory(
     total_cost = purchase_cost + holding_cost + shortage_cost
     row_activity = matrix @ x
     violations = np.maximum(np.asarray(lbs) - row_activity, 0.0) + np.maximum(row_activity - np.asarray(ubs), 0.0)
-    max_violation = float(np.max(violations)) if len(violations) else 0.0
+    constraint_violation = float(np.max(violations)) if len(violations) else 0.0
+    bound_violation = float(max(
+        np.max(np.maximum(lower_bounds - x, 0.0)),
+        np.max(np.maximum(x - upper_bounds, 0.0)),
+    ))
+    max_violation = max(constraint_violation, bound_violation)
     integer_deviation = float(max(
         np.max(np.abs(x[y0:y0 + periods] - np.round(x[y0:y0 + periods]))),
         np.max(np.abs(x[pack0:pack0 + periods] - np.round(x[pack0:pack0 + periods]))),
@@ -524,7 +531,8 @@ def optimize_multi_period_inventory(
         "solver_message": str(result.message),
         "optimality_proven": is_optimal,
         "independent_feasibility_check": feasible,
-        "max_constraint_violation": max_violation,
+        "max_constraint_violation": constraint_violation,
+        "max_variable_bound_violation": bound_violation,
         "max_integer_deviation": integer_deviation,
         "periods": periods,
         "lead_time_periods": lead_time_periods,
