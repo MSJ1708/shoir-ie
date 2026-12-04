@@ -102,7 +102,7 @@ Until approval is received and checked:
 
 ## Organiser contact and approval state
 
-No organiser contact has been made and no approval request has been submitted. The software approval record remains **NOT_REQUESTED**. No email draft or outbound message is part of this implementation.
+No organiser contact has been made and no approval request has been submitted. The software approval record remains **NOT_REQUESTED**.
 
 ## Immediate dates from the checked pages
 
