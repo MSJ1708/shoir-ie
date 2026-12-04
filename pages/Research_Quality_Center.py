@@ -7,6 +7,7 @@ diagnostics. No external AI or fabricated benchmark claims are used.
 from __future__ import annotations
 
 import io
+import hashlib
 import json
 import sqlite3
 import zipfile
@@ -345,7 +346,7 @@ with tabs[6]:
                     st.error(f"Evidence preparation failed safely: {exc}")
 
             evidence = st.session_state.get("ieom_intake_evidence")
-            if evidence and evidence.get("source_name") == uploaded.name and evidence.get("source_sha256") == __import__("hashlib").sha256(source_bytes).hexdigest():
+            if evidence and evidence.get("source_name") == uploaded.name and evidence.get("source_sha256") == hashlib.sha256(source_bytes).hexdigest():
                 quality = evidence["quality"]
                 if quality["status"] == "IMPORT_READY":
                     st.success("Template checks passed. This is not a research-readiness or model-validation pass.")
