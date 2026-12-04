@@ -108,7 +108,12 @@ def test_manifest_and_bundle_fingerprint_original_bytes_and_keep_uploaded_filena
         source="Fixture generator", provenance="SYNTHETIC", source_file_name="../../evil.csv",
         source_bytes=source, created_at_utc="2026-12-04T00:00:00+00:00",
         data_dictionary={"qty": {"meaning": "Count", "unit": "each"}},
+        permission_reference="UNI-OPS-APPROVAL-REF-01",
+        collection_method="Approved stock transaction export",
     )
+    assert manifest["permission_reference"] == "UNI-OPS-APPROVAL-REF-01"
+    assert manifest["permission_reference_status"] == "USER_SUPPLIED_REFERENCE_NOT_VERIFIED"
+    assert manifest["collection_method"] == "Approved stock transaction export"
     assert manifest["source_bytes_sha256"]
     assert manifest["hash_basis"] == "original uploaded bytes"
     assert manifest["data_dictionary"]["qty"]["unit"] == "each"
