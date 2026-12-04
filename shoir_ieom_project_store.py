@@ -150,6 +150,37 @@ def list_projects(
     return [identifier for identifier, _ in matches]
 
 
+def rename_project(
+    projects: Mapping[str, Mapping[str, Any]],
+    project_id: str,
+    *,
+    owner: str,
+    title: str,
+    now: str | datetime | None = None,
+) -> dict[str, Any]:
+    """Rename a project while retaining all versions and evidence metadata."""
+    _owned_project(projects or {}, project_id, owner)
+    label = str(title or "").strip()
+    if not label:
+        raise ValueError("Project title is required.")
+    if len(label) > 200:
+        raise ValueError("Project title must not exceed 200 characters.")
+    result = copy.deepcopy(dict(projects or {}))
+    project = result[str(project_id)]
+    if bool(project.get("archived")):
+        raise ValueError("Archived projects must be restored before renaming.")
+    if label == str(project.get("title") or ""):
+        return result
+    stamp = _stamp(now)
+    project["title"] = label
+    project["updated_at_utc"] = stamp
+    project.setdefault("activity_log", []).append(
+        _activity("RENAME", _owner_key(owner), stamp, f"Project renamed to {label}")
+    )
+    project["activity_log"] = project["activity_log"][-200:]
+    return result
+
+
 def save_project_version(
     projects: Mapping[str, Mapping[str, Any]],
     project_id: str,

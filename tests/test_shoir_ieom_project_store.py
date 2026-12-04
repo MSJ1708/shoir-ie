@@ -139,3 +139,25 @@ def test_student_contribution_log_is_a_user_declaration_and_owner_scoped():
             recorded, project_id, owner="student-a",
             contribution_type="WRITING", description=" ",
         )
+
+
+
+def test_rename_project_preserves_version_history_and_checks_owner():
+    from shoir_ieom_project_store import rename_project
+
+    projects, project_id = create_project(
+        {}, owner="student-a", title="Original title",
+        content={"title": "Research record"},
+    )
+    renamed = rename_project(
+        projects, project_id, owner="student-a", title="New title",
+        now="2026-12-04T13:10:00+00:00",
+    )
+    assert renamed[project_id]["title"] == "New title"
+    assert len(renamed[project_id]["versions"]) == 1
+    assert renamed[project_id]["content"] == {"title": "Research record"}
+    assert renamed[project_id]["activity_log"][-1]["action"] == "RENAME"
+    with pytest.raises(PermissionError):
+        rename_project(renamed, project_id, owner="student-b", title="Tampered")
+    with pytest.raises(ValueError, match="required"):
+        rename_project(renamed, project_id, owner="student-a", title=" ")

@@ -34,6 +34,7 @@ from shoir_ieom_project_store import (
     restore_project_version,
     save_project_version,
     record_student_contribution,
+    rename_project,
 )
 from shoir_ieom_competition import (
     analyze_inventory_movements,
@@ -158,6 +159,23 @@ with st.expander("Research project manager · projects, versions and backups", e
         st.session_state["ieom_active_project_id"] = selected_project_id
         st.session_state["ieom_project_record"] = dict(stored_projects[selected_project_id].get("content") or {})
         active_project_id = selected_project_id
+
+    selected_record = stored_projects.get(active_project_id) or {}
+    rename_value = st.text_input(
+        "Rename active project",
+        value=str(selected_record.get("title") or "IEOM research project"),
+        key=f"ieom_rename_project_title_{active_project_id}",
+    )
+    if st.button("Save project name", key=f"ieom_rename_project_button_{active_project_id}"):
+        try:
+            stored_projects = rename_project(
+                stored_projects, active_project_id, owner=USER, title=rename_value
+            )
+            st.session_state["ieom_research_projects"] = stored_projects
+            _persist_project_manager_change("Research project name updated.")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Project name could not be updated: {exc}")
 
     new_project_title = st.text_input("New project title", value="IEOM research project", key="ieom_new_project_title")
     action_cols = st.columns(3)
