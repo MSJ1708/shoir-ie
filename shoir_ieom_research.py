@@ -206,6 +206,7 @@ def build_dataset_manifest(
     data_dictionary: Mapping[str, Any] | None = None, preprocessing: str = "None recorded",
     exclusions: str = "None recorded", confidentiality: str = "INTERNAL",
     source_file_name: str = "", source_bytes: bytes | None = None, dataset_version: str = "1.0",
+    permission_reference: str = "", collection_method: str = "",
     created_at_utc: str | None = None,
 ) -> dict[str, Any]:
     """Create a traceable manifest; metadata truth remains the submitter's responsibility."""
@@ -226,6 +227,9 @@ def build_dataset_manifest(
         "manifest_schema": "shoir-ieom-dataset-manifest/v1", "dataset_name": dataset_name.strip(),
         "description": description.strip(), "source": source.strip(), "owner": owner.strip(),
         "provenance": provenance, "observation_period": observation_period.strip(),
+        "permission_reference": str(permission_reference or "").strip(),
+        "permission_reference_status": "USER_SUPPLIED_REFERENCE_NOT_VERIFIED" if str(permission_reference or "").strip() else "NOT_DOCUMENTED",
+        "collection_method": str(collection_method or "").strip(),
         "source_file_name": source_file_name.strip(), "dataset_version": dataset_version.strip() or "1.0",
         "created_at_utc": created_at_utc or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "confidentiality": confidentiality, "row_count": int(len(frame)), "column_count": int(len(frame.columns)),
