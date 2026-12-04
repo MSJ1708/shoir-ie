@@ -1,0 +1,112 @@
+"""Tests for owner-isolated, versioned IEOM research-project records."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from shoir_ieom_project_store import (
+    archive_project,
+    create_project,
+    duplicate_project,
+    export_project_bundle,
+    import_project_bundle,
+    list_projects,
+    restore_project_version,
+    save_project_version,
+)
+
+
+def test_project_versions_are_immutable_and_restore_creates_a_new_version():
+    projects, project_id = create_project(
+        {}, owner="student-a", title="Inventory research",
+        content={"title": "Baseline", "provenance": "SYNTHETIC"},
+        now="2026-12-04T10:00:00+00:00",
+    )
+    changed = save_project_version(
+        projects, project_id, owner="STUDENT-A",
+        content={"title": "Proposed policy", "provenance": "SYNTHETIC"},
+        message="Added proposed method",
+        now="2026-12-04T11:00:00+00:00",
+    )
+    assert changed[project_id]["current_version"] == 2
+    assert projects[project_id]["content"]["title"] == "Baseline"
+    restored = restore_project_version(
+        changed, project_id, owner="student-a", version_number=1,
+        now="2026-12-04T12:00:00+00:00",
+    )
+    assert restored[project_id]["current_version"] == 3
+    assert restored[project_id]["content"]["title"] == "Baseline"
+    assert restored[project_id]["versions"][0]["content_snapshot"]["title"] == "Baseline"
+    assert restored[project_id]["activity_log"][-1]["action"] == "RESTORE_VERSION"
+
+
+def test_duplicate_archive_and_restore_archived_project():
+    projects, first_id = create_project(
+        {}, owner="student-a", title="Project A", content={"objective": "A"}
+    )
+    projects, duplicate_id = duplicate_project(projects, first_id, owner="student-a")
+    assert duplicate_id != first_id
+    assert projects[duplicate_id]["content"] == projects[first_id]["content"]
+    assert projects[duplicate_id]["source_project_id"] == first_id
+    archived = archive_project(projects, first_id, owner="student-a", archived=True)
+    assert first_id not in list_projects(archived, "student-a")
+    restored = archive_project(archived, first_id, owner="student-a", archived=False)
+    assert first_id in list_projects(restored, "student-a")
+    assert projects[first_id]["archived"] is False
+
+
+def test_projects_are_isolated_by_owner_for_listing_and_mutation():
+    projects, project_id = create_project({}, owner="alice", title="Alice's research")
+    assert list_projects(projects, "bob") == []
+    with pytest.raises(PermissionError):
+        save_project_version(
+            projects, project_id, owner="bob", content={"title": "tampered"}
+        )
+    with pytest.raises(PermissionError):
+        archive_project(projects, project_id, owner="bob")
+
+
+def test_export_import_preserves_history_and_reassigns_project_to_signed_in_owner():
+    projects, project_id = create_project(
+        {}, owner="student-a", title="Replenishment study",
+        content={"title": "Baseline", "source": "SYNTHETIC"},
+    )
+    projects = save_project_version(
+        projects, project_id, owner="student-a",
+        content={"title": "Proposed", "source": "SYNTHETIC"},
+    )
+    bundle = export_project_bundle(projects[project_id], owner="student-a")
+    restored_projects, restored_id = import_project_bundle(
+        bundle, owner="student-b", projects={}
+    )
+    restored = restored_projects[restored_id]
+    assert restored_id != project_id
+    assert restored["owner_lc"] == "student-b"
+    assert restored["content"]["title"] == "Proposed"
+    assert [item["version"] for item in restored["versions"]] == [1, 2]
+    assert restored["imported_history_unverified"] is True
+    assert restored_id in list_projects(restored_projects, "student-b")
+    assert restored_id not in list_projects(restored_projects, "student-a")
+
+
+def test_project_import_rejects_tampered_backup_and_export_is_owner_scoped():
+    projects, project_id = create_project({}, owner="student-a", title="Study")
+    with pytest.raises(PermissionError):
+        export_project_bundle(projects[project_id], owner="student-b")
+    bundle = export_project_bundle(projects[project_id], owner="student-a")
+    document = json.loads(bundle)
+    document["project"]["content"]["title"] = "Tampered"
+    with pytest.raises(ValueError, match="checksum"):
+        import_project_bundle(json.dumps(document), owner="student-b")
+
+
+def test_noop_save_does_not_create_duplicate_versions():
+    projects, project_id = create_project(
+        {}, owner="student-a", title="Study", content={"title": "Baseline"}
+    )
+    no_op = save_project_version(
+        projects, project_id, owner="student-a", content={"title": "Baseline"}
+    )
+    assert no_op[project_id]["current_version"] == 1
+    assert len(no_op[project_id]["versions"]) == 1

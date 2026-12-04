@@ -24,6 +24,16 @@ from shoir_ieom_research import (
     find_duplicate_csv_headers,
     validate_supply_chain_dataset,
 )
+from shoir_ieom_project_store import (
+    archive_project,
+    create_project,
+    duplicate_project,
+    export_project_bundle,
+    import_project_bundle,
+    list_projects,
+    restore_project_version,
+    save_project_version,
+)
 from shoir_ieom_competition import (
     analyze_inventory_movements,
     analyze_purchase_orders,
@@ -63,6 +73,28 @@ except PermissionError as exc:
 if "ieom_project_record" not in st.session_state:
     st.session_state["ieom_project_record"] = {}
 
+# Research project state is stored inside the user's existing, isolated
+# workspace snapshot. Each record has content snapshots and content hashes.
+stored_projects = st.session_state.get("ieom_research_projects")
+if not isinstance(stored_projects, dict):
+    stored_projects = {}
+legacy_record = dict(st.session_state.get("ieom_project_record") or {})
+active_project_id = str(st.session_state.get("ieom_active_project_id") or "")
+if not list_projects(stored_projects, USER, include_archived=False):
+    title = str(legacy_record.get("title") or "IEOM research project").strip() or "IEOM research project"
+    stored_projects, active_project_id = create_project(
+        stored_projects, owner=USER, title=title, content=legacy_record
+    )
+    st.session_state["ieom_research_projects"] = stored_projects
+    st.session_state["ieom_active_project_id"] = active_project_id
+else:
+    active_ids = list_projects(stored_projects, USER, include_archived=False)
+    if active_project_id not in active_ids:
+        active_project_id = active_ids[0]
+        st.session_state["ieom_active_project_id"] = active_project_id
+    active_record = stored_projects[active_project_id]
+    st.session_state["ieom_project_record"] = dict(active_record.get("content") or {})
+
 st.markdown(
     """
     <style>
@@ -86,6 +118,142 @@ st.warning(
     "but they are not real university/industry observations. This workspace does not invent findings, "
     "authenticate uploaded sources, prove authorship, or guarantee competition eligibility."
 )
+
+# A manager action saves through the existing durable workspace when configured.
+# Without a managed backend, export/import remains available and the UI says so.
+def _persist_project_manager_change(message: str) -> None:
+    if durable_backend_configured():
+        saved = save_user_workspace(USER, st.session_state)
+        st.session_state["_workspace_ieom_notice"] = (
+            f"{message} Saved to the configured managed workspace."
+            if saved else
+            f"{message} WARNING: managed save was not confirmed; export a JSON backup."
+        )
+    else:
+        st.session_state["_workspace_ieom_notice"] = (
+            f"{message} This session has no managed cloud persistence; export the project JSON before leaving."
+        )
+
+notice = st.session_state.pop("_workspace_ieom_notice", "")
+if notice:
+    if "WARNING" in notice:
+        st.error(notice)
+    elif "no managed cloud persistence" in notice:
+        st.warning(notice)
+    else:
+        st.success(notice)
+
+with st.expander("Research project manager · projects, versions and backups", expanded=False):
+    stored_projects = st.session_state.get("ieom_research_projects") or {}
+    active_ids = list_projects(stored_projects, USER, include_archived=False)
+    active_project_id = str(st.session_state.get("ieom_active_project_id") or "")
+    selected_project_id = st.selectbox(
+        "Active research project",
+        options=active_ids,
+        index=active_ids.index(active_project_id) if active_project_id in active_ids else 0,
+        format_func=lambda pid: str(stored_projects[pid].get("title") or "Untitled research project"),
+    )
+    if selected_project_id != active_project_id:
+        st.session_state["ieom_active_project_id"] = selected_project_id
+        st.session_state["ieom_project_record"] = dict(stored_projects[selected_project_id].get("content") or {})
+        active_project_id = selected_project_id
+
+    new_project_title = st.text_input("New project title", value="IEOM research project", key="ieom_new_project_title")
+    action_cols = st.columns(3)
+    if action_cols[0].button("Create project", key="ieom_create_project_button"):
+        stored_projects, new_id = create_project(stored_projects, owner=USER, title=new_project_title)
+        st.session_state["ieom_research_projects"] = stored_projects
+        st.session_state["ieom_active_project_id"] = new_id
+        st.session_state["ieom_project_record"] = {}
+        _persist_project_manager_change("New research project created.")
+        st.rerun()
+    if action_cols[1].button("Duplicate current", key="ieom_duplicate_project_button"):
+        stored_projects, new_id = duplicate_project(stored_projects, active_project_id, owner=USER)
+        st.session_state["ieom_research_projects"] = stored_projects
+        st.session_state["ieom_active_project_id"] = new_id
+        st.session_state["ieom_project_record"] = dict(stored_projects[new_id].get("content") or {})
+        _persist_project_manager_change("Research project duplicated with its current record.")
+        st.rerun()
+    if action_cols[2].button("Archive current", key="ieom_archive_project_button"):
+        stored_projects = archive_project(stored_projects, active_project_id, owner=USER, archived=True)
+        st.session_state["ieom_research_projects"] = stored_projects
+        remaining_ids = list_projects(stored_projects, USER, include_archived=False)
+        if not remaining_ids:
+            stored_projects, new_id = create_project(stored_projects, owner=USER, title="IEOM research project")
+            st.session_state["ieom_research_projects"] = stored_projects
+            st.session_state["ieom_active_project_id"] = new_id
+            st.session_state["ieom_project_record"] = {}
+        else:
+            st.session_state["ieom_active_project_id"] = remaining_ids[0]
+            st.session_state["ieom_project_record"] = dict(stored_projects[remaining_ids[0]].get("content") or {})
+        _persist_project_manager_change("Research project archived.")
+        st.rerun()
+
+    current = stored_projects.get(active_project_id) or {}
+    versions = current.get("versions") or []
+    if versions:
+        version_numbers = [int(item.get("version", 0)) for item in versions]
+        selected_version = st.selectbox(
+            "Saved versions",
+            options=version_numbers,
+            index=len(version_numbers) - 1,
+            format_func=lambda number: (
+                f"Version {number} · " +
+                str(next((item.get("created_at_utc", "") for item in versions if int(item.get("version", 0)) == number), ""))[:19]
+            ),
+        )
+        if st.button("Restore selected version as a new version", key="ieom_restore_version_button"):
+            stored_projects = restore_project_version(
+                stored_projects, active_project_id, owner=USER, version_number=selected_version
+            )
+            st.session_state["ieom_research_projects"] = stored_projects
+            st.session_state["ieom_project_record"] = dict(stored_projects[active_project_id].get("content") or {})
+            _persist_project_manager_change(f"Version {selected_version} restored as a new version.")
+            st.rerun()
+
+    st.download_button(
+        "Export selected project (JSON backup)",
+        data=export_project_bundle(current, owner=USER),
+        file_name=re.sub(r"[^A-Za-z0-9_-]+", "_", str(current.get("title") or "ieom_research_project")).strip("_")[:60] + ".json",
+        mime="application/json",
+        key="download_ieom_project_export",
+    )
+    restore_upload = st.file_uploader(
+        "Restore a project JSON backup",
+        type=["json"],
+        key="uploaded_ieom_project_restore",
+        help="Imports a checksum-verified export as a new project owned by the signed-in account.",
+    )
+    if st.button("Import project backup", disabled=restore_upload is None, key="ieom_import_project_button"):
+        try:
+            stored_projects, imported_id = import_project_bundle(restore_upload.getvalue(), owner=USER)
+            st.session_state["ieom_research_projects"] = stored_projects
+            st.session_state["ieom_active_project_id"] = imported_id
+            st.session_state["ieom_project_record"] = dict(stored_projects[imported_id].get("content") or {})
+            _persist_project_manager_change("Project backup imported and its version history preserved.")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Project backup could not be imported: {exc}")
+
+    archived_ids = [
+        pid for pid, item in stored_projects.items()
+        if str(item.get("owner_lc") or "").casefold() == USER.casefold() and bool(item.get("archived"))
+    ]
+    if archived_ids:
+        archived_id = st.selectbox(
+            "Archived projects",
+            options=archived_ids,
+            format_func=lambda pid: str(stored_projects[pid].get("title") or "Archived project"),
+        )
+        if st.button("Restore archived project", key="ieom_unarchive_project_button"):
+            stored_projects = archive_project(stored_projects, archived_id, owner=USER, archived=False)
+            st.session_state["ieom_research_projects"] = stored_projects
+            st.session_state["ieom_active_project_id"] = archived_id
+            st.session_state["ieom_project_record"] = dict(stored_projects[archived_id].get("content") or {})
+            _persist_project_manager_change("Archived research project restored.")
+            st.rerun()
+
+    st.caption("Version history stores research-record content and checksums in the existing user workspace. Raw uploaded CSV bytes are not retained by this project manager; preserve source exports in your evidence backups.")
 
 project = dict(st.session_state.get("ieom_project_record") or {})
 tabs = st.tabs([
@@ -211,6 +379,14 @@ with tabs[0]:
             "updated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         project = dict(st.session_state["ieom_project_record"])
+        stored_projects = save_project_version(
+            st.session_state.get("ieom_research_projects") or {},
+            str(st.session_state.get("ieom_active_project_id") or ""),
+            owner=USER,
+            content=project,
+            message="Saved research record from the competition workbench",
+        )
+        st.session_state["ieom_research_projects"] = stored_projects
         if durable_backend_configured():
             saved = save_user_workspace(USER, st.session_state)
             if saved:
