@@ -101,17 +101,18 @@ def validate_supply_chain_dataset(frame: pd.DataFrame, template_type: str) -> di
 
     key = spec["key"]
     blank_keys = duplicate_keys = 0
-    if key in frame.columns:
-        nonblank = _nonblank(frame[key])
+    if key in frame.columns and cols.count(key) == 1:
+        key_values = frame[key]
+        nonblank = _nonblank(key_values)
         blank_keys = int((~nonblank).sum())
-        duplicate_keys = int(frame.loc[nonblank, key].astype(str).str.strip().duplicated().sum())
+        duplicate_keys = int(key_values.loc[nonblank].astype(str).str.strip().duplicated().sum())
         if blank_keys: errors.append(f"{blank_keys} blank {key} value(s).")
         if duplicate_keys: errors.append(f"{duplicate_keys} duplicate {key} value(s).")
 
     parsed: dict[str, pd.Series] = {}
     invalid_dates: dict[str, int] = {}
     for name in spec["dates"]:
-        if name not in frame.columns: continue
+        if name not in frame.columns or cols.count(name) != 1: continue
         values = pd.to_datetime(frame[name], errors="coerce", utc=True)
         bad = int((_nonblank(frame[name]) & values.isna()).sum())
         parsed[name] = values
@@ -122,7 +123,7 @@ def validate_supply_chain_dataset(frame: pd.DataFrame, template_type: str) -> di
     invalid_numeric: dict[str, int] = {}
     negative_values: dict[str, int] = {}
     for name in spec["numeric"]:
-        if name not in frame.columns: continue
+        if name not in frame.columns or cols.count(name) != 1: continue
         numeric = pd.to_numeric(frame[name], errors="coerce")
         bad = int((_nonblank(frame[name]) & numeric.isna()).sum())
         neg = int((numeric.dropna() < 0).sum())
@@ -146,7 +147,7 @@ def validate_supply_chain_dataset(frame: pd.DataFrame, template_type: str) -> di
                 (warnings if label == "expiry_before_event" else errors).append(f"{count} date-order issue(s): {label}.")
 
     fulfillment_issues = 0
-    if template_type == "stockout_events" and {"requested_quantity", "fulfilled_quantity"} <= set(frame.columns):
+    if template_type == "stockout_events" and {"requested_quantity", "fulfilled_quantity"} <= set(frame.columns) and cols.count("requested_quantity") == 1 and cols.count("fulfilled_quantity") == 1:
         req = pd.to_numeric(frame["requested_quantity"], errors="coerce")
         fulfilled = pd.to_numeric(frame["fulfilled_quantity"], errors="coerce")
         fulfillment_issues = int((fulfilled > req).fillna(False).sum())
@@ -154,7 +155,7 @@ def validate_supply_chain_dataset(frame: pd.DataFrame, template_type: str) -> di
 
     unit_mismatches = 0
     item, unit = spec["item"], spec["unit"]
-    if item in frame.columns and unit in frame.columns:
+    if item in frame.columns and unit in frame.columns and cols.count(item) == 1 and cols.count(unit) == 1:
         subset = frame.loc[_nonblank(frame[item]) & _nonblank(frame[unit]), [item, unit]].copy()
         if not subset.empty:
             subset["_item"] = subset[item].astype(str).str.strip().str.casefold()
@@ -162,7 +163,10 @@ def validate_supply_chain_dataset(frame: pd.DataFrame, template_type: str) -> di
             unit_mismatches = int((subset.groupby("_item")["_unit"].nunique() > 1).sum())
             if unit_mismatches: warnings.append(f"{unit_mismatches} item identifier(s) appear with multiple units.")
 
-    missing_cells = int(frame.isna().sum().sum())
+    missing_cells = int(frame.isna().sum().sum()) + sum(
+        int(frame.iloc[:, i].astype(str).str.strip().eq("").sum())
+        for i in range(len(frame.columns))
+    )
     if missing_cells: warnings.append(f"{missing_cells} missing cell(s); review required versus optional fields.")
     status = "BLOCKED" if errors else ("REVIEW" if warnings else "IMPORT_READY")
     return {
@@ -208,8 +212,8 @@ def build_dataset_manifest(
         "source_file_name": source_file_name.strip(), "dataset_version": dataset_version.strip() or "1.0",
         "created_at_utc": created_at_utc or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "confidentiality": confidentiality, "row_count": int(len(frame)), "column_count": int(len(frame.columns)),
-        "columns": [{"name": str(c), "dtype": str(frame[c].dtype)} for c in frame.columns],
-        "data_dictionary": dictionary, "missing_values_by_column": {str(c): int(frame[c].isna().sum()) for c in frame.columns},
+        "columns": [{"name": str(c), "dtype": str(frame.iloc[:, i].dtype)} for i, c in enumerate(frame.columns)],
+        "data_dictionary": dictionary, "missing_values_by_column": {str(c): int(frame.iloc[:, i].isna().sum()) for i, c in enumerate(frame.columns)},
         "duplicate_exact_rows": int(frame.duplicated().sum()) if not frame.empty else 0,
         "preprocessing": preprocessing or "None recorded", "excluded_records": exclusions or "None recorded",
         "source_bytes_sha256": hashlib.sha256(raw).hexdigest(),
