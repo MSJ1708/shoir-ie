@@ -105,6 +105,10 @@ MODULE_GROUP_OVERRIDES = {
     "MILP Solvers": "Optimization",
     "Research AI": "Research",
     "Venture Studio": "Platform & Governance",
+    "Supply Chain & Logistics Workbench": "Supply Chain",
+    "Simulation Experiment Companion": "Simulation",
+    "Research Poster Studio": "Research",
+    "IEOM Competition Workspace": "Platform & Governance",
 }
 
 MODULE_GROUP_RULES = (

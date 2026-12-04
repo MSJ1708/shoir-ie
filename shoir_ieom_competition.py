@@ -793,6 +793,7 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     title = str(p.get("title", "") or "Research title pending")
     authors = str(p.get("authors_affiliation", "") or "Authors and affiliation pending")
     data_label = str(p.get("data_provenance", "NONE") or "NONE").upper()
+    poster_context = str(p.get("poster_context") or "SHOIR-IE Research Poster").strip()[:120] or "SHOIR-IE Research Poster"
     banner = "DRAFT - NOT VALIDATED FOR SUBMISSION" if draft else "READY FOR HUMAN REVIEW - NOT SUBMITTED"
     chart_labels = list(p.get("chart_labels") or [])
     chart_values = list(p.get("chart_values") or [])
@@ -863,7 +864,7 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     add_box(0.45, 0.4, 0.18, 4.7, (166, 36, 50), (166, 36, 50))
     add_text(0.85, 0.68, 28.0, 1.75, title, 48, (45, 38, 35), True)
     add_text(0.88, 2.42, 27.8, 0.9, authors, 22, (95, 84, 77))
-    add_text(0.88, 3.55, 27.8, 0.55, f"IEOM 2027 | Research poster | Data provenance: {data_label}", 16, (116, 45, 52), True)
+    add_text(0.88, 3.55, 27.8, 0.55, f"{poster_context} | Data provenance: {data_label}", 16, (116, 45, 52), True)
     add_text(0.88, 4.18, 27.8, 0.55, banner, 16, (166, 36, 50) if draft else (56, 98, 74), True)
 
     positions = [
@@ -926,7 +927,7 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     pdf = canvas.Canvas(pdf_buffer, pagesize=(width_pt, height_pt), pageCompression=0)
     pdf.setTitle(title[:200])
     pdf.setAuthor(authors[:200])
-    pdf.setSubject("IEOM 2027 undergraduate research poster draft")
+    pdf.setSubject(f"{poster_context} poster draft")
     pdf.setFillColor(colors.HexColor("#FAF8F4"))
     pdf.rect(0, 0, width_pt, height_pt, stroke=0, fill=1)
 

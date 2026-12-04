@@ -66,3 +66,10 @@ def test_shell_schema_can_be_created(tmp_path):
             ).fetchall()
         }
     assert "shoir_shell_decision_outcomes" in tables
+
+
+def test_new_research_tools_route_to_existing_shell_groups():
+    assert module_group("Supply Chain & Logistics Workbench") == "Supply Chain"
+    assert module_group("Simulation Experiment Companion") == "Simulation"
+    assert module_group("Research Poster Studio") == "Research"
+    assert module_group("IEOM Competition Workspace") == "Platform & Governance"
