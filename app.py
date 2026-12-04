@@ -2548,6 +2548,8 @@ if is_admin:
     allowed_modules = list(allowed_modules)
     if "Admin Panel" not in allowed_modules:
         allowed_modules.append("Admin Panel")
+    if "IEOM Competition Workspace" not in allowed_modules:
+        allowed_modules.append("IEOM Competition Workspace")
 
 # Deep-link compatibility from the existing global product dock.
 if st.session_state.pop("force_workbook_module", False):
@@ -9984,7 +9986,42 @@ else:
 
     mod = selected_module
     
-    if mod == "Subscriptions":
+    if mod == "IEOM Competition Workspace":
+        from shoir_admin_access import is_shoir_admin_session
+        if not is_admin or not is_shoir_admin_session(st.session_state):
+            st.error("Access denied. This internal research workspace is restricted to the authorised administrator.")
+        else:
+            from shoir_ieom_admin_workspace import render_ieom_admin_workspace
+            render_ieom_admin_workspace()
+        _shoir_module_stop()
+    elif mod == "Supply Chain & Logistics Workbench":
+        try:
+            from shoir_supply_chain_workbench import render_supply_chain_workbench
+            render_supply_chain_workbench()
+        except Exception as exc:
+            st.error("Supply Chain & Logistics Workbench could not render safely.")
+            with st.expander("Diagnostic", expanded=False):
+                st.code(f"{type(exc).__name__}: {exc}")
+        _shoir_module_stop()
+    elif mod == "Simulation Experiment Companion":
+        try:
+            from shoir_simulation_companion import render_simulation_companion
+            render_simulation_companion()
+        except Exception as exc:
+            st.error("Simulation Experiment Companion could not render safely.")
+            with st.expander("Diagnostic", expanded=False):
+                st.code(f"{type(exc).__name__}: {exc}")
+        _shoir_module_stop()
+    elif mod == "Research Poster Studio":
+        try:
+            from shoir_research_poster_studio import render_research_poster_studio
+            render_research_poster_studio()
+        except Exception as exc:
+            st.error("Research Poster Studio could not render safely.")
+            with st.expander("Diagnostic", expanded=False):
+                st.code(f"{type(exc).__name__}: {exc}")
+        _shoir_module_stop()
+    elif mod == "Subscriptions":
         st.header("💳 Subscriptions & Ticket Management")
         col_p1, col_p2, col_p3 = st.columns(3)
         with col_p1:
@@ -12248,6 +12285,11 @@ if mod == "Admin Panel":
         st.error("Access Denied: The Admin Panel is exclusively restricted to administrator 'sho'.")
     else:
         st.success("Welcome, Administrator sho! Full administrative controls unlocked.")
+        if st.button("Open private IEOM research workspace", type="primary", key="admin_open_ieom_workspace"):
+            st.session_state["_shoir_requested_module"] = "IEOM Competition Workspace"
+            st.session_state["selected_module"] = "IEOM Competition Workspace"
+            st.session_state["shoir_shell_section"] = "DECISIONS"
+            st.rerun()
         
         st.subheader("📥 Pending Payment & Ticket Requests")
         
