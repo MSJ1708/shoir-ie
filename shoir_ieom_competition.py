@@ -600,7 +600,7 @@ def build_simul8_companion_bundle() -> bytes:
             "This package is a documentation and data-exchange aid only. It does not create, edit, or run a native Simul8 model.\n\n"
             "Do not copy SHOIR-IE native simulator outputs into the Simul8 output template and label them as Simul8 results. "
             "Only import output records actually exported from the official Simul8 runs. Keep native model files and raw run outputs separately.\n\n"
-            "Native SHOIR-IE approval status: NOT_REQUESTED. No email draft or external request is part of this project workflow.\n"
+            "Native SHOIR-IE approval status: NOT_REQUESTED. No organiser contact or approval request has been made.\n"
         )
     return output.getvalue()
 
@@ -757,6 +757,10 @@ def poster_readiness(project: Mapping[str, Any]) -> dict[str, Any]:
     missing = [label for key, label in required.items() if not str(p.get(key, "") or "").strip()]
     if not bool(p.get("validation_completed")) or not str(p.get("validation_evidence", "") or "").strip():
         missing.append("Documented validation evidence")
+    labels = p.get("chart_labels") or []
+    values = p.get("chart_values") or []
+    if not labels or not values or len(labels) != len(values) or not str(p.get("chart_title", "") or "").strip() or not str(p.get("chart_source", "") or "").strip():
+        missing.append("A quantitative chart with matching values, units and source label")
     dimensions = (30, 40)
     return {
         "status": "READY_FOR_HUMAN_REVIEW" if not missing else "DRAFT_ONLY",
@@ -790,6 +794,30 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     authors = str(p.get("authors_affiliation", "") or "Authors and affiliation pending")
     data_label = str(p.get("data_provenance", "NONE") or "NONE").upper()
     banner = "DRAFT - NOT VALIDATED FOR SUBMISSION" if draft else "READY FOR HUMAN REVIEW - NOT SUBMITTED"
+    chart_labels = list(p.get("chart_labels") or [])
+    chart_values = list(p.get("chart_values") or [])
+    chart = None
+    if chart_labels or chart_values:
+        if len(chart_labels) != len(chart_values) or not 2 <= len(chart_labels) <= 10:
+            raise ValueError("Poster chart needs 2 to 10 matching category labels and values.")
+        if not str(p.get("chart_title", "") or "").strip() or not str(p.get("chart_source", "") or "").strip():
+            raise ValueError("Poster chart needs a title and a source/evidence reference.")
+        numeric_chart_values = []
+        for index, value in enumerate(chart_values):
+            number = float(value)
+            if not math.isfinite(number) or number < 0:
+                raise ValueError(f"Poster chart value {index + 1} must be finite and non-negative.")
+            numeric_chart_values.append(number)
+        if any(not str(label).strip() for label in chart_labels):
+            raise ValueError("Poster chart categories cannot be blank.")
+        chart = {
+            "labels": [str(label).strip()[:40] for label in chart_labels],
+            "values": numeric_chart_values,
+            "title": str(p["chart_title"]).strip(),
+            "series": str(p.get("chart_series_label") or "Value").strip()[:80],
+            "source": str(p["chart_source"]).strip()[:180],
+            "unit": str(p.get("chart_unit") or "").strip()[:60],
+        }
 
     # Editable PowerPoint
     from pptx import Presentation
@@ -797,6 +825,8 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
     from pptx.dml.color import RGBColor
     from pptx.util import Inches, Pt
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
 
     presentation = Presentation()
     presentation.slide_width = Inches(30)
@@ -849,7 +879,24 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     for (heading, body), (x, y, width, height) in zip(sections, positions):
         add_box(x, y, width, height, (255, 255, 255))
         add_text(x + 0.22, y + 0.16, width - 0.44, 0.55, heading, 22, (166, 36, 50), True)
-        add_text(x + 0.22, y + 0.86, width - 0.44, height - 1.0, body, 15, (48, 48, 48))
+        if heading == "RESULTS" and chart:
+            add_text(x + 0.22, y + 0.86, width - 0.44, 2.0, body, 13, (48, 48, 48))
+            chart_data = CategoryChartData()
+            chart_data.categories = chart["labels"]
+            chart_data.add_series(chart["series"], chart["values"])
+            chart_frame = slide.shapes.add_chart(
+                XL_CHART_TYPE.COLUMN_CLUSTERED,
+                Inches(x + 0.28), Inches(y + 3.05), Inches(width - 0.56), Inches(5.1),
+                chart_data,
+            )
+            chart_obj = chart_frame.chart
+            chart_obj.has_title = True
+            chart_obj.chart_title.text_frame.text = chart["title"]
+            chart_obj.has_legend = False
+            chart_obj.value_axis.has_major_gridlines = True
+            add_text(x + 0.28, y + 8.35, width - 0.56, 0.4, f"Unit: {chart['unit'] or 'as reported'} | Source: {chart['source']}", 11, (90, 82, 75))
+        else:
+            add_text(x + 0.22, y + 0.86, width - 0.44, height - 1.0, body, 15, (48, 48, 48))
 
     add_box(0.55, 31.65, 28.9, 7.5, (245, 239, 231))
     add_text(0.82, 31.9, 28.2, 0.55, "RESEARCH INTEGRITY & EVIDENCE", 20, (166, 36, 50), True)
@@ -876,7 +923,7 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
 
     width_pt, height_pt = 30 * inch, 40 * inch
     pdf_buffer = io.BytesIO()
-    pdf = canvas.Canvas(pdf_buffer, pagesize=(width_pt, height_pt), pageCompression=1)
+    pdf = canvas.Canvas(pdf_buffer, pagesize=(width_pt, height_pt), pageCompression=0)
     pdf.setTitle(title[:200])
     pdf.setAuthor(authors[:200])
     pdf.setSubject("IEOM 2027 undergraduate research poster draft")
@@ -927,7 +974,38 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     pdf.setFillColor(colors.HexColor("#A62432" if draft else "#38624A"))
     pdf.drawString(0.9 * inch, height_pt - 4.35 * inch, banner)
     for (heading, body), (x, top, w, h) in zip(sections, positions):
-        pdf_card(x, top, w, h, heading, body, 12)
+        if heading == "RESULTS" and chart:
+            pdf_card(x, top, w, 3.0, heading, body, 11)
+            chart_left = x * inch + 0.65 * inch
+            chart_bottom = height_pt - (top + 8.0) * inch
+            chart_height = 4.25 * inch
+            chart_width = (w - 1.3) * inch
+            pdf.setStrokeColor(colors.HexColor("#9B9289"))
+            pdf.line(chart_left, chart_bottom, chart_left + chart_width, chart_bottom)
+            max_value = max(chart["values"]) or 1.0
+            slot = chart_width / len(chart["values"])
+            bar_width = slot * 0.52
+            for index, (label, value) in enumerate(zip(chart["labels"], chart["values"])):
+                bar_height = chart_height * value / max_value
+                bar_x = chart_left + index * slot + (slot - bar_width) / 2
+                pdf.setFillColor(colors.HexColor("#A62432"))
+                pdf.rect(bar_x, chart_bottom, bar_width, bar_height, stroke=0, fill=1)
+                pdf.setFillColor(colors.HexColor("#303030"))
+                pdf.setFont("Helvetica", 9)
+                pdf.drawCentredString(bar_x + bar_width / 2, chart_bottom + bar_height + 5, f"{value:,.3g}")
+                label_lines = textwrap.wrap(label, width=13)[:2]
+                pdf.setFont("Helvetica", 8)
+                for line_index, line in enumerate(label_lines):
+                    pdf.drawCentredString(bar_x + bar_width / 2, chart_bottom - (0.18 + 0.13 * line_index) * inch, line[:24])
+            pdf.setFont("Helvetica-Bold", 13)
+            pdf.setFillColor(colors.HexColor("#A62432"))
+            chart_title = chart["title"][:100] + (f" ({chart['unit']})" if chart["unit"] else "")
+            pdf.drawString(chart_left, chart_bottom + chart_height + 0.18 * inch, chart_title)
+            pdf.setFont("Helvetica", 9)
+            pdf.setFillColor(colors.HexColor("#5A524B"))
+            pdf.drawString(chart_left, chart_bottom - 0.55 * inch, f"Source: {chart['source'][:160]}")
+        else:
+            pdf_card(x, top, w, h, heading, body, 12)
     # Integrity panel.
     px, ptop, pw, ph = 0.55, 31.65, 28.9, 7.5
     py = height_pt - (ptop + ph) * inch
