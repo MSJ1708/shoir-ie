@@ -91,7 +91,7 @@ The permitted evidence states are:
 - UNCLEAR
 - EXPIRED
 
-APPROVED_IN_WRITING or APPROVED_WITH_CONDITIONS must not be recorded unless the actual written organiser response is retained and reviewed. A verbal statement, a professor's relationship with an organiser, or an unanswered email is not written approval.
+APPROVED_IN_WRITING or APPROVED_WITH_CONDITIONS must not be recorded unless the actual written organiser response is retained and reviewed. A verbal statement, a professor's relationship with an organiser, or an unanswered message is not written approval.
 
 Until approval is received and checked:
 - Treat Simul8 as mandatory for the official competition modelling and analysis workflow.
@@ -100,14 +100,9 @@ Until approval is received and checked:
 - Do not claim a direct Simul8 integration unless a supported interface exists and has been tested.
 - Preserve the possibility of a hybrid workflow, subject to organiser confirmation.
 
-## Official contact published on the Simulation Competition page
+## Organiser contact and approval state
 
-Mr. David Chan  
-Competition Chair  
-Advent2 Labs Consultation Pte Ltd  
-chanyk@advent2labs.com
-
-A request draft is prepared separately for the professor to review and send. It has not been sent by SHOIR-IE or ChatGPT.
+No organiser contact has been made and no approval request has been submitted. The software approval record remains **NOT_REQUESTED**. No email draft or outbound message is part of this implementation.
 
 ## Immediate dates from the checked pages
 
