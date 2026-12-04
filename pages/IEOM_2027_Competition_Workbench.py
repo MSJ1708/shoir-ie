@@ -15,6 +15,7 @@ import pandas as pd
 import streamlit as st
 
 from shoir_tool_registry import require_tool_access, tier_allows_tool
+from shoir_admin_access import is_shoir_admin_session
 from workspace_persistence import durable_backend_configured, save_user_workspace
 from shoir_ieom_research import (
     PROVENANCE_TYPES,
@@ -52,24 +53,19 @@ from shoir_target_engines import simulate_discrete_event_process
 
 
 st.set_page_config(
-    page_title="IEOM 2027 | Shoir-IE Research Workbench",
+    page_title="Shoir-IE Admin | IEOM Research Workspace",
     page_icon="🔬",
     layout="wide",
 )
 
 USER = str(st.session_state.get("current_user") or "")
 TIER = str(st.session_state.get("user_tier") or "Starter")
-AUTHENTICATED = bool(st.session_state.get("authenticated")) and bool(USER) and USER.lower() not in {"guest", "guest visitor"}
 
-if not AUTHENTICATED:
-    st.error("Sign in with an active Shoir-IE account to use the IEOM research workspace.")
-    st.stop()
-
-try:
-    require_tool_access(TIER, "T090")
-except PermissionError as exc:
-    st.error("The IEOM research workbench requires the Research Pack entitlement.")
-    st.caption(str(exc))
+# This competition-specific workspace is an internal owner/admin facility,
+# not a customer-facing subscription feature. Match the same canonical
+# administrator identity + role rule used by app.py; fail closed otherwise.
+if not is_shoir_admin_session(st.session_state):
+    st.error("Restricted workspace. The IEOM competition research area is available only to the authorised Shoir-IE administrator.")
     st.stop()
 
 if "ieom_project_record" not in st.session_state:
