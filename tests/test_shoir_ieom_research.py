@@ -134,3 +134,12 @@ def test_duplicate_required_headers_block_without_crashing():
     assert "movement_id" in report["duplicate_column_names"]
     assert report["records_modified_or_removed"] == 0
     pd.testing.assert_frame_equal(frame, before)
+
+
+def test_raw_csv_header_check_detects_duplicates_before_pandas_renames_them():
+    from shoir_ieom_research import find_duplicate_csv_headers
+
+    raw = b"movement_id,item_id,movement_id,quantity\nM1,A,M2,10\n"
+    assert find_duplicate_csv_headers(raw) == ["movement_id"]
+    assert find_duplicate_csv_headers(b"\xef\xbb\xbfitem_id,quantity\nA,1\n") == []
+    assert find_duplicate_csv_headers(b"\\xff\\xfe") == []
