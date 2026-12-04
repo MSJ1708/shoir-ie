@@ -121,3 +121,16 @@ def test_manifest_and_bundle_fingerprint_original_bytes_and_keep_uploaded_filena
         saved = json.loads(archive.read("evidence/provenance_manifest.json"))
         assert saved["provenance"] == "SYNTHETIC"
         assert archive.read("source_original/evil.csv") == source
+
+
+def test_duplicate_required_headers_block_without_crashing():
+    frame = pd.DataFrame(
+        [["M1", "M2", "A", "2026-01-01", "ISSUE", 1, "each", "L1"]],
+        columns=["movement_id", "movement_id", "item_id", "event_date", "event_type", "quantity", "unit", "location"],
+    )
+    before = frame.copy(deep=True)
+    report = validate_supply_chain_dataset(frame, "inventory_movements")
+    assert report["status"] == "BLOCKED"
+    assert "movement_id" in report["duplicate_column_names"]
+    assert report["records_modified_or_removed"] == 0
+    pd.testing.assert_frame_equal(frame, before)
