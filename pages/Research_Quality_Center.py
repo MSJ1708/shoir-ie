@@ -232,7 +232,7 @@ with tabs[6]:
     if uploaded is not None:
         source_bytes = uploaded.getvalue()
         try:
-            intake_frame = pd.read_csv(io.BytesIO(source_bytes))
+            intake_frame = pd.read_csv(io.BytesIO(source_bytes), dtype=str)
         except Exception as exc:
             intake_frame = None
             st.error(f"Could not read this CSV safely: {exc}")
