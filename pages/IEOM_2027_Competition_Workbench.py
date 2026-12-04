@@ -678,6 +678,16 @@ with tabs[4]:
             poster_limitations = st.text_area("Limitations", value=str(project.get("limitations") or ""), height=90)
             poster_validation = st.text_area("Validation evidence", value=str(project.get("validation_evidence") or ""), height=100)
             poster_references = st.text_area("References (verified APA/DOI records)", value=str(project.get("literature") or project.get("references") or ""), height=120)
+        st.markdown("**Optional quantitative figure (use values from a cited dataset or experiment)**")
+        ch1, ch2 = st.columns(2)
+        with ch1:
+            chart_title = st.text_input("Chart title", value=str(project.get("chart_title") or ""))
+            chart_series = st.text_input("Series label", value=str(project.get("chart_series_label") or "Observed value"))
+            chart_categories_text = st.text_input("Chart categories (comma-separated)", value=str(project.get("chart_categories_text") or ""))
+        with ch2:
+            chart_values_text = st.text_input("Chart values (comma-separated)", value=str(project.get("chart_values_text") or ""))
+            chart_unit = st.text_input("Chart unit", value=str(project.get("chart_unit") or ""))
+            chart_source = st.text_input("Chart source / experiment reference", value=str(project.get("chart_source") or ""))
         poster_source = st.text_input("Data source for poster footer", value=str(project.get("data_source") or ""))
         poster_provenance = st.selectbox(
             "Poster data provenance",
@@ -692,6 +702,11 @@ with tabs[4]:
         export_poster = st.form_submit_button("Build poster PowerPoint + PDF", type="primary", use_container_width=True)
 
     if export_poster:
+        try:
+            chart_labels = [item.strip() for item in chart_categories_text.split(",") if item.strip()]
+            chart_values = [float(item.strip()) for item in chart_values_text.split(",") if item.strip()]
+        except ValueError:
+            chart_labels, chart_values = ["INVALID"], []
         poster_record = {
             "title": poster_title,
             "authors_affiliation": poster_authors,
@@ -706,6 +721,12 @@ with tabs[4]:
             "validation_completed": bool(poster_validated),
             "data_source": poster_source,
             "data_provenance": poster_provenance,
+            "chart_title": chart_title,
+            "chart_series_label": chart_series,
+            "chart_labels": chart_labels,
+            "chart_values": chart_values,
+            "chart_unit": chart_unit,
+            "chart_source": chart_source,
         }
         try:
             readiness = poster_readiness(poster_record)
