@@ -33,6 +33,7 @@ from shoir_ieom_project_store import (
     list_projects,
     restore_project_version,
     save_project_version,
+    record_student_contribution,
 )
 from shoir_ieom_competition import (
     analyze_inventory_movements,
@@ -253,7 +254,51 @@ with st.expander("Research project manager · projects, versions and backups", e
             _persist_project_manager_change("Archived research project restored.")
             st.rerun()
 
-    st.caption("Version history stores research-record content and checksums in the existing user workspace. Raw uploaded CSV bytes are not retained by this project manager; preserve source exports in your evidence backups.")
+    st.markdown("**Student contribution log**")
+    with st.form("ieom_student_contribution_form"):
+        contribution_type = st.selectbox(
+            "Contribution type",
+            ["RESEARCH_DECISION", "DATA_ANALYSIS", "EXPERIMENT", "WRITING", "LITERATURE_REVIEW", "VALIDATION", "SUPERVISOR_DISCUSSION"],
+        )
+        contribution_description = st.text_area(
+            "What did you personally do or decide?",
+            placeholder="Record your actual research decision, analysis, experiment, writing or review activity.",
+            max_chars=4000,
+        )
+        contribution_references = st.text_input(
+            "Optional evidence references (comma-separated file names, run IDs or notes)"
+        )
+        contribution_saved = st.form_submit_button("Record student contribution")
+    if contribution_saved:
+        try:
+            stored_projects = record_student_contribution(
+                stored_projects,
+                active_project_id,
+                owner=USER,
+                contribution_type=contribution_type,
+                description=contribution_description,
+                source_references=[item.strip() for item in contribution_references.split(",") if item.strip()],
+            )
+            st.session_state["ieom_research_projects"] = stored_projects
+            if durable_backend_configured():
+                if save_user_workspace(USER, st.session_state):
+                    st.success("Contribution entry saved to the configured managed workspace.")
+                else:
+                    st.error("Contribution entry is in this session, but the managed save was not confirmed. Export a backup.")
+            else:
+                st.warning("Contribution entry is session-only until a managed backend is configured. Export the project JSON before leaving.")
+        except Exception as exc:
+            st.error(f"Contribution entry could not be recorded: {exc}")
+
+    current_log = (stored_projects.get(active_project_id) or {}).get("contribution_log") or []
+    if current_log:
+        st.caption("Recent contribution entries · user-recorded, not independently verified")
+        st.dataframe(
+            pd.DataFrame(current_log[-10:][::-1]),
+            use_container_width=True,
+            hide_index=True,
+        )
+    st.caption("Version history stores research-record content and checksums in the existing user workspace. The contribution log is a student-entered activity record, not proof of authorship. Raw uploaded CSV bytes are not retained by this project manager; preserve source exports in your evidence backups.")
 
 project = dict(st.session_state.get("ieom_project_record") or {})
 tabs = st.tabs([

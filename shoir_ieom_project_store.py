@@ -266,6 +266,55 @@ def restore_project_version(
     )
 
 
+def record_student_contribution(
+    projects: Mapping[str, Mapping[str, Any]],
+    project_id: str,
+    *,
+    owner: str,
+    contribution_type: str,
+    description: str,
+    source_references: list[str] | None = None,
+    now: str | datetime | None = None,
+) -> dict[str, Any]:
+    """Record a student-entered contribution without presenting it as verified proof."""
+    _owned_project(projects or {}, project_id, owner)
+    label = str(contribution_type or "").strip().upper()
+    allowed = {
+        "RESEARCH_DECISION", "DATA_ANALYSIS", "EXPERIMENT",
+        "WRITING", "LITERATURE_REVIEW", "VALIDATION", "SUPERVISOR_DISCUSSION",
+    }
+    if label not in allowed:
+        raise ValueError("Unsupported contribution type.")
+    note = str(description or "").strip()
+    if not note:
+        raise ValueError("Contribution description is required.")
+    if len(note) > 4000:
+        raise ValueError("Contribution description must not exceed 4,000 characters.")
+    result = copy.deepcopy(dict(projects or {}))
+    project = result[str(project_id)]
+    if bool(project.get("archived")):
+        raise ValueError("Archived projects cannot accept contribution entries.")
+    stamp = _stamp(now)
+    references = [str(item).strip()[:500] for item in (source_references or []) if str(item).strip()]
+    entry = {
+        "contribution_id": uuid.uuid4().hex,
+        "contribution_type": label,
+        "description": note,
+        "created_by": _owner_key(owner),
+        "created_at_utc": stamp,
+        "source_references": references[:50],
+        "verification_status": "USER_RECORDED_UNVERIFIED",
+    }
+    project.setdefault("contribution_log", []).append(entry)
+    project["contribution_log"] = project["contribution_log"][-500:]
+    project["updated_at_utc"] = stamp
+    project.setdefault("activity_log", []).append(
+        _activity("STUDENT_CONTRIBUTION_RECORDED", _owner_key(owner), stamp, f"{label}: {note[:220]}")
+    )
+    project["activity_log"] = project["activity_log"][-200:]
+    return result
+
+
 def export_project_bundle(
     project: Mapping[str, Any], *, owner: str, exported_at: str | datetime | None = None
 ) -> bytes:

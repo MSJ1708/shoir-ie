@@ -110,3 +110,32 @@ def test_noop_save_does_not_create_duplicate_versions():
     )
     assert no_op[project_id]["current_version"] == 1
     assert len(no_op[project_id]["versions"]) == 1
+
+
+
+def test_student_contribution_log_is_a_user_declaration_and_owner_scoped():
+    from shoir_ieom_project_store import record_student_contribution
+
+    projects, project_id = create_project({}, owner="student-a", title="Study")
+    recorded = record_student_contribution(
+        projects, project_id, owner="student-a",
+        contribution_type="DATA_ANALYSIS",
+        description="Compared weekly demand against observed receipts.",
+        source_references=["run-2026-01"],
+        now="2026-12-04T13:00:00+00:00",
+    )
+    entry = recorded[project_id]["contribution_log"][0]
+    assert entry["contribution_type"] == "DATA_ANALYSIS"
+    assert entry["verification_status"] == "USER_RECORDED_UNVERIFIED"
+    assert entry["source_references"] == ["run-2026-01"]
+    assert projects[project_id].get("contribution_log", []) == []
+    with pytest.raises(PermissionError):
+        record_student_contribution(
+            recorded, project_id, owner="student-b",
+            contribution_type="WRITING", description="Not owned",
+        )
+    with pytest.raises(ValueError, match="required"):
+        record_student_contribution(
+            recorded, project_id, owner="student-a",
+            contribution_type="WRITING", description=" ",
+        )
