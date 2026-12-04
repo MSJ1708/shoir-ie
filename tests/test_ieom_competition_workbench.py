@@ -23,12 +23,10 @@ def test_ieom_competition_workbench_renders_for_research_pack_user():
     at.run(timeout=120)
 
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
-    rendered = "\n".join(str(item.value) for item in at.markdown)
-    assert "SHOIR-IE Competition Workbench" in rendered
-    assert "Daikin Undergraduate Research" in rendered
-    assert "Siemens Undergraduate Student Paper" in rendered
-    assert "Supply Chain and Logistics" in rendered
-    assert "Simul8" in rendered
-    assert "Poster" in rendered
-    assert any(button.key == "ieom_page_templates" for button in at.button)
-    assert any(button.key == "ieom_simul8_companion_download" for button in at.button)
+    headings = [str(item.value) for item in at.subheader]
+    assert any("Daikin Undergraduate Research" in item for item in headings)
+    assert any("University inventory" in item for item in headings)
+    assert any("Multi-period replenishment" in item for item in headings)
+    assert any("Simulation Competition software compliance" in item for item in headings)
+    assert any("research poster" in item.lower() for item in headings)
+    assert not any("requires the Research Pack" in str(item.value) for item in at.error)
