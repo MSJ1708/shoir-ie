@@ -193,12 +193,19 @@ def test_poster_export_is_30x40_portrait_and_prominently_marked_as_draft():
         "validation_evidence":"",
         "validation_completed":False,
         "data_provenance":"SYNTHETIC",
+        "chart_title":"Monthly issues",
+        "chart_series_label":"Units",
+        "chart_labels":["January","February","March"],
+        "chart_values":[12,15,11],
+        "chart_unit":"units",
+        "chart_source":"Uploaded synthetic fixture; illustrative only",
     }
     assert poster_readiness(project)["status"] == "DRAFT_ONLY"
     exports = build_poster_exports(project)
     presentation = Presentation(io.BytesIO(exports["pptx"]))
     assert presentation.slide_width == Inches(30)
     assert presentation.slide_height == Inches(40)
+    assert any(shape.has_chart for shape in presentation.slides[0].shapes)
     assert exports["pdf"].startswith(b"%PDF-")
     assert exports["readiness"]["status"] == "DRAFT_ONLY"
     # Visible draft banner is part of both authored artifacts.
