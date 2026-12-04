@@ -305,6 +305,26 @@ with tabs[6]:
                 if not real_permission_confirmed:
                     st.info("Real-data analysis is disabled until you confirm permission and data screening.")
 
+            intake_form_payload = {
+                "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
+                "template": selected_template,
+                "dataset_name": dataset_name,
+                "description": dataset_description,
+                "source": dataset_source,
+                "owner": dataset_owner,
+                "observation_period": observation_period,
+                "provenance": provenance,
+                "confidentiality": confidentiality,
+                "dataset_version": dataset_version,
+                "preprocessing": preprocessing,
+                "exclusions": exclusions,
+                "data_dictionary": data_dictionary,
+                "real_permission_confirmed": real_permission_confirmed,
+            }
+            intake_form_fingerprint = hashlib.sha256(
+                json.dumps(intake_form_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+
             if st.button(
                 "Inspect dataset and build evidence bundle",
                 type="primary",
@@ -338,6 +358,7 @@ with tabs[6]:
                     st.session_state["ieom_intake_evidence"] = {
                         "source_name": uploaded.name,
                         "source_sha256": manifest["source_bytes_sha256"],
+                        "form_fingerprint": intake_form_fingerprint,
                         "quality": quality_report,
                         "manifest": manifest,
                         "bundle": evidence_zip,
@@ -346,7 +367,7 @@ with tabs[6]:
                     st.error(f"Evidence preparation failed safely: {exc}")
 
             evidence = st.session_state.get("ieom_intake_evidence")
-            if evidence and evidence.get("source_name") == uploaded.name and evidence.get("source_sha256") == hashlib.sha256(source_bytes).hexdigest():
+            if evidence and evidence.get("source_name") == uploaded.name and evidence.get("form_fingerprint") == intake_form_fingerprint:
                 quality = evidence["quality"]
                 if quality["status"] == "IMPORT_READY":
                     st.success("Template checks passed. This is not a research-readiness or model-validation pass.")
