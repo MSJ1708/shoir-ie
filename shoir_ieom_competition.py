@@ -199,7 +199,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
 
     actual_present = "actual_delivery_date" in d.columns
     if actual_present:
-        raw_actual = d["actual_delivery_date"].replace(r"^\\s*$", pd.NA, regex=True)
+        raw_actual = d["actual_delivery_date"].replace(r"^\s*$", pd.NA, regex=True)
         d["actual_delivery_date"] = pd.to_datetime(raw_actual, errors="coerce", utc=True)
         invalid_actual = raw_actual.notna() & d["actual_delivery_date"].isna()
         if invalid_actual.any():
@@ -281,7 +281,7 @@ def analyze_stockout_events(frame: pd.DataFrame) -> dict[str, Any]:
     if d["event_start"].isna().any():
         raise ValueError("event_start contains invalid dates.")
     if "event_end" in d.columns:
-        raw_end = d["event_end"].replace(r"^\\s*$", pd.NA, regex=True)
+        raw_end = d["event_end"].replace(r"^\s*$", pd.NA, regex=True)
         d["event_end"] = pd.to_datetime(raw_end, errors="coerce", utc=True)
         bad = raw_end.notna() & d["event_end"].isna()
         if bad.any():
