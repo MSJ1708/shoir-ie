@@ -253,6 +253,11 @@ with tabs[6]:
                     key="ieom_dataset_source",
                 )
                 dataset_owner = st.text_input("Data owner / responsible unit", key="ieom_dataset_owner")
+                collection_method = st.text_input(
+                    "Collection method",
+                    placeholder="e.g. approved stores transaction export; manual count sheet",
+                    key="ieom_collection_method",
+                )
                 observation_period = st.text_input(
                     "Observation period",
                     placeholder="e.g. 2026-09-01 to 2026-11-30",
@@ -298,13 +303,19 @@ with tabs[6]:
                     }
 
             real_permission_confirmed = True
+            permission_reference = ""
             if provenance == "REAL":
                 real_permission_confirmed = st.checkbox(
                     "I confirm that the relevant institution/data owner has permitted this use and the uploaded data have been screened for personal and restricted information.",
                     key="ieom_real_permission_attestation",
                 )
-                if not real_permission_confirmed:
-                    st.info("Real-data analysis is disabled until you confirm permission and data screening.")
+                permission_reference = st.text_input(
+                    "Permission reference / approval record ID",
+                    placeholder="Enter the reference issued by the institution or data owner",
+                    key="ieom_permission_reference",
+                )
+                if not real_permission_confirmed or not permission_reference.strip():
+                    st.info("Real-data evidence export is disabled until permission is attested and a permission reference is recorded. The reference is user-supplied and is not independently verified.")
 
             intake_form_payload = {
                 "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
@@ -314,6 +325,8 @@ with tabs[6]:
                 "source": dataset_source,
                 "owner": dataset_owner,
                 "observation_period": observation_period,
+                "collection_method": collection_method,
+                "permission_reference": permission_reference,
                 "provenance": provenance,
                 "confidentiality": confidentiality,
                 "dataset_version": dataset_version,
@@ -329,7 +342,7 @@ with tabs[6]:
             if st.button(
                 "Inspect dataset and build evidence bundle",
                 type="primary",
-                disabled=(provenance == "REAL" and not real_permission_confirmed),
+                disabled=(provenance == "REAL" and (not real_permission_confirmed or not permission_reference.strip())),
                 key="ieom_inspect_dataset",
             ):
                 try:
@@ -355,6 +368,8 @@ with tabs[6]:
                         preprocessing=preprocessing,
                         exclusions=exclusions,
                         confidentiality=confidentiality,
+                        permission_reference=permission_reference,
+                        collection_method=collection_method,
                         source_file_name=uploaded.name,
                         source_bytes=source_bytes,
                         dataset_version=dataset_version,
