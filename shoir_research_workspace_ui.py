@@ -506,6 +506,35 @@ def _full_archive(
     for file_id in (content.get("source_files") or {}):
         source_files[str(file_id)] = _load_source_file(vault, str(file_id), username)
 
+    # Prepared tables may be absent after a session reset or a legacy workspace
+    # load. Rebuild them only from the stored source bytes and explicit join
+    # recipe, then compare the reconstructed fingerprint before exporting.
+    for recipe in content.get("prepared_datasets") or []:
+        prepared_id = str(recipe.get("prepared_id") or "")
+        if not prepared_id:
+            raise ValueError("A prepared dataset has no stable identifier; complete export was refused.")
+        if isinstance(prepared.get(prepared_id), pd.DataFrame):
+            continue
+        left_id = str(recipe.get("left_dataset_id") or "")
+        right_id = str(recipe.get("right_dataset_id") or "")
+        left = _load_dataset(project_record, left_id, username)
+        right = _load_dataset(project_record, right_id, username)
+        rebuilt, report = join_research_datasets(
+            left,
+            right,
+            left_key=str(recipe.get("left_key") or ""),
+            right_key=str(recipe.get("right_key") or ""),
+            how=str(recipe.get("join_type") or ""),
+            relationship=str(recipe.get("relationship") or ""),
+            confirm_many_to_many=bool(recipe.get("confirm_many_to_many")),
+        )
+        if _frame_fingerprint(rebuilt) != str(recipe.get("data_sha256") or ""):
+            raise ValueError(
+                f"Prepared dataset {prepared_id} could not be rebuilt with its original fingerprint. "
+                "Source file or join recipe has changed; the archive was not created."
+            )
+        prepared[prepared_id] = rebuilt
+
     evidence_project = {
         "project_id": project_id,
         "title": project_record.get("title"),
