@@ -197,3 +197,77 @@ def test_correlation_analysis_returns_coefficient_ci_and_refuses_constants():
             pd.DataFrame({"x": [1, 1, 1, 1], "y": [1, 2, 3, 4]}),
             x_column="x", y_column="y",
         )
+
+
+
+def test_group_aware_holdout_keeps_all_subject_rows_in_one_partition():
+    rows = []
+    for group in range(12):
+        for repeat in range(2):
+            x = group * 2 + repeat + 1
+            rows.append({
+                "subject_id": f"S{group:02d}",
+                "x": x,
+                "y": 4 * x + 3,
+            })
+    frame = pd.DataFrame(rows)
+    result = run_holdout_regression(
+        frame,
+        feature_columns=["x"],
+        target_column="y",
+        test_fraction=0.25,
+        random_seed=42,
+        split_strategy="group",
+        group_column="subject_id",
+    )
+    assert result["split_strategy"] == "group"
+    assert result["group_overlap"] is False
+    assert result["train_group_count"] + result["holdout_group_count"] == 12
+    assert result["train_group_count"] > 0
+    assert result["holdout_group_count"] > 0
+    assert result["partition_overlap"] is False
+    assert result["fit_scope"] == "TRAINING_ROWS_ONLY"
+
+
+def test_chronological_holdout_trains_only_on_earlier_dates():
+    dates = pd.date_range("2026-01-01", periods=15, freq="D")
+    rows = []
+    for index, date in enumerate(dates):
+        for replicate in range(2):
+            x = index * 2 + replicate + 1
+            rows.append({"event_date": date.isoformat(), "x": x, "y": 2 * x + 1})
+    frame = pd.DataFrame(rows)
+    result = run_holdout_regression(
+        frame,
+        feature_columns=["x"],
+        target_column="y",
+        test_fraction=0.25,
+        split_strategy="chronological",
+        time_column="event_date",
+    )
+    assert result["split_strategy"] == "chronological"
+    assert result["chronological_order_verified"] is True
+    assert result["group_overlap"] is None
+    assert result["holdout_time_cutoff_utc"].startswith("2026-01-12")
+    assert result["train_rows"] == 22
+    assert result["holdout_rows"] == 8
+    assert result["partition_overlap"] is False
+
+
+def test_group_and_time_identifiers_cannot_be_used_as_regression_predictors():
+    frame = pd.DataFrame({
+        "subject": [f"S{i}" for i in range(12)],
+        "time": pd.date_range("2026-01-01", periods=12, freq="D").astype(str),
+        "x": range(1, 13),
+        "y": range(2, 14),
+    })
+    with pytest.raises(ValueError, match="Group identifiers cannot"):
+        run_holdout_regression(
+            frame, feature_columns=["subject", "x"], target_column="y",
+            split_strategy="group", group_column="subject",
+        )
+    with pytest.raises(ValueError, match="Time split fields cannot"):
+        run_holdout_regression(
+            frame, feature_columns=["time", "x"], target_column="y",
+            split_strategy="chronological", time_column="time",
+        )
