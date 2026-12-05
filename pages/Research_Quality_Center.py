@@ -35,6 +35,10 @@ from research_quality import (
     verify_manifest,
 )
 
+from shoir_tool_registry import require_tool_access
+from shoir_research_workspace_ui import render_research_project_workspace
+
+
 st.set_page_config(page_title="Shoir-IE Research Quality Center", page_icon="🔬", layout="wide")
 USER = str(st.session_state.get("current_user") or "").strip()
 if (
@@ -43,6 +47,13 @@ if (
     or USER.casefold() in {"guest", "guest visitor"}
 ):
     st.error("Sign in with an authenticated SHOIR-IE account to use the Research Quality Center.")
+    st.stop()
+
+try:
+    require_tool_access(str(st.session_state.get("user_tier") or "Starter"), "T090")
+except PermissionError as exc:
+    st.error("The Research Quality Center requires the existing Research Pack entitlement.")
+    st.caption(str(exc))
     st.stop()
 
 ensure_experience_db()
@@ -70,7 +81,7 @@ b.metric("Research utilities", "8")
 c.metric("Evidence mode", "Computed")
 d.metric("User", USER)
 
-tabs = st.tabs(["📊 Statistics", "🤖 Regression & Surrogates", "🧪 Stress Lab", "🔐 Reproducibility", "🛡️ Code & Peer Review", "🧭 60-Capability Map", "📦 University Data Intake"])
+tabs = st.tabs(["📊 Statistics", "🤖 Regression & Surrogates", "🧪 Stress Lab", "🔐 Reproducibility", "🛡️ Code & Peer Review", "🧭 60-Capability Map", "📦 University Data Intake", "🗂️ Projects & Linked Data"])
 
 with tabs[0]:
     st.subheader("Rigorous hypothesis testing")
@@ -440,4 +451,7 @@ with tabs[6]:
         st.info("Choose a dataset type, download the blank templates, and upload a CSV when an approved source is available.")
 
 st.divider()
+with tabs[7]:
+    render_research_project_workspace(USER)
+
 st.caption("Research calculations are executed locally from the supplied table. Benchmark, journal, cloud, quantum, and live-IoT claims are not presented as verified unless a real connector or evidence source is attached.")
