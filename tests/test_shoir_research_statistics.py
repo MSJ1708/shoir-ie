@@ -113,3 +113,87 @@ def test_holdout_regression_rejects_target_leakage_and_invalid_features():
         run_holdout_regression(frame, feature_columns=["y"], target_column="y")
     with pytest.raises(ValueError, match="unique predictor"):
         run_holdout_regression(frame, feature_columns=[], target_column="y")
+
+
+
+def test_paired_before_after_analysis_uses_matched_subjects_and_reports_effect_ci():
+    frame = pd.DataFrame({
+        "subject_id": [f"S{i}" for i in range(1, 9)],
+        "before": [10, 11, 9, 12, 10, 8, 13, 11],
+        "after": [12, 12, 11, 14, 11, 10, 15, 13],
+    })
+    result = run_before_after_analysis(
+        frame,
+        subject_column="subject_id",
+        before_column="before",
+        after_column="after",
+        method="paired_t",
+    )
+    assert result["method"] == "Paired-samples t-test"
+    assert result["sample_size"] == 8
+    assert result["mean_paired_difference_after_minus_before"] == pytest.approx(1.875)
+    assert result["confidence_interval"][0] < 1.875 < result["confidence_interval"][1]
+    assert result["effect_size_name"].startswith("Cohen dz")
+    assert result["assumptions_and_checks"]["matched_pairs"] is True
+
+
+def test_paired_before_after_refuses_duplicate_subjects_and_missing_pairs_are_reported():
+    frame = pd.DataFrame({
+        "subject_id": ["S1", "S1", "S2", "S3", "S4"],
+        "before": [1, 2, 3, 4, None],
+        "after": [2, 3, 4, 5, 6],
+    })
+    with pytest.raises(ValueError, match="Each subject must appear once"):
+        run_before_after_analysis(
+            frame, subject_column="subject_id",
+            before_column="before", after_column="after",
+        )
+    frame = pd.DataFrame({
+        "subject_id": ["S1", "S2", "S3", "S4"],
+        "before": [1, 2, None, 4],
+        "after": [2, 3, 4, 5],
+    })
+    result = run_before_after_analysis(
+        frame, subject_column="subject_id",
+        before_column="before", after_column="after",
+    )
+    assert result["sample_size"] == 3
+    assert result["excluded_pairs"] == 1
+
+
+def test_wilcoxon_paired_analysis_uses_reproducible_bootstrap_interval():
+    frame = pd.DataFrame({
+        "id": [1, 2, 3, 4, 5, 6],
+        "before": [1, 2, 1, 3, 2, 4],
+        "after": [3, 3, 4, 4, 5, 5],
+    })
+    first = run_before_after_analysis(
+        frame, subject_column="id", before_column="before",
+        after_column="after", method="wilcoxon",
+    )
+    second = run_before_after_analysis(
+        frame, subject_column="id", before_column="before",
+        after_column="after", method="wilcoxon",
+    )
+    assert first["method"] == "Wilcoxon signed-rank test"
+    assert first["confidence_interval"] == second["confidence_interval"]
+    assert first["assumptions_and_checks"]["bootstrap"]["seed"] == 2026
+
+
+def test_correlation_analysis_returns_coefficient_ci_and_refuses_constants():
+    frame = pd.DataFrame({
+        "x": list(range(1, 21)),
+        "y": [3 * value + (1 if value % 2 else -1) for value in range(1, 21)],
+    })
+    pearson = run_correlation_analysis(frame, x_column="x", y_column="y", method="pearson")
+    assert pearson["sample_size"] == 20
+    assert pearson["correlation_coefficient"] > 0.99
+    assert pearson["confidence_interval"][0] < pearson["correlation_coefficient"] < pearson["confidence_interval"][1]
+    spearman = run_correlation_analysis(frame, x_column="x", y_column="y", method="spearman")
+    assert spearman["method"] == "Spearman rank correlation"
+    assert spearman["confidence_interval"] is None
+    with pytest.raises(ValueError, match="constant variable"):
+        run_correlation_analysis(
+            pd.DataFrame({"x": [1, 1, 1, 1], "y": [1, 2, 3, 4]}),
+            x_column="x", y_column="y",
+        )
