@@ -56,6 +56,15 @@ def _lines(value: str) -> list[str]:
     return [x.strip(" \t-*•") for x in str(value or "").splitlines() if x.strip(" \t-*•")]
 
 
+def _looks_like_placeholder(value: str) -> bool:
+    text = str(value or "")
+    return bool(
+        re.search(r"\[(?:insert|add|pending|replace|write|author|project title|conference|verified)\b", text, re.I)
+        or re.search(r"\b(?:TODO|TBD|PLACEHOLDER)\b", text, re.I)
+        or re.search(r"\bnot yet (?:entered|provided|available|verified)\b", text, re.I)
+    )
+
+
 def build_abstract_text(payload: Mapping[str, Any]) -> str:
     b = normalise_brief(payload)
     if b["abstract"]:
@@ -110,7 +119,14 @@ def build_readiness_report(
     presentation_fields = ["title","authors","research_question","objectives","methodology","results","validation","conclusion"]
     poster_fields = ["title","authors","affiliation","contact","background","objectives","methodology","results","conclusion"]
     def missing(fields):
-        return [FIELDS[k] for k in fields if not b.get(k)]
+        gaps = []
+        for key in fields:
+            value = b.get(key, "")
+            if not value:
+                gaps.append(FIELDS[key])
+            elif _looks_like_placeholder(value):
+                gaps.append(FIELDS[key] + " (placeholder text remains)")
+        return gaps
     workstreams = {
         "Undergraduate Research presentation":missing(presentation_fields),
         "Undergraduate Student Paper":missing(paper_fields),
@@ -124,11 +140,14 @@ def build_readiness_report(
             workstreams["Supply Chain & Logistics case study"].append("Real-world case data required; the source is marked synthetic/simulated")
         if not b["data_permission_confirmed"]:
             workstreams["Supply Chain & Logistics case study"].append("Confirm data source authorization and permitted use")
-    citation_hint = bool(refs) and any(re.search(r"\b(19|20)\d{2}\b|doi\.org|https?://",x,re.I) for x in refs)
+    citation_hint = bool(refs) and all(
+        re.search(r"\b(19|20)\d{2}\b|doi\.org|https?://", x, re.I)
+        for x in refs
+    )
     checks = [
         {"check":"Data source/provenance described","status":"REVIEW" if b["data_source"] else "MISSING"},
         {"check":"References entered","status":"PRESENT" if refs else "MISSING"},
-        {"check":"At least one reference has year/DOI/URL pattern","status":"REVIEW" if citation_hint else "MISSING"},
+        {"check":"Every reference has a year/DOI/URL pattern","status":"REVIEW" if citation_hint else "MISSING"},
         {"check":"Results entered by the project owner","status":"PRESENT" if b["results"] else "MISSING"},
         {"check":"Evidence reviewed by the owner","status":"OWNER_ATTESTED" if b["evidence_reviewed"] else "NOT_CONFIRMED"},
         {"check":"Data use permission checked","status":"OWNER_ATTESTED" if b["data_permission_confirmed"] else "NOT_CONFIRMED"},
@@ -136,7 +155,7 @@ def build_readiness_report(
         {"check":"Dataset supplied to this session","status":"SUPPLIED" if has_dataset else "NOT_SUPPLIED"},
     ]
     gaps = sum(len(v) for v in workstreams.values())
-    critical = all((b["data_source"],b["methodology"],b["results"],b["validation"],refs))
+    critical = all((b["data_source"],b["methodology"],b["results"],b["validation"],refs,citation_hint))
     owner_checks = b["evidence_reviewed"] and b["data_permission_confirmed"]
     templates_present = all((has_paper_template, has_abstract_template, has_poster_template))
     return {
