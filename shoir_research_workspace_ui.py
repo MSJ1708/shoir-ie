@@ -72,13 +72,64 @@ def _owner(username: str) -> str:
     return value.casefold()
 
 
+def _retain_owner_workspace(owner: str, session_state: Any) -> None:
+    """Remove stale research objects belonging to other owners on session switch."""
+    owner_key = _owner(owner)
+    projects = session_state.get(PROJECTS_KEY)
+    if isinstance(projects, dict):
+        owned = {
+            str(project_id): project
+            for project_id, project in projects.items()
+            if isinstance(project, dict)
+            and str(project.get("owner_lc") or "").casefold() == owner_key
+        }
+    else:
+        owned = {}
+    session_state[PROJECTS_KEY] = owned
+
+    vault = session_state.get(VAULT_KEY)
+    if isinstance(vault, dict):
+        session_state[VAULT_KEY] = {
+            str(file_id): record
+            for file_id, record in vault.items()
+            if isinstance(record, dict)
+            and str(record.get("owner_lc") or "").casefold() == owner_key
+        }
+    else:
+        session_state[VAULT_KEY] = {}
+
+    referenced_prepared = {
+        str(item.get("prepared_id"))
+        for project in owned.values()
+        for item in (project.get("content") or {}).get("prepared_datasets", [])
+        if isinstance(item, dict) and item.get("prepared_id")
+    }
+    prepared = session_state.get(PREPARED_KEY)
+    if isinstance(prepared, dict):
+        session_state[PREPARED_KEY] = {
+            prepared_id: value
+            for prepared_id, value in prepared.items()
+            if str(prepared_id) in referenced_prepared
+        }
+    else:
+        session_state[PREPARED_KEY] = {}
+    session_state["shoir_research_active_project_id"] = ""
+
+
 def _ensure_loaded(username: str) -> None:
     owner = _owner(username)
     if str(st.session_state.get(LOADED_USER_KEY) or "") == owner:
         return
+    # Streamlit can reuse a browser session across logout/login. Remove stale
+    # projects and file-vault entries before hydrating the next authenticated
+    # user's workspace; owner checks remain enforced by each store operation.
+    _retain_owner_workspace(owner, st.session_state)
     # The main application normally restores workspaces during login. This
     # one-time page-level load also supports the authenticated direct page.
     load_user_workspace(username, st.session_state)
+    # Re-filter after hydration in case a malformed/legacy snapshot contains
+    # objects for another owner.
+    _retain_owner_workspace(owner, st.session_state)
     st.session_state[LOADED_USER_KEY] = owner
 
 
