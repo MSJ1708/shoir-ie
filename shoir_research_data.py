@@ -283,76 +283,203 @@ def validate_research_dataset(
     *,
     key_columns: Sequence[str] = (),
     required_columns: Sequence[str] = (),
+    date_columns: Sequence[str] = (),
+    numeric_columns: Sequence[str] = (),
+    nonnegative_columns: Sequence[str] = (),
+    unit_columns: Sequence[str] = (),
+    expected_units: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run independent structural checks without altering the supplied rows."""
+    """Run structural, date, numeric, unit, outlier and lineage checks without mutation."""
     if not isinstance(frame, pd.DataFrame):
         raise TypeError("A dataframe is required.")
     issues: list[dict[str, Any]] = []
-    columns = [str(column) for column in frame.columns if str(column) != LINEAGE_COLUMN]
+    columns = [str(column) for column in frame.columns if str(column) not in {LINEAGE_COLUMN, JOIN_STATUS_COLUMN}]
+    expected_units = dict(expected_units or {})
+
+    def add(check: str, status: str, detail: str, **extra: Any) -> None:
+        severity = "ERROR" if status == "FAILED" else ("WARNING" if status == "WARNING" else "INFO")
+        issues.append({
+            "check": check, "severity": severity, "status": status,
+            "detail": detail, **extra,
+        })
+
     for column in required_columns:
         if column not in columns:
-            issues.append({"check": "required_column", "severity": "ERROR", "status": "FAILED", "detail": f"Required column missing: {column}"})
+            add("required_column", "FAILED", f"Required column missing: {column}")
     if frame.empty:
-        issues.append({"check": "empty_dataset", "severity": "ERROR", "status": "FAILED", "detail": "Dataset contains no rows."})
-    duplicate_rows = int(frame.drop(columns=[LINEAGE_COLUMN], errors="ignore").duplicated().sum())
-    issues.append({
-        "check": "duplicate_rows", "severity": "WARNING" if duplicate_rows else "INFO",
-        "status": "WARNING" if duplicate_rows else "PASSED",
-        "count": duplicate_rows, "detail": "Exact duplicate data rows were detected." if duplicate_rows else "No exact duplicate data rows found.",
-    })
+        add("empty_dataset", "FAILED", "Dataset contains no rows.")
+    duplicate_rows = int(frame.drop(columns=[LINEAGE_COLUMN, JOIN_STATUS_COLUMN], errors="ignore").duplicated().sum())
+    add(
+        "duplicate_rows",
+        "WARNING" if duplicate_rows else "PASSED",
+        "Exact duplicate data rows were detected." if duplicate_rows else "No exact duplicate data rows found.",
+        count=duplicate_rows,
+    )
+
     for column in key_columns:
         if column not in frame.columns:
-            issues.append({"check": "key_column", "severity": "ERROR", "status": "FAILED", "detail": f"Selected key column does not exist: {column}"})
+            add(f"key:{column}", "FAILED", f"Selected key column does not exist: {column}")
             continue
-        missing = int(frame[column].isna().sum() + frame[column].astype(str).str.strip().eq("").sum())
-        duplicate = int(frame[column].dropna().astype(str).duplicated().sum())
-        issues.append({
-            "check": f"key:{column}", "severity": "ERROR" if missing else ("WARNING" if duplicate else "INFO"),
-            "status": "FAILED" if missing else ("WARNING" if duplicate else "PASSED"),
-            "missing": missing, "duplicate": duplicate,
-            "detail": f"Key {column}: {missing} missing/blank value(s), {duplicate} duplicate value(s).",
-        })
-    missing_by_column = {}
-    for column in columns:
-        count = int(frame[column].isna().sum())
+        series = frame[column]
+        blank = series.isna() | series.astype(str).str.strip().eq("")
+        missing = int(blank.sum())
+        duplicate = int(series.loc[~blank].astype(str).duplicated().sum())
+        status = "FAILED" if missing else ("WARNING" if duplicate else "PASSED")
+        add(
+            f"key:{column}", status,
+            f"Key {column}: {missing} missing/blank value(s), {duplicate} duplicate value(s).",
+            missing=missing, duplicate=duplicate,
+        )
+
+    missing_by_column = {
+        column: int(frame[column].isna().sum())
+        for column in columns if int(frame[column].isna().sum()) > 0
+    }
+    add(
+        "missing_values", "WARNING" if missing_by_column else "PASSED",
+        "Missing values are reported and retained; no values were imputed or rows removed.",
+        counts=missing_by_column,
+    )
+
+    date_errors = {}
+    for column in date_columns:
+        if column not in columns:
+            date_errors[column] = {"missing_column": True, "invalid_nonempty": 0}
+            continue
+        raw = frame[column]
+        parsed = pd.to_datetime(raw, errors="coerce", utc=True)
+        invalid = raw.notna() & raw.astype(str).str.strip().ne("") & parsed.isna()
+        count = int(invalid.sum())
         if count:
-            missing_by_column[column] = count
-    issues.append({
-        "check": "missing_values", "severity": "WARNING" if missing_by_column else "INFO",
-        "status": "WARNING" if missing_by_column else "PASSED",
-        "counts": missing_by_column,
-        "detail": "Missing values are reported and retained; no values were imputed or rows removed.",
-    })
-    invalid_numeric = {}
-    for column in columns:
-        if pd.api.types.is_numeric_dtype(frame[column]):
-            values = pd.to_numeric(frame[column], errors="coerce")
-            nonfinite = int((~np.isfinite(values.dropna().to_numpy(dtype=float))).sum())
-            if nonfinite:
-                invalid_numeric[column] = nonfinite
-    issues.append({
-        "check": "finite_numeric", "severity": "ERROR" if invalid_numeric else "INFO",
-        "status": "FAILED" if invalid_numeric else "PASSED",
-        "counts": invalid_numeric,
-        "detail": "Non-finite numeric values are not suitable for analysis." if invalid_numeric else "Numeric columns contain finite values.",
-    })
+            date_errors[column] = {"missing_column": False, "invalid_nonempty": count}
+    add(
+        "date_validity",
+        "FAILED" if any(item.get("missing_column") or item["invalid_nonempty"] for item in date_errors.values()) else "PASSED",
+        "Selected date fields must parse as dates. Values were checked but not rewritten.",
+        counts=date_errors,
+    )
+
+    selected_numeric = list(dict.fromkeys([
+        *[column for column in numeric_columns if column in columns],
+        *[str(column) for column in frame.columns if str(column) in columns and pd.api.types.is_numeric_dtype(frame[column])],
+    ]))
+    missing_numeric_columns = [column for column in numeric_columns if column not in columns]
+    invalid_numeric: dict[str, Any] = {}
+    finite_numeric: dict[str, int] = {}
+    for column in selected_numeric:
+        raw = frame[column]
+        numeric = pd.to_numeric(raw, errors="coerce")
+        non_numeric = int((raw.notna() & raw.astype(str).str.strip().ne("") & numeric.isna()).sum())
+        nonfinite = int((numeric.notna() & ~np.isfinite(numeric.to_numpy(dtype=float, na_value=np.nan))).sum())
+        if non_numeric or nonfinite:
+            invalid_numeric[column] = {"non_numeric": non_numeric, "non_finite": nonfinite}
+        finite_numeric[column] = int((numeric.notna() & np.isfinite(numeric.to_numpy(dtype=float, na_value=np.nan))).sum())
+    for column in missing_numeric_columns:
+        invalid_numeric[column] = {"missing_column": True}
+    add(
+        "numeric_validity",
+        "FAILED" if invalid_numeric else "PASSED",
+        "Selected numeric fields must contain finite numeric values. Source values are not coerced in place.",
+        counts=invalid_numeric,
+        valid_numeric_counts=finite_numeric,
+    )
+
+    negative_counts = {}
+    for column in nonnegative_columns:
+        if column not in columns:
+            negative_counts[column] = {"missing_column": True}
+            continue
+        numeric = pd.to_numeric(frame[column], errors="coerce")
+        negative_counts[column] = int((numeric < 0).sum())
+    add(
+        "nonnegative_values",
+        "FAILED" if any(value if isinstance(value, int) else value.get("missing_column") for value in negative_counts.values()) else "PASSED",
+        "Selected non-negative fields are checked for negative values; no values are changed.",
+        counts=negative_counts,
+    )
+
+    outlier_counts = {}
+    for column in selected_numeric:
+        numeric = pd.to_numeric(frame[column], errors="coerce")
+        values = numeric[np.isfinite(numeric.to_numpy(dtype=float, na_value=np.nan))]
+        if len(values) < 4:
+            outlier_counts[column] = {"evaluated": False, "count": 0, "reason": "Fewer than four finite observations."}
+            continue
+        q1, q3 = float(values.quantile(0.25)), float(values.quantile(0.75))
+        spread = q3 - q1
+        if spread <= 0:
+            count = int(((values < q1) | (values > q3)).sum())
+        else:
+            count = int(((values < q1 - 1.5 * spread) | (values > q3 + 1.5 * spread)).sum())
+        outlier_counts[column] = {"evaluated": True, "count": count}
+    add(
+        "outlier_screen",
+        "WARNING" if any(item.get("count", 0) for item in outlier_counts.values()) else "PASSED",
+        "IQR outlier flags are review prompts, not automatic errors or row exclusions.",
+        counts=outlier_counts,
+        method="1.5 × IQR rule; no observations removed.",
+    )
+
+    unit_counts = {}
+    unit_errors = {}
+    for column in unit_columns:
+        if column not in columns:
+            unit_errors[column] = "MISSING_COLUMN"
+            continue
+        values = frame[column].dropna().astype(str).str.strip()
+        values = values[values.ne("")]
+        unique = sorted(values.unique().tolist())
+        unit_counts[column] = unique
+        if len(unique) > 1:
+            unit_errors[column] = {"inconsistent_units": unique}
+        expected = str(expected_units.get(column) or "").strip()
+        if expected:
+            unexpected = sorted(value for value in unique if value.casefold() != expected.casefold())
+            if unexpected:
+                unit_errors[column] = {
+                    **(unit_errors.get(column, {}) if isinstance(unit_errors.get(column), dict) else {}),
+                    "expected": expected,
+                    "unexpected": unexpected,
+                }
+    add(
+        "unit_consistency",
+        "WARNING" if unit_errors else "PASSED",
+        "Units are not converted automatically. Mixed or unexpected units require explicit review.",
+        observed_units=unit_counts,
+        issues=unit_errors,
+    )
+
     lineage_missing = 0
+    lineage_invalid = 0
     if LINEAGE_COLUMN in frame.columns:
         for value in frame[LINEAGE_COLUMN].tolist():
             try:
                 refs = json.loads(str(value))
                 if not isinstance(refs, list) or not refs:
                     lineage_missing += 1
+                    continue
+                for ref in refs:
+                    if (
+                        not isinstance(ref, dict)
+                        or not str(ref.get("file_id") or "")
+                        or not str(ref.get("filename") or "")
+                        or not isinstance(ref.get("source_row"), int)
+                        or int(ref.get("source_row")) < 1
+                        or not str(ref.get("source_sha256") or "")
+                    ):
+                        lineage_invalid += 1
             except (TypeError, ValueError):
-                lineage_missing += 1
+                lineage_invalid += 1
     else:
         lineage_missing = len(frame)
-    issues.append({
-        "check": "source_lineage", "severity": "ERROR" if lineage_missing else "INFO",
-        "status": "FAILED" if lineage_missing else "PASSED",
-        "count": lineage_missing,
-        "detail": "Every prepared row must carry at least one source reference." if lineage_missing else "Every prepared row has source references.",
-    })
+    lineage_status = "FAILED" if lineage_missing or lineage_invalid else "PASSED"
+    add(
+        "source_lineage", lineage_status,
+        "Every prepared row must carry complete file/sheet/row/hash references." if lineage_missing or lineage_invalid else "Every prepared row has source references.",
+        missing=lineage_missing,
+        invalid=lineage_invalid,
+    )
+
     errors = [item for item in issues if item["status"] == "FAILED"]
     warnings = [item for item in issues if item["status"] == "WARNING"]
     status = "BLOCKED" if errors else ("REVIEW" if warnings else "PASSED")
@@ -363,8 +490,13 @@ def validate_research_dataset(
         "checks": issues,
         "errors": errors,
         "warnings": warnings,
+        "checks_performed": len(issues),
         "records_modified_or_removed": 0,
-        "interpretation": "Structural validation only. It does not authenticate the source, prove permission, establish measurement validity, or validate a research conclusion.",
+        "interpretation": (
+            "Structural validation only. It does not authenticate the source, prove permission, "
+            "establish measurement validity, or validate a research conclusion. Human review remains required "
+            "for all warnings and any model-specific or scientific assumption."
+        ),
     }
 
 
