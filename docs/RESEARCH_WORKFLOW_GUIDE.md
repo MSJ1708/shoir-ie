@@ -192,6 +192,7 @@ The T060 network optimizer needs two tables:
 - holding_cost_per_unit
 - shortage_penalty_per_unit
 - service_level (0.50–1.00, constant within a SKU/location)
+- cost_currency (one common currency for holding/shortage costs in the selected scenario)
 - Optional storage_capacity_units (consistent across records for a location)
 
 Every SKU/location must have every period. Enter an explicit zero for no demand; do not omit a period.
@@ -200,13 +201,14 @@ Every SKU/location must have every period. Enter an explicit zero for no demand;
 - sku
 - location
 - supplier_id
+- currency (must match the demand cost_currency; mixed currencies are refused)
 - unit_cost
 - lead_time_periods (whole periods)
 - supplier_capacity_per_period
 - minimum_order_quantity
 - order_multiple
 
-The model decides supplier order multiples by SKU/location/supplier/order period, order activation, closing inventory and unmet demand. Supplier orders arrive only after the declared lead time. It enforces per-period SKU/location stock balance, supplier capacity by order period, MOQ, multiples, optional location storage, optional total purchase budget and service targets.
+The model decides supplier order multiples by SKU/location/supplier/order period, order activation, closing inventory and unmet demand. Supplier orders arrive only after the declared lead time. It enforces per-period SKU/location stock balance, supplier capacity by order period, MOQ, multiples, optional location storage, optional total purchase budget and service targets. All demand holding/shortage costs and supplier purchase costs must use one explicitly declared matching currency; mixed or mismatched currencies are refused.
 
 The UI displays solver status and independent post-solver checks. If solver status is not optimal, or an independent feasibility check fails, there is no recommended decision. Independent checks recalculate arrivals, inventory balance, supplier capacity, minimum orders, multiples, service levels, storage and purchase cost.
 
