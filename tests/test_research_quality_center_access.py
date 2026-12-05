@@ -44,6 +44,6 @@ def test_authenticated_research_pack_can_open_research_workspace_empty_state():
     at.run(timeout=60)
 
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
-    assert any("Research Projects & Linked Data" in str(item.value) for item in at.markdown)
+    assert any("Research Projects & Linked Data" in str(item.value) for item in at.subheader)
     assert "shoir_research_workspace_projects" in at.session_state
     assert at.session_state["_shoir_research_project_loaded_user"] == "research-pack-test"
