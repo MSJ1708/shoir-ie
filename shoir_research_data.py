@@ -1093,7 +1093,7 @@ def run_holdout_regression(
         test_idx = prepared.index[test_mask].to_numpy()
         if len(train_idx) == 0:
             raise ValueError("Chronological split left no earlier training observations.")
-        cutoff = min(test_times).isoformat() if test_times else None
+        cutoff = pd.Timestamp(min(test_times)).isoformat() if test_times else None
         chronological_order = bool(
             time_values.loc[train_idx].max() < time_values.loc[test_idx].min()
         )
