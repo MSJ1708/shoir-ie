@@ -46,6 +46,8 @@ from shoir_research_data import (
     validate_research_dataset,
 )
 from workspace_persistence import load_user_workspace, save_user_workspace
+from shoir_research_writing import audit_manuscript, build_manuscript_docx
+
 
 
 PROJECTS_KEY = "shoir_research_workspace_projects"
@@ -632,7 +634,7 @@ def render_research_project_workspace(username: str) -> None:
                 except Exception as exc:
                     st.error(f"Permanent deletion refused or failed: {exc}")
 
-    project_tabs = st.tabs(["Project protocol", "Datasets & joins", "Validation & analysis", "Versions & recovery"])
+    project_tabs = st.tabs(["Project protocol", "Datasets & joins", "Validation & analysis", "Versions & recovery", "Writing & manuscript"])
 
     with project_tabs[0]:
         if archived:
@@ -1251,6 +1253,170 @@ def render_research_project_workspace(username: str) -> None:
         if activity:
             st.dataframe(pd.DataFrame(activity[-50:]), use_container_width=True, hide_index=True)
         st.caption("Contribution and permission entries are user-recorded declarations; they do not authenticate authorship, data ownership or institutional approval.")
+
+    with project_tabs[4]:
+        if archived:
+            st.info("Archived projects are read-only. Restore this project before editing manuscript sections.")
+        st.subheader("Student research writing workspace")
+        st.caption(
+            "Draft the paper from your own writing. Select saved analytical evidence to carry into the document. "
+            "The exporter does not invent sources, data, findings, citations or student contributions."
+        )
+        manuscript = copy.deepcopy(dict(content.get("manuscript") or {}))
+        available_analyses = [
+            item for item in content.get("analysis_records", [])
+            if isinstance(item, dict) and item.get("record_id")
+        ]
+        available_validations = [
+            item for item in content.get("validation_reports", [])
+            if isinstance(item, dict) and item.get("record_id")
+        ]
+        analysis_labels = {
+            str(item["record_id"]): (
+                str(item.get("method") or "Analysis")
+                + " · "
+                + str(item.get("created_at_utc") or "")[:19]
+                + " · "
+                + str(item.get("record_id"))
+            )
+            for item in available_analyses
+        }
+        validation_labels = {
+            str(item["record_id"]): (
+                str((item.get("report") or {}).get("status") or "Validation")
+                + " · "
+                + str(item.get("created_at_utc") or "")[:19]
+                + " · "
+                + str(item.get("record_id"))
+            )
+            for item in available_validations
+        }
+        selected_analysis_ids = st.multiselect(
+            "Computed analysis records to include",
+            options=list(analysis_labels),
+            default=[item for item in manuscript.get("selected_analysis_ids", []) if item in analysis_labels],
+            format_func=lambda value: analysis_labels.get(value, value),
+            key=f"rp_manuscript_analysis_{project_id}",
+            disabled=archived,
+        )
+        selected_validation_ids = st.multiselect(
+            "Structural validation reports to include",
+            options=list(validation_labels),
+            default=[item for item in manuscript.get("selected_validation_ids", []) if item in validation_labels],
+            format_func=lambda value: validation_labels.get(value, value),
+            key=f"rp_manuscript_validation_{project_id}",
+            disabled=archived,
+        )
+        with st.form(f"rp_manuscript_form_{project_id}"):
+            title = st.text_input(
+                "Research paper title",
+                value=str(manuscript.get("title") or project.get("title") or ""),
+                max_chars=300,
+            )
+            authors = st.text_input(
+                "Student author(s) and affiliation",
+                value=str(manuscript.get("authors_affiliation") or ""),
+                help="Enter actual author names, order and affiliations. This is not independently authenticated.",
+            )
+            fields = [
+                ("abstract", "Abstract"),
+                ("keywords", "Keywords"),
+                ("introduction", "Introduction"),
+                ("problem_statement", "Problem statement"),
+                ("research_gap", "Research gap"),
+                ("objectives", "Objectives"),
+                ("literature_review", "Literature review"),
+                ("methodology", "Methodology"),
+                ("data_and_variables", "Data and variables"),
+                ("results", "Results"),
+                ("statistical_analysis", "Statistical analysis"),
+                ("discussion", "Discussion"),
+                ("limitations", "Limitations"),
+                ("conclusion", "Conclusion"),
+                ("references", "References (student-supplied; one reference per paragraph)"),
+            ]
+            new_manuscript = {
+                "title": title.strip(),
+                "authors_affiliation": authors.strip(),
+            }
+            for key, label in fields:
+                new_manuscript[key] = st.text_area(
+                    label,
+                    value=str(manuscript.get(key) or ""),
+                    height=100 if key in {"abstract", "results", "methodology", "literature_review", "discussion", "references"} else 75,
+                    key=f"rp_manuscript_{key}_{project_id}",
+                )
+            save_manuscript = st.form_submit_button(
+                "Save manuscript draft as a new project version",
+                type="primary",
+                disabled=archived,
+            )
+        if save_manuscript:
+            content["manuscript"] = {
+                **new_manuscript,
+                "selected_analysis_ids": list(selected_analysis_ids),
+                "selected_validation_ids": list(selected_validation_ids),
+                "saved_at_utc": _now(),
+                "authorship_note": "Student-entered working draft; authorship is not independently authenticated.",
+            }
+            try:
+                _save_content(username, project_id, content, "Research manuscript draft updated")
+                st.success("Manuscript saved to the project version history.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Manuscript draft could not be saved safely: {type(exc).__name__}: {exc}")
+
+        current_project = _get_project(_state_dict(PROJECTS_KEY), project_id, username)
+        current_content = dict(current_project.get("content") or {})
+        current_manuscript = dict(current_content.get("manuscript") or {})
+        if current_manuscript:
+            analysis_ids = current_manuscript.get("selected_analysis_ids") or []
+            validation_ids = current_manuscript.get("selected_validation_ids") or []
+            audit = audit_manuscript(
+                current_project,
+                current_manuscript,
+                analysis_ids,
+                validation_ids,
+            )
+            st.markdown("#### Manuscript completeness review")
+            st.json(audit)
+            if audit["missing_sections"]:
+                st.warning("This manuscript is incomplete. Fill the missing sections and attach relevant evidence before academic review.")
+            else:
+                st.info("All requested content sections have text and selected records. This is not proof of scientific quality, valid citations or competition compliance.")
+            if st.button(
+                "Generate editable Word draft (.docx)",
+                key=f"rp_manuscript_generate_{project_id}",
+            ):
+                try:
+                    docx_bytes, export_report = build_manuscript_docx(
+                        current_project,
+                        current_manuscript,
+                        selected_analysis_ids=analysis_ids,
+                        selected_validation_ids=validation_ids,
+                    )
+                    st.session_state[f"rp_manuscript_docx_{project_id}"] = docx_bytes
+                    st.session_state[f"rp_manuscript_report_{project_id}"] = export_report
+                except Exception as exc:
+                    st.error(f"Word export failed safely: {type(exc).__name__}: {exc}")
+            export_bytes = st.session_state.get(f"rp_manuscript_docx_{project_id}")
+            if isinstance(export_bytes, bytes):
+                export_report = st.session_state.get(f"rp_manuscript_report_{project_id}") or {}
+                st.json(export_report)
+                st.download_button(
+                    "Download editable research paper draft",
+                    data=export_bytes,
+                    file_name="shoir_research_manuscript_draft.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    key=f"rp_manuscript_download_{project_id}",
+                )
+        else:
+            st.info("Enter your actual research content and save the manuscript draft to enable DOCX generation.")
+        st.caption(
+            "References are reproduced from the text you supply. Check each source and format references using APA 7 "
+            "where the target journal or organiser requires it. No official paper template is claimed."
+        )
+
 
 
 
