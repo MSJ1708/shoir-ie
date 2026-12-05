@@ -1670,6 +1670,6 @@ def test_research_ai_integrates_and_builds_the_competition_deliverables_bundle(t
     at.button(key="shoir_deliverables_build").click()
     at.run(timeout=120)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
-    bundle = at.session_state["shoir_research_deliverables_bundle"]
+    bundle = at.session_state["shoir_research_deliverables_bundle_new"]
     assert isinstance(bundle, bytes) and len(bundle) > 1000
 
