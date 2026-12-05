@@ -141,6 +141,9 @@ def render_research_ai(tier: str, username: str) -> None:
             if previous_choice != new_choice:
                 st.session_state.pop("shoir_research_deliverable_brief_new", None)
                 st.session_state.pop("shoir_research_deliverable_study_id", None)
+                st.session_state.pop("research_ai_dataset_new", None)
+                st.session_state.pop("research_ai_dataset_signature_new", None)
+                st.session_state.pop("research_ai_messages_new", None)
             protocol = None
             st.info("A separate blank research brief will open below. Existing saved studies remain unchanged.")
         else:
@@ -158,6 +161,12 @@ def render_research_ai(tier: str, username: str) -> None:
     study_scope_token=re.sub(r"[^A-Za-z0-9_-]", "_", study_scope)[:80] or "new"
     dataset_key="research_ai_dataset_" + study_scope_token
     dataset_signature_key="research_ai_dataset_signature_" + study_scope_token
+    saved_study_id=str(st.session_state.get("shoir_research_deliverable_study_id") or "")
+    if study_scope_token != "new" and saved_study_id == study_scope:
+        if dataset_key not in st.session_state and "research_ai_dataset_new" in st.session_state:
+            st.session_state[dataset_key]=st.session_state["research_ai_dataset_new"]
+            if "research_ai_dataset_signature_new" in st.session_state:
+                st.session_state[dataset_signature_key]=st.session_state["research_ai_dataset_signature_new"]
     uploaded = st.file_uploader(
         "Research dataset for this study (optional)",
         type=["xlsx", "csv"],
