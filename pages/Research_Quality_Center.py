@@ -6,6 +6,7 @@ diagnostics. No external AI or fabricated benchmark claims are used.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import sqlite3
@@ -20,7 +21,8 @@ from industrial_experience import FEATURES_60, ensure_experience_db, feature_sta
 from research_quality import (
     audit_code, bootstrap_mean_ci, fit_surrogate, hypothesis_test,
     peer_review_diagnostics, reproducibility_manifest, shock_matrix,
-    verify_manifest,
+    verify_manifest, load_research_dataset, dataframe_fingerprint,
+    research_analysis_signature,
 )
 
 st.set_page_config(page_title="Shoir-IE Research Quality Center", page_icon="🔬", layout="wide")
@@ -54,78 +56,227 @@ tabs = st.tabs(["📊 Statistics", "🤖 Regression & Surrogates", "🧪 Stress 
 
 with tabs[0]:
     st.subheader("Rigorous hypothesis testing")
-    default = pd.DataFrame({
-        "Group":["A","A","A","B","B","B","C","C","C"],
-        "Value":[10.2,10.0,10.4,11.1,11.3,10.9,12.0,11.8,12.2],
-    })
-    df = st.data_editor(default, num_rows="dynamic", width="stretch", hide_index=True, key="rq_stats_df")
-    test = st.selectbox("Test", ["One-sample t-test","Independent two-sample t-test","Mann-Whitney U","One-way ANOVA"])
-    alpha = st.number_input("α", 0.001, 0.20, 0.05, 0.001)
-    if test == "One-sample t-test":
-        value_col = st.selectbox("Measurement", [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])])
-        target = st.number_input("Reference mean", value=10.0)
-        if st.button("▶ Compute test", type="primary", key="rq_t1"):
-            try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, expected=[target])
-            except Exception as exc: st.error(f"Statistical test failed safely: {exc}")
+    st.caption(
+        "Import a permitted CSV/XLSX dataset here for statistical testing. This Quality Center upload is session-only and separate from the per-study dataset selected in Research AI."
+    )
+
+    if st.button("Clear this Quality Center dataset and result", key="rq_clear_shared_dataset"):
+        for key in (
+            "rq_imported_df", "rq_imported_source_sha256", "rq_imported_file_name",
+            "rq_stats_df", "rq_test", "rq_test_signature", "rq_test_source_sha256",
+        ):
+            st.session_state.pop(key, None)
+        st.session_state.pop("rq_stats_dataset_upload", None)
+        st.rerun()
+
+    uploaded_dataset = st.file_uploader(
+        "Import an authorized research dataset (.csv or .xlsx)",
+        type=["csv", "xlsx"],
+        key="rq_stats_dataset_upload",
+        help="Maximum 25 MB. Use only records you are permitted to process. Uploaded bytes remain in the current Streamlit session.",
+    )
+    if uploaded_dataset is not None:
+        raw_dataset_bytes = uploaded_dataset.getvalue()
+        import_hash = hashlib.sha256(raw_dataset_bytes).hexdigest()
+        if st.session_state.get("rq_imported_source_sha256") != import_hash:
+            try:
+                loaded_frame, source_hash = load_research_dataset(uploaded_dataset.name, raw_dataset_bytes)
+                st.session_state["rq_imported_df"] = loaded_frame.copy()
+                st.session_state["rq_imported_source_sha256"] = source_hash
+                st.session_state["rq_imported_file_name"] = uploaded_dataset.name
+                st.session_state.pop("rq_stats_df", None)
+                st.session_state.pop("rq_test", None)
+                st.session_state.pop("rq_test_signature", None)
+                st.session_state.pop("rq_test_source_sha256", None)
+                st.success("Dataset imported to the Quality Center session.")
+            except Exception as exc:
+                st.error(f"Dataset import failed safely: {type(exc).__name__}: {exc}")
+
+    imported_frame = st.session_state.get("rq_imported_df")
+    if isinstance(imported_frame, pd.DataFrame) and not imported_frame.empty:
+        default = imported_frame.copy()
+        source_name = st.session_state.get("rq_imported_file_name") or "Imported dataset"
+        st.success(f"Using imported dataset: {source_name}")
+        st.caption(
+            f"Source file SHA-256: {st.session_state.get('rq_imported_source_sha256')} · "
+            "The source file is not persisted by this analysis helper."
+        )
     else:
-        value_col = st.selectbox("Measurement", [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])], key="rq_val")
-        group_col = st.selectbox("Group", list(df.columns), key="rq_group")
-        groups = [str(x) for x in df[group_col].dropna().unique()]
-        if test == "One-way ANOVA":
-            ready = len(groups) >= 2
-            if st.button("▶ Compute ANOVA", type="primary", disabled=not ready, key="rq_anova"):
-                try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col)
-                except Exception as exc: st.error(f"ANOVA failed safely: {exc}")
+        default = pd.DataFrame({
+            "Group":["A","A","A","B","B","B","C","C","C"],
+            "Value":[10.2,10.0,10.4,11.1,11.3,10.9,12.0,11.8,12.2],
+        })
+        st.warning(
+            "DEMONSTRATION DATA ONLY — these seeded values are illustrative and are not research evidence. "
+            "Upload authorized observations or replace the table with verified data before citing a result."
+        )
+
+    df = st.data_editor(default, num_rows="dynamic", width="stretch", hide_index=True, key="rq_stats_df")
+    numeric_columns = [column for column in df.columns if pd.api.types.is_numeric_dtype(df[column])]
+    if df.empty or not numeric_columns:
+        st.error("The current table needs at least one numeric measurement column before a test can run.")
+    else:
+        test = st.selectbox(
+            "Test",
+            ["One-sample t-test","Independent two-sample t-test","Mann-Whitney U","One-way ANOVA"],
+        )
+        alpha = st.number_input("α", 0.001, 0.20, 0.05, 0.001)
+        run_spec = {"test":test, "alpha":float(alpha)}
+        render_current_result = True
+
+        if test == "One-sample t-test":
+            value_col = st.selectbox("Measurement", numeric_columns, key="rq_value_one")
+            target = st.number_input("Reference mean", value=10.0, key="rq_expected_one")
+            run_spec.update({"value_col":value_col, "expected":float(target)})
+            if st.button("▶ Compute test", type="primary", key="rq_t1"):
+                try:
+                    result = hypothesis_test(df, test, alpha, value_col=value_col, expected=[target])
+                    st.session_state["rq_test"] = result
+                    st.session_state["rq_test_signature"] = research_analysis_signature(df, run_spec)
+                    st.session_state["rq_test_source_sha256"] = dataframe_fingerprint(df)
+                except Exception as exc:
+                    st.error(f"Statistical test failed safely: {exc}")
         else:
-            g1,g2 = st.columns(2)
-            ga = g1.selectbox("Group A", groups, key="rq_ga")
-            gb = g2.selectbox("Group B", groups, index=min(1,len(groups)-1), key="rq_gb")
-            if st.button("▶ Compute comparison", type="primary", key="rq_comp"):
-                try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col, group_a=ga, group_b=gb)
-                except Exception as exc: st.error(f"Comparison failed safely: {exc}")
-    result = st.session_state.get("rq_test")
-    if result:
-        r1,r2,r3,r4 = st.columns(4)
-        r1.metric("Statistic", f"{result['statistic']:.4g}")
-        r2.metric("p-value", f"{result['p_value']:.5g}")
-        r3.metric("α", f"{result['alpha']:.3f}")
-        r4.metric("Evidence", "SIGNAL" if result["significant_at_alpha"] else "NO SIGNAL")
-        st.dataframe(pd.DataFrame([result]), width="stretch", hide_index=True)
+            value_col = st.selectbox("Measurement", numeric_columns, key="rq_val")
+            group_col = st.selectbox("Group", list(df.columns), key="rq_group")
+            groups = [str(value) for value in df[group_col].dropna().unique()]
+            if len(groups) < 2:
+                render_current_result = False
+                st.warning("Choose a grouping column with at least two non-empty groups.")
+            elif test == "One-way ANOVA":
+                run_spec.update({"value_col":value_col, "group_col":group_col})
+                if st.button("▶ Compute ANOVA", type="primary", key="rq_anova"):
+                    try:
+                        result = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col)
+                        st.session_state["rq_test"] = result
+                        st.session_state["rq_test_signature"] = research_analysis_signature(df, run_spec)
+                        st.session_state["rq_test_source_sha256"] = dataframe_fingerprint(df)
+                    except Exception as exc:
+                        st.error(f"ANOVA failed safely: {exc}")
+            else:
+                g1,g2 = st.columns(2)
+                ga = g1.selectbox("Group A", groups, key="rq_ga")
+                gb = g2.selectbox("Group B", groups, index=min(1,len(groups)-1), key="rq_gb")
+                run_spec.update({"value_col":value_col, "group_col":group_col, "group_a":ga, "group_b":gb})
+                if st.button("▶ Compute comparison", type="primary", key="rq_comp"):
+                    try:
+                        result = hypothesis_test(
+                            df, test, alpha, value_col=value_col, group_col=group_col,
+                            group_a=ga, group_b=gb,
+                        )
+                        st.session_state["rq_test"] = result
+                        st.session_state["rq_test_signature"] = research_analysis_signature(df, run_spec)
+                        st.session_state["rq_test_source_sha256"] = dataframe_fingerprint(df)
+                    except Exception as exc:
+                        st.error(f"Comparison failed safely: {exc}")
+
+        result = st.session_state.get("rq_test")
+        if result and render_current_result:
+            current_signature = research_analysis_signature(df, run_spec)
+            if st.session_state.get("rq_test_signature") != current_signature:
+                st.warning(
+                    "STALE RESULT — the dataset, edited table or test settings changed after this calculation. "
+                    "Re-run the test before using or reporting the result."
+                )
+            else:
+                r1,r2,r3,r4 = st.columns(4)
+                r1.metric("Statistic", f"{result['statistic']:.4g}")
+                r2.metric("p-value", f"{result['p_value']:.5g}")
+                r3.metric("α", f"{result['alpha']:.3f}")
+                r4.metric("Evidence", "SIGNAL" if result["significant_at_alpha"] else "NO SIGNAL")
+                st.dataframe(pd.DataFrame([result]), width="stretch", hide_index=True)
+                st.caption(
+                    "Computed from the displayed table. Recheck test assumptions, effect size interpretation, multiple-testing policy, missingness and study design before reporting."
+                )
 
 with tabs[1]:
     st.subheader("Regression diagnostics + surrogate validation")
     rng = np.random.default_rng(2026)
-    demo = pd.DataFrame({"X1":np.arange(1,31), "X2":np.linspace(5,35,30), "Response":20 + 2.2*np.arange(1,31) - .4*np.linspace(5,35,30) + rng.normal(0,2,30)})
-    reg = st.data_editor(demo, num_rows="dynamic", width="stretch", hide_index=True, key="rq_reg_df")
-    features = st.multiselect("Features", [c for c in reg.columns if c != "Response"], default=[c for c in reg.columns if c != "Response"])
+    demo = pd.DataFrame({
+        "X1":np.arange(1,31),
+        "X2":np.linspace(5,35,30),
+        "Response":20 + 2.2*np.arange(1,31) - .4*np.linspace(5,35,30) + rng.normal(0,2,30),
+    })
+    imported_for_regression = st.session_state.get("rq_imported_df")
+    if isinstance(imported_for_regression, pd.DataFrame) and not imported_for_regression.empty:
+        reg_default = imported_for_regression.copy()
+        st.success("Using the authorized dataset imported in the Statistics tab.")
+    else:
+        reg_default = demo
+        st.warning(
+            "DEMONSTRATION DATA ONLY — this seeded regression table is synthetic. "
+            "Import authorized observations in the Statistics tab before treating R², MAE or RMSE as research evidence."
+        )
+    reg = st.data_editor(reg_default, num_rows="dynamic", width="stretch", hide_index=True, key="rq_reg_df")
+    numeric_regression_columns = [
+        column for column in reg.columns
+        if pd.api.types.is_numeric_dtype(reg[column])
+    ]
+    if len(numeric_regression_columns) < 2:
+        st.warning("Regression requires at least one numeric response and one numeric input feature.")
+        target_col = None
+        features = []
+    else:
+        target_col = st.selectbox("Response variable", numeric_regression_columns, key="rq_reg_target")
+        candidate_features = [column for column in numeric_regression_columns if column != target_col]
+        features = st.multiselect(
+            "Input features",
+            candidate_features,
+            default=candidate_features,
+            key="rq_reg_features",
+        )
     degree = st.slider("Polynomial degree", 1, 3, 1)
-    if st.button("📈 Fit regression", type="primary", key="rq_reg"):
+    regression_spec = {"target":target_col, "features":features, "degree":int(degree)}
+    if st.button("📈 Fit regression", type="primary", key="rq_reg", disabled=not features or target_col is None):
         try:
             from research_quality import regression_analysis
-            coef, metrics, residuals = regression_analysis(reg, "Response", features, degree)
+            coef, metrics, residuals = regression_analysis(reg, target_col, features, degree)
             st.session_state.rq_reg = (coef, metrics, residuals)
-        except Exception as exc: st.error(f"Regression failed safely: {exc}")
+            st.session_state.rq_reg_signature = research_analysis_signature(reg, regression_spec)
+        except Exception as exc:
+            st.error(f"Regression failed safely: {exc}")
     if st.session_state.get("rq_reg"):
-        coef, metrics, residuals = st.session_state.rq_reg
-        x1,x2,x3 = st.columns(3)
-        x1.metric("R²", f"{metrics['R2']:.3f}"); x2.metric("MAE", f"{metrics['MAE']:.3f}"); x3.metric("RMSE", f"{metrics['RMSE']:.3f}")
-        c1,c2=st.columns(2)
-        with c1: st.dataframe(coef, width="stretch", hide_index=True)
-        with c2: st.plotly_chart(px.scatter(residuals, x="Predicted", y="Residual", trendline="ols", title="Residual diagnostics"), width="stretch")
+        current_regression_signature = research_analysis_signature(reg, regression_spec)
+        if st.session_state.get("rq_reg_signature") != current_regression_signature:
+            st.warning("STALE REGRESSION — the table or model specification changed. Fit again before reporting these metrics.")
+        else:
+            coef, metrics, residuals = st.session_state.rq_reg
+            x1,x2,x3 = st.columns(3)
+            x1.metric("R²", f"{metrics['R2']:.3f}")
+            x2.metric("MAE", f"{metrics['MAE']:.3f}")
+            x3.metric("RMSE", f"{metrics['RMSE']:.3f}")
+            c1,c2=st.columns(2)
+            with c1:
+                st.dataframe(coef, width="stretch", hide_index=True)
+            with c2:
+                st.plotly_chart(px.scatter(residuals, x="Predicted", y="Residual", trendline="ols", title="Residual diagnostics"), width="stretch")
     st.markdown("#### Surrogate hold-out validation")
-    if len(features) >= 1 and st.button("🧠 Fit Random Forest surrogate", key="rq_surrogate"):
+    surrogate_spec = {"target":target_col, "features":features, "seed":2026, "model":"Random Forest"}
+    if features and target_col and st.button("🧠 Fit Random Forest surrogate", key="rq_surrogate"):
         try:
-            pred, metrics = fit_surrogate(reg[features], reg["Response"], seed=2026)
-            st.session_state.rq_surrogate=(pred,metrics)
-        except Exception as exc: st.error(f"Surrogate fit failed safely: {exc}")
+            pred, surrogate_metrics = fit_surrogate(reg[features], reg[target_col], seed=2026)
+            st.session_state.rq_surrogate=(pred,surrogate_metrics)
+            st.session_state.rq_surrogate_signature = research_analysis_signature(reg, surrogate_spec)
+        except Exception as exc:
+            st.error(f"Surrogate fit failed safely: {exc}")
     if st.session_state.get("rq_surrogate"):
-        pred,metrics=st.session_state.rq_surrogate
-        st.dataframe(pd.DataFrame([metrics]), width="stretch", hide_index=True)
-        st.plotly_chart(px.scatter(pred,x="Observed",y="Predicted",trendline="ols",title="Observed vs predicted hold-out"),width="stretch")
+        current_surrogate_signature = research_analysis_signature(reg, surrogate_spec)
+        if st.session_state.get("rq_surrogate_signature") != current_surrogate_signature:
+            st.warning("STALE SURROGATE — the table or model specification changed. Refit before reporting hold-out metrics.")
+        else:
+            pred,metrics=st.session_state.rq_surrogate
+            st.dataframe(pd.DataFrame([metrics]), width="stretch", hide_index=True)
+            st.plotly_chart(px.scatter(pred,x="Observed",y="Predicted",trendline="ols",title="Observed vs predicted hold-out"),width="stretch")
 
 with tabs[2]:
     st.subheader("Adversarial shock matrix")
-    base = {"Demand":1000.0,"Capacity":1100.0,"Cost":100.0}
+    st.caption("Enter observed baseline values before generating scenarios. These starting values are illustrative only.")
+    b1,b2,b3 = st.columns(3)
+    base = {
+        "Demand":b1.number_input("Baseline demand", min_value=0.0, value=1000.0, key="rq_shock_demand"),
+        "Capacity":b2.number_input("Baseline capacity", min_value=0.0, value=1100.0, key="rq_shock_capacity"),
+        "Cost":b3.number_input("Baseline cost", min_value=0.0, value=100.0, key="rq_shock_cost"),
+    }
     shocks = [
         {"Demand":0.10},{"Demand":0.25},{"Capacity":-0.15},{"Cost":0.20},
         {"Demand":0.30,"Capacity":-0.20},{"Demand":-0.10,"Cost":-0.15},
@@ -143,7 +294,14 @@ with tabs[2]:
 
 with tabs[3]:
     st.subheader("Cryptographic reproducibility")
-    payload = {"module":"Research Quality Center","dataset":"current workspace","configuration":{"seed":2026,"mode":"evidence-first"}}
+    imported_for_manifest = st.session_state.get("rq_imported_df")
+    active_dataset_hash = dataframe_fingerprint(imported_for_manifest) if isinstance(imported_for_manifest, pd.DataFrame) and not imported_for_manifest.empty else None
+    payload = {
+        "module":"Research Quality Center",
+        "dataset_sha256":active_dataset_hash,
+        "dataset_source":st.session_state.get("rq_imported_file_name") or ("no dataset imported" if active_dataset_hash is None else "session dataset"),
+        "configuration":{"seed":2026,"mode":"evidence-first"},
+    }
     manifest = reproducibility_manifest(payload,2026)
     st.json(manifest)
     st.success("✓ Current configuration fingerprint generated from canonical JSON.")

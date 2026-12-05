@@ -16,6 +16,14 @@ This document describes the reusable authoring and analysis workflow implemented
 - T060 does not model transit lead times, multi-echelon transfer, stochastic demand, perishability, supplier qualification, contracts or emissions. It is not an ERP/MRP substitute. Validate the solver/runtime and every result independently before using a result in the paper.
 - Synthetic data is suitable only for software/model-path testing; it does not establish the competition's required real-life application.
 
+## Research Quality Center data handling
+
+- The Quality Center accepts CSV/XLSX tables (25 MB limit) into its current Streamlit session only. The upload helper rejects empty tables, duplicate/blank column names and unsupported formats, and returns a source-file SHA-256 fingerprint.
+- The Statistics and Regression tabs use the same imported Quality Center table. They do not silently overwrite a dataset in a saved Research AI study; the Research AI upload remains scoped to the selected study.
+- Statistical results, regression metrics and surrogate metrics are associated with a fingerprint of the displayed table and exact analysis specification. If the table or settings change, the old result is flagged as stale and must be rerun.
+- Default regression values and default shock baselines are explicitly marked illustrative/demo values. They are not evidence and must not appear as measured results in any competition output.
+- The research-quality ZIP exports only a profile/hash, not raw dataset rows. Treat all uploaded files as confidential session data, and only process them where their owner permits it.
+
 ## Poster and oral presentation
 
 - The poster builder outputs one editable portrait slide at 30 inches wide × 40 inches high (the official published size is 40 inches high × 30 inches wide).

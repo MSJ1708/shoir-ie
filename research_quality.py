@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import io
 import json
 import platform
 import sys
@@ -30,6 +31,50 @@ class ResearchRun:
     started_at: str
     duration_ms: float
     seed: int
+
+
+def load_research_dataset(file_name: str, content: bytes, *, max_bytes: int=25_000_000) -> tuple[pd.DataFrame, str]:
+    """Load a CSV/XLSX dataset into memory and return its source-byte SHA-256.
+
+    The uploaded bytes are not persisted by this helper. The caller should keep
+    the DataFrame in the current authenticated session only.
+    """
+    name = str(file_name or "").strip().lower()
+    if not isinstance(content, bytes) or not content:
+        raise ValueError("Upload a non-empty CSV or XLSX file.")
+    if len(content) > int(max_bytes):
+        raise ValueError(f"Dataset exceeds the {int(max_bytes) // 1_000_000} MB import limit.")
+    if name.endswith(".csv"):
+        frame = pd.read_csv(io.BytesIO(content))
+    elif name.endswith(".xlsx"):
+        frame = pd.read_excel(io.BytesIO(content), engine="openpyxl")
+    else:
+        raise ValueError("Only CSV and XLSX datasets are supported.")
+    if not isinstance(frame, pd.DataFrame) or frame.empty or len(frame.columns) == 0:
+        raise ValueError("The selected file contains no usable tabular records.")
+    if frame.columns.duplicated().any():
+        raise ValueError("Column names must be unique before analysis.")
+    if any(not str(column).strip() for column in frame.columns):
+        raise ValueError("Every dataset column must have a non-empty name.")
+    return frame, hashlib.sha256(content).hexdigest()
+
+
+def dataframe_fingerprint(frame: pd.DataFrame) -> str:
+    """Hash the current table values/columns for stale-result detection."""
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        raise ValueError("A non-empty DataFrame is required for a dataset fingerprint.")
+    canonical = frame.to_csv(index=False, lineterminator="\n").encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def research_analysis_signature(frame: pd.DataFrame, specification: Mapping[str, Any]) -> str:
+    """Bind a result to both its input table and exact statistical-test settings."""
+    payload = {
+        "dataset_sha256": dataframe_fingerprint(frame),
+        "specification": dict(specification),
+    }
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _finite_series(values: Iterable[Any]) -> np.ndarray:
