@@ -16,6 +16,8 @@ import streamlit as st
 from scipy.stats import t
 
 from shoir_tool_registry import require_tool_access
+from shoir_target_engines import simulate_discrete_event_process
+from shoir_research_data import safe_csv_bytes
 from shoir_research_data import safe_csv_bytes
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -225,6 +227,67 @@ def summarize_simulation_replications(frame: pd.DataFrame, confidence: float = 0
             "interval_status": "CALCULATED" if n > 1 else "NOT_CALCULABLE_SINGLE_REPLICATION",
         })
     return pd.DataFrame(rows)
+
+
+def build_native_simulation_evidence_bundle(
+    model_inputs: Mapping[str, Any],
+    result: Mapping[str, Any],
+) -> bytes:
+    """Bundle reproducible inputs and native T071 practice-simulation outputs."""
+    if str(result.get("status") or "") != "DISCRETE_EVENT_SIMULATION_COMPLETED":
+        raise ValueError("A completed native T071 simulation result is required.")
+    table_names = (
+        "metric_summary",
+        "replication_results",
+        "station_summary",
+        "station_replication_details",
+    )
+    missing = [
+        name for name in table_names
+        if not isinstance(result.get(name), pd.DataFrame)
+    ]
+    if missing:
+        raise ValueError("Native simulation result is missing output tables: " + ", ".join(missing))
+    input_payload = json.dumps(
+        dict(model_inputs), ensure_ascii=False, sort_keys=True, default=str,
+    ).encode("utf-8")
+    table_payloads = {
+        name: safe_csv_bytes(result[name])
+        for name in table_names
+    }
+    manifest = {
+        "schema_version": "shoir-native-t071-evidence/v1",
+        "engine": "SHOIR-IE T071 native FCFS serial discrete-event engine",
+        "engine_status": result.get("status"),
+        "method": result.get("method"),
+        "model_input_sha256": hashlib.sha256(input_payload).hexdigest(),
+        "model_inputs": dict(model_inputs),
+        "output_sha256": {
+            name: hashlib.sha256(payload).hexdigest()
+            for name, payload in table_payloads.items()
+        },
+        "row_counts": {
+            name: int(len(result[name]))
+            for name in table_names
+        },
+        "limitations": list(result.get("limitations") or []),
+        "competition_boundary": (
+            "These are native SHOIR-IE T071 practice results. They are not Simul8 output "
+            "and must not be represented as an official Simul8 model or competition run."
+        ),
+    }
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("model_inputs.json", input_payload)
+        archive.writestr("analysis/metric_summary.csv", table_payloads["metric_summary"])
+        archive.writestr("analysis/replication_results.csv", table_payloads["replication_results"])
+        archive.writestr("analysis/station_summary.csv", table_payloads["station_summary"])
+        archive.writestr("analysis/station_replication_details.csv", table_payloads["station_replication_details"])
+        archive.writestr(
+            "manifest.json",
+            json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True, default=str),
+        )
+    return output.getvalue()
 
 
 def build_simulation_evidence_bundle(
