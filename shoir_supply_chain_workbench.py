@@ -442,11 +442,26 @@ def render_supply_chain_workbench() -> None:
                     result = reconcile_physical_counts(ledger, counts)
                     table = result["records"]
                     summary = {k: v for k, v in result.items() if k != "records"}
+                    source_bundle = io.BytesIO()
+                    with zipfile.ZipFile(source_bundle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                        bundle.writestr("ledger/" + str(ledger_upload.name).replace("\\", "/").split("/")[-1], ledger_raw)
+                        bundle.writestr("physical_counts/" + str(count_upload.name).replace("\\", "/").split("/")[-1], counts_raw)
+                        bundle.writestr("manifest.json", json.dumps({
+                            "ledger_filename": str(ledger_upload.name),
+                            "ledger_sha256": hashlib.sha256(ledger_raw).hexdigest(),
+                            "count_filename": str(count_upload.name),
+                            "count_sha256": hashlib.sha256(counts_raw).hexdigest(),
+                        }, sort_keys=True, indent=2))
+                    combined_raw = source_bundle.getvalue()
+                    combined_upload = type(
+                        "CombinedEvidenceUpload",
+                        (),
+                        {"name": "physical_count_reconciliation_inputs.zip", "getvalue": lambda self: combined_raw},
+                    )()
                     save_supply_chain_result(
                         "advanced_physical_count", "Physical count reconciliation",
-                        table, summary, ledger_upload, ledger_raw, "IMPORTED",
-                        "Ledger source: " + str(ledger_upload.name) + "; count source: " + str(count_upload.name)
-                        + "; count SHA-256 " + hashlib.sha256(counts_raw).hexdigest(),
+                        table, summary, combined_upload, combined_raw, "IMPORTED",
+                        "Original ledger and count tables retained in the source ZIP",
                         "User-supplied count date", "source unit",
                     )
                     st.json(summary)
@@ -454,6 +469,23 @@ def render_supply_chain_workbench() -> None:
                     st.warning("Variance rows are not automatically posted back to inventory.")
                 except Exception as exc:
                     st.error(f"Reconciliation failed safely: {type(exc).__name__}: {exc}")
+            saved_count = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_physical_count")
+            if saved_count and ledger_upload is not None and count_upload is not None:
+                ledger_current = ledger_upload.getvalue()
+                counts_current = count_upload.getvalue()
+                source_bundle = io.BytesIO()
+                with zipfile.ZipFile(source_bundle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                    bundle.writestr("ledger/" + str(ledger_upload.name).replace("\\", "/").split("/")[-1], ledger_current)
+                    bundle.writestr("physical_counts/" + str(count_upload.name).replace("\\", "/").split("/")[-1], counts_current)
+                    bundle.writestr("manifest.json", json.dumps({
+                        "ledger_filename": str(ledger_upload.name),
+                        "ledger_sha256": hashlib.sha256(ledger_current).hexdigest(),
+                        "count_filename": str(count_upload.name),
+                        "count_sha256": hashlib.sha256(counts_current).hexdigest(),
+                    }, sort_keys=True, indent=2))
+                _render_project_attachment(
+                    "advanced_physical_count", saved_count, _load_table(saved_count), source_bundle.getvalue()
+                )
 
             st.divider()
             st.markdown("#### Transfer matching by explicit transfer reference")
@@ -499,7 +531,7 @@ def render_supply_chain_workbench() -> None:
             )
             if abc_upload:
                 try:
-                    abc_frame, _ = read_supply_chain_upload(abc_upload)
+                    abc_frame, abc_raw = read_supply_chain_upload(abc_upload)
                     abc_columns = list(map(str, abc_frame.columns))
                     c1, c2, c3, c4 = st.columns(4)
                     item_col = c1.selectbox("SKU/item column", abc_columns, key="sc_advanced_abc_item")
@@ -527,6 +559,12 @@ def render_supply_chain_workbench() -> None:
                         st.dataframe(result["classification"], use_container_width=True, hide_index=True)
                 except Exception as exc:
                     st.error(f"ABC/XYZ analysis failed safely: {type(exc).__name__}: {exc}")
+            saved_abc = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_abc_xyz")
+            if saved_abc:
+                abc_table = _load_table(saved_abc)
+                if abc_upload is not None:
+                    st.dataframe(abc_table, use_container_width=True, hide_index=True)
+                    _render_project_attachment("advanced_abc_xyz", saved_abc, abc_table, abc_upload.getvalue())
 
             st.divider()
             st.markdown("#### Supplier price variance")
@@ -549,6 +587,11 @@ def render_supply_chain_workbench() -> None:
                     st.dataframe(result["supplier_summary"], use_container_width=True, hide_index=True)
                 except Exception as exc:
                     st.error(f"Supplier price comparison failed safely: {type(exc).__name__}: {exc}")
+            saved_price = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_supplier_price")
+            if saved_price and price_upload is not None:
+                price_table = _load_table(saved_price)
+                st.dataframe(price_table, use_container_width=True, hide_index=True)
+                _render_project_attachment("advanced_supplier_price", saved_price, price_table, price_upload.getvalue())
 
         with analytics_tabs[3]:
             st.markdown("#### Multi-SKU / multi-location / multi-supplier replenishment MILP")
@@ -599,13 +642,47 @@ def render_supply_chain_workbench() -> None:
                             budget=budget_value,
                         )
                         st.session_state["shoir_supply_chain_network_milp"] = result
-                        st.session_state["shoir_supply_chain_network_sources"] = {
-                            "demand_filename": str(demand_upload.name),
-                            "demand_sha256": hashlib.sha256(demand_upload.getvalue()).hexdigest(),
-                            "lanes_filename": str(lane_upload.name),
-                            "lanes_sha256": hashlib.sha256(lane_upload.getvalue()).hexdigest(),
+                        network_bundle = io.BytesIO()
+                        demand_raw = demand_upload.getvalue()
+                        lanes_raw = lane_upload.getvalue()
+                        network_manifest = {
                             "scenario_id": selected_scenario,
+                            "demand_filename": str(demand_upload.name),
+                            "demand_sha256": hashlib.sha256(demand_raw).hexdigest(),
+                            "lanes_filename": str(lane_upload.name),
+                            "lanes_sha256": hashlib.sha256(lanes_raw).hexdigest(),
+                            "solver_status": result.get("solver_status"),
+                            "status": result.get("status"),
                         }
+                        with zipfile.ZipFile(network_bundle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+                            bundle.writestr("demand/" + str(demand_upload.name).replace("\\", "/").split("/")[-1], demand_raw)
+                            bundle.writestr("supplier_lanes/" + str(lane_upload.name).replace("\\", "/").split("/")[-1], lanes_raw)
+                            bundle.writestr("manifest.json", json.dumps(network_manifest, sort_keys=True, indent=2))
+                        network_raw = network_bundle.getvalue()
+                        network_sources = {
+                            **network_manifest,
+                            "bundle_sha256": hashlib.sha256(network_raw).hexdigest(),
+                            "bundle_bytes": network_raw,
+                        }
+                        st.session_state["shoir_supply_chain_network_sources"] = network_sources
+                        if result.get("recommended_decisions") and isinstance(result.get("orders"), pd.DataFrame) and not result["orders"].empty:
+                            summary = {k: v for k, v in result.items() if not isinstance(v, pd.DataFrame)}
+                            output_table = result["orders"]
+                            artifacts = dict(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {})
+                            artifacts["network_multi_sku_milp"] = {
+                                "label": "Multi-SKU multi-location replenishment optimization",
+                                "table_json": output_table.to_json(orient="split"),
+                                "summary": summary,
+                                "source_file_name": "multi_sku_network_optimizer_inputs.zip",
+                                "source_sha256": hashlib.sha256(network_raw).hexdigest(),
+                                "provenance": "IMPORTED_AND_COMPUTED",
+                                "source_reference": "Demand and supplier-lane tables retained in the input evidence ZIP",
+                                "observation_period": str(selected_scenario),
+                                "unit": "source units",
+                                "calculated_at_utc": datetime.now(timezone.utc).isoformat(),
+                                "status": result.get("status"),
+                            }
+                            st.session_state["shoir_supply_chain_analysis_artifacts"] = artifacts
                     except Exception as exc:
                         st.error(f"Network optimization refused or failed safely: {type(exc).__name__}: {exc}")
             result = st.session_state.get("shoir_supply_chain_network_milp")
@@ -635,5 +712,19 @@ def render_supply_chain_workbench() -> None:
                     )
                 st.subheader("Independent feasibility checks")
                 st.dataframe(pd.DataFrame(result.get("feasibility_checks") or []), use_container_width=True, hide_index=True)
+                network_artifact = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("network_multi_sku_milp")
+                network_sources = st.session_state.get("shoir_supply_chain_network_sources") or {}
+                network_raw = network_sources.get("bundle_bytes")
+                if (
+                    result.get("recommended_decisions")
+                    and isinstance(network_artifact, dict)
+                    and isinstance(network_raw, bytes)
+                    and hashlib.sha256(network_raw).hexdigest() == network_artifact.get("source_sha256")
+                    and isinstance(result.get("orders"), pd.DataFrame)
+                    and not result["orders"].empty
+                ):
+                    _render_project_attachment(
+                        "network_multi_sku_milp", network_artifact, result["orders"], network_raw
+                    )
 
     st.caption("The existing native T071/T072 simulation tools and existing customer plan entitlements remain unchanged.")
