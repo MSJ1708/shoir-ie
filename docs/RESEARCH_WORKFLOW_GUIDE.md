@@ -150,7 +150,7 @@ The general-purpose Supply Chain Workbench is available at Mid-Tier Pro (T055). 
 Required fields: movement_id, item_id, event_date, event_type, quantity, unit, location. The event type determines direction; source quantity is a positive magnitude. Review negative balance and reconciliation warnings.
 
 ### Procurement and suppliers
-Required fields: po_id, item_id, supplier_id, order_date, order_quantity, unit, requested_delivery_date. actual_delivery_date is optional; open orders are not counted as completed deliveries. On-time delivery is calculated on completed orders.
+Required fields: po_id, item_id, supplier_id, order_date, order_quantity, unit, requested_delivery_date. actual_delivery_date is optional; open orders are not counted as completed deliveries. When supplied, received_quantity is the aggregate quantity received on that PO row: it supports complete/partial/zero-receipt statuses, outstanding quantity and fill-rate calculations. Blank receipt quantities remain unknown, not zero. unit_price and currency must be supplied together to calculate spend; spend is grouped by supplier/item/unit/currency. On-time delivery is calculated only for orders with an actual delivery date.
 
 ### Stockout and fulfilment
 Required fields: event_id, item_id, location, event_start, requested_quantity, fulfilled_quantity, unit. Optional event end, backorder and lost-demand values are separately recorded; estimates are not inferred from unobserved lost sales.
