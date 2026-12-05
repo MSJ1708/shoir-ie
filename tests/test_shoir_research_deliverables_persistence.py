@@ -8,7 +8,10 @@ def test_long_research_deliverables_brief_roundtrips_without_protocol_note_trunc
 ):
     """A real owner-scoped protocol read must return the entire saved brief."""
     monkeypatch.chdir(tmp_path)
-    from industrial_experience import create_research_protocol, load_research_protocol
+    import industrial_experience as experience
+    monkeypatch.setattr(experience, "durable_backend_configured", lambda: False)
+    create_research_protocol = experience.create_research_protocol
+    load_research_protocol = experience.load_research_protocol
 
     study_id = "STUDY-LONG-BRIEF-TEST"
     owner = "research-deliverables-persistence-test"
