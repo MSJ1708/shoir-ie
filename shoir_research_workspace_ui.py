@@ -47,6 +47,8 @@ from shoir_research_data import (
 )
 from workspace_persistence import load_user_workspace, save_user_workspace
 from shoir_research_writing import audit_manuscript, build_manuscript_docx
+from shoir_validation_center import validate_project_evidence_integrity
+
 
 
 
@@ -1064,6 +1066,64 @@ def render_research_project_workspace(username: str) -> None:
         projects = _state_dict(PROJECTS_KEY)
         project = _get_project(projects, project_id, username)
         content = dict(project.get("content") or {})
+        with st.expander("Independent project evidence integrity validation", expanded=False):
+            st.caption(
+                "Checks owner association, immutable version hashes, source/derived-file fingerprints and "
+                "evidence references. It cannot authenticate the original source, permission, authorship or scientific validity."
+            )
+            if st.button(
+                "Validate all project versions and attached evidence",
+                key=f"rp_validate_project_integrity_{project_id}",
+                disabled=archived,
+            ):
+                loaded_source_files = {}
+                load_failures = []
+                for file_id in (content.get("source_files") or {}):
+                    try:
+                        loaded_source_files[str(file_id)] = _load_source_file(
+                            _state_dict(VAULT_KEY), str(file_id), username
+                        )
+                    except Exception as exc:
+                        load_failures.append({
+                            "file_id": str(file_id),
+                            "error": type(exc).__name__,
+                        })
+                report = validate_project_evidence_integrity(
+                    project, authenticated_owner=username, source_files=loaded_source_files
+                )
+                if load_failures:
+                    report["confirmed_errors"].append({
+                        "check": "source_file_loading",
+                        "status": "FAILED",
+                        "failures": load_failures,
+                    })
+                    report["counts"]["failed"] += 1
+                    report["status"] = "FAILED"
+                record = {
+                    "record_id": hashlib.sha256(
+                        (project_id + _now() + "integrity").encode()
+                    ).hexdigest()[:24],
+                    "dataset": "ALL_PROJECT_EVIDENCE",
+                    "data_sha256": str(project.get("current_sha256") or ""),
+                    "report": report,
+                    "created_at_utc": _now(),
+                }
+                updated_content = copy.deepcopy(content)
+                updated_content.setdefault("validation_reports", []).append(record)
+                updated_content["validation_reports"] = updated_content["validation_reports"][-200:]
+                try:
+                    _save_content(
+                        username,
+                        project_id,
+                        updated_content,
+                        "Independent project evidence integrity validation recorded",
+                    )
+                    st.json(report)
+                    st.success("Integrity report saved in a new immutable project version.")
+                except Exception as exc:
+                    st.error(f"Project integrity report could not be saved: {type(exc).__name__}: {exc}")
+
+        content = dict(_get_project(_state_dict(PROJECTS_KEY), project_id, username).get("content") or {})
         datasets = list(content.get("datasets") or [])
         prepared_records = list(content.get("prepared_datasets") or [])
         prepared_map = _state_dict(PREPARED_KEY)
