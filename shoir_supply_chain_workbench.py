@@ -1088,6 +1088,30 @@ def render_supply_chain_workbench() -> None:
                         "order_multiple": multiple,
                         "assumption_type": "USER_DECLARED_SCENARIO_NOT_OBSERVED_DATA",
                     }
+                    eoq_evidence = pd.DataFrame([{
+                        **inputs,
+                        **{
+                            key: value for key, value in result.items()
+                            if isinstance(value, (str, int, float, bool)) or value is None
+                        },
+                    }])
+                    eoq_source_bytes = safe_csv_bytes(pd.DataFrame([inputs]))
+                    eoq_artifact = {
+                        "label": "Economic order quantity (EOQ) scenario",
+                        "table_json": eoq_evidence.to_json(orient="split", date_format="iso"),
+                        "summary": result,
+                        "source_file_name": "eoq_scenario_user_declared_inputs.csv",
+                        "source_sha256": hashlib.sha256(eoq_source_bytes).hexdigest(),
+                        "provenance": "USER_DECLARED_ASSUMPTIONS",
+                        "source_reference": "User-entered EOQ assumptions; not observed operational data",
+                        "observation_period": "Annual planning scenario",
+                        "unit": f"Units; costs in {cost_currency}",
+                        "calculated_at_utc": datetime.now(timezone.utc).isoformat(),
+                        "status": "PLANNING_SCENARIO_NOT_OPERATIONAL_RECOMMENDATION",
+                    }
+                    artifacts = dict(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {})
+                    artifacts["eoq_scenario"] = eoq_artifact
+                    st.session_state["shoir_supply_chain_analysis_artifacts"] = artifacts
                     st.session_state["shoir_supply_chain_eoq_result"] = result
                     st.session_state["shoir_supply_chain_eoq_inputs"] = inputs
                 except Exception as exc:
@@ -1103,6 +1127,8 @@ def render_supply_chain_workbench() -> None:
                         if isinstance(value, (str, int, float, bool)) or value is None
                     },
                 }])
+                eoq_source_bytes = safe_csv_bytes(pd.DataFrame([eoq_inputs]))
+                eoq_artifact = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("eoq_scenario")
                 st.download_button(
                     "Download EOQ inputs and result",
                     safe_csv_bytes(eoq_evidence),
@@ -1110,6 +1136,13 @@ def render_supply_chain_workbench() -> None:
                     "text/csv",
                     key="sc_eoq_export",
                 )
+                if isinstance(eoq_artifact, dict):
+                    _render_project_attachment(
+                        "eoq_scenario",
+                        eoq_artifact,
+                        eoq_evidence,
+                        eoq_source_bytes,
+                    )
                 st.caption(
                     "This scenario record is based on user-entered assumptions. It is not an observed operational result."
                 )
