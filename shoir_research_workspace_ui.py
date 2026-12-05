@@ -41,6 +41,8 @@ from shoir_research_data import (
     read_research_source,
     run_holdout_regression,
     run_two_group_analysis,
+    run_before_after_analysis,
+    run_correlation_analysis,
     safe_csv_bytes,
     summarize_numeric_columns,
     validate_research_dataset,
@@ -1484,6 +1486,126 @@ def render_research_project_workspace(username: str) -> None:
                             st.info("No suitable categorical grouping variable is available.")
                     else:
                         st.info("Select a dataset with numeric measurement columns.")
+
+                with st.expander("Paired before-and-after analysis", expanded=False):
+                    numeric_columns = [
+                        column for column in columns
+                        if pd.api.types.is_numeric_dtype(frame[column])
+                        or pd.to_numeric(frame[column], errors="coerce").notna().any()
+                    ]
+                    if len(numeric_columns) >= 2:
+                        subject_candidates = [
+                            column for column in columns
+                            if column not in numeric_columns or frame[column].nunique(dropna=True) == len(frame)
+                        ]
+                        subject_column = st.selectbox(
+                            "Unique subject / matched-pair identifier",
+                            subject_candidates or columns,
+                            key=f"rp_paired_subject_{project_id}",
+                        )
+                        pair_columns = st.columns(2)
+                        before_column = pair_columns[0].selectbox(
+                            "Before measurement", numeric_columns,
+                            key=f"rp_paired_before_{project_id}",
+                        )
+                        after_candidates = [item for item in numeric_columns if item != before_column]
+                        after_column = pair_columns[1].selectbox(
+                            "After measurement", after_candidates or numeric_columns,
+                            key=f"rp_paired_after_{project_id}",
+                        )
+                        paired_method = st.selectbox(
+                            "Paired method",
+                            ["paired_t", "wilcoxon"],
+                            format_func=lambda value: "Paired-samples t-test" if value == "paired_t" else "Wilcoxon signed-rank test",
+                            key=f"rp_paired_method_{project_id}",
+                        )
+                        if st.button(
+                            "Run matched before-and-after analysis",
+                            key=f"rp_paired_run_{project_id}",
+                            disabled=archived or before_column == after_column,
+                        ):
+                            try:
+                                result = run_before_after_analysis(
+                                    frame,
+                                    subject_column=subject_column,
+                                    before_column=before_column,
+                                    after_column=after_column,
+                                    method=paired_method,
+                                )
+                                record = {
+                                    "record_id": hashlib.sha256((_frame_fingerprint(frame) + "paired" + _now()).encode()).hexdigest()[:24],
+                                    "method": result["method"],
+                                    "dataset": selected,
+                                    "data_sha256": _frame_fingerprint(frame),
+                                    "result": result,
+                                    "created_at_utc": _now(),
+                                }
+                                _record_project_output(
+                                    username, project_id,
+                                    collection="analysis_records",
+                                    record=record,
+                                    message="Paired before-and-after analysis saved",
+                                )
+                                st.json(result)
+                            except Exception as exc:
+                                st.error(f"Paired analysis refused or failed safely: {type(exc).__name__}: {exc}")
+                    else:
+                        st.info("At least two numeric measurement columns are required.")
+
+                with st.expander("Correlation analysis", expanded=False):
+                    numeric_columns = [
+                        column for column in columns
+                        if pd.api.types.is_numeric_dtype(frame[column])
+                        or pd.to_numeric(frame[column], errors="coerce").notna().any()
+                    ]
+                    if len(numeric_columns) >= 2:
+                        corr_columns = st.columns(2)
+                        x_column = corr_columns[0].selectbox(
+                            "Variable X", numeric_columns,
+                            key=f"rp_corr_x_{project_id}",
+                        )
+                        y_options = [item for item in numeric_columns if item != x_column]
+                        y_column = corr_columns[1].selectbox(
+                            "Variable Y", y_options or numeric_columns,
+                            key=f"rp_corr_y_{project_id}",
+                        )
+                        corr_method = st.selectbox(
+                            "Correlation method",
+                            ["pearson", "spearman"],
+                            format_func=lambda value: "Pearson (linear association)" if value == "pearson" else "Spearman (rank / monotonic association)",
+                            key=f"rp_corr_method_{project_id}",
+                        )
+                        if st.button(
+                            "Calculate selected correlation",
+                            key=f"rp_corr_run_{project_id}",
+                            disabled=archived or x_column == y_column,
+                        ):
+                            try:
+                                result = run_correlation_analysis(
+                                    frame,
+                                    x_column=x_column,
+                                    y_column=y_column,
+                                    method=corr_method,
+                                )
+                                record = {
+                                    "record_id": hashlib.sha256((_frame_fingerprint(frame) + "corr" + _now()).encode()).hexdigest()[:24],
+                                    "method": result["method"],
+                                    "dataset": selected,
+                                    "data_sha256": _frame_fingerprint(frame),
+                                    "result": result,
+                                    "created_at_utc": _now(),
+                                }
+                                _record_project_output(
+                                    username, project_id,
+                                    collection="analysis_records",
+                                    record=record,
+                                    message="Correlation analysis saved",
+                                )
+                                st.json(result)
+                            except Exception as exc:
+                                st.error(f"Correlation analysis refused or failed safely: {type(exc).__name__}: {exc}")
+                    else:
+                        st.info("At least two numeric measurement columns are required.")
 
                 with st.expander("Holdout regression", expanded=False):
                     numeric_columns = [
