@@ -17,17 +17,6 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from shoir_ieom_research import (
-    CONFIDENTIALITY_LEVELS,
-    PROVENANCE_TYPES,
-    TEMPLATE_DEFINITIONS,
-    build_dataset_evidence_bundle,
-    build_dataset_manifest,
-    find_duplicate_csv_headers,
-    build_supply_chain_template_bundle,
-    validate_supply_chain_dataset,
-)
-
 from industrial_experience import FEATURES_60, ensure_experience_db, feature_stats, log_copilot_action
 from research_quality import (
     audit_code, bootstrap_mean_ci, fit_surrogate, hypothesis_test,
@@ -58,6 +47,8 @@ except PermissionError as exc:
 
 ensure_experience_db()
 
+st.info("Use Projects & Linked Data for actual study work: source files, provenance, quality checks, joins, statistical analysis, reproducibility, project history and manuscript evidence are linked to one project. The other tabs contain separate demonstrations and diagnostic utilities; their seeded examples are not research observations.")
+
 st.markdown("""
 <style>
 .rq-hero{padding:30px;border-radius:24px;background:linear-gradient(135deg,#10162b 0%,#252b69 55%,#0d766e 100%);color:#fff;box-shadow:0 20px 50px rgba(15,23,42,.18);overflow:hidden;position:relative}
@@ -81,7 +72,7 @@ b.metric("Research utilities", "8")
 c.metric("Evidence mode", "Computed")
 d.metric("User", USER)
 
-tabs = st.tabs(["📊 Statistics", "🤖 Regression & Surrogates", "🧪 Stress Lab", "🔐 Reproducibility", "🛡️ Code & Peer Review", "🧭 60-Capability Map", "📦 University Data Intake", "🗂️ Projects & Linked Data"])
+tabs = st.tabs(["📊 Statistics", "🤖 Regression & Surrogates", "🧪 Stress Lab", "🔐 Reproducibility", "🛡️ Code & Peer Review", "🧭 60-Capability Map", "🗂️ Projects & Linked Data"])
 
 with tabs[0]:
     st.subheader("Rigorous hypothesis testing")
@@ -214,244 +205,6 @@ with tabs[5]:
 
 
 with tabs[6]:
-    st.subheader("University operations data intake")
-    st.markdown(
-        "Prepare a genuine academic case study from approved university inventory, procurement, "
-        "or stockout records. The tool checks structure and preserves the original upload in an "
-        "evidence bundle; it does not authenticate the source or prove that a study is valid."
-    )
-    st.warning(
-        "Obtain professor/university and data-owner permission before collecting real records. "
-        "Remove personal, student, employee, patient, commercially sensitive, and restricted data. "
-        "Uploads are processed in this Streamlit session only by this workflow; this page does not "
-        "write the uploaded source table into the research database."
-    )
-    st.download_button(
-        "Download blank data-collection templates",
-        data=build_supply_chain_template_bundle(),
-        file_name="shoir_research_data_collection_templates.zip",
-        mime="application/zip",
-        key="research_download_templates",
-    )
-
-    template_options = {
-        key: value["label"] for key, value in TEMPLATE_DEFINITIONS.items()
-    }
-    selected_template = st.selectbox(
-        "Dataset type",
-        options=list(template_options),
-        format_func=lambda key: template_options[key],
-        key="ieom_template_type",
-    )
-    uploaded = st.file_uploader(
-        "Upload a CSV export",
-        type=["csv"],
-        key="research_dataset_upload",
-        help="Keep an unchanged copy of the original source export outside this application.",
-    )
-    if uploaded is not None:
-        source_bytes = uploaded.getvalue()
-        try:
-            intake_frame = pd.read_csv(io.BytesIO(source_bytes), dtype=str)
-        except Exception as exc:
-            intake_frame = None
-            st.error(f"Could not read this CSV safely: {exc}")
-
-        if intake_frame is not None:
-            st.caption(f"Source file: {uploaded.name} · {len(intake_frame):,} row(s) · {len(intake_frame.columns):,} column(s)")
-            st.dataframe(intake_frame.head(30), use_container_width=True, hide_index=True)
-            st.caption("Preview only. The original uploaded bytes are preserved in the downloadable evidence bundle.")
-
-            meta_a, meta_b = st.columns(2)
-            with meta_a:
-                dataset_name = st.text_input("Dataset name", value=uploaded.name, key="research_dataset_name")
-                dataset_description = st.text_area("Dataset description", key="ieom_dataset_description")
-                dataset_source = st.text_input(
-                    "Source system / record owner",
-                    placeholder="e.g. university central stores export (approved)",
-                    key="ieom_dataset_source",
-                )
-                dataset_owner = st.text_input("Data owner / responsible unit", key="ieom_dataset_owner")
-                collection_method = st.text_input(
-                    "Collection method",
-                    placeholder="e.g. approved stores transaction export; manual count sheet",
-                    key="ieom_collection_method",
-                )
-                observation_period = st.text_input(
-                    "Observation period",
-                    placeholder="e.g. 2026-09-01 to 2026-11-30",
-                    key="ieom_observation_period",
-                )
-            with meta_b:
-                provenance = st.selectbox(
-                    "Provenance classification",
-                    options=list(PROVENANCE_TYPES),
-                    index=list(PROVENANCE_TYPES).index("IMPORTED"),
-                    key="ieom_provenance",
-                )
-                confidentiality = st.selectbox(
-                    "Confidentiality classification",
-                    options=list(CONFIDENTIALITY_LEVELS),
-                    index=list(CONFIDENTIALITY_LEVELS).index("INTERNAL"),
-                    key="ieom_confidentiality",
-                )
-                dataset_version = st.text_input("Dataset version", value="1.0", key="ieom_dataset_version")
-                preprocessing = st.text_area(
-                    "Preprocessing / transformations already applied",
-                    value="None recorded",
-                    key="ieom_preprocessing",
-                )
-                exclusions = st.text_area(
-                    "Excluded records and reasons",
-                    value="None recorded",
-                    key="ieom_exclusions",
-                )
-
-            dictionary_text = st.text_area(
-                "Data dictionary (one field per line: column | meaning | unit)",
-                placeholder="quantity | Issued or received quantity | each\nunit_cost | Unit acquisition cost | SAR per unit",
-                key="ieom_data_dictionary",
-            )
-            data_dictionary = {}
-            for line in dictionary_text.splitlines():
-                parts = [part.strip() for part in line.split("|", 2)]
-                if len(parts) >= 2 and parts[0]:
-                    data_dictionary[parts[0]] = {
-                        "meaning": parts[1],
-                        "unit": parts[2] if len(parts) > 2 and parts[2] else "unspecified",
-                    }
-
-            real_permission_confirmed = True
-            permission_reference = ""
-            if provenance == "REAL":
-                real_permission_confirmed = st.checkbox(
-                    "I confirm that the relevant institution/data owner has permitted this use and the uploaded data have been screened for personal and restricted information.",
-                    key="ieom_real_permission_attestation",
-                )
-                permission_reference = st.text_input(
-                    "Permission reference / approval record ID",
-                    placeholder="Enter the reference issued by the institution or data owner",
-                    key="ieom_permission_reference",
-                )
-                if not real_permission_confirmed or not permission_reference.strip():
-                    st.info("Real-data evidence export is disabled until permission is attested and a permission reference is recorded. The reference is user-supplied and is not independently verified.")
-
-            intake_form_payload = {
-                "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
-                "template": selected_template,
-                "dataset_name": dataset_name,
-                "description": dataset_description,
-                "source": dataset_source,
-                "owner": dataset_owner,
-                "observation_period": observation_period,
-                "collection_method": collection_method,
-                "permission_reference": permission_reference,
-                "provenance": provenance,
-                "confidentiality": confidentiality,
-                "dataset_version": dataset_version,
-                "preprocessing": preprocessing,
-                "exclusions": exclusions,
-                "data_dictionary": data_dictionary,
-                "real_permission_confirmed": real_permission_confirmed,
-            }
-            intake_form_fingerprint = hashlib.sha256(
-                json.dumps(intake_form_payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
-            ).hexdigest()
-
-            if st.button(
-                "Inspect dataset and build evidence bundle",
-                type="primary",
-                disabled=(provenance == "REAL" and (not real_permission_confirmed or not permission_reference.strip())),
-                key="research_inspect_dataset",
-            ):
-                try:
-                    quality_report = validate_supply_chain_dataset(intake_frame, selected_template)
-                    raw_duplicate_headers = find_duplicate_csv_headers(source_bytes)
-                    if raw_duplicate_headers:
-                        quality_report["duplicate_column_names"] = sorted(
-                            set(quality_report["duplicate_column_names"]) | set(raw_duplicate_headers)
-                        )
-                        quality_report["errors"].append(
-                            "Repeated header(s) in original CSV: " + ", ".join(raw_duplicate_headers)
-                        )
-                        quality_report["status"] = "BLOCKED"
-                    manifest = build_dataset_manifest(
-                        intake_frame,
-                        dataset_name=dataset_name,
-                        description=dataset_description,
-                        source=dataset_source,
-                        provenance=provenance,
-                        owner=dataset_owner,
-                        observation_period=observation_period,
-                        data_dictionary=data_dictionary,
-                        preprocessing=preprocessing,
-                        exclusions=exclusions,
-                        confidentiality=confidentiality,
-                        permission_reference=permission_reference,
-                        collection_method=collection_method,
-                        source_file_name=uploaded.name,
-                        source_bytes=source_bytes,
-                        dataset_version=dataset_version,
-                    )
-                    evidence_zip = build_dataset_evidence_bundle(
-                        source_bytes=source_bytes,
-                        source_file_name=uploaded.name,
-                        manifest=manifest,
-                        quality_report=quality_report,
-                    )
-                    st.session_state["ieom_intake_evidence"] = {
-                        "source_name": uploaded.name,
-                        "source_sha256": manifest["source_bytes_sha256"],
-                        "form_fingerprint": intake_form_fingerprint,
-                        "quality": quality_report,
-                        "manifest": manifest,
-                        "bundle": evidence_zip,
-                    }
-                except Exception as exc:
-                    st.error(f"Evidence preparation failed safely: {exc}")
-
-            evidence = st.session_state.get("ieom_intake_evidence")
-            if evidence and evidence.get("source_name") == uploaded.name and evidence.get("form_fingerprint") == intake_form_fingerprint:
-                quality = evidence["quality"]
-                if quality["status"] == "IMPORT_READY":
-                    st.success("Template checks passed. This is not a research-readiness or model-validation pass.")
-                elif quality["status"] == "REVIEW":
-                    st.warning("Review the data-quality warnings before analysis.")
-                else:
-                    st.error("Blocking data-quality issues were found. Correct the source or document a justified treatment before proceeding.")
-                st.json({
-                    "status": quality["status"],
-                    "row_count": quality["row_count"],
-                    "column_count": quality["column_count"],
-                    "required_columns_missing": quality["required_columns_missing"],
-                    "duplicate_key_rows": quality["duplicate_key_rows"],
-                    "invalid_dates_by_column": quality["invalid_dates_by_column"],
-                    "invalid_numeric_by_column": quality["invalid_numeric_by_column"],
-                    "negative_values_by_column": quality["negative_values_by_column"],
-                    "warnings": quality["warnings"],
-                    "errors": quality["errors"],
-                    "records_modified_or_removed": quality["records_modified_or_removed"],
-                    "interpretation": quality["interpretation"],
-                })
-                st.download_button(
-                    "Download original data + provenance and quality evidence",
-                    data=evidence["bundle"],
-                    file_name="shoir_research_dataset_evidence.zip",
-                    mime="application/zip",
-                    key="ieom_download_evidence",
-                )
-                st.download_button(
-                    "Download provenance manifest (JSON)",
-                    data=json.dumps(evidence["manifest"], indent=2, ensure_ascii=False).encode("utf-8"),
-                    file_name="shoir_research_provenance_manifest.json",
-                    mime="application/json",
-                    key="ieom_download_manifest",
-                )
-    else:
-        st.info("Choose a dataset type, download the blank templates, and upload a CSV when an approved source is available.")
-
-st.divider()
-with tabs[7]:
     render_research_project_workspace(USER)
 
 st.caption("Research calculations are executed locally from the supplied table. Benchmark, journal, cloud, quantum, and live-IoT claims are not presented as verified unless a real connector or evidence source is attached.")
