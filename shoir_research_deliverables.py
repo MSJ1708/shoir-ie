@@ -465,7 +465,9 @@ def render_research_deliverables(
             saved=dict(data.get("brief") or {})
     except (ValueError,TypeError,AttributeError):
         pass
-    state_key="shoir_research_deliverable_brief"
+    scope_id=str(study_id or loaded.get("study_id") or "new").strip()
+    scope_token=re.sub(r"[^A-Za-z0-9_-]", "_", scope_id)[:80] or "new"
+    state_key="shoir_research_deliverable_brief_" + scope_token
     if state_key not in st.session_state:
         initial=dict(saved)
         for key,source in (("title","title"),("research_question","research_question"),("objectives","objective"),("methodology","methodology"),("data_source","data_source")):
@@ -477,7 +479,7 @@ def render_research_deliverables(
     brief=normalise_brief(st.session_state[state_key])
     types=["General industrial engineering research","Supply Chain & Logistics case study","Operations research / optimization study","Simulation or productivity study","Other applied engineering research"]
     with st.expander("Project brief — save and reuse across deliverables",expanded=not bool(brief["title"])):
-        with st.form("shoir_research_deliverables_form"):
+        with st.form("shoir_research_deliverables_form_" + scope_token):
             title=st.text_input("Project title",brief["title"])
             ptype=st.selectbox("Project type",types,index=types.index(brief["project_type"]) if brief["project_type"] in types else 0)
             authors=st.text_input("Authors in intended order",brief["authors"])
