@@ -26,6 +26,7 @@ from shoir_supply_chain_advanced import (
     optimize_multi_period_network,
     reconcile_physical_counts,
 )
+from shoir_validation_center import validate_time_phased_network_solution
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 SENSITIVE_HEADER_TOKENS = (
@@ -660,6 +661,15 @@ def render_supply_chain_workbench() -> None:
                             scenario_id=selected_scenario,
                             total_budget=budget_value,
                         )
+                        independent_validation = validate_time_phased_network_solution(
+                            demand_frame, lane_frame, result,
+                            scenario_id=selected_scenario,
+                            total_budget=budget_value,
+                        )
+                        result["independent_validation"] = independent_validation
+                        if independent_validation["status"] == "FAILED":
+                            result["recommended_decisions"] = False
+                            result["status"] = "INDEPENDENT_VALIDATION_FAILED"
                         st.session_state["shoir_supply_chain_network_milp"] = result
                         network_bundle = io.BytesIO()
                         demand_raw = demand_upload.getvalue()
@@ -729,8 +739,16 @@ def render_supply_chain_workbench() -> None:
                         "text/csv",
                         key="sc_network_inventory_export",
                     )
-                st.subheader("Independent feasibility checks")
+                st.subheader("Solver feasibility checks")
                 st.dataframe(pd.DataFrame(result.get("feasibility_checks") or []), use_container_width=True, hide_index=True)
+                st.subheader("Independent post-solver validation")
+                independent_report = result.get("independent_validation")
+                if independent_report:
+                    st.json(independent_report)
+                    if independent_report.get("status") == "FAILED":
+                        st.error("Independent validation found a defect. Do not use the optimizer output as a recommendation.")
+                    elif independent_report.get("status") == "REQUIRES_REVIEW":
+                        st.warning("Arithmetic constraints passed, but the report includes external/source assumptions that still require human review.")
                 network_artifact = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("network_multi_sku_milp")
                 network_sources = st.session_state.get("shoir_supply_chain_network_sources") or {}
                 network_raw = network_sources.get("bundle_bytes")
