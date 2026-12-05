@@ -786,6 +786,11 @@ def run_holdout_regression(
     )
     if set(train_idx) & set(test_idx):
         raise RuntimeError("Train and holdout partitions overlap.")
+    if len(test_idx) < 2:
+        raise ValueError(
+            "The selected holdout fraction produces fewer than two holdout rows. "
+            "Increase the test fraction or provide more observations so R-squared is defined."
+        )
     model = LinearRegression()
     model.fit(prepared.loc[train_idx, features], prepared.loc[train_idx, target_column])
     predicted = model.predict(prepared.loc[test_idx, features])
