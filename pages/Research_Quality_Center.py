@@ -36,8 +36,16 @@ from research_quality import (
 )
 
 st.set_page_config(page_title="Shoir-IE Research Quality Center", page_icon="🔬", layout="wide")
+USER = str(st.session_state.get("current_user") or "").strip()
+if (
+    not bool(st.session_state.get("authenticated"))
+    or not USER
+    or USER.casefold() in {"guest", "guest visitor"}
+):
+    st.error("Sign in with an authenticated SHOIR-IE account to use the Research Quality Center.")
+    st.stop()
+
 ensure_experience_db()
-USER = st.session_state.get("current_user", "research-user")
 
 st.markdown("""
 <style>
