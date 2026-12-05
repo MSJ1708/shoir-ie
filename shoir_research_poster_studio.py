@@ -115,9 +115,21 @@ def _select_computed_chart() -> dict[str, Any] | None:
         st.warning("The selected columns need at least two usable rows.")
         return None
 
-    source_hash = str(record.get("source_sha256") or "")
+    source_hash = str(
+        record.get("source_dataset_sha256")
+        or record.get("data_sha256")
+        or record.get("source_sha256")
+        or ""
+    )
+    source_file_hashes = dict(record.get("source_file_sha256s") or {})
     source_label = str(record.get("source_reference") or record.get("source_file_name") or "User-supplied analysis")
-    source_label += f" · {str(record.get('source_file_name') or 'source')} · SHA-256 {source_hash[:16]}…"
+    source_label += f" · dataset SHA-256 {source_hash[:16]}…"
+    if source_file_hashes:
+        source_label += " · original file SHA-256: " + "; ".join(
+            f"{key[:8]}={str(value)[:12]}…" for key, value in source_file_hashes.items()
+        )
+    elif record.get("source_file_name"):
+        source_label += f" · source file SHA-256 {str(record.get('source_sha256') or '')[:16]}…"
     chart_title = st.text_input(
         "Chart title",
         value=f"{measure} by {category}",
@@ -133,6 +145,7 @@ def _select_computed_chart() -> dict[str, Any] | None:
         "project_id": str(record.get("project_id") or ""),
         "analysis_record_id": str(record.get("analysis_record_id") or ""),
         "chart_source_sha256": source_hash,
+        "chart_source_file_sha256s": source_file_hashes,
         "chart_output_sha256": str(record.get("output_sha256") or ""),
     }
 
