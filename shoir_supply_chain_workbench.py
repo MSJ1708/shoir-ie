@@ -41,11 +41,78 @@ def read_supply_chain_upload(uploaded: Any) -> tuple[pd.DataFrame, bytes]:
         raise ValueError("Upload must be non-empty and no larger than 20 MB.")
     name = str(uploaded.name or "").lower()
     if name.endswith(".csv"):
-        frame = pd.read_csv(io.BytesIO(raw))
-    elif name.endswith((".xlsx", ".xls")):
-        frame = pd.read_excel(io.BytesIO(raw), sheet_name=0)
+        # Preserve SKU/PO/supplier IDs and literal codes (including leading
+        # zeroes and "NA") exactly. Numeric coercion belongs to the selected
+        # calculation, not to file ingestion.
+        frame = pd.read_csv(
+            io.BytesIO(raw),
+            encoding="utf-8-sig",
+            dtype=str,
+            keep_default_na=False,
+            na_filter=False,
+            low_memory=False,
+            skip_blank_lines=False,
+        )
+    elif name.endswith(".xlsx"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                members = archive.infolist()
+                expanded_bytes = sum(item.file_size for item in members)
+                if (
+                    len(members) > 2_000
+                    or expanded_bytes > 150 * 1024 * 1024
+                    or any(
+                        item.file_size > 80 * 1024 * 1024
+                        or (
+                            item.compress_size > 0
+                            and item.file_size / item.compress_size > 200
+                        )
+                        for item in members
+                    )
+                ):
+                    raise ValueError("Excel workbook exceeds safe archive expansion limits.")
+                if archive.testzip() is not None:
+                    raise ValueError("Excel workbook contains a corrupt archive member.")
+                if "[Content_Types].xml" not in archive.namelist() or "xl/workbook.xml" not in archive.namelist():
+                    raise ValueError("Uploaded XLSX file is not a valid Excel workbook.")
+            from openpyxl import load_workbook
+            book = load_workbook(io.BytesIO(raw), read_only=True, data_only=False)
+            try:
+                formula_cells = []
+                for sheet in book.worksheets:
+                    if (sheet.max_row or 0) > 500_001 or (sheet.max_column or 0) > 250:
+                        raise ValueError("Excel workbook exceeds the 500,000-row or 250-column limit.")
+                    for row_index, row in enumerate(sheet.iter_rows(values_only=False), start=1):
+                        for cell in row:
+                            if isinstance(cell.value, str) and cell.value.startswith("="):
+                                formula_cells.append(f"{sheet.title}!{cell.coordinate}")
+                                if len(formula_cells) >= 10:
+                                    break
+                        if len(formula_cells) >= 10:
+                            break
+                    if len(formula_cells) >= 10:
+                        break
+            finally:
+                book.close()
+            if formula_cells:
+                raise ValueError(
+                    "Excel formula cells are not accepted for supply-chain calculations. "
+                    "Replace them with reviewed static values first. Examples: "
+                    + ", ".join(formula_cells)
+                )
+            frame = pd.read_excel(
+                io.BytesIO(raw),
+                sheet_name=0,
+                dtype=str,
+                keep_default_na=False,
+                engine="openpyxl",
+            )
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Excel upload failed safe validation: {type(exc).__name__}.") from exc
     else:
-        raise ValueError("Upload a CSV or Excel workbook.")
+        raise ValueError("Upload a UTF-8 CSV or XLSX workbook. Legacy XLS and macro-enabled formats are not accepted.")
     if frame.empty:
         raise ValueError("The first worksheet/table contains no data rows.")
     if frame.columns.duplicated().any():
