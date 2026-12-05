@@ -765,12 +765,21 @@ def render_supply_chain_workbench() -> None:
                             "bundle_bytes": network_raw,
                         }
                         st.session_state["shoir_supply_chain_network_sources"] = network_sources
-                        if result.get("recommended_decisions") and isinstance(result.get("orders"), pd.DataFrame) and not result["orders"].empty:
+                        if (
+                            result.get("recommended_decisions")
+                            and isinstance(result.get("orders"), pd.DataFrame)
+                            and isinstance(result.get("inventory_plan"), pd.DataFrame)
+                        ):
                             summary = {k: v for k, v in result.items() if not isinstance(v, pd.DataFrame)}
-                            output_table = result["orders"]
+                            has_orders = not result["orders"].empty
+                            # A feasible zero-order solution is still valid evidence:
+                            # preserve the period-level inventory/service plan rather
+                            # than hiding the run because no purchase was required.
+                            output_table = result["orders"] if has_orders else result["inventory_plan"]
                             artifacts = dict(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {})
                             artifacts["network_multi_sku_milp"] = {
-                                "label": "Time-phased multi-SKU multi-location replenishment optimization",
+                                "label": "Time-phased multi-SKU multi-location replenishment optimization"
+                                + ("" if has_orders else " (no purchase required under supplied assumptions)"),
                                 "table_json": output_table.to_json(orient="split"),
                                 "summary": summary,
                                 "source_file_name": "multi_sku_network_optimizer_inputs.zip",
@@ -781,6 +790,7 @@ def render_supply_chain_workbench() -> None:
                                 "unit": "source units",
                                 "calculated_at_utc": datetime.now(timezone.utc).isoformat(),
                                 "status": result.get("status"),
+                                "evidence_table_type": "SUPPLIER_ORDERS" if has_orders else "PERIOD_INVENTORY_SERVICE",
                             }
                             st.session_state["shoir_supply_chain_analysis_artifacts"] = artifacts
                     except Exception as exc:
@@ -792,6 +802,8 @@ def render_supply_chain_workbench() -> None:
                     st.error("No feasible verified recommendation is available. Review solver status and constraints.")
                 if isinstance(result.get("orders"), pd.DataFrame):
                     st.subheader("Supplier order decisions")
+                    if result["orders"].empty and result.get("recommended_decisions"):
+                        st.info("No purchases are required for this scenario under the supplied opening stock, demand, lead times and constraints.")
                     st.dataframe(result["orders"], use_container_width=True, hide_index=True)
                     st.download_button(
                         "Export supplier order plan",
@@ -829,10 +841,15 @@ def render_supply_chain_workbench() -> None:
                     and isinstance(network_raw, bytes)
                     and hashlib.sha256(network_raw).hexdigest() == network_artifact.get("source_sha256")
                     and isinstance(result.get("orders"), pd.DataFrame)
-                    and not result["orders"].empty
+                    and isinstance(result.get("inventory_plan"), pd.DataFrame)
                 ):
+                    evidence_table = (
+                        result["orders"]
+                        if not result["orders"].empty
+                        else result["inventory_plan"]
+                    )
                     _render_project_attachment(
-                        "network_multi_sku_milp", network_artifact, result["orders"], network_raw
+                        "network_multi_sku_milp", network_artifact, evidence_table, network_raw
                     )
 
     st.caption("The existing native T071/T072 simulation tools and existing customer plan entitlements remain unchanged.")
