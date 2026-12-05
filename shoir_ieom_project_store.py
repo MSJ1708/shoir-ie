@@ -424,3 +424,80 @@ def import_project_bundle(
     )
     imported["activity_log"] = imported["activity_log"][-200:]
     return result, imported_id
+
+
+
+def compare_project_versions(
+    projects: Mapping[str, Mapping[str, Any]],
+    project_id: str,
+    *,
+    owner: str,
+    version_a: int,
+    version_b: int,
+) -> dict[str, Any]:
+    """Compare two immutable snapshots without changing project history."""
+    project = _owned_project(projects or {}, project_id, owner)
+    versions = project.get("versions") or []
+
+    def load(number: int) -> dict[str, Any]:
+        selected = next(
+            (
+                item for item in versions
+                if isinstance(item, Mapping) and int(item.get("version", 0)) == int(number)
+            ),
+            None,
+        )
+        if selected is None:
+            raise KeyError(f"Research project version {number} does not exist.")
+        snapshot = _json_copy(selected.get("content_snapshot") or {})
+        if not hmac.compare_digest(_sha256(snapshot), str(selected.get("sha256") or "")):
+            raise ValueError(f"Saved version {number} checksum failed; comparison was refused.")
+        return snapshot
+
+    left = load(version_a)
+    right = load(version_b)
+    changes: list[dict[str, Any]] = []
+
+    def walk(path: str, old: Any, new: Any) -> None:
+        if type(old) is dict and type(new) is dict:
+            for key in sorted(set(old) | set(new)):
+                child = f"{path}.{key}" if path else str(key)
+                if key not in old:
+                    changes.append({"path": child, "change": "ADDED", "before": None, "after": new[key]})
+                elif key not in new:
+                    changes.append({"path": child, "change": "REMOVED", "before": old[key], "after": None})
+                else:
+                    walk(child, old[key], new[key])
+            return
+        if old != new:
+            changes.append({"path": path or "$", "change": "CHANGED", "before": old, "after": new})
+
+    walk("", left, right)
+    return {
+        "project_id": str(project_id),
+        "version_a": int(version_a),
+        "version_b": int(version_b),
+        "sha256_a": _sha256(left),
+        "sha256_b": _sha256(right),
+        "change_count": len(changes),
+        "changes": changes[:500],
+        "truncated": len(changes) > 500,
+    }
+
+
+def delete_project(
+    projects: Mapping[str, Mapping[str, Any]],
+    project_id: str,
+    *,
+    owner: str,
+    confirmation_title: str,
+) -> dict[str, Any]:
+    """Permanently delete an owner-scoped project after exact-title confirmation."""
+    project = _owned_project(projects or {}, project_id, owner)
+    expected = str(project.get("title") or "").strip()
+    supplied = str(confirmation_title or "").strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise ValueError("Exact project-title confirmation is required for permanent deletion.")
+    result = copy.deepcopy(dict(projects or {}))
+    del result[str(project_id)]
+    return result
