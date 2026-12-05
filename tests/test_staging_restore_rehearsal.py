@@ -7,6 +7,7 @@ import pytest
 
 from scripts.staging_restore_rehearsal import (
     load_objects,
+    measure_recovery_point,
     parse_utc,
     safe_object_path,
     normalize_bucket_config,
@@ -65,6 +66,57 @@ def test_parse_utc_requires_timezone_and_normalizes() -> None:
     assert parsed.isoformat() == "2026-11-22T09:00:00+00:00"
     with pytest.raises(ValueError, match="timezone"):
         parse_utc("2026-11-22T12:00:00")
+
+
+def test_measure_recovery_point_uses_verified_data_completion_for_rpo() -> None:
+    manifest = {
+        "export_started_at_utc": "2026-12-05T10:00:00Z",
+        "recovery_point_completed_at_utc": "2026-12-05T10:15:00Z",
+        "created_at_utc": "2026-12-05T10:16:00Z",
+        "rpo_measurement_basis": "DATABASE_AND_STORAGE_DATA_VERIFIED",
+    }
+    restore_started = parse_utc("2026-12-05T11:00:00Z")
+
+    result = measure_recovery_point(manifest, restore_started)
+
+    assert result["rpo_seconds"] == 2700
+    assert result["recovery_point_completed_at"].isoformat() == "2026-12-05T10:15:00+00:00"
+    assert result["manifest_created_at"].isoformat() == "2026-12-05T10:16:00+00:00"
+    assert result["rpo_measurement_basis"] == "DATABASE_AND_STORAGE_DATA_VERIFIED"
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"recovery_point_completed_at_utc": "2026-12-05T09:59:00Z"}, "precede export start"),
+        ({"created_at_utc": "2026-12-05T10:14:00Z"}, "cannot precede verified"),
+        ({"rpo_measurement_basis": "EXPORT_STARTED"}, "does not declare"),
+    ],
+)
+def test_measure_recovery_point_rejects_invalid_manifest_timestamps(
+    changes: dict[str, str], message: str
+) -> None:
+    manifest = {
+        "export_started_at_utc": "2026-12-05T10:00:00Z",
+        "recovery_point_completed_at_utc": "2026-12-05T10:15:00Z",
+        "created_at_utc": "2026-12-05T10:16:00Z",
+        "rpo_measurement_basis": "DATABASE_AND_STORAGE_DATA_VERIFIED",
+    }
+    manifest.update(changes)
+
+    with pytest.raises(ValueError, match=message):
+        measure_recovery_point(manifest, parse_utc("2026-12-05T11:00:00Z"))
+
+
+def test_measure_recovery_point_rejects_restore_before_backup_completion() -> None:
+    manifest = {
+        "export_started_at_utc": "2026-12-05T10:00:00Z",
+        "recovery_point_completed_at_utc": "2026-12-05T10:15:00Z",
+        "created_at_utc": "2026-12-05T10:16:00Z",
+        "rpo_measurement_basis": "DATABASE_AND_STORAGE_DATA_VERIFIED",
+    }
+    with pytest.raises(ValueError, match="Restore began before"):
+        measure_recovery_point(manifest, parse_utc("2026-12-05T10:14:00Z"))
 
 
 def test_validate_local_target_urls_accepts_only_supabase_local_ports() -> None:
