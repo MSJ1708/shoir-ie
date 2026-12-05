@@ -55,7 +55,7 @@ def _csv_bytes(rows: Sequence[Sequence[Any]]) -> bytes:
 def build_supply_chain_template_bundle() -> bytes:
     """Return blank CSV templates and a separate, explicitly synthetic example."""
     readme = [
-        "SHOIR-IE / IEOM 2027 — university operations data templates", "",
+        "SHOIR-IE — university and organisational operations research data templates", "",
         "These templates do not prove that a university case has been approved or completed.",
         "Obtain permission from the professor/university and data owner before collecting real records.",
         "Do not include patient, student, employee, personal, restricted or commercially sensitive data.",
