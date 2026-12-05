@@ -5559,7 +5559,323 @@ def optimize_supply_chain_network(
     }
 
 
+
+def optimize_multiperiod_supply_chain_network(
+    periods: Sequence[str],
+    suppliers: Sequence[Mapping[str, Any]],
+    sites: Sequence[Mapping[str, Any]],
+    routes: Sequence[Mapping[str, Any]],
+    *,
+    unmet_demand_penalty_per_unit: float,
+    time_limit_seconds: float = 15.0,
+) -> dict[str, Any]:
+    """Optimize supplier-to-site replenishment across periods with inventory carry-over.
+
+    This is a bounded, single-echelon, time-phased transportation LP. It chooses
+    shipments, end-of-period site inventory and explicitly unmet demand. It does
+    not model supplier production scheduling, transport lead times, order minimums,
+    multiple echelons, perishability, carbon or stochastic demand.
+    """
+    if isinstance(periods, (str, bytes)) or not isinstance(periods, Sequence):
+        raise ValueError("Periods must be an ordered list of labels.")
+    labels = [str(value).strip() for value in periods]
+    if not 2 <= len(labels) <= 24 or any(not value for value in labels):
+        raise ValueError("Provide 2 through 24 non-empty planning periods.")
+    if len({value.casefold() for value in labels}) != len(labels):
+        raise ValueError("Planning period labels must be unique.")
+    for group, label in ((suppliers, "Suppliers"), (sites, "Sites"), (routes, "Routes")):
+        if isinstance(group, (str, bytes)) or not isinstance(group, Sequence) or not group:
+            raise ValueError(f"Provide a non-empty {label.lower()} list.")
+    if len(suppliers) > 50 or len(sites) > 50 or len(routes) > 500:
+        raise ValueError("The multi-period planner supports at most 50 suppliers, 50 sites and 500 routes.")
+
+    penalty = _finite_number(unmet_demand_penalty_per_unit, "Unmet-demand penalty per unit")
+    time_limit = _finite_number(time_limit_seconds, "Solver time limit")
+    if penalty <= 0:
+        raise ValueError("Unmet-demand penalty must be greater than zero.")
+    if not 0.1 <= time_limit <= 120:
+        raise ValueError("Solver time limit must be between 0.1 and 120 seconds.")
+
+    def named_record(row: Mapping[str, Any], key: str, label: str, index: int) -> str:
+        if not isinstance(row, Mapping):
+            raise ValueError(f"{label} row {index} must be an object.")
+        name = str(row.get(key, "")).strip()
+        if not name or len(name) > 120:
+            raise ValueError(f"{label} row {index} needs a non-empty {key} of at most 120 characters.")
+        return name
+
+    def period_values(
+        raw: Any,
+        field: str,
+        record_name: str,
+        *,
+        nonnegative: bool = True,
+    ) -> dict[str, float]:
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"{field} for {record_name} must be an object keyed by every planning period.")
+        missing = [period for period in labels if period not in raw]
+        unknown = [str(period) for period in raw if str(period) not in labels]
+        if missing or unknown:
+            details = []
+            if missing:
+                details.append("missing " + ", ".join(missing))
+            if unknown:
+                details.append("unknown " + ", ".join(unknown))
+            raise ValueError(f"{field} for {record_name} must match the planning periods exactly ({'; '.join(details)}).")
+        values: dict[str, float] = {}
+        for period in labels:
+            value = _finite_number(raw[period], f"{field} for {record_name} / {period}")
+            if nonnegative and value < 0:
+                raise ValueError(f"{field} for {record_name} cannot be negative.")
+            values[period] = value
+        return values
+
+    supply: dict[str, dict[str, float]] = {}
+    for index, row in enumerate(suppliers, start=1):
+        name = named_record(row, "supplier", "Supplier", index)
+        if name.casefold() in {item.casefold() for item in supply}:
+            raise ValueError("Supplier names must be unique, ignoring case.")
+        supply[name] = period_values(row.get("capacity_by_period"), "Capacity", name)
+
+    demand: dict[str, dict[str, float]] = {}
+    site_settings: dict[str, dict[str, float | None]] = {}
+    for index, row in enumerate(sites, start=1):
+        name = named_record(row, "site", "Site", index)
+        if name.casefold() in {item.casefold() for item in demand}:
+            raise ValueError("Site names must be unique, ignoring case.")
+        demand[name] = period_values(row.get("demand_by_period"), "Demand", name)
+        opening = _finite_number(row.get("opening_inventory", 0), f"Opening inventory for {name}")
+        holding = _finite_number(row.get("holding_cost_per_unit_period", 0), f"Holding cost for {name}")
+        if opening < 0 or holding < 0:
+            raise ValueError(f"Opening inventory and holding cost cannot be negative for {name}.")
+        max_inventory_raw = row.get("max_inventory")
+        max_inventory = None if max_inventory_raw in (None, "") else _finite_number(max_inventory_raw, f"Maximum inventory for {name}")
+        if max_inventory is not None and max_inventory < 0:
+            raise ValueError(f"Maximum inventory cannot be negative for {name}.")
+        site_settings[name] = {
+            "opening_inventory": opening,
+            "holding_cost_per_unit_period": holding,
+            "max_inventory": max_inventory,
+        }
+
+    route_map: dict[tuple[str, str], dict[str, Any]] = {}
+    for index, row in enumerate(routes, start=1):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"Route row {index} must be an object.")
+        supplier_name = str(row.get("supplier", "")).strip()
+        site_name = str(row.get("site", "")).strip()
+        if supplier_name not in supply or site_name not in demand:
+            raise ValueError(f"Route {index} references an unknown supplier or site.")
+        key = (supplier_name, site_name)
+        if key in route_map:
+            raise ValueError(f"Duplicate route found for {supplier_name} → {site_name}.")
+        unit_cost = _finite_number(row.get("unit_cost"), f"Unit transport cost for {supplier_name} → {site_name}")
+        if unit_cost < 0:
+            raise ValueError("Route unit transport cost cannot be negative.")
+        caps = period_values(row.get("capacity_by_period"), "Route capacity", f"{supplier_name} → {site_name}")
+        availability_raw = row.get("available_by_period")
+        if availability_raw is None:
+            available = row.get("available", True)
+            if not isinstance(available, bool):
+                raise ValueError(f"Route {supplier_name} → {site_name} available flag must be boolean.")
+            available_by_period = {period: available for period in labels}
+        else:
+            if not isinstance(availability_raw, Mapping) or set(availability_raw) != set(labels):
+                raise ValueError(f"Availability for {supplier_name} → {site_name} must define every planning period.")
+            if any(not isinstance(availability_raw[period], bool) for period in labels):
+                raise ValueError(f"Availability for {supplier_name} → {site_name} must contain boolean values.")
+            available_by_period = {period: availability_raw[period] for period in labels}
+        route_map[key] = {
+            "unit_cost": unit_cost,
+            "capacity_by_period": caps,
+            "available_by_period": available_by_period,
+        }
+
+    model = pulp.LpProblem("shoir_multiperiod_supply_chain_transport", pulp.LpMinimize)
+    shipment_vars: dict[tuple[str, str, str], Any] = {}
+    route_vars: dict[tuple[str, str], list[Any]] = {key: [] for key in route_map}
+    for route_index, (key, route) in enumerate(route_map.items(), start=1):
+        for period in labels:
+            upper = route["capacity_by_period"][period] if route["available_by_period"][period] else 0.0
+            variable = model.add_variable(
+                f"ship_{route_index}_{labels.index(period)}",
+                lowBound=0,
+                upBound=upper,
+            )
+            shipment_vars[(key[0], key[1], period)] = variable
+            route_vars[key].append(variable)
+
+    unmet_vars: dict[tuple[str, str], Any] = {}
+    inventory_vars: dict[tuple[str, str], Any] = {}
+    for site_index, site_name in enumerate(demand, start=1):
+        for period_index, period in enumerate(labels):
+            unmet_vars[(site_name, period)] = model.add_variable(
+                f"unmet_{site_index}_{period_index}", lowBound=0
+            )
+            inventory_vars[(site_name, period)] = model.add_variable(
+                f"inventory_{site_index}_{period_index}", lowBound=0
+            )
+            maximum = site_settings[site_name]["max_inventory"]
+            if maximum is not None:
+                model += inventory_vars[(site_name, period)] <= float(maximum)
+
+    transport_cost = pulp.lpSum(
+        route_map[(supplier_name, site_name)]["unit_cost"] * variable
+        for (supplier_name, site_name, _period), variable in shipment_vars.items()
+    )
+    holding_cost = pulp.lpSum(
+        float(site_settings[site_name]["holding_cost_per_unit_period"]) * inventory_vars[(site_name, period)]
+        for site_name in demand for period in labels
+    )
+    shortage_cost = penalty * pulp.lpSum(unmet_vars.values())
+    model += transport_cost + holding_cost + shortage_cost
+
+    for supplier_name, capacities in supply.items():
+        for period in labels:
+            model += pulp.lpSum(
+                variable
+                for (source, _destination, run_period), variable in shipment_vars.items()
+                if source == supplier_name and run_period == period
+            ) <= capacities[period], f"supplier_cap_{list(supply).index(supplier_name)}_{labels.index(period)}"
+
+    for site_name, period_demands in demand.items():
+        for period_index, period in enumerate(labels):
+            opening = (
+                float(site_settings[site_name]["opening_inventory"])
+                if period_index == 0
+                else inventory_vars[(site_name, labels[period_index - 1])]
+            )
+            inbound = pulp.lpSum(
+                variable
+                for (_source, destination, run_period), variable in shipment_vars.items()
+                if destination == site_name and run_period == period
+            )
+            model += (
+                inventory_vars[(site_name, period)]
+                == opening + inbound - period_demands[period] + unmet_vars[(site_name, period)]
+            ), f"site_balance_{list(demand).index(site_name)}_{period_index}"
+
+    solver = pulp.COIN_CMD(msg=False, timeLimit=time_limit)
+    try:
+        model.solve(solver)
+    except Exception as exc:
+        return {
+            "status": "SOLVER_ERROR",
+            "solver_status": "ERROR",
+            "error": f"Multi-period supply chain solver could not execute ({type(exc).__name__}). Check solver availability and model inputs.",
+            "warning": "No feasible or optimal plan is claimed when the solver could not run.",
+        }
+    solver_status = str(pulp.LpStatus.get(model.status, "Unknown"))
+    if solver_status != "Optimal":
+        return {
+            "status": solver_status.upper().replace(" ", "_"),
+            "solver_status": solver_status,
+            "warning": "A proven optimal solution was not returned. Do not use partial or time-limited solver values as an accepted plan.",
+        }
+
+    shipment_rows: list[dict[str, Any]] = []
+    for (supplier_name, site_name, period), variable in shipment_vars.items():
+        units = max(0.0, float(variable.value() or 0.0))
+        route = route_map[(supplier_name, site_name)]
+        shipment_rows.append({
+            "Period": period,
+            "Supplier": supplier_name,
+            "Site": site_name,
+            "Units shipped": units,
+            "Unit transport cost": route["unit_cost"],
+            "Route capacity": route["capacity_by_period"][period],
+            "Route available": route["available_by_period"][period],
+            "Transport cost": units * route["unit_cost"],
+        })
+
+    site_rows: list[dict[str, Any]] = []
+    for site_name, period_demands in demand.items():
+        previous_inventory = float(site_settings[site_name]["opening_inventory"])
+        for period in labels:
+            shipped = sum(
+                row["Units shipped"] for row in shipment_rows
+                if row["Site"] == site_name and row["Period"] == period
+            )
+            unmet = max(0.0, float(unmet_vars[(site_name, period)].value() or 0.0))
+            ending = max(0.0, float(inventory_vars[(site_name, period)].value() or 0.0))
+            required = period_demands[period]
+            residual = ending - (previous_inventory + shipped - required + unmet)
+            site_rows.append({
+                "Period": period,
+                "Site": site_name,
+                "Opening inventory": previous_inventory,
+                "Demand": required,
+                "Units received": shipped,
+                "Unmet demand": unmet,
+                "Ending inventory": ending,
+                "Service level (%)": (1.0 - unmet / required) * 100.0 if required > 0 else 100.0,
+                "Inventory balance residual": residual,
+            })
+            previous_inventory = ending
+
+    supplier_rows: list[dict[str, Any]] = []
+    for supplier_name, capacities in supply.items():
+        for period in labels:
+            shipped = sum(
+                row["Units shipped"] for row in shipment_rows
+                if row["Supplier"] == supplier_name and row["Period"] == period
+            )
+            supplier_rows.append({
+                "Period": period,
+                "Supplier": supplier_name,
+                "Capacity": capacities[period],
+                "Units shipped": shipped,
+                "Unused capacity": max(0.0, capacities[period] - shipped),
+            })
+
+    route_violations = []
+    for row in shipment_rows:
+        if row["Units shipped"] > row["Route capacity"] + 1e-6:
+            route_violations.append(f"{row['Supplier']} → {row['Site']} / {row['Period']}: route capacity")
+        if not row["Route available"] and row["Units shipped"] > 1e-6:
+            route_violations.append(f"{row['Supplier']} → {row['Site']} / {row['Period']}: unavailable route")
+    supplier_violations = [
+        f"{row['Supplier']} / {row['Period']}: supplier capacity"
+        for row in supplier_rows if row["Units shipped"] > row["Capacity"] + 1e-6
+    ]
+    balance_violations = [
+        f"{row['Site']} / {row['Period']}: inventory balance"
+        for row in site_rows if abs(row["Inventory balance residual"]) > 1e-5
+    ]
+    verified = not (route_violations or supplier_violations or balance_violations)
+
+    shipments = pd.DataFrame(shipment_rows)
+    site_frame = pd.DataFrame(site_rows)
+    supplier_frame = pd.DataFrame(supplier_rows)
+    result = {
+        "status": "OPTIMAL" if verified else "MODEL_VALIDATION_FAILED",
+        "solver_status": solver_status,
+        "transport_cost": float(shipments["Transport cost"].sum()) if not shipments.empty else 0.0,
+        "holding_cost": float(holding_cost.value() or 0.0),
+        "total_unmet_demand": float(site_frame["Unmet demand"].sum()) if not site_frame.empty else 0.0,
+        "unmet_demand_penalty_per_unit": penalty,
+        "objective_cost_including_holding_and_unmet_penalty": float(pulp.value(model.objective) or 0.0),
+        "total_demand": float(site_frame["Demand"].sum()) if not site_frame.empty else 0.0,
+        "total_units_shipped": float(shipments["Units shipped"].sum()) if not shipments.empty else 0.0,
+        "minimum_service_level_percent": float(site_frame["Service level (%)"].min()) if not site_frame.empty else 100.0,
+        "shipment_plan": shipments,
+        "site_period_balance": site_frame,
+        "supplier_period_utilization": supplier_frame,
+        "independent_validation": {
+            "passed": verified,
+            "route_capacity_violations": route_violations,
+            "supplier_capacity_violations": supplier_violations,
+            "inventory_balance_violations": balance_violations,
+        },
+        "method": "Time-phased, single-echelon capacitated transportation LP with site inventory carry-over, holding cost and explicit unmet demand.",
+        "assumptions": "All capacities, demand and inventories use the same quantity unit; periods are ordered and equal-duration for the holding-cost interpretation; route unit costs apply in every period; no transit lead time or multi-echelon transfer is modelled.",
+        "warning": "This is a planning model, not an ERP/MRP replacement or an accepted purchase order. Validate units, supplier commitments, route timing, inventory policy, safety stock, lead times, shelf life and all constraints with an independent supply-chain reviewer.",
+    }
+    return result
+
+
 def simulate_discrete_event_process(
+
     process_steps: Sequence[Mapping[str, Any]],
     *,
     job_count: int,
