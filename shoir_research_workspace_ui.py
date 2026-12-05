@@ -1425,8 +1425,8 @@ def render_research_project_workspace(username: str) -> None:
                     recipe = next((item for item in prepared_records if str(item.get("prepared_id")) == dataset_key), None)
                     if recipe and st.button("Rebuild from saved join specification", key=f"rp_rebuild_{project_id}_{dataset_key}", disabled=archived):
                         try:
-                            left = _load_dataset(project, str(recipe["left_dataset_id"]), username)
-                            right = _load_dataset(project, str(recipe["right_dataset_id"]), username)
+                            left = _load_dataset_option(project, str(recipe["left_dataset_id"]), username)
+                            right = _load_dataset_option(project, str(recipe["right_dataset_id"]), username)
                             rebuilt, report = join_research_datasets(
                                 left, right,
                                 left_key=str(recipe["left_key"]),
