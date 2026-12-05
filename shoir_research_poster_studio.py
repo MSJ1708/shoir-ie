@@ -39,7 +39,12 @@ def _available_project_analysis_artifacts() -> dict[str, dict[str, Any]]:
                 continue
             try:
                 raw = load_project_evidence_file(user, str(item["output_file_id"]))
-                frame = pd.read_csv(io.BytesIO(raw))
+                frame = pd.read_csv(
+                    io.BytesIO(raw),
+                    keep_default_na=False,
+                    na_filter=False,
+                    low_memory=False,
+                )
                 if frame.empty:
                     continue
                 record = {
@@ -48,6 +53,9 @@ def _available_project_analysis_artifacts() -> dict[str, dict[str, Any]]:
                     "summary": item.get("summary") or item.get("result") or {},
                     "source_file_name": str(item.get("source_filename") or item.get("output_filename") or "Project evidence"),
                     "source_sha256": str(item.get("source_sha256") or ""),
+                    "source_dataset_sha256": str(item.get("source_dataset_sha256") or item.get("data_sha256") or ""),
+                    "data_sha256": str(item.get("data_sha256") or ""),
+                    "source_file_sha256s": dict(item.get("source_file_sha256s") or {}),
                     "output_sha256": str(item.get("output_sha256") or ""),
                     "source_reference": str(item.get("source_reference") or "Owner-scoped project evidence"),
                     "unit": str(item.get("measurement_unit") or ""),
@@ -101,7 +109,11 @@ def _select_computed_chart() -> dict[str, Any] | None:
         key="poster_studio_artifact",
     )
     record, frame = usable[selected]
-    numeric = [str(c) for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
+    numeric = [
+        str(column) for column in frame.columns
+        if pd.api.types.is_numeric_dtype(frame[column])
+        or pd.to_numeric(frame[column], errors="coerce").notna().sum() >= 2
+    ]
     categorical = [str(c) for c in frame.columns if str(c) not in numeric]
     c1, c2 = st.columns(2)
     category = c1.selectbox(
@@ -110,7 +122,9 @@ def _select_computed_chart() -> dict[str, Any] | None:
         key="poster_studio_category",
     )
     measure = c2.selectbox("Chart measure", numeric, key="poster_studio_measure")
-    chart_frame = frame[[category, measure]].dropna().head(10)
+    chart_frame = frame[[category, measure]].copy()
+    chart_frame[measure] = pd.to_numeric(chart_frame[measure], errors="coerce")
+    chart_frame = chart_frame.dropna(subset=[category, measure]).head(10)
     if len(chart_frame) < 2:
         st.warning("The selected columns need at least two usable rows.")
         return None
