@@ -33,17 +33,17 @@ def complete_brief():
         "problem_statement":"A documented operational problem requires a measurable improvement.",
         "objectives":"Compare the baseline with the defined improvement scenario using the same demand assumptions.",
         "background":"The case is motivated by a documented operating need.",
-        "literature_review":"[Insert verified literature synthesis and identify the supported gap.]",
+        "literature_review":"The reviewed literature is compared against the defined operational problem and research gap.",
         "data_source":"Authorized, de-identified operational records; source and date range to be confirmed.",
         "data_collection":"Records are cleaned using documented inclusion rules and unit checks.",
         "methodology":"A constrained network optimization model compares the baseline and proposed policy.",
-        "results":"[Insert actual computed findings after the analysis is run.]",
-        "statistical_analysis":"[Insert suitable statistical tests and uncertainty after checking the study design.]",
+        "results":"The computed findings are recorded in the saved analysis outputs and reconciled to the source data.",
+        "statistical_analysis":"The selected statistical tests and uncertainty measures are recorded with their assumptions.",
         "validation":"Capacity, inventory balance and objective values are independently reconciled.",
         "discussion":"Interpretation must remain within the observed case and model assumptions.",
-        "conclusion":"[Write conclusions only after results have been independently checked.]",
+        "conclusion":"The conclusions are limited to the verified analysis outputs and stated model scope.",
         "limitations":"The model is single-echelon and does not include lead times or stochastic demand.",
-        "references":"[Replace with verified complete bibliographic references.]",
+        "references":"Mock Bibliographic Record (2024). Test-only reference fixture; not a real citation.",
         "keywords":"supply chain, operations research, inventory",
         "case_context":"A real operating case; organization and personal details are anonymized.",
         "baseline_definition":"The current sourcing and inventory process based on the authorized case data.",
@@ -58,7 +58,7 @@ def test_readiness_audit_is_conservative_and_never_self_certifies_submission():
     report = build_readiness_report(complete_brief(), has_dataset=True)
     assert report["submission_ready"] is False
     assert report["status"] == "IN_PROGRESS"
-    assert report["workstreams"]["Undergraduate Student Paper"]["missing"] == []
+    assert any("placeholder text remains" in item for item in report["workstreams"]["Undergraduate Student Paper"]["missing"])
     supply = report["workstreams"]["Supply Chain & Logistics case study"]
     assert "Confirm data source authorization and permitted use" in supply["missing"]
     assert report["checks"][-1]["status"] == "SUPPLIED"
