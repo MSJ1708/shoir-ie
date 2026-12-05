@@ -186,3 +186,65 @@ def test_network_optimizer_refuses_nonoptimal_or_infeasible_solution_recommendat
     result = optimize_multi_sku_multi_location(demand, lanes, scenario_id="base")
     assert result["status"] == "NOT_OPTIMAL"
     assert result["recommended_decisions"] is False
+
+
+
+def test_time_phased_optimizer_respects_supplier_lead_times_period_balances_and_service_targets():
+    from shoir_supply_chain_advanced import optimize_multi_period_network
+
+    demand = pd.DataFrame([
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "demand_qty": 5, "initial_inventory": 5, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 20},
+        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "base", "demand_qty": 8, "initial_inventory": 5, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 20},
+        {"sku": "B", "location": "L2", "period": 1, "scenario_id": "base", "demand_qty": 2, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 10},
+        {"sku": "B", "location": "L2", "period": 2, "scenario_id": "base", "demand_qty": 3, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 10},
+    ])
+    lanes = pd.DataFrame([
+        {"sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2, "lead_time_periods": 1, "supplier_capacity_per_period": 20, "minimum_order_quantity": 4, "order_multiple": 2},
+        {"sku": "B", "location": "L2", "supplier_id": "S2", "unit_cost": 3, "lead_time_periods": 1, "supplier_capacity_per_period": 10, "minimum_order_quantity": 3, "order_multiple": 1},
+    ])
+    result = optimize_multi_period_network(
+        demand, lanes, scenario_id="base", total_budget=100,
+    )
+    assert result["status"] == "OPTIMAL"
+    assert result["recommended_decisions"] is True
+    assert set(result["orders"]["sku"]) == {"A", "B"}
+    assert set(result["orders"]["order_period"]) == {1}
+    assert result["orders"].set_index("sku").loc["A", "order_quantity"] == pytest.approx(8)
+    assert result["orders"].set_index("sku").loc["B", "order_quantity"] == pytest.approx(3)
+    assert (result["inventory_plan"]["ending_inventory"] >= 0).all()
+    assert (result["inventory_plan"]["unmet_qty"] == 0).all()
+    assert all(item["status"] == "PASSED" for item in result["feasibility_checks"])
+    assert result["optimized"]["service_level"] == pytest.approx(1.0)
+
+
+def test_time_phased_optimizer_refuses_lead_time_that_misses_first_period_service_need():
+    from shoir_supply_chain_advanced import optimize_multi_period_network
+
+    demand = pd.DataFrame([
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "demand_qty": 3, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "base", "demand_qty": 2, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+    ])
+    lanes = pd.DataFrame([{
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1,
+        "lead_time_periods": 1, "supplier_capacity_per_period": 10,
+        "minimum_order_quantity": 1, "order_multiple": 1,
+    }])
+    result = optimize_multi_period_network(demand, lanes, scenario_id="base")
+    assert result["status"] == "NOT_OPTIMAL"
+    assert result["recommended_decisions"] is False
+
+
+def test_time_phased_optimizer_requires_full_period_panel_and_consistent_initial_stock():
+    from shoir_supply_chain_advanced import optimize_multi_period_network
+
+    demand = pd.DataFrame([
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "demand_qty": 1, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 10, "service_level": 0.9},
+        {"sku": "A", "location": "L1", "period": 3, "scenario_id": "base", "demand_qty": 1, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 10, "service_level": 0.9},
+    ])
+    lanes = pd.DataFrame([{
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1,
+        "lead_time_periods": 0, "supplier_capacity_per_period": 10,
+        "minimum_order_quantity": 1, "order_multiple": 1,
+    }])
+    with pytest.raises(ValueError, match="contiguous"):
+        optimize_multi_period_network(demand, lanes, scenario_id="base")
