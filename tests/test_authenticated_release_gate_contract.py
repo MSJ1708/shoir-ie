@@ -11,6 +11,8 @@ def test_authenticated_gate_is_manual_only_and_uses_dedicated_test_accounts():
     script = (ROOT / "scripts/authenticated_release_gate.py").read_text(encoding="utf-8")
 
     assert "workflow_dispatch:" in workflow
+    assert "name: staging-e2e" in workflow
+    assert "environment:" in workflow
     assert "pull_request:" not in workflow
     assert "push:" not in workflow
     assert "shoir-e2e-*" in workflow

@@ -14,6 +14,8 @@ jobs:
   authenticated-release-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    environment:
+      name: staging-e2e
     env:
       SHOIR_E2E_EDGE_URL: ${{ secrets.SHOIR_E2E_EDGE_URL }}
       SHOIR_E2E_PUBLISHABLE_KEY: ${{ secrets.SHOIR_E2E_PUBLISHABLE_KEY }}

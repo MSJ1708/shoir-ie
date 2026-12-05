@@ -63,25 +63,32 @@ The script writes six random test passwords to `.staging-e2e-credentials.json` i
 
 ## GitHub Actions configuration
 
-Add these as **GitHub Actions secrets** under repository Settings → Secrets and variables → Actions → Secrets:
+Store authenticated test configuration only in the dedicated **GitHub Environment** named `staging-e2e`. The workflow declares this environment at the job level, so it does not read repository-wide Actions secrets for these values.
 
-- `SHOIR_E2E_EDGE_URL` — the configured `shoir-persistence` Edge Function endpoint for the target environment.
-- `SHOIR_E2E_PUBLISHABLE_KEY` — the publishable key for the approved staging environment. Do **not** provide a service-role key.
-- `SHOIR_E2E_APP_URL` — the full HTTPS URL of the dedicated staging Streamlit app (not `https://shoir-ie-app.streamlit.app/`).
+In GitHub, open repository **Settings → Environments → New environment**, create `staging-e2e`, and restrict deployment branches to **Selected branches and tags → main**. The workflow is deliberately dispatched from `main`; do not enable production application credentials or reuse production secrets. You may configure an authorized required reviewer if the repository's operating model supports an independent approver.
+
+Under **Environment secrets**, add:
+
+- `SHOIR_E2E_EDGE_URL` — staging `shoir-persistence` Edge Function HTTPS endpoint.
+- `SHOIR_E2E_PUBLISHABLE_KEY` — staging publishable/anon key only; never a service-role or secret key.
+- `SHOIR_E2E_APP_URL` — full HTTPS URL of the separate staging Streamlit app, never `https://shoir-ie-app.streamlit.app/`.
 - `SHOIR_E2E_ACTIVE_USERNAME`, `SHOIR_E2E_ACTIVE_PASSWORD`
 - `SHOIR_E2E_SECOND_USERNAME`, `SHOIR_E2E_SECOND_PASSWORD`
 - `SHOIR_E2E_STARTER_USERNAME`, `SHOIR_E2E_STARTER_PASSWORD`
 - `SHOIR_E2E_EXPIRED_USERNAME`, `SHOIR_E2E_EXPIRED_PASSWORD`
-- `SHOIR_E2E_MODULE_USERNAME`, `SHOIR_E2E_MODULE_PASSWORD` — a distinct Enterprise Plus test account used only for route/default-state module traversal.
-- `SHOIR_E2E_RESEARCH_MODULE_USERNAME`, `SHOIR_E2E_RESEARCH_MODULE_PASSWORD` — a distinct Research Pack add-on test account for the modules unavailable to the base-tier matrix.
+- `SHOIR_E2E_MODULE_USERNAME`, `SHOIR_E2E_MODULE_PASSWORD` — a distinct Enterprise Plus module-matrix identity.
+- `SHOIR_E2E_RESEARCH_MODULE_USERNAME`, `SHOIR_E2E_RESEARCH_MODULE_PASSWORD` — a distinct Research Pack module-matrix identity.
+- Optional pair: `SHOIR_E2E_INACTIVE_USERNAME`, `SHOIR_E2E_INACTIVE_PASSWORD`.
 
-Add this as a GitHub Actions **variable** under Settings → Secrets and variables → Actions → Variables:
+Under **Environment variables**, add:
 
-- `SHOIR_E2E_EXPECTED_STAGING_APP_HOST` — the exact hostname of the staging Streamlit app, for example `your-staging-app.streamlit.app` (hostname only; no scheme or path).
+- `SHOIR_E2E_EXPECTED_STAGING_APP_HOST` — the staging hostname only, without scheme or path.
+- Optional `SHOIR_E2E_ACTIVE_EXPECTED_TIER` — only when the Active account intentionally uses a tier other than `Enterprise Plus Tier ($399)`.
+- Optional `SHOIR_E2E_VERIFY_LOGIN_THROTTLE` — set to `true` only for an intentional synthetic login-throttle probe.
 
-Optional inactive-account verification uses `SHOIR_E2E_INACTIVE_USERNAME` and `SHOIR_E2E_INACTIVE_PASSWORD` together. Set the Actions **variable** `SHOIR_E2E_ACTIVE_EXPECTED_TIER` if the Active test account should be a tier other than `Enterprise Plus Tier ($399)`. There is intentionally no default application URL: missing or mismatched staging configuration stops the tests before browser navigation.
+All six primary test identities must be distinct disposable `shoir-e2e-*` accounts. The module-matrix identities must also be distinct from all backend lifecycle identities. Do not put credentials in workflow inputs, repository-wide secrets, source files, issues, pull requests, artifacts, or chat messages. The report deliberately omits usernames, passwords, tokens, workspace payloads, and response bodies.
 
-Do not put passwords or tokens in workflow inputs, source files, issues, pull requests, or chat messages. Reports deliberately omit usernames, passwords, tokens, workspace payloads, and response bodies.
+The staging Environment protects **credential availability**, not the safety of the application target by itself. The workflow's `staging_e2e_guard.py` and the candidate preflight still validate the exact staging Supabase project, reject the production host, and require the staging banner and shell version before any credentials are submitted.
 
 ## Running and evidence
 
