@@ -186,7 +186,7 @@ def read_research_source(
                     start=2,
                 ):
                     row_values = []
-                    for cell in row:
+                    for cell in values:
                         value = cell.value
                         if isinstance(value, str) and value.startswith("="):
                             formula_count += 1
@@ -594,7 +594,7 @@ def join_research_datasets(
     if relationship == "one_to_one" and (l_dup or r_dup):
         raise ValueError("The selected one-to-one relationship is violated by duplicate non-blank key values.")
     if relationship == "one_to_many" and l_dup:
-        raise ValueError("The selected one-to-many relationship requires unique non-blank keys in the left table.")
+        raise ValueError("The selected one-to-many relationship requires unique keys in the left table (blank keys are excluded).")
     if relationship == "many_to_one" and r_dup:
         raise ValueError("The selected many-to-one relationship requires unique non-blank keys in the right table.")
     if relationship == "many_to_many" and not confirm_many_to_many:
@@ -684,7 +684,7 @@ def join_research_datasets(
     if counts.get("left_only", 0) or counts.get("right_only", 0):
         warnings.append("Unmatched source rows remain visible in the prepared dataset where permitted by the selected join type.")
     if relationship == "many_to_many":
-        warnings.append("Many-to-many cardinality was explicitly confirmed; verify row multiplication before interpreting totals.")
+        warnings.append("Many-to-many joins can multiply records; verify row multiplication before interpreting totals.")
     report = {
         "status": "REVIEW" if warnings else "JOINED",
         "join_type": how,
