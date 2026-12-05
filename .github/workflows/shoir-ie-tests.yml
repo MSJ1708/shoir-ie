@@ -1,9 +1,8 @@
 name: Shoir-IE tests
 on:
   push:
-    branches: ["feature/platform-upgrade-v2"]
+    branches: ["main", "feature/**", "feat/**"]
   pull_request:
-    branches: ["main"]
 jobs:
   test:
     runs-on: ubuntu-latest
