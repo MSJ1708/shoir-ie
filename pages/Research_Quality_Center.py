@@ -90,7 +90,14 @@ with tabs[0]:
                 st.session_state.pop("rq_test_source_sha256", None)
                 st.success("Dataset imported to the Quality Center session.")
             except Exception as exc:
-                st.error(f"Dataset import failed safely: {type(exc).__name__}: {exc}")
+                # Never leave a previously imported table active after a different
+                # file fails validation; that could make the user analyse stale data.
+                for key in (
+                    "rq_imported_df", "rq_imported_source_sha256", "rq_imported_file_name",
+                    "rq_stats_df", "rq_test", "rq_test_signature", "rq_test_source_sha256",
+                ):
+                    st.session_state.pop(key, None)
+                st.error(f"Dataset import failed safely and the prior table was cleared: {type(exc).__name__}: {exc}")
 
     imported_frame = st.session_state.get("rq_imported_df")
     if isinstance(imported_frame, pd.DataFrame) and not imported_frame.empty:
