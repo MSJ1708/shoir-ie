@@ -354,7 +354,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         if (
             (primary.isna() != alias.isna()).any()
             or (
-                comparable
+                comparable.any()
                 and not np.allclose(primary.loc[comparable], alias.loc[comparable], rtol=1e-9, atol=1e-9)
             )
         ):
