@@ -205,6 +205,7 @@ def render_supply_chain_workbench() -> None:
             record=(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("inventory_movements")
             if record:
                 table=_load_table(record); st.json(record["summary"]); st.dataframe(table,use_container_width=True,hide_index=True)
+                _render_project_attachment("inventory_movements", record, table, raw)
                 if hashlib.sha256(raw).hexdigest()==record["source_sha256"]:
                     st.download_button("Download original source + results + manifest",build_supply_chain_evidence_bundle(record,table,raw),"inventory_reconstruction_evidence.zip","application/zip",key="sc_inventory_evidence")
                 else:
@@ -233,6 +234,7 @@ def render_supply_chain_workbench() -> None:
             record=(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("purchase_orders")
             if record:
                 table=_load_table(record); st.json(record["summary"]); st.dataframe(table,use_container_width=True,hide_index=True)
+                _render_project_attachment("purchase_orders", record, table, raw)
                 if hashlib.sha256(raw).hexdigest()==record["source_sha256"]:
                     st.download_button("Download original source + results + manifest",build_supply_chain_evidence_bundle(record,table,raw),"procurement_evidence.zip","application/zip",key="sc_po_evidence")
                 else:
@@ -259,6 +261,7 @@ def render_supply_chain_workbench() -> None:
             record=(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("stockout_events")
             if record:
                 table=_load_table(record); st.json(record["summary"]); st.dataframe(table,use_container_width=True,hide_index=True)
+                _render_project_attachment("stockout_events", record, table, raw)
                 if hashlib.sha256(raw).hexdigest()==record["source_sha256"]:
                     st.download_button("Download original source + results + manifest",build_supply_chain_evidence_bundle(record,table,raw),"stockout_evidence.zip","application/zip",key="sc_stockout_evidence")
                 else:
@@ -366,7 +369,11 @@ def render_supply_chain_workbench() -> None:
             saved = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_inventory_ageing")
             if saved:
                 st.json(saved["summary"])
-                st.dataframe(_load_table(saved), use_container_width=True, hide_index=True)
+                age_table = _load_table(saved)
+                st.dataframe(age_table, use_container_width=True, hide_index=True)
+                if ageing_upload is not None:
+                    ageing_raw_current = ageing_upload.getvalue()
+                    _render_project_attachment("advanced_inventory_ageing", saved, age_table, ageing_raw_current)
 
             st.divider()
             st.markdown("#### Slow-moving / obsolete review screen")
@@ -406,7 +413,10 @@ def render_supply_chain_workbench() -> None:
             saved = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_slow_moving")
             if saved:
                 st.json(saved["summary"])
-                st.dataframe(_load_table(saved), use_container_width=True, hide_index=True)
+                slow_table = _load_table(saved)
+                st.dataframe(slow_table, use_container_width=True, hide_index=True)
+                if slow_upload is not None:
+                    _render_project_attachment("advanced_slow_moving", saved, slow_table, slow_upload.getvalue())
 
         with analytics_tabs[1]:
             st.markdown("#### Physical count reconciliation")
@@ -475,7 +485,10 @@ def render_supply_chain_workbench() -> None:
                     st.error(f"Transfer matching failed safely: {type(exc).__name__}: {exc}")
             saved = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_transfers")
             if saved:
-                st.dataframe(_load_table(saved), use_container_width=True, hide_index=True)
+                transfer_table = _load_table(saved)
+                st.dataframe(transfer_table, use_container_width=True, hide_index=True)
+                if transfer_upload is not None:
+                    _render_project_attachment("advanced_transfers", saved, transfer_table, transfer_upload.getvalue())
 
         with analytics_tabs[2]:
             st.markdown("#### ABC/XYZ segmentation")
