@@ -1046,10 +1046,21 @@ def run_holdout_regression(
             f"{excluded} row(s) contain missing/invalid model inputs or split identifiers. "
             "Review them and explicitly confirm complete-case exclusion before fitting."
         )
-    prepared = numeric.loc[valid_mask]
+    # Use a unique positional index for partition membership. Imported frames
+    # can contain duplicate pandas index labels; splitting by labels and then
+    # selecting with .loc could silently duplicate or misassign observations.
+    prepared = numeric.loc[valid_mask].reset_index(drop=True)
+    selected_groups = (
+        normalized_groups.loc[valid_mask].reset_index(drop=True)
+        if split_strategy == "group" else None
+    )
+    selected_times = (
+        parsed_times.loc[valid_mask].reset_index(drop=True)
+        if split_strategy == "chronological" else None
+    )
     if len(prepared) < 10:
         raise ValueError("At least 10 complete observations are required for a holdout regression.")
-    selected_indices = prepared.index.to_numpy()
+    selected_indices = np.arange(len(prepared), dtype=np.int64)
 
     group_overlap = None
     train_group_count = None
@@ -1064,7 +1075,7 @@ def run_holdout_regression(
             shuffle=True,
         )
     elif split_strategy == "group":
-        groups = normalized_groups.loc[prepared.index].astype(str).to_numpy()
+        groups = selected_groups.astype(str).to_numpy()
         if len(set(groups)) < 2:
             raise ValueError("Group-aware validation requires at least two distinct groups.")
         splitter = GroupShuffleSplit(
@@ -1085,7 +1096,7 @@ def run_holdout_regression(
         if group_overlap:
             raise RuntimeError("Group-aware train and holdout partitions overlap.")
     else:
-        time_values = parsed_times.loc[prepared.index]
+        time_values = selected_times
         unique_times = sorted(time_values.unique())
         if len(unique_times) < 2:
             raise ValueError("Chronological holdout requires at least two distinct time periods.")
