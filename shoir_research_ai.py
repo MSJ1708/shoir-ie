@@ -135,12 +135,17 @@ def render_research_ai(tier: str, username: str) -> None:
             format_func=lambda x: "＋ Create a new research project" if x == new_choice else study_map[x]["title"],
             key="research_ai_study",
         )
+        previous_choice = st.session_state.get("research_ai_deliverables_selection")
         if choice == new_choice:
+            if previous_choice != new_choice:
+                st.session_state.pop("shoir_research_deliverable_brief_new", None)
+                st.session_state.pop("shoir_research_deliverable_study_id", None)
             protocol = None
             st.info("A separate blank research brief will open below. Existing saved studies remain unchanged.")
         else:
             selected = study_map[choice]
             protocol = load_research_protocol(selected["study_id"], owner=username) or selected
+        st.session_state["research_ai_deliverables_selection"] = choice
     else:
         protocol = None
         st.info(
