@@ -70,3 +70,21 @@ def test_supply_chain_upload_blocks_sensitive_headers_and_oversized_files():
         read_supply_chain_upload(Upload("records.csv", b"item_id,patient_name\nA,Example\n"))
     with pytest.raises(ValueError, match="20 MB"):
         read_supply_chain_upload(Upload("large.csv", b"x" * (20 * 1024 * 1024 + 1)))
+
+
+
+def test_csv_upload_rejects_duplicate_original_headers_before_pandas_mangling():
+    upload = Upload("duplicate_headers.csv", b"item_id,quantity,item_id\nA,10,B\n")
+    with pytest.raises(ValueError, match="Duplicate source CSV headers"):
+        read_supply_chain_upload(upload)
+
+
+def test_xlsx_upload_rejects_duplicate_original_headers_before_pandas_mangling():
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["item_id", "quantity", "item_id"])
+    sheet.append(["A", 10, "B"])
+    buffer = io.BytesIO()
+    book.save(buffer)
+    with pytest.raises(ValueError, match="Duplicate source Excel headers"):
+        read_supply_chain_upload(Upload("duplicate_headers.xlsx", buffer.getvalue()))
