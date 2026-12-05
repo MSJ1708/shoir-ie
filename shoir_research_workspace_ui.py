@@ -60,7 +60,7 @@ VAULT_KEY = "shoir_research_file_vault"
 PREPARED_KEY = "shoir_research_prepared_tables"
 LOADED_USER_KEY = "_shoir_research_project_loaded_user"
 MAX_PROJECT_RAW_BYTES = 50 * 1024 * 1024
-MAX_PROJECT_COMPRESSED_BYTES = 10 * 1024 * 1024
+MAX_PROJECT_COMPRESSED_BYTES = 2 * 1024 * 1024
 MAX_PROJECT_SOURCE_FILES = 20
 
 
@@ -252,7 +252,7 @@ def _store_source_file(vault: dict[str, Any], username: str, filename: str, raw:
         raise ValueError("Project raw-source storage would exceed the 50 MiB per-user workspace limit.")
     if current_compressed + len(compressed) > MAX_PROJECT_COMPRESSED_BYTES:
         raise ValueError(
-            "Compressed source files would exceed the 10 MiB managed-workspace payload limit. "
+            "Compressed source files would exceed the 2 MiB compressed managed-workspace budget (kept below the 8 MiB account-workspace JSON limit). "
             "Split the source into smaller files or keep the original separately and use its evidence export."
         )
     if sum(
@@ -1098,7 +1098,7 @@ def render_research_project_workspace(username: str) -> None:
             st.info("Archived projects are read-only. Restore the project to attach or join datasets.")
         st.markdown("#### Attach multiple CSV/XLSX sources")
         uploads = st.file_uploader(
-            "Choose one or more CSV or XLSX source files (20 MiB per file; 50 MiB total raw bytes per workspace)",
+            "Choose one or more CSV or XLSX source files (20 MiB per file; 50 MiB total raw bytes and 2 MiB compressed bytes per workspace)",
             type=["csv", "xlsx"],
             accept_multiple_files=True,
             key=f"rp_uploads_{project_id}",
