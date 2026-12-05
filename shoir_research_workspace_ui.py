@@ -630,10 +630,10 @@ def _full_archive(
             raise ValueError("A prepared dataset has no stable identifier; complete export was refused.")
         if isinstance(prepared.get(prepared_id), pd.DataFrame):
             continue
-        left_id = str(recipe.get("left_dataset_id") or "")
-        right_id = str(recipe.get("right_dataset_id") or "")
-        left = _load_dataset(project_record, left_id, username)
-        right = _load_dataset(project_record, right_id, username)
+        left_reference = str(recipe.get("left_dataset_id") or "")
+        right_reference = str(recipe.get("right_dataset_id") or "")
+        left = _load_dataset_option(project_record, left_reference, username)
+        right = _load_dataset_option(project_record, right_reference, username)
         rebuilt, report = join_research_datasets(
             left,
             right,
