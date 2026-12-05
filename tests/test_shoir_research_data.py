@@ -333,3 +333,32 @@ def test_mixed_numeric_and_string_join_keys_do_not_match_by_implicit_coercion():
     assert report["matched_rows"] == 0
     assert report["left_only_rows"] == 1
     assert report["right_only_rows"] == 1
+
+
+
+def test_csv_intake_preserves_leading_zero_identifiers_and_na_codes_as_text():
+    frame, _ = read_research_source(
+        _csv("item_code,status,quantity\n00123,NA,10\n00007,ACTIVE,5\n"),
+        "codes.csv",
+    )
+    assert frame["item_code"].tolist() == ["00123", "00007"]
+    assert frame["status"].tolist() == ["NA", "ACTIVE"]
+    assert frame["quantity"].tolist() == ["10", "5"]
+    roles = infer_column_roles(frame)
+    assert roles["column_types"]["item_code"] == "numeric-like text (preserved as text)"
+    summary = summarize_numeric_columns(frame, ["quantity"])
+    assert summary.iloc[0]["n_valid"] == 2
+    assert summary.iloc[0]["mean"] == pytest.approx(7.5)
+
+
+def test_missing_value_validation_counts_blank_text_cells_without_mutating_source():
+    frame, _ = read_research_source(
+        _csv("id,quantity,note\nA,,\nB,2,NA\n"),
+        "blank_cells.csv",
+    )
+    original = frame.copy(deep=True)
+    report = validate_research_dataset(frame)
+    check = next(item for item in report["checks"] if item["check"] == "missing_values")
+    assert check["counts"]["quantity"] == 1
+    assert check["counts"]["note"] == 1
+    pd.testing.assert_frame_equal(frame, original)
