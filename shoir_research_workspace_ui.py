@@ -846,7 +846,13 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
                 raise ValueError(f"Prepared dataset fingerprint failed: {prepared_id}")
             if len(payload) > 80 * 1024 * 1024:
                 raise ValueError(f"Prepared dataset {prepared_id} exceeds the 80 MiB import limit.")
-            frame = pd.read_csv(io.BytesIO(payload))
+            frame = pd.read_csv(
+                io.BytesIO(payload),
+                dtype=str,
+                keep_default_na=False,
+                na_filter=False,
+                skip_blank_lines=False,
+            )
             if len(frame) > 1_000_000 or len(frame.columns) > 252:
                 raise ValueError(f"Prepared dataset {prepared_id} exceeds safe row/column limits.")
             if len(frame) != int(item.get("rows") or -1):
