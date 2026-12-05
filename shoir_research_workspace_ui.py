@@ -1149,11 +1149,11 @@ def render_research_project_workspace(username: str) -> None:
                 for uploaded in uploads or []:
                     raw = uploaded.getvalue()
                     try:
-                        file_id = _store_source_file(vault_map, username, uploaded.name, raw)
                         sheets = selected_sheets.get(uploaded.name) or []
                         if not sheets:
-                            errors.append(f"{uploaded.name}: no worksheet was selected.")
+                            errors.append(f"{uploaded.name}: no worksheet was selected; no source bytes were retained.")
                             continue
+                        file_id = _store_source_file(vault_map, username, uploaded.name, raw)
                         for sheet in sheets:
                             frame, manifest = read_research_source(
                                 raw,
