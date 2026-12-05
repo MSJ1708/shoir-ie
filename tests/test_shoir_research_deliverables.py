@@ -64,6 +64,31 @@ def test_readiness_audit_is_conservative_and_never_self_certifies_submission():
     assert report["checks"][-1]["status"] == "SUPPLIED"
 
 
+def test_final_review_state_requires_data_templates_and_owner_attestations():
+    brief = complete_brief()
+    brief["data_permission_confirmed"] = True
+    brief["evidence_reviewed"] = True
+    # Complete only the fields required by the three requested workstreams.
+    report = build_readiness_report(
+        brief,
+        has_dataset=True,
+        has_paper_template=True,
+        has_abstract_template=True,
+        has_poster_template=True,
+    )
+    assert report["status"] == "READY_FOR_FINAL_HUMAN_REVIEW"
+    assert report["submission_ready"] is False
+
+    without_template = build_readiness_report(
+        brief,
+        has_dataset=True,
+        has_paper_template=True,
+        has_abstract_template=True,
+        has_poster_template=False,
+    )
+    assert without_template["status"] == "IN_PROGRESS"
+
+
 def test_synthetic_data_is_explicitly_flagged_for_real_life_supply_chain_case():
     brief = complete_brief()
     brief["data_is_synthetic"] = True
