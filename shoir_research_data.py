@@ -1292,7 +1292,7 @@ def run_before_after_analysis(
         "confidence_interval": interval,
         "test_statistic": statistic,
         "p_value": p_value,
-        "effect_size": float(effect),
+        "effect_size": None if effect is None else float(effect),
         "effect_size_name": effect_name,
         "assumptions_and_checks": assumptions,
         "data_fingerprint": hashlib.sha256(
