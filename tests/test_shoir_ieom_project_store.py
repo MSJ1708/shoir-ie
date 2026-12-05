@@ -161,3 +161,54 @@ def test_rename_project_preserves_version_history_and_checks_owner():
         rename_project(renamed, project_id, owner="student-b", title="Tampered")
     with pytest.raises(ValueError, match="required"):
         rename_project(renamed, project_id, owner="student-a", title=" ")
+
+
+
+def test_project_versions_compare_immutable_snapshots_and_verify_owner():
+    from shoir_ieom_project_store import compare_project_versions, save_project_version
+
+    projects, project_id = create_project(
+        {}, owner="student-a", title="Version comparison",
+        content={"metadata": {"question": "Q1"}, "variables": ["x"]},
+    )
+    projects = save_project_version(
+        projects, project_id, owner="student-a",
+        content={"metadata": {"question": "Q2"}, "variables": ["x", "y"]},
+        now="2026-12-05T09:00:00+00:00",
+    )
+    comparison = compare_project_versions(
+        projects, project_id, owner="student-a", version_a=1, version_b=2
+    )
+    assert comparison["change_count"] == 2
+    assert {item["path"] for item in comparison["changes"]} == {
+        "metadata.question", "variables"
+    }
+    with pytest.raises(PermissionError):
+        compare_project_versions(
+            projects, project_id, owner="student-b", version_a=1, version_b=2
+        )
+
+
+def test_permanent_project_deletion_requires_exact_title_and_owner():
+    from shoir_ieom_project_store import delete_project
+
+    projects, project_id = create_project(
+        {}, owner="student-a", title="Delete only after confirmation",
+        content={"sensitive": "synthetic"},
+    )
+    with pytest.raises(ValueError, match="Exact project-title"):
+        delete_project(
+            projects, project_id, owner="student-a",
+            confirmation_title="delete",
+        )
+    with pytest.raises(PermissionError):
+        delete_project(
+            projects, project_id, owner="student-b",
+            confirmation_title="Delete only after confirmation",
+        )
+    deleted = delete_project(
+        projects, project_id, owner="student-a",
+        confirmation_title="Delete only after confirmation",
+    )
+    assert project_id not in deleted
+    assert project_id in projects
