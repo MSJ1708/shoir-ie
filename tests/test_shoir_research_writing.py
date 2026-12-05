@@ -106,3 +106,116 @@ def test_docx_marks_missing_sections_instead_of_fabricating_content():
     text = "\n".join(paragraph.text for paragraph in document.paragraphs)
     assert "MISSING — researcher must supply the abstract" in text
     assert report["status"] == "CONTENT_DRAFT_INCOMPLETE"
+
+
+
+def test_structured_apa7_journal_reference_formats_doi_and_citation_example():
+    from shoir_research_writing import format_apa7_reference
+
+    result = format_apa7_reference({
+        "reference_id": "ref-1",
+        "reference_type": "journal_article",
+        "authors": ["Aldawood, A. A.", "Smith, J. R.", "Khan, M."],
+        "year": "2026",
+        "title": "Barriers to mobility assistive technology provision in healthcare",
+        "source_title": "Journal of Assistive Technology",
+        "volume": "12",
+        "issue": "2",
+        "pages": "101-118",
+        "doi": "10.1234/example.2026.001",
+    })
+    assert result["apa7_text"].startswith(
+        "Aldawood, A. A., Smith, J. R., & Khan, M. (2026)."
+    )
+    assert "*Journal of Assistive Technology*, *12*(2), 101-118." in result["apa7_text"]
+    assert result["apa7_text"].endswith("https://doi.org/10.1234/example.2026.001")
+    assert result["in_text_citation_example"] == "(Aldawood et al., 2026)"
+    assert result["source_verification"] == "USER_SUPPLIED_NOT_VERIFIED"
+
+
+def test_apa7_supports_webpage_book_report_conference_and_thesis_patterns():
+    from shoir_research_writing import format_apa7_reference
+
+    base = {"authors": ["World Health Organization"], "year": "2025"}
+    cases = [
+        (
+            {**base, "reference_type": "webpage", "title": "Mobility support", "source_title": "WHO", "url": "https://example.org/page"},
+            "*WHO*",
+        ),
+        (
+            {**base, "reference_type": "book", "title": "Operations research", "publisher": "Example Press"},
+            "*Operations research*. Example Press.",
+        ),
+        (
+            {**base, "reference_type": "report", "title": "Annual report", "publisher": "Example Institute"},
+            "*Annual report*. Example Institute.",
+        ),
+        (
+            {**base, "reference_type": "conference_paper", "title": "Queueing model", "conference_name": "IEOM Conference", "location": "Kuala Lumpur, Malaysia"},
+            "[Conference paper]. *IEOM Conference, Kuala Lumpur, Malaysia*.",
+        ),
+        (
+            {**base, "reference_type": "thesis", "title": "Inventory policy", "institution": "Example University"},
+            "[Undergraduate thesis, Example University].",
+        ),
+    ]
+    for reference, expected in cases:
+        assert expected in format_apa7_reference(reference)["apa7_text"]
+
+
+def test_apa7_reference_audit_flags_bad_doi_duplicate_locator_and_missing_fields():
+    from shoir_research_writing import audit_apa7_references
+
+    base = {
+        "reference_id": "r1",
+        "reference_type": "journal_article",
+        "authors": ["Smith, J."],
+        "year": "2024",
+        "title": "Example article",
+        "source_title": "Example Journal",
+        "volume": "1",
+        "doi": "not-a-doi",
+    }
+    report = audit_apa7_references([
+        base,
+        {**base, "reference_id": "r2", "doi": "not-a-doi"},
+        {**base, "reference_id": "r1", "doi": "10.1234/example"},
+        {**base, "reference_id": "r4", "volume": ""},
+    ])
+    assert report["status"] == "REQUIRES_REVIEW"
+    assert report["source_verification"] == "NOT_PERFORMED"
+    assert any(item["issue"] == "DUPLICATE_REFERENCE_ID" for item in report["errors"])
+    assert any(item["issue"] == "INVALID_REFERENCE" for item in report["errors"])
+
+
+def test_docx_includes_structured_references_with_real_italics_and_no_false_missing_marker():
+    project = _project()
+    project["content"]["structured_references"] = [{
+        "reference_id": "ref-1",
+        "reference_type": "journal_article",
+        "authors": ["Smith, J. R."],
+        "year": "2026",
+        "title": "Inventory policy comparison",
+        "source_title": "Operations Journal",
+        "volume": "8",
+        "issue": "1",
+        "pages": "1-10",
+        "doi": "10.1234/operations.2026.1",
+    }]
+    manuscript = {
+        "title": "Inventory study",
+        "abstract": "A user-authored abstract.",
+        "results": "Results pending review.",
+    }
+    payload, report = build_manuscript_docx(
+        project, manuscript,
+        selected_analysis_ids=["analysis-1"],
+        selected_validation_ids=["validation-1"],
+    )
+    document = Document(io.BytesIO(payload))
+    paragraphs = document.paragraphs
+    text = "\n".join(paragraph.text for paragraph in paragraphs)
+    assert "Smith, J. R. (2026). Inventory policy comparison." in text
+    assert "MISSING — researcher must supply the references" not in text
+    assert report["reference_audit"]["formatted_count"] == 1
+    assert any(run.italic for paragraph in paragraphs for run in paragraph.runs)
