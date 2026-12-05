@@ -358,7 +358,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
                 purchase_orders=("po_id", "count"),
                 ordered_quantity=("order_quantity", "sum"),
                 ordered_spend=("ordered_spend", "sum"),
-                received_spend_recorded=("received_spend", "sum"),
+                received_spend_recorded=("received_spend", lambda values: values.sum(min_count=1)),
             )
         )
 
