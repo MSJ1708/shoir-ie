@@ -39,6 +39,7 @@ def test_import_rejects_duplicate_replication_measure():
 
 def test_import_rejects_nonfinite_metric_values():
     frame = _outputs()
+    frame["metric_value"] = frame["metric_value"].astype(float)
     frame.loc[0, "metric_value"] = float("inf")
     with pytest.raises(ValueError, match="finite"):
         validate_simulation_output_import(frame)

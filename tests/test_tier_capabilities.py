@@ -332,7 +332,7 @@ def test_every_app_module_follows_the_shared_allow_deny_matrix_for_all_tiers():
     catalog = list(minimum)
     tiers = ["Starter", "Mid-Tier Pro", "Professional", "Enterprise", "Enterprise Plus", "Research Pack"]
 
-    assert len(catalog) == 96
+    assert len(catalog) == 99
     for current_tier in tiers:
         actual = set(available_modules(current_tier, catalog))
         expected = {

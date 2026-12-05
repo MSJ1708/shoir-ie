@@ -970,6 +970,9 @@ MODULE_CATALOG = [
      "when": "You're comparing two capital investments and need NPV/IRR/payback, not a gut call.",
      "example": "Compare buying a $180,000 automated conveyor vs. staying manual: get NPV, IRR, and payback period side by side, so the capex request to leadership comes with numbers, not just a recommendation."},
 
+    {"tier": "Mid-Tier Pro", "category": "Inventory", "name": "Supply Chain & Logistics Workbench",
+     "when": "You need to reconcile inventory movements, review supplier delivery performance, quantify stockout and fulfilment gaps, and prepare evidence-based replenishment decisions in one workflow.",
+     "example": "Import inventory movements, purchase orders or stockout events, calculate balances and supplier delivery measures, analyse fill rate, and export the original source with its calculation manifest. Advanced network optimisation remains protected by its existing Enterprise entitlement."},
     # ---------------- ENTERPRISE ($199) adds ----------------
     {"tier": "Starter", "category": "AI & Automation", "name": "AI Copilot",
      "when": "You want a plain-language engineering assistant that works inside the tools included in your package.",
@@ -1008,7 +1011,13 @@ MODULE_CATALOG = [
      "when": "You need sustainability metrics built into engineering decisions, not bolted on as an afterthought report.",
      "example": "Compare two process redesigns on energy use and waste generation alongside cost and cycle time, in the same view - so sustainability is a design input, not a separate audit."},
 
+    {"tier": "Enterprise", "category": "Simulation", "name": "Simulation Experiment Companion",
+     "when": "You need to plan a simulation experiment, document its assumptions and replications, and analyse run outputs from your chosen simulation software.",
+     "example": "Prepare arrivals, activities, queues, resources, routing and scenario templates, import replication-level output, calculate confidence intervals, and export the original results with an evidence manifest. This does not create or execute native third-party simulation models."},
     # ---------------- RESEARCH PACK ($30 add-on) adds ----------------
+    {"tier": "Research Pack", "category": "Research Authoring", "name": "Research Poster Studio",
+     "when": "You need to prepare an editable research poster from your own study material and source-labelled results.",
+     "example": "Reuse a computed table from the Supply Chain workbench or provide a sourced chart, complete your problem, objectives, methods, results, limitations and references, and export PowerPoint plus print-ready PDF. Exports remain drafts until content and validation evidence are reviewed."},
     {"tier": "Research Pack", "category": "Research AI", "name": "Research AI",
      "when": "You need a research-focused assistant for protocols, hypotheses, statistical planning, reproducibility, manuscript structure and peer-review preparation.",
      "example": "Ask Research AI to inspect your study design, identify the appropriate analysis plan, review reproducibility risks, and structure reviewer-facing evidence without inventing results or citations."},
