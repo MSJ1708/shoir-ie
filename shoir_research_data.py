@@ -727,7 +727,7 @@ def _neutralize_formula(value: Any) -> Any:
         # control characters before formula evaluation. Neutralize based on
         # the first meaningful character, but preserve the original text after
         # the protective apostrophe so exported values remain reviewable.
-        candidate = value.lstrip(" \\t\\r\\n\\v\\f")
+        candidate = value.lstrip(" \t\r\n\v\f")
         if candidate[:1] in {"=", "+", "-", "@"}:
             return "'" + value
     return value
