@@ -1456,7 +1456,7 @@ def create_research_protocol(study_id: str, protocol: Mapping[str, Any], owner: 
                 str(payload.get("inclusion_criteria", "")).strip()[:2000],
                 str(payload.get("exclusion_criteria", "")).strip()[:2000],
                 str(payload.get("data_source", "")).strip()[:1200],
-                str(payload.get("protocol_notes", "")).strip()[:3000],
+                str(payload.get("protocol_notes", "")).strip()[:200000],
                 json.dumps(_research_list(payload.get("evidence_references", [])), ensure_ascii=False),
                 protocol_hash,
                 int(bool(payload.get("protocol_locked", False))),
