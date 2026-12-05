@@ -1129,7 +1129,15 @@ def optimize_multi_period_network(
             "purchase_cost": quantity * float(lane["unit_cost"]),
             "supplier_capacity_per_period": float(lane["supplier_capacity_per_period"]),
         })
-    order_frame = pd.DataFrame(orders)
+    order_frame = pd.DataFrame(
+        orders,
+        columns=[
+            "sku", "location", "supplier_id", "order_period", "arrival_period",
+            "lead_time_periods", "order_packs", "order_multiple",
+            "order_quantity", "minimum_order_quantity", "unit_cost",
+            "purchase_cost", "supplier_capacity_per_period",
+        ],
+    )
     inventory_rows = []
     for pair in pair_list:
         opening = float(demand_index[(pair[0], pair[1], periods[0])]["initial_inventory"])
