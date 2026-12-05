@@ -850,21 +850,33 @@ def run_two_group_analysis(
         raise ValueError("Choose Welch independent-samples t-test or Mann-Whitney U.")
     if value_column not in frame.columns or group_column not in frame.columns:
         raise ValueError("Choose existing measurement and group columns.")
-    if group_a == group_b:
+    if str(group_a) == str(group_b):
         raise ValueError("Select two different groups.")
+    observed_group_values = frame[group_column].dropna()
+    group_types = {type(value).__name__ for value in observed_group_values.tolist()}
+    if len(group_types) > 1:
+        raise ValueError(
+            "Grouping field contains mixed underlying value types. Normalize the group column explicitly before testing."
+        )
     if not (0.001 <= alpha <= 0.2):
         raise ValueError("Alpha must be between 0.001 and 0.2.")
     if not (0.8 <= confidence <= 0.999):
         raise ValueError("Confidence level must be between 0.80 and 0.999.")
 
-    selected = frame.loc[frame[group_column].isin([group_a, group_b]), [group_column, value_column]].copy()
+    group_tokens = frame[group_column].map(
+        lambda value: "" if pd.isna(value) else str(value)
+    )
+    selected_mask = group_tokens.isin([str(group_a), str(group_b)])
+    selected = frame.loc[selected_mask, [group_column, value_column]].copy()
+    selected_tokens = group_tokens.loc[selected_mask]
     numeric = pd.to_numeric(selected[value_column], errors="coerce")
     finite_mask = numeric.notna() & np.isfinite(numeric.astype(float))
     valid = selected.loc[finite_mask].copy()
+    valid_tokens = selected_tokens.loc[finite_mask]
     valid[value_column] = numeric.loc[finite_mask].astype(float)
     excluded = int(len(selected) - len(valid))
-    x = valid.loc[valid[group_column] == group_a, value_column].to_numpy(dtype=float)
-    y = valid.loc[valid[group_column] == group_b, value_column].to_numpy(dtype=float)
+    x = valid.loc[valid_tokens == str(group_a), value_column].to_numpy(dtype=float)
+    y = valid.loc[valid_tokens == str(group_b), value_column].to_numpy(dtype=float)
     if len(x) < 2 or len(y) < 2:
         raise ValueError("Each selected group must contain at least two finite numeric observations.")
     if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
