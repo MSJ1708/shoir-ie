@@ -723,8 +723,9 @@ def validate_analysis_reproducibility(
                 "method", "sample_size", "excluded_rows", "train_rows", "holdout_rows",
                 "train_r_squared", "holdout_r_squared", "holdout_mae", "holdout_rmse",
                 "intercept", "coefficients", "split_strategy", "group_column",
-                "time_column", "group_overlap", "chronological_order_verified",
-                "holdout_time_cutoff_utc", "random_seed", "holdout_fraction",
+                "time_column", "group_overlap", "train_group_count", "holdout_group_count",
+                "chronological_order_verified", "holdout_time_cutoff_utc",
+                "random_seed", "holdout_fraction",
                 "fit_scope", "partition_overlap",
             ]
             equal = all(
