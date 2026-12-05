@@ -398,6 +398,83 @@ def _record_project_output(
     projects = _state_dict(PROJECTS_KEY)
     project = _get_project(projects, project_id, username)
     content = copy.deepcopy(dict(project.get("content") or {}))
+    prepared_id = ""
+    dataset_reference = str(record.get("dataset") or "")
+    source_file_ids: list[str] = []
+
+    if dataset_reference.startswith("source:"):
+        dataset_id = dataset_reference.split(":", 1)[1]
+        source = next(
+            (item for item in content.get("datasets", [])
+             if isinstance(item, dict) and str(item.get("dataset_id")) == dataset_id),
+            None,
+        )
+        if source and source.get("file_id"):
+            source_file_ids.append(str(source["file_id"]))
+    elif dataset_reference.startswith("prepared:"):
+        prepared_id = dataset_reference.split(":", 1)[1]
+        recipe = next(
+            (item for item in content.get("prepared_datasets", [])
+             if isinstance(item, dict) and str(item.get("prepared_id")) == prepared_id),
+            None,
+        )
+        if recipe:
+            source_ids = {str(recipe.get("left_dataset_id") or ""), str(recipe.get("right_dataset_id") or "")}
+            for dataset in content.get("datasets", []):
+                if (
+                    isinstance(dataset, dict)
+                    and str(dataset.get("dataset_id")) in source_ids
+                    and dataset.get("file_id")
+                ):
+                    source_file_ids.append(str(dataset["file_id"]))
+
+    record["source_file_ids"] = sorted(set(source_file_ids))
+    if collection == "analysis_records":
+        result = record.get("result")
+        if isinstance(result, list):
+            table = pd.DataFrame(result)
+        elif isinstance(result, Mapping):
+            table = pd.DataFrame([{
+                str(key): json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+                if isinstance(value, (dict, list, tuple)) else value
+                for key, value in result.items()
+            }])
+        else:
+            table = pd.DataFrame([{"result": str(result)}])
+        if table.empty or len(table.columns) == 0:
+            raise ValueError("Analysis result cannot be represented as a derived evidence table.")
+        output_bytes = safe_csv_bytes(table)
+        output_name = "analysis_" + str(record.get("record_id") or hashlib.sha256(output_bytes).hexdigest()[:16]) + ".csv"
+        vault = _state_dict(VAULT_KEY)
+        output_file_id = _store_source_file(vault, username, output_name, output_bytes)
+        output_sha256 = hashlib.sha256(output_bytes).hexdigest()
+        content.setdefault("source_files", {})[output_file_id] = {
+            "file_id": output_file_id,
+            "filename": output_name,
+            "source_sha256": output_sha256,
+            "raw_bytes": len(output_bytes),
+            "evidence_type": "DERIVED_STATISTICAL_ANALYSIS",
+            "attached_at_utc": _now(),
+        }
+        record["output_file_id"] = output_file_id
+        record["output_filename"] = output_name
+        record["output_sha256"] = output_sha256
+        record["output_rows"] = int(len(table))
+        record["output_columns"] = [str(column) for column in table.columns]
+        evidence = {
+            "evidence_id": str(record.get("record_id") or output_file_id),
+            "file_id": output_file_id,
+            "source_file_ids": sorted(set(source_file_ids)),
+            "method": str(record.get("method") or "Research analysis"),
+            "source_sha256": str(record.get("data_sha256") or ""),
+            "derived_sha256": output_sha256,
+            "created_at_utc": str(record.get("created_at_utc") or _now()),
+        }
+        existing_evidence = list(content.get("generated_evidence") or [])
+        existing_evidence.append(evidence)
+        content["generated_evidence"] = existing_evidence[-500:]
+        st.session_state[VAULT_KEY] = vault
+
     items = list(content.get(collection) or [])
     items.append(record)
     content[collection] = items[-200:]
