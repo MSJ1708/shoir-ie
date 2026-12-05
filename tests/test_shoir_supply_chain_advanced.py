@@ -322,6 +322,7 @@ def test_eoq_respects_user_cost_assumptions_moq_multiple_and_reorder_point():
         annual_demand_units=12000,
         order_cost_per_order=50,
         annual_holding_cost_per_unit=2,
+        cost_currency="SAR",
         working_days_per_year=240,
         supplier_lead_time_days=5,
         safety_stock_units=20,
@@ -339,13 +340,19 @@ def test_eoq_respects_user_cost_assumptions_moq_multiple_and_reorder_point():
     assert "Planning estimate only" in result["warning"]
 
 
-def test_eoq_rejects_missing_or_nonpositive_cost_assumptions():
+def test_eoq_rejects_missing_currency_or_nonpositive_cost_assumptions():
     from shoir_supply_chain_advanced import calculate_economic_order_quantity
 
+    with pytest.raises(ValueError, match="cost_currency"):
+        calculate_economic_order_quantity(
+            annual_demand_units=1000, order_cost_per_order=10,
+            annual_holding_cost_per_unit=2, cost_currency="",
+            working_days_per_year=250, supplier_lead_time_days=5,
+        )
     with pytest.raises(ValueError, match="annual_holding_cost_per_unit"):
         calculate_economic_order_quantity(
             annual_demand_units=1000, order_cost_per_order=10,
-            annual_holding_cost_per_unit=0, working_days_per_year=250,
+            annual_holding_cost_per_unit=0, cost_currency="SAR", working_days_per_year=250,
             supplier_lead_time_days=5,
         )
 
