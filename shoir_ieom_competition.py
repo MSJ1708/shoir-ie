@@ -220,7 +220,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
             raise ValueError("actual_delivery_date contains invalid non-empty dates.")
         delivered = d["actual_delivery_date"].notna()
     else:
-        d["actual_delivery_date"] = pd.NaT
+        d["actual_delivery_date"] = pd.Series(pd.NaT, index=d.index, dtype="datetime64[ns, UTC]")
         delivered = pd.Series(False, index=d.index)
     d["actual_lead_time_days"] = np.where(
         delivered,
