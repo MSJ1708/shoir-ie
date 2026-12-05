@@ -48,3 +48,81 @@ def test_reorder_policy_discloses_its_normal_approximation():
     )
     assert result["reorder_point_units"] > result["expected_protection_period_demand"]
     assert any("normal approximation" in item.lower() for item in result["assumptions"])
+
+
+
+def test_procurement_reports_partial_receipts_fill_rate_and_outstanding_quantity():
+    frame = pd.DataFrame([
+        {
+            "po_id": "P1", "item_id": "SKU1", "supplier_id": "S1",
+            "order_date": "2026-01-01", "order_quantity": "10", "unit": "each",
+            "requested_delivery_date": "2026-01-05", "actual_delivery_date": "2026-01-05",
+            "received_quantity": "6", "unit_price": "2.5", "currency": "SAR",
+        },
+        {
+            "po_id": "P2", "item_id": "SKU1", "supplier_id": "S1",
+            "order_date": "2026-01-02", "order_quantity": "10", "unit": "each",
+            "requested_delivery_date": "2026-01-06", "actual_delivery_date": "",
+            "received_quantity": "0", "unit_price": "2.0", "currency": "SAR",
+        },
+    ])
+    result = analyze_purchase_orders(frame)
+    assert result["summary"]["ordered_quantity"] == 20
+    assert result["summary"]["received_quantity_recorded"] == 6
+    assert result["summary"]["outstanding_quantity_known"] == 14
+    assert result["summary"]["mean_po_fill_rate_pct_of_orders_with_recorded_receipts"] == 30
+    assert result["summary"]["receipt_quantity_unknown_orders"] == 0
+    statuses = result["purchase_orders"]["receipt_status"].tolist()
+    assert statuses == ["PARTIAL", "NOT_RECEIVED"]
+    fill = result["supplier_item_fill_summary"].iloc[0]
+    assert fill["aggregate_fill_rate_pct"] == 30
+    spend = result["supplier_item_spend_summary"].iloc[0]
+    assert spend["ordered_spend"] == 45
+    assert spend["received_spend_recorded"] == 15
+
+
+def test_procurement_does_not_treat_missing_receipt_quantity_as_zero():
+    frame = pd.DataFrame([
+        {
+            "po_id": "P1", "item_id": "SKU1", "supplier_id": "S1",
+            "order_date": "2026-01-01", "order_quantity": "10", "unit": "each",
+            "requested_delivery_date": "2026-01-05", "actual_delivery_date": "",
+            "received_quantity": "",
+        },
+        {
+            "po_id": "P2", "item_id": "SKU1", "supplier_id": "S1",
+            "order_date": "2026-01-02", "order_quantity": "10", "unit": "each",
+            "requested_delivery_date": "2026-01-06", "actual_delivery_date": "",
+            "received_quantity": "4",
+        },
+    ])
+    result = analyze_purchase_orders(frame)
+    assert result["purchase_orders"]["receipt_status"].tolist() == [
+        "RECEIPT_QUANTITY_UNKNOWN", "PARTIAL"
+    ]
+    assert result["summary"]["receipt_quantity_unknown_orders"] == 1
+    assert result["summary"]["received_quantity_recorded"] == 4
+    assert result["summary"]["outstanding_quantity_known"] == 6
+    assert result["summary"]["mean_po_fill_rate_pct_of_orders_with_recorded_receipts"] == 40
+
+
+def test_procurement_refuses_received_quantity_above_ordered_quantity():
+    frame = pd.DataFrame([{
+        "po_id": "P1", "item_id": "SKU1", "supplier_id": "S1",
+        "order_date": "2026-01-01", "order_quantity": "10", "unit": "each",
+        "requested_delivery_date": "2026-01-05", "received_quantity": "11",
+    }])
+    import pytest
+    with pytest.raises(ValueError, match="cannot exceed order_quantity"):
+        analyze_purchase_orders(frame)
+
+
+def test_procurement_spend_requires_unit_price_and_currency_together():
+    frame = pd.DataFrame([{
+        "po_id": "P1", "item_id": "SKU1", "supplier_id": "S1",
+        "order_date": "2026-01-01", "order_quantity": "10", "unit": "each",
+        "requested_delivery_date": "2026-01-05", "unit_price": "2.5",
+    }])
+    import pytest
+    with pytest.raises(ValueError, match="unit_price and currency"):
+        analyze_purchase_orders(frame)
