@@ -215,10 +215,12 @@ def audit_manuscript(
     content = dict(project.get("content") or {})
     missing = []
     sections = {}
+    structured_references = list(content.get("structured_references") or [])
     for key, label in MANUSCRIPT_SECTIONS:
         value = _nonblank(manuscript.get(key))
-        sections[key] = bool(value)
-        if not value:
+        present = bool(value) or (key == "references" and bool(structured_references))
+        sections[key] = present
+        if not present:
             missing.append(label)
     analyses = {
         str(item.get("record_id")): item
@@ -240,7 +242,6 @@ def audit_manuscript(
         missing.append("Valid selected analysis record IDs")
     if missing_validation:
         missing.append("Valid selected validation record IDs")
-    structured_references = list(content.get("structured_references") or [])
     reference_audit = audit_apa7_references(structured_references)
     if not structured_references and not _nonblank(manuscript.get("references")):
         missing.append("Researcher-supplied references")
@@ -343,6 +344,8 @@ def build_manuscript_docx(
         if value:
             for paragraph_text in value.splitlines():
                 doc.add_paragraph(paragraph_text)
+        elif key == "references" and content.get("structured_references"):
+            pass
         else:
             paragraph = doc.add_paragraph()
             missing_run = paragraph.add_run(
