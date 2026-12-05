@@ -4,14 +4,14 @@ on:
   pull_request:
     branches: ["main", "staging-e2e-20261019"]
   push:
-    branches: ["main", "staging-e2e-20261019", "feat/**"]
+    branches: ["main", "staging-e2e-20261019"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: shoir-research-lifecycle-${{ github.event.pull_request.number || github.ref }}
+  group: shoir-research-lifecycle-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:

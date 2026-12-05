@@ -4,8 +4,7 @@ on:
   push:
     branches:
       - main
-      - "feature/**"
-      - "feat/**"
+      - "staging-e2e-20261019"
   pull_request:
 
 concurrency:

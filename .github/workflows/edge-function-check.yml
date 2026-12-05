@@ -2,7 +2,7 @@ name: Shoir-IE Edge Function verification
 
 on:
   push:
-    branches: ["main", "staging-e2e-20261019", "feature/**", "feat/**"]
+    branches: ["main", "staging-e2e-20261019"]
   pull_request:
     branches: ["main", "staging-e2e-20261019"]
 

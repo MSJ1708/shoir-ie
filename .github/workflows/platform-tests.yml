@@ -2,7 +2,7 @@ name: Shoir-IE Platform Tests
 
 on:
   push:
-    branches: ["main", "feature/**", "feat/**"]
+    branches: ["main", "staging-e2e-20261019"]
   pull_request:
 
 concurrency:

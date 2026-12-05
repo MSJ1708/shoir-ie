@@ -2,6 +2,7 @@ name: Shoir-IE validation
 
 on:
   push:
+    branches: ["main", "staging-e2e-20261019"]
   pull_request:
   workflow_dispatch:
 
