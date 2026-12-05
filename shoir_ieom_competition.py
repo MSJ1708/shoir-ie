@@ -337,12 +337,30 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         })
 
     spend_summary = None
-    has_price = "unit_price" in d.columns
+    # Support the documented collection-template field and the earlier
+    # workbench alias. Normalize once, and refuse conflicting dual fields.
+    price_columns = [
+        column for column in ("unit_purchase_price", "unit_price")
+        if column in d.columns
+    ]
+    has_price = bool(price_columns)
     has_currency = "currency" in d.columns
     if has_price != has_currency:
-        raise ValueError("unit_price and currency must be supplied together to calculate procurement spend.")
+        raise ValueError("unit_purchase_price (or unit_price) and currency must be supplied together to calculate procurement spend.")
+    if len(price_columns) == 2:
+        primary = pd.to_numeric(d["unit_purchase_price"], errors="coerce")
+        alias = pd.to_numeric(d["unit_price"], errors="coerce")
+        comparable = primary.notna() & alias.notna()
+        if (
+            (primary.isna() != alias.isna()).any()
+            or (
+                comparable
+                and not np.allclose(primary.loc[comparable], alias.loc[comparable], rtol=1e-9, atol=1e-9)
+            )
+        ):
+            raise ValueError("unit_purchase_price and unit_price contain conflicting values; retain one canonical price field.")
     if has_price:
-        d["unit_price"] = _numeric_column(d, "unit_price")
+        d["unit_price"] = _numeric_column(d, price_columns[0])
         d["currency"] = d["currency"].astype(str).str.strip().str.upper()
         if d["currency"].eq("").any() or d["currency"].eq("NAN").any():
             raise ValueError("currency contains blank values; prices cannot be compared without a currency.")
