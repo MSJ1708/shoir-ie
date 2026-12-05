@@ -33,7 +33,9 @@ def test_staging_matrix_requires_candidate_build_and_explicit_active_route():
     assert "SHOIR_E2E_EXPECTED_CANDIDATE_SHA" in preflight
     assert "candidate_sha_match" in preflight
     assert "deployed_build_sha" in preflight
-    assert 'assert \'data-testid="shoir-active-module"\' in script' in testText
+    app = (ROOT / "app.py").read_text(encoding="utf-8")
+    assert "get_deployed_commit_sha" in app
+    assert "SHOIR-IE BUILD SHA:" in app
 
 
 def test_staging_module_inventory_is_unique_and_covers_the_research_modules():
