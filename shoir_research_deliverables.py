@@ -138,8 +138,9 @@ def build_readiness_report(
     gaps = sum(len(v) for v in workstreams.values())
     critical = all((b["data_source"],b["methodology"],b["results"],b["validation"],refs))
     owner_checks = b["evidence_reviewed"] and b["data_permission_confirmed"]
+    templates_present = all((has_paper_template, has_abstract_template, has_poster_template))
     return {
-        "status":"READY_FOR_FINAL_HUMAN_REVIEW" if gaps == 0 and critical and owner_checks else "IN_PROGRESS",
+        "status":"READY_FOR_FINAL_HUMAN_REVIEW" if gaps == 0 and critical and owner_checks and has_dataset and templates_present else "IN_PROGRESS",
         "submission_ready":False,
         "note":"This audit checks field completeness only. It does not authenticate sources, verify permissions, certify methods/results, approve ethics, or confirm organizer acceptance. Independent review and final template inspection remain mandatory.",
         "workstreams":{k:{"missing_count":len(v),"missing":v,"complete":not v} for k,v in workstreams.items()},
