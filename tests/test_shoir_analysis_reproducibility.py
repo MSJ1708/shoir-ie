@@ -33,7 +33,7 @@ def test_descriptive_analysis_reproduces_from_fingerprint_matched_source():
     report = validate_analysis_reproducibility(
         frame, _record(frame, "Descriptive statistics", result)
     )
-    assert report["status"] == "PASSED_WITH_LIMITATIONS"
+    assert report["status"] == "REQUIRES_REVIEW"
     assert report["counts"]["failed"] == 0
     assert report["not_performed"]
 
@@ -49,7 +49,7 @@ def test_two_group_result_reproduces_and_detects_tampered_saved_p_value():
     )
     record = _record(frame, result["method"], result)
     report = validate_analysis_reproducibility(frame, record)
-    assert report["status"] == "PASSED_WITH_LIMITATIONS"
+    assert report["status"] == "REQUIRES_REVIEW"
 
     tampered = dict(record)
     tampered_result = dict(result)
@@ -88,7 +88,7 @@ def test_paired_and_correlation_results_reproduce_from_same_dataset():
     paired_report = validate_analysis_reproducibility(
         frame, _record(frame, paired["method"], paired)
     )
-    assert paired_report["status"] == "PASSED_WITH_LIMITATIONS"
+    assert paired_report["status"] == "REQUIRES_REVIEW"
 
     correlation = run_correlation_analysis(
         frame, x_column="volume", y_column="after", method="spearman"
@@ -96,7 +96,7 @@ def test_paired_and_correlation_results_reproduce_from_same_dataset():
     correlation_report = validate_analysis_reproducibility(
         frame, _record(frame, correlation["method"], correlation)
     )
-    assert correlation_report["status"] == "PASSED_WITH_LIMITATIONS"
+    assert correlation_report["status"] == "REQUIRES_REVIEW"
 
 
 def test_holdout_regression_result_reproduces_with_same_seed_and_partition():
@@ -109,5 +109,5 @@ def test_holdout_regression_result_reproduces_with_same_seed_and_partition():
     report = validate_analysis_reproducibility(
         frame, _record(frame, result["method"], result)
     )
-    assert report["status"] == "PASSED_WITH_LIMITATIONS"
+    assert report["status"] == "REQUIRES_REVIEW"
     assert report["counts"]["failed"] == 0
