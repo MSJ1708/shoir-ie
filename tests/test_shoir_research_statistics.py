@@ -161,6 +161,9 @@ def test_paired_before_after_refuses_duplicate_subjects_and_missing_pairs_are_re
     )
     assert result["sample_size"] == 3
     assert result["excluded_pairs"] == 1
+    assert result["status"] == "INDETERMINATE_ZERO_VARIANCE"
+    assert result["p_value"] is None
+    assert result["confidence_interval"] is None
 
 
 def test_wilcoxon_paired_analysis_uses_reproducible_bootstrap_interval():
