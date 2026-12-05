@@ -6,11 +6,21 @@ on:
     paths:
       - "supabase/functions/**"
       - ".github/workflows/edge-function-check.yml"
+      - ".github/agents/**"
+      - ".github/workflows/guarded-ci-queue-cleanup.yml"
+      - ".github/workflows/required-context-scopes.yml"
+      - "scripts/cleanup_superseded_ci_runs.py"
+      - "tests/test_agent_ci_trigger_contract.py"
   pull_request:
     branches: ["main", "feat/shoir-100-tools-integration-20261025"]
     paths:
       - "supabase/functions/**"
       - ".github/workflows/edge-function-check.yml"
+      - ".github/agents/**"
+      - ".github/workflows/guarded-ci-queue-cleanup.yml"
+      - ".github/workflows/required-context-scopes.yml"
+      - "scripts/cleanup_superseded_ci_runs.py"
+      - "tests/test_agent_ci_trigger_contract.py"
 
 permissions:
   contents: read

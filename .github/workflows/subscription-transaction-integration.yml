@@ -8,6 +8,11 @@ on:
       - "tests/test_full_migration_history_postgres.py"
       - "tests/test_migration_source_inventory.py"
       - ".github/workflows/subscription-transaction-integration.yml"
+      - ".github/agents/**"
+      - ".github/workflows/guarded-ci-queue-cleanup.yml"
+      - ".github/workflows/required-context-scopes.yml"
+      - "scripts/cleanup_superseded_ci_runs.py"
+      - "tests/test_agent_ci_trigger_contract.py"
   push:
     branches: [main]
     paths:
@@ -16,6 +21,11 @@ on:
       - "tests/test_full_migration_history_postgres.py"
       - "tests/test_migration_source_inventory.py"
       - ".github/workflows/subscription-transaction-integration.yml"
+      - ".github/agents/**"
+      - ".github/workflows/guarded-ci-queue-cleanup.yml"
+      - ".github/workflows/required-context-scopes.yml"
+      - "scripts/cleanup_superseded_ci_runs.py"
+      - "tests/test_agent_ci_trigger_contract.py"
 
 permissions:
   contents: read
