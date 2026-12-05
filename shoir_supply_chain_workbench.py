@@ -201,6 +201,24 @@ def _load_table(record: dict[str, Any]) -> pd.DataFrame:
     return pd.read_json(io.StringIO(str(record["table_json"])), orient="split")
 
 
+def _combine_procurement_outputs(result: dict[str, Any]) -> pd.DataFrame:
+    """Keep delivery, receipt-fill and spend outputs together as typed evidence rows."""
+    frames: list[pd.DataFrame] = []
+    for label, key in (
+        ("SUPPLIER_DELIVERY", "supplier_summary"),
+        ("SUPPLIER_ITEM_FILL", "supplier_item_fill_summary"),
+        ("SUPPLIER_ITEM_SPEND", "supplier_item_spend_summary"),
+    ):
+        frame = result.get(key)
+        if isinstance(frame, pd.DataFrame) and not frame.empty:
+            part = frame.copy()
+            part.insert(0, "metric_type", label)
+            frames.append(part)
+    if not frames:
+        raise ValueError("Procurement analysis did not produce a non-empty evidence table.")
+    return pd.concat(frames, ignore_index=True, sort=False)
+
+
 def _build_input_evidence_zip(files: list[tuple[str, bytes]], manifest: dict[str, Any]) -> bytes:
     """Build a deterministic ZIP so an identical source pair has an identical hash."""
     output = io.BytesIO()
@@ -351,15 +369,38 @@ def render_supply_chain_workbench() -> None:
             frame,raw=read_supply_chain_upload(upload)
             st.caption(f"{len(frame):,} rows · SHA-256 {hashlib.sha256(raw).hexdigest()}")
             if st.button("Calculate supplier metrics",type="primary",key="sc_po_run",disabled=(provenance=="REAL" and not source.strip())):
-                result=analyze_purchase_orders(frame)
-                summary=dict(result["summary"]); summary["status"]=result["status"]
-                save_supply_chain_result("purchase_orders","Procurement / supplier delivery analysis",result["supplier_summary"],summary,upload,raw,provenance,source,period,unit)
+                try:
+                    result=analyze_purchase_orders(frame)
+                    summary=dict(result["summary"]); summary["status"]=result["status"]
+                    evidence_table=_combine_procurement_outputs(result)
+                    save_supply_chain_result("purchase_orders","Procurement / delivery, receipts, fill and spend analysis",evidence_table,summary,upload,raw,provenance,source,period,unit)
+                except Exception as exc:
+                    st.error(f"Procurement analysis refused or failed safely: {type(exc).__name__}: {exc}")
             record=(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("purchase_orders")
             if record:
-                table=_load_table(record); st.json(record["summary"]); st.dataframe(table,use_container_width=True,hide_index=True)
+                table=_load_table(record)
+                st.json(record["summary"])
+                st.markdown("**Supplier delivery performance**")
+                delivery_table=table.loc[table["metric_type"].eq("SUPPLIER_DELIVERY")] if "metric_type" in table.columns else table
+                if not delivery_table.empty:
+                    st.dataframe(delivery_table.drop(columns=["metric_type"],errors="ignore"),use_container_width=True,hide_index=True)
+                st.markdown("**Supplier / item receipt and fill-rate performance**")
+                fill_table=table.loc[table["metric_type"].eq("SUPPLIER_ITEM_FILL")] if "metric_type" in table.columns else pd.DataFrame()
+                if not fill_table.empty:
+                    st.dataframe(fill_table.drop(columns=["metric_type"],errors="ignore"),use_container_width=True,hide_index=True)
+                elif "received_quantity" not in frame.columns:
+                    st.info("Receipt fill metrics are unavailable because received_quantity was not supplied.")
+                else:
+                    st.info("Receipt fill metrics are unavailable because no valid received quantities were recorded.")
+                st.markdown("**Supplier / item procurement spend (separated by currency)**")
+                spend_table=table.loc[table["metric_type"].eq("SUPPLIER_ITEM_SPEND")] if "metric_type" in table.columns else pd.DataFrame()
+                if not spend_table.empty:
+                    st.dataframe(spend_table.drop(columns=["metric_type"],errors="ignore"),use_container_width=True,hide_index=True)
+                else:
+                    st.info("Spend metrics are unavailable until both unit_price and currency are supplied.")
                 _render_project_attachment("purchase_orders", record, table, raw)
                 if hashlib.sha256(raw).hexdigest()==record["source_sha256"]:
-                    st.download_button("Download original source + results + manifest",build_supply_chain_evidence_bundle(record,table,raw),"procurement_evidence.zip","application/zip",key="sc_po_evidence")
+                    st.download_button("Download original source + all procurement results + manifest",build_supply_chain_evidence_bundle(record,table,raw),"procurement_evidence.zip","application/zip",key="sc_po_evidence")
                 else:
                     st.warning("The current upload differs from the source used for the saved result.")
 
