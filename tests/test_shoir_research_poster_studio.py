@@ -102,3 +102,41 @@ def test_poster_export_rejects_title_that_cannot_fit_pdf_header():
     }
     with pytest.raises(ValueError, match="title is too long"):
         build_poster_exports(record)
+
+
+
+def test_poster_chart_accepts_negative_values_and_preserves_them_in_editable_chart():
+    import io
+
+    from pptx import Presentation
+
+    record = {
+        "poster_context": "Industrial engineering research",
+        "title": "Cost variance by scenario",
+        "authors_affiliation": "Student researcher",
+        "data_provenance": "IMPORTED",
+        "data_source": "Verified synthetic fixture",
+        "overview": "Compare observed scenario cost deviations.",
+        "objectives": "Show positive and negative changes.",
+        "methodology": "Calculate variance from a stated baseline.",
+        "results_summary": "Some scenarios improve and others worsen.",
+        "conclusion": "Interpret the direction and magnitude with context.",
+        "limitations": "Synthetic test data only.",
+        "validation_evidence": "Unit-test fixture; not operational validation.",
+        "references": "Reference check pending.",
+        "validation_completed": False,
+        "chart_labels": ["Increase", "Decrease", "Neutral"],
+        "chart_values": [5.0, -3.0, 0.0],
+        "chart_title": "Cost variance",
+        "chart_source": "Synthetic test fixture",
+        "chart_unit": "SAR",
+    }
+    exports = build_poster_exports(record)
+    presentation = Presentation(io.BytesIO(exports["pptx"]))
+    chart_shapes = [
+        shape for shape in presentation.slides[0].shapes
+        if getattr(shape, "has_chart", False)
+    ]
+    assert len(chart_shapes) == 1
+    assert list(chart_shapes[0].chart.series[0].values) == [5.0, -3.0, 0.0]
+    assert exports["pdf"].startswith(b"%PDF")
