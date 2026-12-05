@@ -23,7 +23,7 @@ def test_staging_matrix_requires_candidate_build_and_explicit_active_route():
 
     for script in (matrix, browser):
         assert 'CANDIDATE_BUILD_MARKER = "SHOIR-IE SHELL VERSION: 3.3"' in script
-        assert "data-testid=\\"shoir-active-module\\"" in script
+        assert 'data-testid="shoir-active-module"' in script
         assert "STAGING TEST ENVIRONMENT" in script
     assert "active_module_confirmed" in matrix
     assert "read_active_module_label" in browser
