@@ -1,5 +1,6 @@
 """Tests for calculations composed by the general customer supply-chain workbench."""
 import pandas as pd
+import pytest
 
 from shoir_ieom_competition import (
     analyze_inventory_movements,
