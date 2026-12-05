@@ -346,7 +346,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
     has_price = bool(price_columns)
     has_currency = "currency" in d.columns
     if has_price != has_currency:
-        raise ValueError("unit_purchase_price (or unit_price) and currency must be supplied together to calculate procurement spend.")
+        raise ValueError("unit_price and currency must be supplied together to calculate procurement spend; unit_purchase_price is accepted as an alias.")
     if len(price_columns) == 2:
         primary = pd.to_numeric(d["unit_purchase_price"], errors="coerce")
         alias = pd.to_numeric(d["unit_price"], errors="coerce")
