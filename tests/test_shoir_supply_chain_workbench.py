@@ -184,3 +184,23 @@ def test_conflicting_legacy_and_template_po_price_columns_are_refused():
     }])
     with pytest.raises(ValueError, match="conflicting values"):
         analyze_purchase_orders(frame)
+
+
+
+def test_procurement_reports_no_metrics_when_all_receipt_quantities_are_unknown():
+    frame = pd.DataFrame([{
+        "po_id": "P1",
+        "item_id": "SKU1",
+        "supplier_id": "S1",
+        "order_date": "2026-01-01",
+        "order_quantity": "10",
+        "unit": "each",
+        "requested_delivery_date": "2026-01-05",
+        "actual_delivery_date": "",
+        "received_quantity": "",
+    }])
+    result = analyze_purchase_orders(frame)
+    assert result["status"] == "NO_KNOWN_DELIVERY_OR_RECEIPT_METRICS"
+    assert result["summary"]["receipt_quantity_unknown_orders"] == 1
+    assert result["summary"]["received_quantity_recorded"] == 0
+    assert result["summary"]["outstanding_quantity_known"] is None
