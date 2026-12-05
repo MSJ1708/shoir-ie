@@ -805,3 +805,543 @@ def optimize_multi_sku_multi_location(
             "The optimizer uses only supplied costs, capacities, demand, lead times, service targets and initial stock.",
         ],
     }
+
+
+
+def optimize_multi_period_network(
+    demand: pd.DataFrame,
+    supplier_lanes: pd.DataFrame,
+    *,
+    scenario_id: str,
+    total_budget: float | None = None,
+    time_limit_seconds: float = 15.0,
+) -> dict[str, Any]:
+    """Time-phased MILP for multiple SKUs, locations, suppliers and demand periods.
+
+    Periods are positive integers and the demand table must be a complete SKU /
+    location / period panel for the chosen scenario. Each pair's initial stock,
+    service target and cost parameters must be constant across its periods.
+    Supplier orders use integer multiples, arrive after the declared lead time,
+    and consume supplier capacity in the order period.
+    """
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.sparse import coo_matrix
+
+    demand_required = [
+        "sku", "location", "period", "scenario_id", "demand_qty",
+        "initial_inventory", "holding_cost_per_unit",
+        "shortage_penalty_per_unit", "service_level",
+    ]
+    lane_required = [
+        "sku", "location", "supplier_id", "unit_cost",
+        "lead_time_periods", "supplier_capacity_per_period",
+        "minimum_order_quantity", "order_multiple",
+    ]
+    _required(demand, demand_required, "Multi-period demand")
+    _required(supplier_lanes, lane_required, "Multi-period supplier lanes")
+    if time_limit_seconds <= 0 or not math.isfinite(float(time_limit_seconds)):
+        raise ValueError("Solver time limit must be finite and positive.")
+    if total_budget is not None and (
+        not math.isfinite(float(total_budget)) or float(total_budget) < 0
+    ):
+        raise ValueError("Total budget must be finite and non-negative.")
+
+    d = demand.loc[demand["scenario_id"].astype(str) == str(scenario_id)].copy()
+    if d.empty:
+        raise ValueError(f"Demand scenario {scenario_id!r} has no records.")
+    for column in ("sku", "location"):
+        d[column] = d[column].astype(str).str.strip()
+        if d[column].eq("").any():
+            raise ValueError(f"Demand {column} contains blanks.")
+    d["period"] = pd.to_numeric(d["period"], errors="coerce")
+    if d["period"].isna().any() or (d["period"] < 1).any() or (d["period"] % 1 != 0).any():
+        raise ValueError("Demand period must contain positive whole numbers.")
+    d["period"] = d["period"].astype(int)
+    pair_keys = ["sku", "location"]
+    if d.duplicated(pair_keys + ["period"]).any():
+        raise ValueError("Demand has duplicate SKU/location/period records.")
+    numeric_fields = [
+        "demand_qty", "initial_inventory", "holding_cost_per_unit",
+        "shortage_penalty_per_unit",
+    ]
+    for column in numeric_fields:
+        d[column] = _number(d[column], column)
+    d["service_level"] = pd.to_numeric(d["service_level"], errors="coerce")
+    if d["service_level"].isna().any() or not np.isfinite(d["service_level"].to_numpy(dtype=float)).all():
+        raise ValueError("service_level must be finite.")
+    if ((d["service_level"] < 0.5) | (d["service_level"] > 1.0)).any():
+        raise ValueError("service_level must be between 0.50 and 1.00.")
+
+    periods = sorted(d["period"].unique().tolist())
+    if periods != list(range(periods[0], periods[-1] + 1)):
+        raise ValueError("Selected scenario periods must be contiguous whole numbers.")
+    pair_list = sorted(set(zip(d["sku"], d["location"])))
+    expected_periods = set(periods)
+    for pair in pair_list:
+        group = d.loc[(d["sku"] == pair[0]) & (d["location"] == pair[1])]
+        if set(group["period"]) != expected_periods:
+            raise ValueError(
+                f"Demand for SKU/location {pair} must include every period. "
+                "Enter an explicit zero for periods with no demand."
+            )
+        for column in ("initial_inventory", "holding_cost_per_unit", "shortage_penalty_per_unit", "service_level"):
+            if group[column].nunique(dropna=False) != 1:
+                raise ValueError(f"{column} must remain consistent within SKU/location {pair}.")
+
+    if "storage_capacity_units" in d.columns:
+        d["storage_capacity_units"] = pd.to_numeric(d["storage_capacity_units"], errors="coerce")
+        supplied_storage = d["storage_capacity_units"].dropna()
+        if len(supplied_storage) and (
+            not np.isfinite(supplied_storage.to_numpy(dtype=float)).all()
+            or (supplied_storage < 0).any()
+        ):
+            raise ValueError("storage_capacity_units must be finite and non-negative.")
+        for location, group in d.groupby("location", sort=True):
+            values = group["storage_capacity_units"].dropna().unique()
+            if len(values) > 1:
+                raise ValueError(f"Storage capacity must be consistent across all SKU/period records for location {location}.")
+
+    lanes = supplier_lanes.copy()
+    for column in ("sku", "location", "supplier_id"):
+        lanes[column] = lanes[column].astype(str).str.strip()
+        if lanes[column].eq("").any():
+            raise ValueError(f"Supplier lane {column} contains blanks.")
+    if lanes.duplicated(["sku", "location", "supplier_id"]).any():
+        raise ValueError("Each SKU/location/supplier lane must be unique.")
+    for column in ("unit_cost", "lead_time_periods", "supplier_capacity_per_period", "minimum_order_quantity", "order_multiple"):
+        lanes[column] = _number(lanes[column], column)
+    if (lanes["supplier_capacity_per_period"] <= 0).any():
+        raise ValueError("Supplier capacity per period must be positive.")
+    if (lanes["order_multiple"] <= 0).any():
+        raise ValueError("Order multiple must be positive.")
+    if (lanes["lead_time_periods"] % 1 != 0).any():
+        raise ValueError("Supplier lead times must be whole periods.")
+    if lanes.groupby("supplier_id")["supplier_capacity_per_period"].nunique().gt(1).any():
+        raise ValueError("Supplier capacity must be consistent across SKU/location lanes for each supplier.")
+
+    demand_pairs = set(pair_list)
+    lane_pairs = set(zip(lanes["sku"], lanes["location"]))
+    if lane_pairs - demand_pairs:
+        raise ValueError(f"Supplier lanes reference absent SKU/location pairs: {sorted(lane_pairs - demand_pairs)[:10]}.")
+
+    last_period = int(periods[-1])
+    pair_count = len(pair_list)
+    period_count = len(periods)
+    demand_index = {
+        (str(row["sku"]), str(row["location"]), int(row["period"])): row
+        for row in d.to_dict("records")
+    }
+    pair_index = {pair: index for index, pair in enumerate(pair_list)}
+    time_index = {period: index for index, period in enumerate(periods)}
+
+    # Decision lanes are lane-period combinations whose receipt arrives inside the horizon.
+    decision_lanes = []
+    for lane in lanes.to_dict("records"):
+        lead = int(lane["lead_time_periods"])
+        for order_period in periods:
+            arrival_period = int(order_period) + lead
+            if arrival_period <= last_period:
+                decision_lanes.append({
+                    **lane,
+                    "order_period": int(order_period),
+                    "arrival_period": arrival_period,
+                })
+
+    n_orders = len(decision_lanes)
+    y_start = n_orders
+    n_binary = n_orders
+    inventory_start = n_orders + n_binary
+    n_pair_periods = pair_count * period_count
+    unmet_start = inventory_start + n_pair_periods
+    n_variables = unmet_start + n_pair_periods
+    if n_variables == 0:
+        raise ValueError("No model decision variables could be created.")
+
+    def inventory_var(pair: tuple[str, str], period: int) -> int:
+        return inventory_start + pair_index[pair] * period_count + time_index[period]
+
+    def unmet_var(pair: tuple[str, str], period: int) -> int:
+        return unmet_start + pair_index[pair] * period_count + time_index[period]
+
+    objective = np.zeros(n_variables, dtype=float)
+    lower = np.zeros(n_variables, dtype=float)
+    upper = np.full(n_variables, np.inf, dtype=float)
+    integrality = np.zeros(n_variables, dtype=int)
+    for index, lane in enumerate(decision_lanes):
+        multiple = float(lane["order_multiple"])
+        capacity = float(lane["supplier_capacity_per_period"])
+        upper[index] = math.floor(capacity / multiple + 1e-9)
+        upper[y_start + index] = 1.0
+        integrality[index] = 1
+        integrality[y_start + index] = 1
+        objective[index] = float(lane["unit_cost"]) * multiple
+    for pair in pair_list:
+        for period in periods:
+            row = demand_index[(pair[0], pair[1], period)]
+            i_var = inventory_var(pair, period)
+            u_var = unmet_var(pair, period)
+            objective[i_var] = float(row["holding_cost_per_unit"])
+            objective[u_var] = float(row["shortage_penalty_per_unit"])
+
+    constraint_rows: list[dict[int, float]] = []
+    constraint_lbs: list[float] = []
+    constraint_ubs: list[float] = []
+    constraint_names: list[str] = []
+
+    def add(coefficients: Mapping[int, float], lb: float, ub: float, label: str) -> None:
+        constraint_rows.append({int(k): float(v) for k, v in coefficients.items() if abs(float(v)) > 1e-12})
+        constraint_lbs.append(float(lb))
+        constraint_ubs.append(float(ub))
+        constraint_names.append(label)
+
+    # Order activation, MOQ and pack multiple constraints.
+    for index, lane in enumerate(decision_lanes):
+        multiple = float(lane["order_multiple"])
+        cap_packs = math.floor(float(lane["supplier_capacity_per_period"]) / multiple + 1e-9)
+        minimum_packs = math.ceil(float(lane["minimum_order_quantity"]) / multiple - 1e-9)
+        add({index: 1.0, y_start + index: -float(cap_packs)}, -np.inf, 0.0, f"order_upper:{index}")
+        add({index: 1.0, y_start + index: -float(minimum_packs)}, 0.0, np.inf, f"order_moq:{index}")
+
+    # SKU/location/period stock-flow balance: closing = opening + arrivals - demand + unmet.
+    for pair in pair_list:
+        for position, period in enumerate(periods):
+            row = demand_index[(pair[0], pair[1], period)]
+            coefficients: dict[int, float] = {
+                inventory_var(pair, period): 1.0,
+                unmet_var(pair, period): -1.0,
+            }
+            for order_index, lane in enumerate(decision_lanes):
+                if (
+                    lane["sku"] == pair[0]
+                    and lane["location"] == pair[1]
+                    and lane["arrival_period"] == period
+                ):
+                    coefficients[order_index] = -float(lane["order_multiple"])
+            if position == 0:
+                rhs = float(row["initial_inventory"]) - float(row["demand_qty"])
+            else:
+                previous_period = periods[position - 1]
+                coefficients[inventory_var(pair, previous_period)] = -1.0
+                rhs = -float(row["demand_qty"])
+            add(coefficients, rhs, rhs, f"balance:{pair[0]}:{pair[1]}:{period}")
+
+        pair_rows = [demand_index[(pair[0], pair[1], period)] for period in periods]
+        total_demand = float(sum(float(row["demand_qty"]) for row in pair_rows))
+        service = float(pair_rows[0]["service_level"])
+        unmet_coefficients = {
+            unmet_var(pair, period): 1.0
+            for period in periods
+        }
+        add(
+            unmet_coefficients,
+            -np.inf,
+            (1.0 - service) * total_demand,
+            f"service:{pair[0]}:{pair[1]}",
+        )
+
+    # Supplier capacity applies to all of that supplier's orders placed in the same period.
+    suppliers = sorted(lanes["supplier_id"].unique().tolist())
+    for supplier in suppliers:
+        cap = float(lanes.loc[lanes["supplier_id"] == supplier, "supplier_capacity_per_period"].iloc[0])
+        for period in periods:
+            coefficients = {
+                index: float(lane["order_multiple"])
+                for index, lane in enumerate(decision_lanes)
+                if lane["supplier_id"] == supplier and lane["order_period"] == period
+            }
+            if coefficients:
+                add(coefficients, -np.inf, cap, f"supplier_capacity:{supplier}:{period}")
+
+    # Location storage capacity is checked on closing on-hand stock for every period.
+    if "storage_capacity_units" in d.columns:
+        for location, group in d.groupby("location", sort=True):
+            capacities = group["storage_capacity_units"].dropna().unique()
+            if len(capacities) == 1:
+                capacity = float(capacities[0])
+                for period in periods:
+                    coefficients = {
+                        inventory_var((str(row["sku"]), str(location)), period): 1.0
+                        for row in group.drop_duplicates("sku").to_dict("records")
+                    }
+                    add(coefficients, -np.inf, capacity, f"storage_capacity:{location}:{period}")
+
+    if total_budget is not None:
+        coefficients = {
+            index: float(lane["unit_cost"]) * float(lane["order_multiple"])
+            for index, lane in enumerate(decision_lanes)
+        }
+        add(coefficients, -np.inf, float(total_budget), "total_budget")
+
+    row_idx, col_idx, values = [], [], []
+    for row_number, coefficients in enumerate(constraint_rows):
+        for column, value in coefficients.items():
+            row_idx.append(row_number)
+            col_idx.append(column)
+            values.append(value)
+    matrix = coo_matrix(
+        (values, (row_idx, col_idx)),
+        shape=(len(constraint_rows), n_variables),
+    ).tocsc()
+    solver = milp(
+        c=objective,
+        integrality=integrality,
+        bounds=Bounds(lower, upper),
+        constraints=LinearConstraint(
+            matrix,
+            np.asarray(constraint_lbs, dtype=float),
+            np.asarray(constraint_ubs, dtype=float),
+        ),
+        options={"time_limit": float(time_limit_seconds)},
+    )
+    if solver.status != 0 or solver.x is None:
+        return {
+            "status": "NOT_OPTIMAL",
+            "solver_status": int(solver.status),
+            "solver_message": str(solver.message),
+            "scenario_id": str(scenario_id),
+            "recommended_decisions": False,
+            "feasibility_checks": [{
+                "check": "solver_optimality",
+                "status": "FAILED",
+                "detail": str(solver.message),
+            }],
+        }
+
+    solution = solver.x
+    orders = []
+    for index, lane in enumerate(decision_lanes):
+        packs = int(round(solution[index]))
+        if packs <= 0:
+            continue
+        quantity = packs * float(lane["order_multiple"])
+        orders.append({
+            "sku": lane["sku"],
+            "location": lane["location"],
+            "supplier_id": lane["supplier_id"],
+            "order_period": int(lane["order_period"]),
+            "arrival_period": int(lane["arrival_period"]),
+            "lead_time_periods": int(lane["lead_time_periods"]),
+            "order_packs": packs,
+            "order_multiple": float(lane["order_multiple"]),
+            "order_quantity": quantity,
+            "minimum_order_quantity": float(lane["minimum_order_quantity"]),
+            "unit_cost": float(lane["unit_cost"]),
+            "purchase_cost": quantity * float(lane["unit_cost"]),
+            "supplier_capacity_per_period": float(lane["supplier_capacity_per_period"]),
+        })
+    order_frame = pd.DataFrame(orders)
+    inventory_rows = []
+    for pair in pair_list:
+        opening = float(demand_index[(pair[0], pair[1], periods[0])]["initial_inventory"])
+        total_demand_pair = 0.0
+        total_fulfilled_pair = 0.0
+        for period in periods:
+            row = demand_index[(pair[0], pair[1], period)]
+            arrivals = float(sum(
+                order["order_quantity"]
+                for order in orders
+                if order["sku"] == pair[0]
+                and order["location"] == pair[1]
+                and order["arrival_period"] == period
+            ))
+            demand_qty = float(row["demand_qty"])
+            ending = float(solution[inventory_var(pair, period)])
+            unmet = float(solution[unmet_var(pair, period)])
+            fulfilled = max(0.0, demand_qty - unmet)
+            inventory_rows.append({
+                "sku": pair[0],
+                "location": pair[1],
+                "period": period,
+                "opening_inventory": opening,
+                "arrivals": arrivals,
+                "demand_qty": demand_qty,
+                "fulfilled_qty": fulfilled,
+                "unmet_qty": unmet,
+                "ending_inventory": ending,
+                "service_level": fulfilled / demand_qty if demand_qty else 1.0,
+                "service_level_target": float(row["service_level"]),
+            })
+            opening = ending
+            total_demand_pair += demand_qty
+            total_fulfilled_pair += fulfilled
+    inventory_frame = pd.DataFrame(inventory_rows)
+
+    purchase_cost = float(order_frame["purchase_cost"].sum()) if not order_frame.empty else 0.0
+    holding_cost = float(sum(
+        inventory_frame.iloc[index]["ending_inventory"]
+        * float(demand_index[(inventory_frame.iloc[index]["sku"], inventory_frame.iloc[index]["location"], int(inventory_frame.iloc[index]["period"]))]["holding_cost_per_unit"])
+        for index in range(len(inventory_frame))
+    ))
+    shortage_cost = float(sum(
+        inventory_frame.iloc[index]["unmet_qty"]
+        * float(demand_index[(inventory_frame.iloc[index]["sku"], inventory_frame.iloc[index]["location"], int(inventory_frame.iloc[index]["period"]))]["shortage_penalty_per_unit"])
+        for index in range(len(inventory_frame))
+    ))
+    total_cost = purchase_cost + holding_cost + shortage_cost
+    total_demand_all = float(d["demand_qty"].sum())
+    total_fulfilled_all = float(inventory_frame["fulfilled_qty"].sum())
+    service_all = total_fulfilled_all / total_demand_all if total_demand_all else 1.0
+
+    baseline_inventory: dict[tuple[str, str], float] = {}
+    baseline_fulfilled = 0.0
+    baseline_holding = 0.0
+    baseline_shortage = 0.0
+    for pair in pair_list:
+        stock = float(demand_index[(pair[0], pair[1], periods[0])]["initial_inventory"])
+        for period in periods:
+            row = demand_index[(pair[0], pair[1], period)]
+            demand_qty = float(row["demand_qty"])
+            fulfilled = min(stock, demand_qty)
+            unmet = demand_qty - fulfilled
+            stock = stock - fulfilled
+            baseline_fulfilled += fulfilled
+            baseline_holding += stock * float(row["holding_cost_per_unit"])
+            baseline_shortage += unmet * float(row["shortage_penalty_per_unit"])
+        baseline_inventory[pair] = stock
+    baseline_service = baseline_fulfilled / total_demand_all if total_demand_all else 1.0
+    baseline_cost = baseline_holding + baseline_shortage
+
+    checks: list[dict[str, Any]] = []
+    if not order_frame.empty:
+        for supplier in suppliers:
+            for period in periods:
+                used = float(order_frame.loc[
+                    (order_frame["supplier_id"] == supplier)
+                    & (order_frame["order_period"] == period),
+                    "order_quantity",
+                ].sum())
+                cap = float(lanes.loc[lanes["supplier_id"] == supplier, "supplier_capacity_per_period"].iloc[0])
+                checks.append({
+                    "check": f"supplier_capacity:{supplier}:{period}",
+                    "status": "PASSED" if used <= cap + 1e-6 else "FAILED",
+                    "used": used, "capacity": cap,
+                })
+        multiples_ok = np.allclose(
+            order_frame["order_quantity"] / order_frame["order_multiple"],
+            np.round(order_frame["order_quantity"] / order_frame["order_multiple"]),
+            atol=1e-6,
+        )
+        checks.append({"check": "order_multiples", "status": "PASSED" if multiples_ok else "FAILED"})
+        checks.append({
+            "check": "minimum_order_quantities",
+            "status": "PASSED" if (order_frame["order_quantity"] + 1e-6 >= order_frame["minimum_order_quantity"]).all() else "FAILED",
+        })
+        checks.append({
+            "check": "lead_time_arrivals",
+            "status": "PASSED" if (order_frame["arrival_period"] == order_frame["order_period"] + order_frame["lead_time_periods"]).all() else "FAILED",
+        })
+    else:
+        checks.append({"check": "supplier_capacity", "status": "PASSED", "detail": "No supplier order decisions were made."})
+
+    residuals = []
+    for pair in pair_list:
+        previous = float(demand_index[(pair[0], pair[1], periods[0])]["initial_inventory"])
+        for period in periods:
+            row = demand_index[(pair[0], pair[1], period)]
+            inv = inventory_frame.loc[
+                (inventory_frame["sku"] == pair[0])
+                & (inventory_frame["location"] == pair[1])
+                & (inventory_frame["period"] == period)
+            ].iloc[0]
+            expected_end = (
+                previous + float(inv["arrivals"]) - float(row["demand_qty"]) + float(inv["unmet_qty"])
+            )
+            residuals.append(abs(float(inv["ending_inventory"]) - expected_end))
+            previous = float(inv["ending_inventory"])
+    max_residual = max(residuals) if residuals else 0.0
+    checks.append({
+        "check": "inventory_balance",
+        "status": "PASSED" if max_residual <= 1e-6 else "FAILED",
+        "maximum_absolute_residual": float(max_residual),
+    })
+
+    service_failures = []
+    for pair in pair_list:
+        group = inventory_frame.loc[
+            (inventory_frame["sku"] == pair[0]) & (inventory_frame["location"] == pair[1])
+        ]
+        demand_pair = float(group["demand_qty"].sum())
+        fulfilled_pair = float(group["fulfilled_qty"].sum())
+        target = float(demand_index[(pair[0], pair[1], periods[0])]["service_level"])
+        realised = fulfilled_pair / demand_pair if demand_pair else 1.0
+        if realised + 1e-6 < target:
+            service_failures.append({"sku": pair[0], "location": pair[1], "realised": realised, "required": target})
+    checks.append({
+        "check": "per_sku_location_service",
+        "status": "FAILED" if service_failures else "PASSED",
+        "failures": service_failures,
+    })
+
+    if total_budget is not None:
+        checks.append({
+            "check": "total_budget",
+            "status": "PASSED" if purchase_cost <= float(total_budget) + 1e-6 else "FAILED",
+            "purchase_cost": purchase_cost,
+            "budget": float(total_budget),
+        })
+    if "storage_capacity_units" in d.columns:
+        for location, group in d.groupby("location", sort=True):
+            capacities = group["storage_capacity_units"].dropna().unique()
+            if len(capacities) == 1:
+                for period in periods:
+                    used = float(inventory_frame.loc[
+                        (inventory_frame["location"] == location)
+                        & (inventory_frame["period"] == period),
+                        "ending_inventory",
+                    ].sum())
+                    checks.append({
+                        "check": f"storage_capacity:{location}:{period}",
+                        "status": "PASSED" if used <= float(capacities[0]) + 1e-6 else "FAILED",
+                        "used": used, "capacity": float(capacities[0]),
+                    })
+    feasible = all(item["status"] == "PASSED" for item in checks)
+    return {
+        "status": "OPTIMAL" if feasible else "OPTIMAL_WITH_FEASIBILITY_FAILURE",
+        "solver_status": int(solver.status),
+        "solver_message": str(solver.message),
+        "scenario_id": str(scenario_id),
+        "periods": periods,
+        "recommended_decisions": bool(feasible),
+        "objective_value": float(solver.fun),
+        "cost_components": {
+            "purchase_cost": purchase_cost,
+            "holding_cost": holding_cost,
+            "shortage_penalty": shortage_cost,
+            "total_cost": total_cost,
+        },
+        "baseline": {
+            "unfulfilled_qty_no_order": total_demand_all - baseline_fulfilled,
+            "service_level_no_order": baseline_service,
+            "holding_and_shortage_cost_no_order": baseline_cost,
+        },
+        "optimized": {
+            "unfulfilled_qty": total_demand_all - total_fulfilled_all,
+            "service_level": service_all,
+            "total_cost": total_cost,
+        },
+        "orders": order_frame,
+        "inventory_plan": inventory_frame,
+        "feasibility_checks": checks,
+        "decision_variables": {
+            "order_packs": "Integer order multiples by SKU/location/supplier/order period",
+            "supplier_selected": "Binary order activation by supplier lane and order period",
+            "ending_inventory": "Non-negative continuous closing inventory by SKU/location/period",
+            "unmet_demand": "Non-negative continuous unmet demand by SKU/location/period",
+        },
+        "constraints": [
+            "Period-by-period SKU/location inventory balance with supplier lead-time arrivals",
+            "Supplier capacity in each order period across all SKUs and locations",
+            "Minimum order quantity and order multiple per supplier lane and period",
+            "Location storage capacity per period where supplied",
+            "Total purchase budget where supplied",
+            "Per-SKU/location service-level target across the demand horizon",
+        ],
+        "assumptions_and_limitations": [
+            "All demand periods are explicitly present for every SKU/location; absent demand must be entered as zero, not silently inferred.",
+            "One declared scenario is solved at a time; scenarios are not probabilistically weighted.",
+            "Supplier unit cost is comparable within one declared currency per SKU lane; the optimiser does not perform FX conversion.",
+            "Supplier capacity is a constant per-period capacity across the lanes supplied for that supplier.",
+            "The model does not yet include transfer/transport routing, supplier disruption, stochastic demand, expiry-aware stock, or fixed order/setup costs.",
+            "Calibrate inputs and compare model outputs with observed operations before implementing a decision.",
+        ],
+    }
