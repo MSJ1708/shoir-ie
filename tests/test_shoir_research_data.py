@@ -258,3 +258,36 @@ def test_validation_blocks_missing_selected_numeric_and_date_columns():
     statuses = {item["check"]: item["status"] for item in report["checks"]}
     assert statuses["date_validity"] == "FAILED"
     assert statuses["numeric_validity"] == "FAILED"
+
+
+
+def test_three_file_chained_join_preserves_all_original_source_lineage():
+    inventory, _ = read_research_source(
+        _csv("sku,location,quantity\nA,L1,10\nB,L1,5\n"),
+        "inventory.csv",
+    )
+    products, _ = read_research_source(
+        _csv("sku,product_name\nA,Widget A\nB,Widget B\n"),
+        "products.csv",
+    )
+    locations, _ = read_research_source(
+        _csv("location,region\nL1,Central\n"),
+        "locations.csv",
+    )
+    inventory_products, first = join_research_datasets(
+        inventory, products,
+        left_key="sku", right_key="sku",
+        how="left", relationship="many_to_one",
+    )
+    final, second = join_research_datasets(
+        inventory_products, locations,
+        left_key="location", right_key="location",
+        how="left", relationship="many_to_one",
+    )
+    assert len(final) == 2
+    assert second["matched_rows"] == 2
+    assert first["source_lineage"] == "PRESERVED_PER_OUTPUT_ROW"
+    assert {item["filename"] for item in lineage_for_row(final.iloc[0])} == {
+        "inventory.csv", "products.csv", "locations.csv"
+    }
+    assert final["__join_status"].tolist() == ["both", "both"]
