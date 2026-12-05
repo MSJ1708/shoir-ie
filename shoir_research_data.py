@@ -136,7 +136,12 @@ def read_research_source(
             raise ValueError("CSV does not contain a readable header row.") from exc
         headers = _validate_headers(first_row)
         try:
-            frame = pd.read_csv(io.BytesIO(raw), encoding="utf-8-sig", low_memory=False)
+            frame = pd.read_csv(
+                io.BytesIO(raw),
+                encoding="utf-8-sig",
+                low_memory=False,
+                skip_blank_lines=False,
+            )
         except Exception as exc:
             raise ValueError(f"CSV parsing failed safely: {type(exc).__name__}: {exc}") from exc
         if list(map(str, frame.columns)) != headers:
@@ -452,13 +457,15 @@ def join_research_datasets(
     counts = merged[JOIN_STATUS_COLUMN].value_counts().to_dict()
     right_keys = set(r_freq.index)
     left_keys = set(l_freq.index)
+    left_blank = l[left_key].isna() | l[left_key].astype(str).str.strip().eq("")
+    right_blank = r[right_key].isna() | r[right_key].astype(str).str.strip().eq("")
     left_unmatched_source_rows = int(
-        l[left_key].isna().sum()
-        + (~l[left_key].astype(str).isin(right_keys) & l[left_key].notna()).sum()
+        left_blank.sum()
+        + (~left_blank & ~l[left_key].astype(str).isin(right_keys)).sum()
     )
     right_unmatched_source_rows = int(
-        r[right_key].isna().sum()
-        + (~r[right_key].astype(str).isin(left_keys) & r[right_key].notna()).sum()
+        right_blank.sum()
+        + (~right_blank & ~r[right_key].astype(str).isin(left_keys)).sum()
     )
     warnings = []
     if l_missing or r_missing:
