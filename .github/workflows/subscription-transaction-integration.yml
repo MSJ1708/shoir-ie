@@ -2,13 +2,34 @@ name: Subscription transaction integration
 
 on:
   pull_request:
-    branches: ["main", "staging-e2e-20261019"]
+    paths:
+      - "supabase/migrations/**"
+      - "tests/test_atomic_subscription_migration_postgres.py"
+      - "tests/test_full_migration_history_postgres.py"
+      - "tests/test_migration_source_inventory.py"
+      - ".github/workflows/subscription-transaction-integration.yml"
+      - ".github/agents/**"
+      - ".github/workflows/guarded-ci-queue-cleanup.yml"
+      - ".github/workflows/required-context-scopes.yml"
+      - "scripts/cleanup_superseded_ci_runs.py"
+      - "tests/test_agent_ci_trigger_contract.py"
   push:
-    branches: ["main", "staging-e2e-20261019"]
+    branches: [main]
+    paths:
+      - "supabase/migrations/**"
+      - "tests/test_atomic_subscription_migration_postgres.py"
+      - "tests/test_full_migration_history_postgres.py"
+      - "tests/test_migration_source_inventory.py"
+      - ".github/workflows/subscription-transaction-integration.yml"
+      - ".github/agents/**"
+      - ".github/workflows/guarded-ci-queue-cleanup.yml"
+      - ".github/workflows/required-context-scopes.yml"
+      - "scripts/cleanup_superseded_ci_runs.py"
+      - "tests/test_agent_ci_trigger_contract.py"
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
