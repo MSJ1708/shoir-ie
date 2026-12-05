@@ -51,7 +51,10 @@ from shoir_research_data import (
 from workspace_persistence import load_user_workspace, save_user_workspace
 from shoir_tool_registry import require_tool_access
 from shoir_research_writing import audit_manuscript, build_manuscript_docx
-from shoir_validation_center import validate_project_evidence_integrity
+from shoir_validation_center import (
+    validate_project_evidence_integrity,
+    validate_analysis_reproducibility,
+)
 
 
 
@@ -1577,6 +1580,73 @@ def render_research_project_workspace(username: str) -> None:
                             st.json(report)
                         except Exception as exc:
                             st.error(f"Validation failed safely: {type(exc).__name__}: {exc}")
+
+                with st.expander("Reproducibility check for saved analysis results", expanded=False):
+                    st.caption(
+                        "Re-runs the saved calculation against this exact source/prepared dataset and compares the stored output. "
+                        "This checks reproducibility, not scientific validity or the suitability of the research design."
+                    )
+                    matching_analyses = [
+                        item for item in content.get("analysis_records", [])
+                        if isinstance(item, dict)
+                        and str(item.get("dataset") or "") == selected
+                        and item.get("result") is not None
+                    ]
+                    if matching_analyses:
+                        analysis_by_id = {
+                            str(item.get("record_id")): item
+                            for item in matching_analyses
+                        }
+                        analysis_ids = list(analysis_by_id)
+                        selected_analysis = st.selectbox(
+                            "Saved analysis to reproduce",
+                            analysis_ids,
+                            format_func=lambda item: (
+                                str(analysis_by_id[item].get("method") or "Analysis")
+                                + " · "
+                                + str(analysis_by_id[item].get("created_at_utc") or "")[:19]
+                                + " · "
+                                + item
+                            ),
+                            key=f"rp_reproduce_analysis_{project_id}_{selected}",
+                        )
+                        if st.button(
+                            "Recalculate and compare saved result",
+                            key=f"rp_reproduce_run_{project_id}_{selected}",
+                            disabled=archived,
+                        ):
+                            try:
+                                source_record = analysis_by_id[selected_analysis]
+                                report = validate_analysis_reproducibility(frame, source_record)
+                                validation_record = {
+                                    "record_id": hashlib.sha256(
+                                        (project_id + selected_analysis + _now() + "reproducibility").encode()
+                                    ).hexdigest()[:24],
+                                    "analysis_record_id": selected_analysis,
+                                    "dataset": selected,
+                                    "data_sha256": _frame_fingerprint(frame),
+                                    "report": report,
+                                    "created_at_utc": _now(),
+                                }
+                                _record_project_output(
+                                    username,
+                                    project_id,
+                                    collection="validation_reports",
+                                    record=validation_record,
+                                    message="Saved analysis reproducibility validation recorded",
+                                )
+                                st.json(report)
+                                if report["status"] == "FAILED":
+                                    st.error("The stored result did not reproduce. Do not use it until the cause is resolved.")
+                                else:
+                                    st.warning(
+                                        "The calculation reproduced, but this does not validate source permission, "
+                                        "sampling, assumptions or scientific conclusions."
+                                    )
+                            except Exception as exc:
+                                st.error(f"Analysis reproducibility check failed safely: {type(exc).__name__}: {exc}")
+                    else:
+                        st.info("No saved analysis records are linked to this dataset yet.")
 
                 with st.expander("Descriptive statistics", expanded=False):
                     numeric_columns = [
