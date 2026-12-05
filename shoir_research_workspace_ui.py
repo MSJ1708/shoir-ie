@@ -1185,7 +1185,7 @@ def render_research_project_workspace(username: str) -> None:
             metadata_errors.append(
                 "REAL data require a saved project permission/reference ID, data owner and collection method."
             )
-        if metadata_errors:
+        if uploads and metadata_errors:
             st.warning(" · ".join(metadata_errors))
         selected_sheets: dict[str, list[str]] = {}
         if uploads:
@@ -1269,7 +1269,6 @@ def render_research_project_workspace(username: str) -> None:
                                 "collection_method": source_collection_method.strip(),
                                 "permission_reference": source_permission_reference,
                                 "dataset_version": source_dataset_version.strip() or "1.0",
-                                "manifest": provenance_manifest,
                                 "intake_quality": intake_quality,
                                 "attached_at_utc": _now(),
                             }
