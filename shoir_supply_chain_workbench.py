@@ -727,13 +727,13 @@ def render_supply_chain_workbench() -> None:
                 st.info("This advanced optimizer requires the existing T060 Enterprise entitlement.")
                 st.caption(str(exc))
             demand_upload = st.file_uploader(
-                "Demand table: sku, location, period, scenario_id, demand_qty, initial_inventory (constant per SKU/location), holding_cost_per_unit, shortage_penalty_per_unit, service_level (constant per SKU/location); optional storage_capacity_units",
+                "Demand table: sku, location, period, scenario_id, cost_currency, demand_qty, initial_inventory (constant per SKU/location), holding_cost_per_unit, shortage_penalty_per_unit, service_level (constant per SKU/location); optional storage_capacity_units",
                 type=["csv", "xlsx"],
                 key="sc_network_demand_upload",
                 disabled=not optimizer_allowed,
             )
             lane_upload = st.file_uploader(
-                "Supplier lanes: sku, location, supplier_id, unit_cost, lead_time_periods, supplier_capacity_per_period, minimum_order_quantity, order_multiple",
+                "Supplier lanes: sku, location, supplier_id, currency, unit_cost, lead_time_periods, supplier_capacity_per_period, minimum_order_quantity, order_multiple",
                 type=["csv", "xlsx"],
                 key="sc_network_lanes_upload",
                 disabled=not optimizer_allowed,
