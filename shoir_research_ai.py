@@ -205,10 +205,18 @@ def render_research_ai(tier: str, username: str) -> None:
     if prompt:
         messages.append({"role": "user", "content": prompt})
         system_prompt = _research_prompt(prompt, protocol, df)
-        reply = _call_model(
+        model_reply = _call_model(
             [{"role": m["role"], "content": m["content"]} for m in messages],
             system_prompt,
-        ) or _fallback(prompt, protocol, df)
+        )
+        if model_reply is None:
+            reply = _fallback(prompt, protocol, df)
+            st.warning(
+                "Live Research AI is not configured or did not respond. "
+                "This is built-in fallback guidance, not a live model-generated answer."
+            )
+        else:
+            reply = model_reply
         messages.append({"role": "assistant", "content": reply})
         with st.chat_message("assistant"):
             st.markdown(reply)
