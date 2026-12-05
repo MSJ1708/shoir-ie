@@ -707,18 +707,24 @@ def validate_analysis_reproducibility(
             )
             method_name = method
         elif isinstance(result, Mapping) and method.startswith("Ordinary least squares"):
+            saved_seed = result.get("random_seed")
             recomputed = run_holdout_regression(
                 frame,
                 feature_columns=list(result["predictors"]),
                 target_column=str(result["dependent_variable"]),
                 test_fraction=float(result.get("holdout_fraction", 0.2)),
-                random_seed=int(result.get("random_seed", 2026)),
+                random_seed=int(saved_seed) if saved_seed is not None else 2026,
                 allow_complete_case_exclusion=int(result.get("excluded_rows") or 0) > 0,
+                split_strategy=str(result.get("split_strategy") or "random"),
+                group_column=result.get("group_column"),
+                time_column=result.get("time_column"),
             )
             fields = [
                 "method", "sample_size", "excluded_rows", "train_rows", "holdout_rows",
                 "train_r_squared", "holdout_r_squared", "holdout_mae", "holdout_rmse",
-                "intercept", "coefficients", "random_seed", "holdout_fraction",
+                "intercept", "coefficients", "split_strategy", "group_column",
+                "time_column", "group_overlap", "chronological_order_verified",
+                "holdout_time_cutoff_utc", "random_seed", "holdout_fraction",
                 "fit_scope", "partition_overlap",
             ]
             equal = all(
