@@ -248,7 +248,7 @@ jobs:
           object_file = root / "storage-objects.ndjson"
           object_count = sum(1 for line in object_file.open("rb") if line.strip())
           manifest = {
-              "schema_version": 1,
+              "schema_version": 2,
               "project_ref": "hfhrosthswcybccepmak",
               "database_scope": ["public", "shoir_internal", "custom_roles"],
               "storage_metadata": ["storage.buckets", "storage.objects", "storage_policies"],
@@ -263,7 +263,6 @@ jobs:
               "auth_schema_migrations_count": int(os.environ["SHOIR_AUTH_SCHEMA_MIGRATION_COUNT"]),
               "run_id": os.environ["GITHUB_RUN_ID"],
               "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "schema_version": 2,
               "export_started_at_utc": os.environ["RUN_STARTED_AT_UTC"],
               "database_archive_sha256": (root / "database-bundle.tar.gz.age.sha256").read_text(encoding="utf-8").split()[0],
           }
