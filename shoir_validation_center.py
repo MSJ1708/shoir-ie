@@ -211,11 +211,11 @@ def validate_time_phased_network_solution(
     orders = result["orders"].copy()
     inventory = result["inventory_plan"].copy()
     required_demand = {
-        "sku", "location", "period", "scenario_id", "demand_qty",
-        "initial_inventory", "service_level",
+        "sku", "location", "period", "scenario_id", "cost_currency",
+        "demand_qty", "initial_inventory", "service_level",
     }
     required_lanes = {
-        "sku", "location", "supplier_id", "unit_cost",
+        "sku", "location", "supplier_id", "currency", "unit_cost",
         "lead_time_periods", "supplier_capacity_per_period",
         "minimum_order_quantity", "order_multiple",
     }
@@ -232,10 +232,29 @@ def validate_time_phased_network_solution(
             "status": "FAILED",
             "detail": "Selected scenario has no original demand records.",
         }])
+    demand_currencies = sorted(
+        d["cost_currency"].astype(str).str.strip().str.upper().unique().tolist()
+    )
+    lane_currencies = sorted(
+        supplier_lanes["currency"].astype(str).str.strip().str.upper().unique().tolist()
+    )
+    currency_ok = (
+        len(demand_currencies) == 1
+        and demand_currencies == lane_currencies
+        and bool(demand_currencies[0])
+        and "NAN" not in demand_currencies
+    )
+    checks.append({
+        "check": "cost_currency_consistency",
+        "status": "PASSED" if currency_ok else "FAILED",
+        "demand_currency": demand_currencies,
+        "supplier_lane_currencies": lane_currencies,
+        "detail": "Demand carrying/shortage costs and supplier costs share one declared currency." if currency_ok else "Selected scenario and supplier costs do not use one common declared currency.",
+    })
     required_order_cols = {
         "sku", "location", "supplier_id", "order_period", "arrival_period",
         "lead_time_periods", "order_quantity", "order_multiple",
-        "minimum_order_quantity", "supplier_capacity_per_period", "unit_cost",
+        "minimum_order_quantity", "supplier_capacity_per_period", "unit_cost", "currency",
     }
     if not required_order_cols.issubset(orders.columns):
         return _report(checks + [{
@@ -280,6 +299,7 @@ def validate_time_phased_network_solution(
             lane_errors.append({"order": key, "reason": "UNKNOWN_SUPPLIER_LANE"})
             continue
         for output_key, source_key in (
+            ("currency", "currency"),
             ("unit_cost", "unit_cost"),
             ("lead_time_periods", "lead_time_periods"),
             ("minimum_order_quantity", "minimum_order_quantity"),
