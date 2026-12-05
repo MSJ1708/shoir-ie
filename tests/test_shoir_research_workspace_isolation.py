@@ -60,3 +60,70 @@ def test_unknown_owner_never_inherits_existing_research_workspace_state():
     assert state[PROJECTS_KEY] == {}
     assert state[VAULT_KEY] == {}
     assert state[PREPARED_KEY] == {}
+
+
+
+def test_research_projects_source_vault_and_prepared_tables_round_trip_through_workspace_store(tmp_path):
+    import base64
+    import hashlib
+    import zlib
+
+    from workspace_persistence import load_user_workspace, save_user_workspace
+
+    raw = b"synthetic project source\nid,value\nA,10\n"
+    compressed = zlib.compress(raw)
+    state = {
+        "shoir_research_workspace_projects": {
+            "project-a": {
+                "project_id": "project-a",
+                "owner_lc": "student-a",
+                "title": "Synthetic research",
+                "content": {
+                    "source_files": {
+                        "file-a": {
+                            "file_id": "file-a",
+                            "filename": "synthetic.csv",
+                            "source_sha256": hashlib.sha256(raw).hexdigest(),
+                            "raw_bytes": len(raw),
+                        }
+                    },
+                    "prepared_datasets": [{"prepared_id": "prepared-a"}],
+                },
+                "versions": [{"version": 1}],
+            }
+        },
+        "shoir_research_file_vault": {
+            "file-a": {
+                "owner_lc": "student-a",
+                "filename": "synthetic.csv",
+                "source_sha256": hashlib.sha256(raw).hexdigest(),
+                "raw_bytes": len(raw),
+                "compressed_bytes": len(compressed),
+                "compression": "zlib",
+                "content_b64": base64.b64encode(compressed).decode("ascii"),
+            }
+        },
+        "shoir_research_prepared_tables": {
+            "prepared-a": pd.DataFrame({
+                "id": ["A"],
+                "value": [10.0],
+                "__source_lineage_json": ['[{"file_id":"file-a","filename":"synthetic.csv","source_row":2,"source_sha256":"' + hashlib.sha256(raw).hexdigest() + '"}]'],
+            })
+        },
+        "_shoir_research_project_loaded_user": "student-a",
+    }
+    path = str(tmp_path / "research-workspace.sqlite")
+    assert save_user_workspace("student-a", state, db_path=path) is True
+
+    restored = {}
+    assert load_user_workspace("student-a", restored, db_path=path) is True
+    project = restored["shoir_research_workspace_projects"]["project-a"]
+    assert project["owner_lc"] == "student-a"
+    file_record = restored["shoir_research_file_vault"]["file-a"]
+    assert hashlib.sha256(
+        zlib.decompress(base64.b64decode(file_record["content_b64"]))
+    ).hexdigest() == file_record["source_sha256"]
+    pd.testing.assert_frame_equal(
+        restored["shoir_research_prepared_tables"]["prepared-a"],
+        state["shoir_research_prepared_tables"]["prepared-a"],
+    )
