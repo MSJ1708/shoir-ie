@@ -2290,24 +2290,19 @@ def render_research_project_workspace(username: str) -> None:
             if structured_references:
                 reference_report = audit_apa7_references(structured_references)
                 st.json(reference_report)
-                formatted_rows = []
+                st.markdown("**APA 7 reference-list drafts**")
                 for reference in structured_references:
                     try:
                         item = format_apa7_reference(reference)
-                        formatted_rows.append({
-                            "reference_id": reference.get("reference_id"),
-                            "APA 7 draft": item["apa7_text"],
-                            "In-text citation example": item["in_text_citation_example"],
-                            "source verification": item["source_verification"],
-                        })
+                        st.markdown(item["apa7_text"])
+                        st.caption(
+                            f"In-text citation example: {item['in_text_citation_example']} · "
+                            "Source verification: not performed"
+                        )
                     except Exception as exc:
-                        formatted_rows.append({
-                            "reference_id": reference.get("reference_id"),
-                            "APA 7 draft": f"INVALID: {type(exc).__name__}: {exc}",
-                            "In-text citation example": "",
-                            "source verification": "NOT_VERIFIED",
-                        })
-                st.dataframe(pd.DataFrame(formatted_rows), use_container_width=True, hide_index=True)
+                        st.error(
+                            f"{reference.get('reference_id')}: {type(exc).__name__}: {exc}"
+                        )
                 ref_labels = {
                     str(item.get("reference_id")): str(item.get("title") or item.get("reference_id"))
                     for item in structured_references
