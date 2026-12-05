@@ -1846,21 +1846,80 @@ def render_research_project_workspace(username: str) -> None:
                     ]
                     if len(numeric_columns) >= 2:
                         target = st.selectbox("Dependent variable", numeric_columns, key=f"rp_reg_target_{project_id}")
+                        split_strategy = st.selectbox(
+                            "Holdout strategy",
+                            ["random", "group", "chronological"],
+                            format_func=lambda value: {
+                                "random": "Random row split",
+                                "group": "Group-aware split (keeps subjects together)",
+                                "chronological": "Chronological split (latest periods held out)",
+                            }[value],
+                            key=f"rp_reg_strategy_{project_id}",
+                        )
+                        group_column = None
+                        time_column = None
+                        if split_strategy == "group":
+                            group_candidates = [
+                                column for column in columns
+                                if column != target and frame[column].nunique(dropna=True) >= 2
+                            ]
+                            if group_candidates:
+                                group_column = st.selectbox(
+                                    "Group / subject identifier (excluded from predictors)",
+                                    group_candidates,
+                                    key=f"rp_reg_group_column_{project_id}",
+                                )
+                            else:
+                                st.warning("No usable group identifier is present in this dataset.")
+                        elif split_strategy == "chronological":
+                            time_candidates = [
+                                column for column in columns
+                                if column != target
+                                and pd.to_datetime(frame[column], errors="coerce", utc=True).notna().sum() >= 2
+                            ]
+                            if time_candidates:
+                                time_column = st.selectbox(
+                                    "Time/date field (latest periods are holdout; excluded from predictors)",
+                                    time_candidates,
+                                    key=f"rp_reg_time_column_{project_id}",
+                                )
+                            else:
+                                st.warning("No usable date/time field is present for chronological holdout.")
+                        excluded_split_column = group_column or time_column
+                        feature_options = [
+                            item for item in numeric_columns
+                            if item != target and item != excluded_split_column
+                        ]
                         features = st.multiselect(
                             "Independent variables",
-                            [item for item in numeric_columns if item != target],
+                            feature_options,
                             key=f"rp_reg_features_{project_id}",
                         )
                         fraction = st.slider("Holdout share", 0.1, 0.4, 0.2, 0.05, key=f"rp_reg_fraction_{project_id}")
                         exclude = st.checkbox(
-                            "Confirm complete-case exclusion for rows with missing/non-numeric model inputs",
+                            "Confirm complete-case exclusion for rows with missing/non-numeric model inputs or split identifiers",
                             key=f"rp_reg_exclude_{project_id}",
                         )
-                        if st.button("Fit training rows and evaluate holdout", key=f"rp_reg_run_{project_id}", disabled=archived or not features):
+                        strategy_ready = (
+                            split_strategy == "random"
+                            or (split_strategy == "group" and bool(group_column))
+                            or (split_strategy == "chronological" and bool(time_column))
+                        )
+                        if st.button(
+                            "Fit training rows and evaluate holdout",
+                            key=f"rp_reg_run_{project_id}",
+                            disabled=archived or not features or not strategy_ready,
+                        ):
                             try:
                                 result = run_holdout_regression(
-                                    frame, feature_columns=features, target_column=target,
-                                    test_fraction=fraction, allow_complete_case_exclusion=exclude,
+                                    frame,
+                                    feature_columns=features,
+                                    target_column=target,
+                                    test_fraction=fraction,
+                                    allow_complete_case_exclusion=exclude,
+                                    split_strategy=split_strategy,
+                                    group_column=group_column,
+                                    time_column=time_column,
                                 )
                                 record = {
                                     "record_id": hashlib.sha256((_frame_fingerprint(frame) + "regression" + _now()).encode()).hexdigest()[:24],
