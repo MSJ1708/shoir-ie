@@ -130,6 +130,8 @@ def _render_project_attachment(
     if hashlib.sha256(source_bytes).hexdigest() != str(record.get("source_sha256") or ""):
         st.warning("Project attachment is unavailable because the selected upload no longer matches the source used for this result.")
         return
+    from shoir_research_workspace_ui import _ensure_loaded
+    _ensure_loaded(user)
     projects = st.session_state.get("shoir_research_workspace_projects")
     from shoir_ieom_project_store import list_projects
     project_ids = list_projects(projects or {}, user, include_archived=False)
