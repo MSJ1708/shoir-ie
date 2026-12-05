@@ -818,7 +818,7 @@ def summarize_numeric_columns(
         rows.append({
             "variable": str(column),
             "n_valid": int(len(valid)),
-            "n_missing": int(raw.isna().sum()),
+            "n_missing": int(blank_mask.sum()),
             "n_non_numeric": invalid,
             "n_non_finite": nonfinite,
             "mean": float(valid.mean()) if len(valid) else None,
