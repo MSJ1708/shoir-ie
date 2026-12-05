@@ -1,0 +1,52 @@
+name: Manual guarded CI queue cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_branch:
+        description: "Feature branch whose superseded queued runs may be reviewed"
+        required: true
+        type: string
+        default: "feat/ieom-2027-research-intake-20261204"
+      expected_candidate_sha:
+        description: "Full 40-character current candidate SHA; cleanup aborts if the branch has moved"
+        required: true
+        type: string
+        default: "da4bd4d72813d2d4a941124b63050d9e762398d9"
+      confirm_cancel:
+        description: "Enable only after reviewing the dry-run list. False means no runs are cancelled."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: guarded-queue-cleanup-${{ inputs.candidate_branch }}
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Inspect and optionally cancel superseded queued runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the selected workflow branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Inspect queue and apply only explicitly confirmed cancellations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_BRANCH: ${{ inputs.candidate_branch }}
+          EXPECTED_CANDIDATE_SHA: ${{ inputs.expected_candidate_sha }}
+          CONFIRM_CANCEL: ${{ inputs.confirm_cancel }}
+        run: python scripts/cleanup_superseded_ci_runs.py
