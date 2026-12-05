@@ -160,24 +160,41 @@ def read_research_source(
             book = load_workbook(io.BytesIO(raw), read_only=True, data_only=False)
             try:
                 sheet = book[selected_sheet]
-                headers = _validate_headers(next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), ()))
+                if (sheet.max_row or 0) > MAX_ROWS + 1:
+                    raise ValueError(f"Worksheet exceeds the {MAX_ROWS:,}-row processing limit.")
+                raw_headers = list(next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), ()))
+                while raw_headers and (raw_headers[-1] is None or str(raw_headers[-1]).strip() == ""):
+                    raw_headers.pop()
+                headers = _validate_headers(raw_headers)
+                if len(headers) > MAX_COLUMNS:
+                    raise ValueError(f"Worksheet exceeds the {MAX_COLUMNS}-column processing limit.")
                 formula_count = 0
-                for row in sheet.iter_rows(min_row=2, max_row=min(sheet.max_row or 1, 5001), values_only=False):
+                data_rows = []
+                for row_number, values in enumerate(
+                    sheet.iter_rows(min_row=2, max_row=sheet.max_row or 1, max_col=len(headers), values_only=False),
+                    start=2,
+                ):
+                    row_values = []
                     for cell in row:
-                        if isinstance(cell.value, str) and cell.value.startswith("="):
+                        value = cell.value
+                        if isinstance(value, str) and value.startswith("="):
                             formula_count += 1
+                        row_values.append(value)
+                    if len(row_values) < len(headers):
+                        row_values.extend([None] * (len(headers) - len(row_values)))
+                    data_rows.append(row_values[:len(headers)])
                 if formula_count:
                     warnings.append(
-                        f"{formula_count} formula cell(s) were found in the first 5,000 data rows. "
-                        "Formulas were not executed; use cached values or replace formulas with reviewed values."
+                        f"{formula_count} formula cell(s) were found. Formula text was retained and never executed; "
+                        "replace formulas with reviewed values before analysis."
                     )
+                frame = pd.DataFrame(data_rows, columns=headers)
             finally:
                 book.close()
-            frame = pd.read_excel(io.BytesIO(raw), sheet_name=selected_sheet, engine="openpyxl")
+        except ValueError:
+            raise
         except Exception as exc:
             raise ValueError(f"Excel parsing failed safely: {type(exc).__name__}: {exc}") from exc
-        if list(map(str, frame.columns)) != headers:
-            raise ValueError("Excel parser changed the supplied header row; correct the source before analysis.")
         first_data_row = 2
     else:
         raise ValueError("Supported source formats are CSV and XLSX. Legacy XLS, macro-enabled and executable formats are rejected.")
@@ -433,6 +450,16 @@ def join_research_datasets(
     merged[JOIN_STATUS_COLUMN] = traced["__merge_indicator"].astype(str).tolist()
 
     counts = merged[JOIN_STATUS_COLUMN].value_counts().to_dict()
+    right_keys = set(r_freq.index)
+    left_keys = set(l_freq.index)
+    left_unmatched_source_rows = int(
+        l[left_key].isna().sum()
+        + (~l[left_key].astype(str).isin(right_keys) & l[left_key].notna()).sum()
+    )
+    right_unmatched_source_rows = int(
+        r[right_key].isna().sum()
+        + (~r[right_key].astype(str).isin(left_keys) & r[right_key].notna()).sum()
+    )
     warnings = []
     if l_missing or r_missing:
         warnings.append("Blank join keys were present and did not match; source rows were not silently removed.")
@@ -457,7 +484,11 @@ def join_research_datasets(
         "left_duplicate_key_values": l_dup,
         "right_duplicate_key_values": r_dup,
         "warnings": warnings,
-        "rows_removed_by_join": int((len(left) + len(right)) - len(merged)) if how == "inner" else 0,
+        "unmatched_left_source_rows": left_unmatched_source_rows,
+        "unmatched_right_source_rows": right_unmatched_source_rows,
+        "rows_removed_by_inner_join": (
+            left_unmatched_source_rows + right_unmatched_source_rows if how == "inner" else 0
+        ),
         "source_lineage": "PRESERVED_PER_OUTPUT_ROW",
     }
     return merged, report
