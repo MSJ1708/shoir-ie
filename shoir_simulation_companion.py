@@ -350,7 +350,11 @@ def render_simulation_companion() -> None:
         "This companion does not create or run a native third-party model. Keep the original model and unmodified exports. "
         "Output validation is structural, not software attestation. Any external academic, accreditation or event requirements for native model files and software must be checked separately."
     )
-    tabs = st.tabs(["Model definition & experiment plan", "Imported outputs & analysis"])
+    tabs = st.tabs([
+        "Model definition & experiment plan",
+        "Native T071 simulation",
+        "Imported outputs & analysis",
+    ])
 
     with tabs[0]:
         st.subheader("Structured model specification")
@@ -467,6 +471,190 @@ def render_simulation_companion() -> None:
                     st.error(f"Project attachment failed safely: {type(exc).__name__}: {exc}")
 
     with tabs[1]:
+        st.subheader("Run a native SHOIR-IE T071 serial-process simulation")
+        st.warning(
+            "This runs the existing SHOIR-IE discrete-event engine for ordered serial stations, FCFS queues and finite identical servers. "
+            "It does not execute Simul8, and it is not a substitute for any competition rule requiring Simul8."
+        )
+        default_stations = [
+            {"station": "Receiving", "servers": 1, "mean_service_time": 2.0, "service_distribution": "deterministic"},
+            {"station": "Put-away", "servers": 1, "mean_service_time": 3.0, "service_distribution": "exponential"},
+            {"station": "Picking", "servers": 2, "mean_service_time": 2.0, "service_distribution": "deterministic"},
+        ]
+        prior_inputs = dict(st.session_state.get("shoir_simulation_native_inputs") or {})
+        with st.form("sim_companion_native_run_form"):
+            stations_json = st.text_area(
+                "Ordered process stations (JSON list)",
+                value=str(prior_inputs.get("stations_json") or json.dumps(default_stations, indent=2)),
+                height=220,
+                help="Each station needs a unique name, whole-number servers, positive mean_service_time and deterministic or exponential service_distribution.",
+            )
+            c1, c2, c3 = st.columns(3)
+            job_count = c1.number_input(
+                "Jobs per replication",
+                min_value=2,
+                max_value=5000,
+                value=int(prior_inputs.get("job_count") or 500),
+                step=50,
+            )
+            interarrival = c2.number_input(
+                "Mean interarrival time",
+                min_value=0.001,
+                value=float(prior_inputs.get("mean_interarrival_time") or 1.5),
+                step=0.1,
+            )
+            replications = c3.number_input(
+                "Independent replications",
+                min_value=1,
+                max_value=50,
+                value=int(prior_inputs.get("replications") or 20),
+            )
+            c4, c5, c6 = st.columns(3)
+            warmup_jobs = c4.number_input(
+                "Warm-up jobs excluded",
+                min_value=0,
+                max_value=max(0, int(job_count) - 1),
+                value=min(int(prior_inputs.get("warmup_jobs") or 10), int(job_count) - 1),
+            )
+            arrival_distribution = c5.selectbox(
+                "Arrival distribution",
+                ["deterministic", "exponential"],
+                index=0 if prior_inputs.get("arrival_distribution", "deterministic") == "deterministic" else 1,
+            )
+            random_seed = c6.number_input(
+                "Base random seed",
+                min_value=0,
+                max_value=2**31 - 1,
+                value=int(prior_inputs.get("random_seed") or 42),
+            )
+            c7, c8 = st.columns(2)
+            time_unit = c7.text_input(
+                "Time unit",
+                value=str(prior_inputs.get("time_unit") or "minutes"),
+            )
+            max_job_replications = c8.number_input(
+                "Execution budget (jobs × replications)",
+                min_value=10,
+                max_value=50000,
+                value=min(50000, int(job_count) * int(replications)),
+                disabled=True,
+            )
+            run_native = st.form_submit_button(
+                "Run T071 discrete-event simulation",
+                type="primary",
+                disabled=int(job_count) * int(replications) > 50000,
+            )
+        if run_native:
+            try:
+                require_tool_access(tier, "T071")
+                if int(job_count) * int(replications) > 50000:
+                    raise ValueError("The interactive run is limited to 50,000 total jobs across replications.")
+                stations = json.loads(stations_json)
+                if not isinstance(stations, list):
+                    raise ValueError("Process stations must be a JSON list.")
+                model_inputs = {
+                    "stations": stations,
+                    "job_count": int(job_count),
+                    "mean_interarrival_time": float(interarrival),
+                    "arrival_distribution": arrival_distribution,
+                    "warmup_jobs": int(warmup_jobs),
+                    "replications": int(replications),
+                    "random_seed": int(random_seed),
+                    "time_unit": time_unit.strip(),
+                    "engine": "SHOIR-IE T071",
+                    "run_boundary": "SERIAL_ROUTE_FCFS_FINITE_IDENTICAL_SERVERS",
+                }
+                result = simulate_discrete_event_process(
+                    stations,
+                    job_count=int(job_count),
+                    mean_interarrival_time=float(interarrival),
+                    arrival_distribution=arrival_distribution,
+                    warmup_jobs=int(warmup_jobs),
+                    replications=int(replications),
+                    random_seed=int(random_seed),
+                    time_unit=time_unit.strip(),
+                )
+                st.session_state["shoir_simulation_native_inputs"] = {
+                    **model_inputs,
+                    "stations_json": stations_json,
+                }
+                st.session_state["shoir_simulation_native_result"] = result
+                from workspace_persistence import save_user_workspace
+                from durable_account_store import durable_backend_configured
+                saved = bool(save_user_workspace(user, st.session_state))
+                if saved and durable_backend_configured():
+                    st.success("Simulation results saved to the configured managed workspace.")
+                elif saved:
+                    st.warning("Simulation results are in local SQLite fallback only. Download the evidence ZIP before leaving this session.")
+                else:
+                    st.error("Persistent workspace save was not confirmed. Download the evidence ZIP before leaving.")
+            except Exception as exc:
+                st.error(f"Native T071 simulation refused or failed safely: {type(exc).__name__}: {exc}")
+
+        native_result = st.session_state.get("shoir_simulation_native_result")
+        native_inputs = dict(st.session_state.get("shoir_simulation_native_inputs") or {})
+        if isinstance(native_result, dict) and native_result.get("status") == "DISCRETE_EVENT_SIMULATION_COMPLETED":
+            st.success("Native T071 simulation completed. Review model assumptions and validation limitations before interpreting results.")
+            st.json({
+                "status": native_result.get("status"),
+                "job_count": native_result.get("job_count"),
+                "warmup_jobs_excluded_from_performance_metrics": native_result.get("warmup_jobs_excluded_from_performance_metrics"),
+                "replications": native_result.get("replications"),
+                "station_count": native_result.get("station_count"),
+                "time_unit": native_result.get("time_unit"),
+                "base_random_seed": native_result.get("base_random_seed"),
+                "method": native_result.get("method"),
+            })
+            st.markdown("**Performance summary across replications**")
+            st.dataframe(native_result["metric_summary"], use_container_width=True, hide_index=True)
+            st.markdown("**Station-level performance**")
+            st.dataframe(native_result["station_summary"], use_container_width=True, hide_index=True)
+            with st.expander("Replication-level and station-level detail"):
+                st.markdown("Replication results")
+                st.dataframe(native_result["replication_results"], use_container_width=True, hide_index=True)
+                st.markdown("Station replication details")
+                st.dataframe(native_result["station_replication_details"], use_container_width=True, hide_index=True)
+            st.markdown("**Model limitations**")
+            for limitation in native_result.get("limitations") or []:
+                st.write("- " + str(limitation))
+            try:
+                native_evidence = build_native_simulation_evidence_bundle(
+                    native_inputs,
+                    native_result,
+                )
+                st.download_button(
+                    "Download native T071 inputs, replication outputs and SHA-256 manifest",
+                    data=native_evidence,
+                    file_name="shoir_t071_native_simulation_evidence.zip",
+                    mime="application/zip",
+                    key="sim_native_evidence_download",
+                )
+                selected_project = _render_project_selector(
+                    user,
+                    "sim_native_project",
+                    "Attach native T071 practice run evidence to Research Pack project",
+                )
+                if selected_project and st.button(
+                    "Attach native T071 run to research project",
+                    key="sim_native_project_attach",
+                ):
+                    from shoir_research_workspace_ui import attach_generated_evidence_to_project
+                    attached = attach_generated_evidence_to_project(
+                        user,
+                        selected_project,
+                        filename="shoir_t071_native_simulation_evidence.zip",
+                        raw=native_evidence,
+                        evidence_type="NATIVE_SHOIR_T071_SIMULATION_PRACTICE",
+                        description=(
+                            "Reproducible native SHOIR-IE T071 serial-route simulation, with user-supplied "
+                            "inputs, seeded replications, station metrics and SHA-256 evidence. Not Simul8 output."
+                        ),
+                    )
+                    st.json(attached)
+            except Exception as exc:
+                st.error(f"Native simulation evidence export or attachment failed safely: {type(exc).__name__}: {exc}")
+
+    with tabs[2]:
         st.subheader("Import external replication-level simulation output")
         st.caption("Required: run_id, scenario_id, replication, metric_name, metric_value, unit, software_name and software_version.")
         st.download_button(
