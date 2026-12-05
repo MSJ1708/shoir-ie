@@ -509,3 +509,220 @@ def validate_statistical_evidence(record: Mapping[str, Any]) -> dict[str, Any]:
             "Independence, sampling representativeness, measurement validity, model assumptions and causal interpretation require substantive review.",
         ],
     )
+
+
+
+def _numbers_match(left: Any, right: Any, *, tolerance: float = 1e-8) -> bool:
+    try:
+        left_number = float(left)
+        right_number = float(right)
+        if math.isnan(left_number) and math.isnan(right_number):
+            return True
+        return math.isfinite(left_number) and math.isfinite(right_number) and math.isclose(
+            left_number, right_number, rel_tol=tolerance, abs_tol=tolerance
+        )
+    except (TypeError, ValueError):
+        return left == right
+
+
+def validate_analysis_reproducibility(
+    frame: pd.DataFrame,
+    record: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Re-run a saved supported analysis against its exact dataset and compare results.
+
+    This verifies that the recorded calculation is reproducible from the current
+    project dataset. It does not independently validate the mathematical method,
+    study design, sampling, units, research assumptions or scientific conclusion.
+    """
+    from shoir_research_data import (
+        run_before_after_analysis,
+        run_correlation_analysis,
+        run_holdout_regression,
+        run_two_group_analysis,
+        safe_csv_bytes,
+        summarize_numeric_columns,
+    )
+
+    checks: list[dict[str, Any]] = []
+    if not isinstance(frame, pd.DataFrame) or frame.empty:
+        return _report([{
+            "check": "source_dataset_available",
+            "status": "FAILED",
+            "detail": "The original project dataset is missing or empty.",
+        }])
+    if not isinstance(record, Mapping):
+        return _report([{
+            "check": "analysis_record_structure",
+            "status": "FAILED",
+            "detail": "Saved analysis record is not a mapping.",
+        }])
+
+    saved_source_hash = str(record.get("data_sha256") or "")
+    current_source_hash = hashlib.sha256(safe_csv_bytes(frame)).hexdigest()
+    source_ok = bool(
+        saved_source_hash
+        and hmac.compare_digest(saved_source_hash, current_source_hash)
+    )
+    checks.append({
+        "check": "source_dataset_fingerprint",
+        "status": "PASSED" if source_ok else "FAILED",
+        "saved_sha256": saved_source_hash,
+        "current_sha256": current_source_hash,
+        "detail": "The selected project dataset matches the saved analysis fingerprint." if source_ok else "The selected dataset differs from the source fingerprint; recalculation was refused.",
+    })
+    if not source_ok:
+        return _report(
+            checks,
+            not_performed=["Analysis calculation comparison was not run because the source fingerprint did not match."],
+        )
+
+    result = record.get("result")
+    if not result:
+        return _report(checks + [{
+            "check": "saved_result_present",
+            "status": "FAILED",
+            "detail": "The analysis record contains no result payload.",
+        }])
+
+    method = str(record.get("method") or "")
+    try:
+        if method == "Descriptive statistics":
+            if not isinstance(result, list) or not result:
+                raise ValueError("Descriptive result must contain one or more variable records.")
+            columns = [str(item.get("variable") or "") for item in result if isinstance(item, Mapping)]
+            if not columns or any(not column for column in columns):
+                raise ValueError("Descriptive result has missing variable names.")
+            recomputed_frame = summarize_numeric_columns(frame, columns)
+            recomputed = recomputed_frame.to_dict(orient="records")
+            if len(result) != len(recomputed):
+                raise ValueError("Recomputed descriptive result has a different number of variables.")
+            fields = [
+                "variable", "n_valid", "n_missing", "n_non_numeric", "n_non_finite",
+                "mean", "standard_deviation", "median", "q1", "q3", "minimum", "maximum",
+            ]
+            equal = all(
+                _numbers_match(saved.get(field), calculated.get(field))
+                for saved, calculated in zip(result, recomputed)
+                for field in fields
+            )
+            method_name = "Descriptive statistics"
+        elif isinstance(result, Mapping) and method in {
+            "Welch independent-samples t-test", "Mann-Whitney U",
+        }:
+            recomputed = run_two_group_analysis(
+                frame,
+                value_column=str(result["value_column"]),
+                group_column=str(result["group_column"]),
+                group_a=result["group_a"],
+                group_b=result["group_b"],
+                method="welch_t" if method.startswith("Welch") else "mann_whitney",
+                alpha=float(result.get("alpha", 0.05)),
+                confidence=float(result.get("confidence_level", 0.95)),
+            )
+            fields = [
+                "method", "sample_sizes", "excluded_rows", "estimate_a_minus_b",
+                "confidence_interval", "test_statistic", "p_value",
+                "effect_size_name", "effect_size", "data_fingerprint",
+            ]
+            equal = all(
+                _numbers_match(result.get(field), recomputed.get(field))
+                if isinstance(result.get(field), (int, float)) or isinstance(recomputed.get(field), (int, float))
+                else result.get(field) == recomputed.get(field)
+                for field in fields
+            )
+            method_name = method
+        elif isinstance(result, Mapping) and method in {
+            "Paired-samples t-test", "Wilcoxon signed-rank test",
+        }:
+            recomputed = run_before_after_analysis(
+                frame,
+                subject_column=str(result["subject_column"]),
+                before_column=str(result["before_column"]),
+                after_column=str(result["after_column"]),
+                method="paired_t" if method.startswith("Paired") else "wilcoxon",
+                confidence=float(result.get("confidence_level", 0.95)),
+            )
+            fields = [
+                "method", "sample_size", "excluded_pairs",
+                "mean_paired_difference_after_minus_before",
+                "median_paired_difference_after_minus_before",
+                "confidence_interval", "test_statistic", "p_value",
+                "effect_size", "data_fingerprint",
+            ]
+            equal = all(
+                _numbers_match(result.get(field), recomputed.get(field))
+                if isinstance(result.get(field), (int, float)) or isinstance(recomputed.get(field), (int, float))
+                else result.get(field) == recomputed.get(field)
+                for field in fields
+            )
+            method_name = method
+        elif isinstance(result, Mapping) and method in {
+            "Pearson correlation", "Spearman rank correlation",
+        }:
+            recomputed = run_correlation_analysis(
+                frame,
+                x_column=str(result["x_variable"]),
+                y_column=str(result["y_variable"]),
+                method="pearson" if method.startswith("Pearson") else "spearman",
+                confidence=float(result.get("confidence_level", 0.95)),
+            )
+            fields = [
+                "method", "sample_size", "excluded_rows",
+                "correlation_coefficient", "p_value", "confidence_interval",
+                "data_fingerprint",
+            ]
+            equal = all(
+                _numbers_match(result.get(field), recomputed.get(field))
+                if isinstance(result.get(field), (int, float)) or isinstance(recomputed.get(field), (int, float))
+                else result.get(field) == recomputed.get(field)
+                for field in fields
+            )
+            method_name = method
+        elif isinstance(result, Mapping) and method.startswith("Ordinary least squares"):
+            recomputed = run_holdout_regression(
+                frame,
+                feature_columns=list(result["predictors"]),
+                target_column=str(result["dependent_variable"]),
+                test_fraction=float(result.get("holdout_fraction", 0.2)),
+                random_seed=int(result.get("random_seed", 2026)),
+                allow_complete_case_exclusion=int(result.get("excluded_rows") or 0) > 0,
+            )
+            fields = [
+                "method", "sample_size", "excluded_rows", "train_rows", "holdout_rows",
+                "train_r_squared", "holdout_r_squared", "holdout_mae", "holdout_rmse",
+                "intercept", "coefficients", "random_seed", "holdout_fraction",
+                "fit_scope", "partition_overlap",
+            ]
+            equal = all(
+                _numbers_match(result.get(field), recomputed.get(field))
+                if isinstance(result.get(field), (int, float)) or isinstance(recomputed.get(field), (int, float))
+                else result.get(field) == recomputed.get(field)
+                for field in fields
+            )
+            method_name = method
+        else:
+            raise ValueError(f"Unsupported or unrecognised saved analysis method: {method!r}")
+
+        checks.append({
+            "check": "analysis_recalculation",
+            "status": "PASSED" if equal else "FAILED",
+            "method": method_name,
+            "detail": "The saved result matches a fresh calculation from the fingerprint-matched project dataset." if equal else "The saved result differs from a fresh calculation; do not rely on the stored result.",
+        })
+    except Exception as exc:
+        checks.append({
+            "check": "analysis_recalculation",
+            "status": "FAILED",
+            "method": method,
+            "detail": f"Recalculation failed safely: {type(exc).__name__}: {exc}",
+        })
+
+    return _report(
+        checks,
+        not_performed=[
+            "This checks reproducibility using the same method implementation; it is not an independent implementation or external statistical audit.",
+            "Sampling representativeness, independence, measurement validity, missing-data mechanism, distributional assumptions and causal interpretation require researcher review.",
+            "Permission, source authenticity and authorship are not established by recomputation.",
+        ],
+    )
