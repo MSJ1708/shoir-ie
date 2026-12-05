@@ -30,6 +30,11 @@ from shoir_ieom_project_store import (
     restore_project_version,
     save_project_version,
 )
+from shoir_ieom_research import (
+    PROVENANCE_TYPES,
+    CONFIDENTIALITY_LEVELS,
+    build_dataset_manifest,
+)
 from shoir_research_data import (
     JOIN_STATUS_COLUMN,
     LINEAGE_COLUMN,
@@ -1115,6 +1120,73 @@ def render_research_project_workspace(username: str) -> None:
             key=f"rp_uploads_{project_id}",
             disabled=archived,
         )
+        source_metadata = dict(content.get("research_metadata") or {})
+        source_provenance = st.selectbox(
+            "Dataset provenance classification",
+            options=list(PROVENANCE_TYPES),
+            index=list(PROVENANCE_TYPES).index("IMPORTED"),
+            key=f"rp_source_provenance_{project_id}",
+            disabled=archived,
+        )
+        source_confidentiality = st.selectbox(
+            "Dataset confidentiality",
+            options=list(CONFIDENTIALITY_LEVELS),
+            index=list(CONFIDENTIALITY_LEVELS).index("INTERNAL"),
+            key=f"rp_source_confidentiality_{project_id}",
+            disabled=archived,
+        )
+        source_description = st.text_input(
+            "Dataset description",
+            value=str(content.get("description") or project.get("title") or ""),
+            key=f"rp_source_description_{project_id}",
+            disabled=archived,
+        )
+        source_system = st.text_input(
+            "Source system / record reference",
+            placeholder="Name the source system or how the dataset was obtained",
+            key=f"rp_source_system_{project_id}",
+            disabled=archived,
+        )
+        source_owner = st.text_input(
+            "Data owner / responsible unit",
+            value=str(source_metadata.get("data_owner") or ""),
+            key=f"rp_source_owner_{project_id}",
+            disabled=archived,
+        )
+        source_collection_method = st.text_input(
+            "Collection method",
+            value=str(source_metadata.get("data_collection_method") or ""),
+            key=f"rp_source_collection_{project_id}",
+            disabled=archived,
+        )
+        source_observation_period = st.text_input(
+            "Observation period",
+            placeholder="e.g. 2026-Q1 or 2026-01-01 to 2026-03-31",
+            key=f"rp_source_period_{project_id}",
+            disabled=archived,
+        )
+        source_dataset_version = st.text_input(
+            "Dataset version",
+            value="1.0",
+            key=f"rp_source_version_{project_id}",
+            disabled=archived,
+        )
+        source_permission_reference = str(content.get("permission_reference") or "").strip()
+        metadata_errors = []
+        if source_confidentiality in {"CONFIDENTIAL", "RESTRICTED"}:
+            metadata_errors.append(
+                "CONFIDENTIAL/RESTRICTED datasets cannot be attached here. De-identify and obtain an approved lower classification first."
+            )
+        if not source_description.strip() or not source_system.strip():
+            metadata_errors.append("Dataset description and source system/reference are required.")
+        if source_provenance == "REAL" and not (
+            source_permission_reference and source_owner.strip() and source_collection_method.strip()
+        ):
+            metadata_errors.append(
+                "REAL data require a saved project permission/reference ID, data owner and collection method."
+            )
+        if metadata_errors:
+            st.warning(" · ".join(metadata_errors))
         selected_sheets: dict[str, list[str]] = {}
         if uploads:
             for uploaded in uploads:
@@ -1140,7 +1212,7 @@ def render_research_project_workspace(username: str) -> None:
             "Attach selected source tables",
             key=f"rp_attach_{project_id}",
             type="primary",
-            disabled=archived or not uploads,
+            disabled=archived or not uploads or bool(metadata_errors),
         ):
             attached = []
             errors = []
@@ -1154,7 +1226,7 @@ def render_research_project_workspace(username: str) -> None:
                             errors.append(f"{uploaded.name}: no worksheet was selected; no source bytes were retained.")
                             continue
                         for sheet in sheets:
-                            frame, manifest = read_research_source(
+                            frame, source_manifest = read_research_source(
                                 raw,
                                 uploaded.name,
                                 sheet_name=sheet if sheet != "CSV" else None,
@@ -1163,26 +1235,64 @@ def render_research_project_workspace(username: str) -> None:
                             dataset_id = candidate_file_id + ":" + hashlib.sha256(str(sheet).encode()).hexdigest()[:8]
                             if any(str(item.get("dataset_id")) == dataset_id for item in content.get("datasets", [])):
                                 continue
+                            manifest_frame = frame.drop(columns=[LINEAGE_COLUMN, JOIN_STATUS_COLUMN], errors="ignore")
+                            provenance_manifest = build_dataset_manifest(
+                                manifest_frame,
+                                dataset_name=f"{uploaded.name} · {sheet}",
+                                description=source_description.strip(),
+                                source=source_system.strip(),
+                                provenance=source_provenance,
+                                owner=source_owner.strip(),
+                                observation_period=source_observation_period.strip(),
+                                confidentiality=source_confidentiality,
+                                source_file_name=uploaded.name,
+                                source_bytes=raw,
+                                dataset_version=source_dataset_version.strip() or "1.0",
+                                permission_reference=source_permission_reference,
+                                collection_method=source_collection_method.strip(),
+                                preprocessing="No transformation applied at source intake.",
+                                exclusions="No rows removed at source intake.",
+                            )
+                            intake_quality = validate_research_dataset(frame)
                             # Retain immutable source bytes only after the selected
-                            # sheet has parsed successfully.
+                            # sheet has parsed and its manifest/quality report exist.
                             file_id = _store_source_file(vault_map, username, uploaded.name, raw)
                             content.setdefault("source_files", {})[file_id] = {
                                 "file_id": file_id,
-                                "filename": manifest["filename"],
-                                "source_sha256": manifest["source_sha256"],
-                                "raw_bytes": manifest["source_bytes"],
+                                "filename": source_manifest["filename"],
+                                "source_sha256": source_manifest["source_sha256"],
+                                "raw_bytes": source_manifest["source_bytes"],
+                                "provenance": source_provenance,
+                                "confidentiality": source_confidentiality,
+                                "data_owner": source_owner.strip(),
+                                "source_system": source_system.strip(),
+                                "collection_method": source_collection_method.strip(),
+                                "permission_reference": source_permission_reference,
+                                "dataset_version": source_dataset_version.strip() or "1.0",
+                                "manifest": provenance_manifest,
+                                "intake_quality": intake_quality,
                                 "attached_at_utc": _now(),
                             }
                             content.setdefault("datasets", []).append({
                                 "dataset_id": dataset_id,
                                 "file_id": file_id,
-                                "filename": manifest["filename"],
-                                "sheet": manifest["sheet"],
-                                "source_sha256": manifest["source_sha256"],
-                                "row_count": manifest["row_count"],
-                                "column_count": manifest["column_count"],
-                                "columns": manifest["columns"],
-                                "warnings": manifest["warnings"],
+                                "filename": source_manifest["filename"],
+                                "sheet": source_manifest["sheet"],
+                                "source_sha256": source_manifest["source_sha256"],
+                                "row_count": source_manifest["row_count"],
+                                "column_count": source_manifest["column_count"],
+                                "columns": source_manifest["columns"],
+                                "warnings": source_manifest["warnings"],
+                                "provenance": source_provenance,
+                                "confidentiality": source_confidentiality,
+                                "data_owner": source_owner.strip(),
+                                "source_system": source_system.strip(),
+                                "collection_method": source_collection_method.strip(),
+                                "observation_period": source_observation_period.strip(),
+                                "dataset_version": source_dataset_version.strip() or "1.0",
+                                "permission_reference": source_permission_reference,
+                                "provenance_manifest": provenance_manifest,
+                                "intake_quality": intake_quality,
                                 "column_mapping": {},
                                 "attached_at_utc": _now(),
                             })
@@ -1212,6 +1322,9 @@ def render_research_project_workspace(username: str) -> None:
                     "rows": item["row_count"],
                     "columns": item["column_count"],
                     "source_sha256": item["source_sha256"],
+                    "provenance": item.get("provenance", "NOT_RECORDED"),
+                    "confidentiality": item.get("confidentiality", "INTERNAL"),
+                    "data_owner": item.get("data_owner", ""),
                     "mapped_roles": sum(bool(value) for value in (item.get("column_mapping") or {}).values()),
                 }
                 for item in datasets
