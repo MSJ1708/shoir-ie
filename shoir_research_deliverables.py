@@ -515,7 +515,7 @@ def render_research_deliverables(
             synthetic=st.checkbox("Data is synthetic or simulated",brief["data_is_synthetic"])
             permission=st.checkbox("I checked source authorization and permitted data use",brief["data_permission_confirmed"])
             evidence=st.checkbox("I reviewed source-to-claim traceability; no result or citation is invented",brief["evidence_reviewed"])
-            save=st.form_submit_button("Save project brief to Research AI",type="primary",width="stretch")
+            save=st.form_submit_button("Save project brief to Research AI",type="primary",width="stretch",key="shoir_deliverables_save")
         if save:
             updated=normalise_brief({
               "title":title,"project_type":ptype,"authors":authors,"affiliation":affiliation,"contact":contact,
