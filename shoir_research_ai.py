@@ -127,19 +127,25 @@ def render_research_ai(tier: str, username: str) -> None:
                 "methodology": str(row["Methodology"]),
                 "primary_endpoint": str(row["Primary endpoint"]),
             }
+        new_choice = "__create_new_research_project__"
         choice = st.selectbox(
             "Research study",
-            list(study_map),
-            format_func=lambda x: study_map[x]["title"],
+            [new_choice, *list(study_map)],
+            index=1,
+            format_func=lambda x: "＋ Create a new research project" if x == new_choice else study_map[x]["title"],
             key="research_ai_study",
         )
-        selected = study_map[choice]
-        protocol = load_research_protocol(selected["study_id"], owner=username) or selected
+        if choice == new_choice:
+            protocol = None
+            st.info("A separate blank research brief will open below. Existing saved studies remain unchanged.")
+        else:
+            selected = study_map[choice]
+            protocol = load_research_protocol(selected["study_id"], owner=username) or selected
     else:
         protocol = None
         st.info(
-            "No saved study is available yet. Research AI is still usable with an uploaded dataset "
-            "or a research question."
+            "No saved study is available yet. Research AI is usable with a new project brief, "
+            "a research question or an uploaded dataset."
         )
 
     uploaded = st.file_uploader(
