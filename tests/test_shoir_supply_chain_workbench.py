@@ -126,3 +126,20 @@ def test_procurement_spend_requires_unit_price_and_currency_together():
     import pytest
     with pytest.raises(ValueError, match="unit_price and currency"):
         analyze_purchase_orders(frame)
+
+
+
+def test_procurement_workbench_evidence_combines_delivery_receipt_and_spend_tables():
+    from shoir_supply_chain_workbench import _combine_procurement_outputs
+
+    result = {
+        "supplier_summary": pd.DataFrame([{"supplier_id": "S1", "orders": 2}]),
+        "supplier_item_fill_summary": pd.DataFrame([{"supplier_id": "S1", "item_id": "A", "aggregate_fill_rate_pct": 75.0}]),
+        "supplier_item_spend_summary": pd.DataFrame([{"supplier_id": "S1", "item_id": "A", "currency": "SAR", "ordered_spend": 100.0}]),
+    }
+    combined = _combine_procurement_outputs(result)
+    assert combined["metric_type"].tolist() == [
+        "SUPPLIER_DELIVERY", "SUPPLIER_ITEM_FILL", "SUPPLIER_ITEM_SPEND"
+    ]
+    assert combined.loc[combined["metric_type"] == "SUPPLIER_ITEM_FILL", "aggregate_fill_rate_pct"].iloc[0] == 75.0
+    assert combined.loc[combined["metric_type"] == "SUPPLIER_ITEM_SPEND", "currency"].iloc[0] == "SAR"
