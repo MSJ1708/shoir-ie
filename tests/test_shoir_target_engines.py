@@ -1980,6 +1980,84 @@ def test_supply_chain_network_rejects_bad_route_links_and_negative_costs():
         optimize_supply_chain_network(suppliers, sites, [{"supplier": "S1", "site": "A", "unit_cost": -1, "capacity": 5, "available": True}], unmet_demand_penalty_per_unit=10)
 
 
+
+def test_multiperiod_supply_chain_carries_inventory_to_avoid_later_high_cost_supply():
+    from shoir_target_engines import optimize_multiperiod_supply_chain_network
+
+    result = optimize_multiperiod_supply_chain_network(
+        ["W1", "W2"],
+        [
+            {"supplier": "LowCost", "capacity_by_period": {"W1": 10, "W2": 0}},
+            {"supplier": "Fallback", "capacity_by_period": {"W1": 10, "W2": 10}},
+        ],
+        [{
+            "site": "Plant A",
+            "demand_by_period": {"W1": 0, "W2": 10},
+            "opening_inventory": 0,
+            "holding_cost_per_unit_period": 0.5,
+            "max_inventory": 10,
+        }],
+        [
+            {
+                "supplier": "LowCost", "site": "Plant A", "unit_cost": 1,
+                "capacity_by_period": {"W1": 10, "W2": 0},
+                "available_by_period": {"W1": True, "W2": False},
+            },
+            {
+                "supplier": "Fallback", "site": "Plant A", "unit_cost": 4,
+                "capacity_by_period": {"W1": 10, "W2": 10},
+            },
+        ],
+        unmet_demand_penalty_per_unit=100,
+    )
+    assert result["status"] == "OPTIMAL"
+    shipments = result["shipment_plan"]
+    assert shipments.set_index(["Supplier", "Period"]).loc[("LowCost", "W1"), "Units shipped"] == pytest.approx(10)
+    assert result["total_unmet_demand"] == pytest.approx(0)
+    assert result["total_units_shipped"] == pytest.approx(10)
+    assert result["transport_cost"] == pytest.approx(10)
+    assert result["holding_cost"] == pytest.approx(5)
+    balances = result["site_period_balance"].set_index("Period")
+    assert balances.loc["W1", "Ending inventory"] == pytest.approx(10)
+    assert balances.loc["W2", "Ending inventory"] == pytest.approx(0)
+    assert result["independent_validation"]["passed"] is True
+
+
+def test_multiperiod_supply_chain_reports_shortage_and_rejects_bad_period_inputs():
+    from shoir_target_engines import optimize_multiperiod_supply_chain_network
+
+    base_suppliers = [{"supplier": "S1", "capacity_by_period": {"P1": 0, "P2": 4}}]
+    base_sites = [{"site": "A", "demand_by_period": {"P1": 0, "P2": 10}}]
+    base_routes = [{
+        "supplier": "S1", "site": "A", "unit_cost": 2,
+        "capacity_by_period": {"P1": 0, "P2": 4},
+    }]
+    result = optimize_multiperiod_supply_chain_network(
+        ["P1", "P2"], base_suppliers, base_sites, base_routes,
+        unmet_demand_penalty_per_unit=20,
+    )
+    assert result["status"] == "OPTIMAL"
+    assert result["total_unmet_demand"] == pytest.approx(6)
+    site = result["site_period_balance"].set_index("Period")
+    assert site.loc["P2", "Units received"] == pytest.approx(4)
+    assert site.loc["P2", "Unmet demand"] == pytest.approx(6)
+    assert site.loc["P2", "Service level (%)"] == pytest.approx(40)
+
+    with pytest.raises(ValueError, match="must match the planning periods exactly"):
+        optimize_multiperiod_supply_chain_network(
+            ["P1", "P2"],
+            [{"supplier": "S1", "capacity_by_period": {"P1": 4}}],
+            base_sites,
+            base_routes,
+            unmet_demand_penalty_per_unit=20,
+        )
+    with pytest.raises(ValueError, match="duplicate route"):
+        optimize_multiperiod_supply_chain_network(
+            ["P1", "P2"], base_suppliers, base_sites,
+            base_routes + [dict(base_routes[0])],
+            unmet_demand_penalty_per_unit=20,
+        )
+
 def test_discrete_event_simulation_matches_deterministic_single_station_golden_case():
     from shoir_target_engines import simulate_discrete_event_process
 
