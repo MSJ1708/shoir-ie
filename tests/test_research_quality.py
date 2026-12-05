@@ -43,3 +43,43 @@ def test_manifest_verification_and_static_audit():
 def test_peer_review_diagnostics_flags_missing_research_details():
     out=peer_review_diagnostics("We report a method and limitations.", sample_size=None)
     assert "REVIEW" in set(out["Status"])
+
+
+
+def test_research_dataset_loader_accepts_csv_and_returns_source_hash():
+    from research_quality import load_research_dataset
+    payload = b"Group,Value\nA,1\nB,2\n"
+    frame, fingerprint = load_research_dataset("case.csv", payload)
+    assert frame.to_dict(orient="records") == [{"Group":"A","Value":1},{"Group":"B","Value":2}]
+    assert fingerprint and len(fingerprint) == 64
+
+
+def test_research_dataset_loader_accepts_xlsx_and_rejects_unsupported_or_oversize_files():
+    import io
+    import pytest
+    from research_quality import load_research_dataset
+
+    output = io.BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        pd.DataFrame({"Demand":[3,4]}).to_excel(writer,index=False)
+    frame, fingerprint = load_research_dataset("case.xlsx", output.getvalue())
+    assert frame["Demand"].tolist() == [3,4]
+    assert len(fingerprint) == 64
+    with pytest.raises(ValueError, match="Only CSV and XLSX"):
+        load_research_dataset("case.xls", b"data")
+    with pytest.raises(ValueError, match="import limit"):
+        load_research_dataset("case.csv", b"12345", max_bytes=4)
+
+
+def test_research_analysis_signature_changes_with_data_or_test_settings():
+    from research_quality import research_analysis_signature
+
+    frame = pd.DataFrame({"Group":["A","B"],"Value":[1,2]})
+    baseline = research_analysis_signature(frame, {"test":"t-test","alpha":0.05})
+    changed_data = research_analysis_signature(
+        pd.DataFrame({"Group":["A","B"],"Value":[1,3]}),
+        {"test":"t-test","alpha":0.05},
+    )
+    changed_settings = research_analysis_signature(frame, {"test":"t-test","alpha":0.01})
+    assert baseline != changed_data
+    assert baseline != changed_settings

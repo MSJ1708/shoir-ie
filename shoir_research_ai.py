@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from typing import Any, Optional
 
 import pandas as pd
@@ -18,7 +19,7 @@ def _call_model(messages: list[dict[str, str]], system_prompt: str) -> Optional[
 
         client = anthropic.Anthropic(api_key=api_key)
         response = client.messages.create(
-            model="claude-sonnet-5",
+            model="claude-sonnet-5-5",
             max_tokens=1000,
             system=system_prompt,
             messages=messages,
@@ -127,36 +128,60 @@ def render_research_ai(tier: str, username: str) -> None:
                 "methodology": str(row["Methodology"]),
                 "primary_endpoint": str(row["Primary endpoint"]),
             }
+        new_choice = "__create_new_research_project__"
         choice = st.selectbox(
             "Research study",
-            list(study_map),
-            format_func=lambda x: study_map[x]["title"],
+            [new_choice, *list(study_map)],
+            index=1,
+            format_func=lambda x: "＋ Create a new research project" if x == new_choice else study_map[x]["title"],
             key="research_ai_study",
         )
-        selected = study_map[choice]
-        protocol = load_research_protocol(selected["study_id"], owner=username) or selected
+        previous_choice = st.session_state.get("research_ai_deliverables_selection")
+        if choice == new_choice:
+            if previous_choice != new_choice:
+                st.session_state.pop("shoir_research_deliverable_brief_new", None)
+                st.session_state.pop("shoir_research_deliverable_study_id", None)
+                st.session_state.pop("research_ai_dataset_new", None)
+                st.session_state.pop("research_ai_dataset_signature_new", None)
+                st.session_state.pop("research_ai_messages_new", None)
+            protocol = None
+            st.info("A separate blank research brief will open below. Existing saved studies remain unchanged.")
+        else:
+            selected = study_map[choice]
+            protocol = load_research_protocol(selected["study_id"], owner=username) or selected
+        st.session_state["research_ai_deliverables_selection"] = choice
     else:
         protocol = None
         st.info(
-            "No saved study is available yet. Research AI is still usable with an uploaded dataset "
-            "or a research question."
+            "No saved study is available yet. Research AI is usable with a new project brief, "
+            "a research question or an uploaded dataset."
         )
 
+    study_scope=str((protocol or {}).get("study_id") or "new").strip()
+    study_scope_token=re.sub(r"[^A-Za-z0-9_-]", "_", study_scope)[:80] or "new"
+    dataset_key="research_ai_dataset_" + study_scope_token
+    dataset_signature_key="research_ai_dataset_signature_" + study_scope_token
+    saved_study_id=str(st.session_state.get("shoir_research_deliverable_study_id") or "")
+    if study_scope_token != "new" and saved_study_id == study_scope:
+        if dataset_key not in st.session_state and "research_ai_dataset_new" in st.session_state:
+            st.session_state[dataset_key]=st.session_state["research_ai_dataset_new"]
+            if "research_ai_dataset_signature_new" in st.session_state:
+                st.session_state[dataset_signature_key]=st.session_state["research_ai_dataset_signature_new"]
     uploaded = st.file_uploader(
-        "Research dataset (optional)",
+        "Research dataset for this study (optional)",
         type=["xlsx", "csv"],
-        key="research_ai_upload",
+        key="research_ai_upload_" + study_scope_token,
     )
     if uploaded:
         signature = f"{uploaded.name}:{uploaded.size}"
-        if st.session_state.get("research_ai_dataset_signature") != signature:
+        if st.session_state.get(dataset_signature_key) != signature:
             try:
-                st.session_state["research_ai_dataset"] = _read_dataset(uploaded)
-                st.session_state["research_ai_dataset_signature"] = signature
+                st.session_state[dataset_key] = _read_dataset(uploaded)
+                st.session_state[dataset_signature_key] = signature
             except Exception as exc:
                 st.error(f"Research dataset could not be loaded safely: {exc}")
 
-    df = st.session_state.get("research_ai_dataset", pd.DataFrame())
+    df = st.session_state.get(dataset_key, pd.DataFrame())
     if not isinstance(df, pd.DataFrame):
         df = pd.DataFrame(df)
 
@@ -166,22 +191,32 @@ def render_research_ai(tier: str, username: str) -> None:
     c3.metric("Numeric", f"{len(df.select_dtypes(include='number').columns):,}")
     c4.metric("Saved studies", f"{len(studies):,}")
 
-    messages = st.session_state.setdefault("research_ai_messages", [])
+    messages_key="research_ai_messages_" + study_scope_token
+    chat_key="research_ai_chat_" + study_scope_token
+    messages = st.session_state.setdefault(messages_key, [])
     for msg in messages:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
     prompt = st.chat_input(
         "Ask Research AI about your protocol, experiment, data or manuscript",
-        key="research_ai_chat",
+        key=chat_key,
     )
     if prompt:
         messages.append({"role": "user", "content": prompt})
         system_prompt = _research_prompt(prompt, protocol, df)
-        reply = _call_model(
+        model_reply = _call_model(
             [{"role": m["role"], "content": m["content"]} for m in messages],
             system_prompt,
-        ) or _fallback(prompt, protocol, df)
+        )
+        if model_reply is None:
+            reply = _fallback(prompt, protocol, df)
+            st.warning(
+                "Live Research AI is not configured or did not respond. "
+                "This is built-in fallback guidance, not a live model-generated answer."
+            )
+        else:
+            reply = model_reply
         messages.append({"role": "assistant", "content": reply})
         with st.chat_message("assistant"):
             st.markdown(reply)
@@ -190,4 +225,16 @@ def render_research_ai(tier: str, username: str) -> None:
     st.write(
         "Question → Hypothesis → Protocol → Data → Analysis → Uncertainty → "
         "Reproducibility → Manuscript → Review"
+    )
+
+    # Keep the academic deliverables workflow inside the existing Research AI
+    # module; do not add a separate competition-branded customer-facing page.
+    from shoir_research_deliverables import render_research_deliverables
+
+    render_research_deliverables(
+        tier,
+        username,
+        protocol=protocol,
+        dataset=df,
+        study_id=(protocol or {}).get("study_id") if isinstance(protocol, dict) else None,
     )
