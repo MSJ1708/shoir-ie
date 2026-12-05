@@ -8,7 +8,178 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Any, Mapping, Sequence
+
+
+
+APA7_REFERENCE_TYPES = (
+    "journal_article", "book", "webpage", "report", "conference_paper", "thesis",
+)
+
+
+def _reference_authors(value: Any) -> list[str]:
+    if isinstance(value, str):
+        values = value.splitlines()
+    elif isinstance(value, Sequence):
+        values = list(value)
+    else:
+        values = []
+    return [str(item).strip().rstrip(".") for item in values if str(item).strip()]
+
+
+def _apa7_author_text(authors: list[str]) -> str:
+    if not authors:
+        raise ValueError("At least one author or corporate author is required.")
+    if len(authors) > 20:
+        names = authors[:19] + ["…"] + [authors[-1]]
+    else:
+        names = authors
+    if len(names) == 1:
+        return names[0] + "."
+    if len(names) == 2:
+        return names[0] + ", & " + names[1] + "."
+    return ", ".join(names[:-1]) + ", & " + names[-1] + "."
+
+
+def _reference_locator(reference: Mapping[str, Any]) -> str:
+    doi = _nonblank(reference.get("doi"))
+    url = _nonblank(reference.get("url"))
+    if doi:
+        doi = doi.removeprefix("https://doi.org/").removeprefix("http://doi.org/")
+        if not re.fullmatch(r"10\.\d{4,9}/\S+", doi):
+            raise ValueError("DOI must look like 10.xxxx/identifier or be a DOI URL.")
+        return "https://doi.org/" + doi
+    if url:
+        if not re.match(r"^https?://[^\s]+$", url, flags=re.I):
+            raise ValueError("URL must be a complete http:// or https:// link.")
+        return url
+    return ""
+
+
+def format_apa7_reference(reference: Mapping[str, Any]) -> dict[str, Any]:
+    """Format user-supplied metadata into an APA 7 reference-list pattern.
+
+    Author strings must already be in APA author form (e.g. Surname, A. B.
+    or the full name of a corporate author). Source identity and metadata
+    remain user supplied and are not independently verified.
+    """
+    kind = str(reference.get("reference_type") or "journal_article").strip()
+    if kind not in APA7_REFERENCE_TYPES:
+        raise ValueError("Unsupported reference type.")
+    authors = _reference_authors(reference.get("authors") or reference.get("author_list"))
+    author_text = _apa7_author_text(authors)
+    year = _nonblank(reference.get("year"))
+    if not re.fullmatch(r"(?:\d{4}|n\.d\.)", year, flags=re.I):
+        raise ValueError("Year must be a four-digit year or n.d.")
+    title = _nonblank(reference.get("title"))
+    if not title:
+        raise ValueError("Reference title is required.")
+    locator = _reference_locator(reference)
+    source = _nonblank(reference.get("source_title"))
+    publisher = _nonblank(reference.get("publisher"))
+    volume = _nonblank(reference.get("volume"))
+    issue = _nonblank(reference.get("issue"))
+    pages = _nonblank(reference.get("pages"))
+    conference = _nonblank(reference.get("conference_name"))
+    location = _nonblank(reference.get("location"))
+    institution = _nonblank(reference.get("institution"))
+    repository = _nonblank(reference.get("repository"))
+    title = title.rstrip(".")
+    if kind == "journal_article":
+        if not source or not volume:
+            raise ValueError("Journal name and volume are required for a journal article.")
+        serial = f"*{source}*, *{volume}*"
+        if issue:
+            serial += f"({issue})"
+        if pages:
+            serial += f", {pages}"
+        rendered = f"{author_text} ({year}). {title}. {serial}."
+    elif kind == "book":
+        if not publisher:
+            raise ValueError("Publisher is required for a book.")
+        rendered = f"{author_text} ({year}). *{title}*. {publisher}."
+    elif kind == "webpage":
+        rendered = f"{author_text} ({year}). {title}."
+        if source and source.casefold() not in {author.casefold() for author in authors}:
+            rendered += f" *{source}*."
+    elif kind == "report":
+        if not publisher:
+            raise ValueError("Publisher/issuing organization is required for a report.")
+        rendered = f"{author_text} ({year}). *{title}*. {publisher}."
+    elif kind == "conference_paper":
+        if not conference:
+            raise ValueError("Conference name is required for a conference paper.")
+        conference_detail = conference + (f", {location}" if location else "")
+        rendered = f"{author_text} ({year}). {title} [Conference paper]. *{conference_detail}*."
+    else:
+        if not institution:
+            raise ValueError("Degree-granting institution is required for a thesis.")
+        thesis_type = _nonblank(reference.get("thesis_type")) or "Undergraduate thesis"
+        rendered = f"{author_text} ({year}). *{title}* [{thesis_type}, {institution}]."
+        if repository:
+            rendered += f" {repository}."
+    if locator:
+        rendered += " " + locator
+    citation_author = _nonblank(reference.get("citation_author")) or authors[0].split(",", 1)[0].strip()
+    citation = (
+        f"({citation_author} et al., {year})" if len(authors) >= 3
+        else (
+            f"({citation_author} & {authors[1].split(',', 1)[0].strip()}, {year})"
+            if len(authors) == 2 else f"({citation_author}, {year})"
+        )
+    )
+    return {
+        **dict(reference),
+        "reference_type": kind,
+        "authors": authors,
+        "year": year,
+        "apa7_text": rendered,
+        "in_text_citation_example": citation,
+        "locator": locator,
+        "source_verification": "USER_SUPPLIED_NOT_VERIFIED",
+    }
+
+
+def audit_apa7_references(references: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Check structured reference completeness and duplicate locators, not source truth."""
+    formatted = []
+    errors = []
+    seen_ids: set[str] = set()
+    seen_locators: set[str] = set()
+    for index, item in enumerate(references, start=1):
+        reference_id = str(item.get("reference_id") or "").strip()
+        if not reference_id:
+            errors.append({"index": index, "issue": "MISSING_REFERENCE_ID"})
+        elif reference_id in seen_ids:
+            errors.append({"index": index, "issue": "DUPLICATE_REFERENCE_ID", "reference_id": reference_id})
+        seen_ids.add(reference_id)
+        try:
+            value = format_apa7_reference(item)
+            locator = str(value.get("locator") or "").casefold()
+            if locator and locator in seen_locators:
+                errors.append({"index": index, "issue": "DUPLICATE_DOI_OR_URL", "locator": locator})
+            if locator:
+                seen_locators.add(locator)
+            formatted.append(value)
+        except Exception as exc:
+            errors.append({
+                "index": index, "reference_id": reference_id,
+                "issue": "INVALID_REFERENCE",
+                "detail": f"{type(exc).__name__}: {exc}",
+            })
+    return {
+        "status": "REQUIRES_REVIEW" if errors or formatted else "NO_REFERENCES",
+        "reference_count": len(references),
+        "formatted_count": len(formatted),
+        "errors": errors,
+        "source_verification": "NOT_PERFORMED",
+        "limitations": [
+            "Authors, year, title, journal/publisher, DOI and URL are user-supplied and have not been checked against the original source.",
+            "APA capitalization, author initials, italics, source type and DOI/URL must be compared with the target publisher's requirements before submission.",
+            "In-text citation examples use the supplied first author/corporate author; verify spelling, disambiguation and citation placement manually.",
+        ],
+    }
 
 
 MANUSCRIPT_SECTIONS = (
@@ -69,9 +240,14 @@ def audit_manuscript(
         missing.append("Valid selected analysis record IDs")
     if missing_validation:
         missing.append("Valid selected validation record IDs")
+    structured_references = list(content.get("structured_references") or [])
+    reference_audit = audit_apa7_references(structured_references)
+    if not structured_references and not _nonblank(manuscript.get("references")):
+        missing.append("Researcher-supplied references")
     return {
         "status": "CONTENT_DRAFT_INCOMPLETE" if missing else "CONTENT_PRESENT_REQUIRES_HUMAN_REVIEW",
         "missing_sections": missing,
+        "reference_audit": reference_audit,
         "section_presence": sections,
         "selected_analysis_records": [str(item) for item in selected_analysis_ids],
         "selected_validation_records": [str(item) for item in selected_validation_ids],
@@ -187,6 +363,23 @@ def build_manuscript_docx(
             for name, value in details:
                 if _nonblank(value):
                     doc.add_paragraph(f"{name}: {_nonblank(value)}")
+
+        if key == "references":
+            structured_references = list(content.get("structured_references") or [])
+            valid_references = []
+            for reference in structured_references:
+                try:
+                    valid_references.append(format_apa7_reference(reference))
+                except Exception:
+                    continue
+            if valid_references:
+                doc.add_heading("Structured APA 7 references (user-supplied metadata)", level=2)
+                for reference in valid_references:
+                    paragraph = doc.add_paragraph(reference["apa7_text"])
+                    paragraph.paragraph_format.left_indent = Inches(0.5)
+                    paragraph.paragraph_format.first_line_indent = Inches(-0.5)
+                    paragraph.paragraph_format.line_spacing = 2
+                    paragraph.paragraph_format.space_after = Pt(0)
 
         if key == "results" and selected_analysis_ids:
             doc.add_heading("Selected computed analysis evidence (unaltered summary records)", level=2)
