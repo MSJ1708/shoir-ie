@@ -15,6 +15,7 @@ Use CSV or XLSX files. Current source-vault constraints are:
 - Maximum 20 MiB per source file.
 - Maximum 50 MiB aggregate raw source bytes per authenticated workspace.
 - Maximum 2 MiB aggregate compressed source bytes per authenticated workspace.
+- Maximum 20 retained original/derived evidence files across the authenticated workspace.
 - Maximum 500,000 rows and 250 columns per selected table/sheet.
 
 Keep the original files unchanged and retain the original outside SHOIR-IE as well. Remove direct identifiers and restricted columns before upload. CSV/XLSX upload preserves text identifiers such as 00123 and literal codes such as NA; numeric/date detection is a suggestion, not an automatic rewrite. XLSX formulas are retained as formula text and are never executed by the research intake; replace formula cells with reviewed static values before analysing them.
