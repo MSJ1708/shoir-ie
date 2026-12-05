@@ -984,11 +984,14 @@ def run_holdout_regression(
     test_fraction: float = 0.2,
     random_seed: int = 2026,
     allow_complete_case_exclusion: bool = False,
+    split_strategy: str = "random",
+    group_column: str | None = None,
+    time_column: str | None = None,
 ) -> dict[str, Any]:
-    """Fit a linear model using training rows only and evaluate once on holdout rows."""
+    """Fit on training data only; support random, group-aware and chronological holdouts."""
     from sklearn.linear_model import LinearRegression
     from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-    from sklearn.model_selection import train_test_split
+    from sklearn.model_selection import GroupShuffleSplit, train_test_split
 
     features = [str(column) for column in feature_columns]
     if not features or len(features) != len(set(features)):
@@ -997,33 +1000,118 @@ def run_holdout_regression(
         raise ValueError("Selected target and predictor columns must exist.")
     if target_column in features:
         raise ValueError("The dependent variable cannot also be a predictor.")
+    if split_strategy not in {"random", "group", "chronological"}:
+        raise ValueError("Choose random, group-aware or chronological holdout.")
     if not (0.1 <= test_fraction <= 0.4):
         raise ValueError("Holdout fraction must be between 10% and 40%.")
+    if split_strategy == "group":
+        if not group_column or group_column not in frame.columns:
+            raise ValueError("Select an existing group/subject column for group-aware validation.")
+        if group_column in features or group_column == target_column:
+            raise ValueError("Group identifiers cannot also be predictors or the target.")
+        if time_column:
+            raise ValueError("Choose only one split strategy field; group split does not use a time column.")
+    if split_strategy == "chronological":
+        if not time_column or time_column not in frame.columns:
+            raise ValueError("Select an existing date/time column for chronological validation.")
+        if time_column in features or time_column == target_column:
+            raise ValueError("Time split fields cannot also be predictors or the target.")
+        if group_column:
+            raise ValueError("Choose only one split strategy field; chronological split does not use a group column.")
+    if split_strategy == "random" and (group_column or time_column):
+        raise ValueError("Random row split does not accept a group/time partition field. Select the relevant strategy.")
+
     columns = features + [target_column]
     numeric = frame[columns].apply(pd.to_numeric, errors="coerce")
-    finite_mask = np.isfinite(numeric.to_numpy(dtype=float)).all(axis=1)
-    excluded = int((~finite_mask).sum())
+    finite_mask = pd.Series(
+        np.isfinite(numeric.to_numpy(dtype=float)).all(axis=1),
+        index=frame.index,
+    )
+    split_metadata = frame.index.to_series().map(lambda _value: True)
+    parsed_times = None
+    normalized_groups = None
+    if split_strategy == "group":
+        raw_groups = frame[group_column]
+        group_valid = raw_groups.notna() & raw_groups.astype(str).str.strip().ne("")
+        split_metadata &= group_valid
+        normalized_groups = raw_groups.astype(str)
+    elif split_strategy == "chronological":
+        parsed_times = pd.to_datetime(frame[time_column], errors="coerce", utc=True)
+        split_metadata &= parsed_times.notna()
+
+    valid_mask = finite_mask & split_metadata
+    excluded = int((~valid_mask).sum())
     if excluded and not allow_complete_case_exclusion:
         raise ValueError(
-            f"{excluded} row(s) contain missing, non-numeric or non-finite model inputs. "
+            f"{excluded} row(s) contain missing/invalid model inputs or split identifiers. "
             "Review them and explicitly confirm complete-case exclusion before fitting."
         )
-    prepared = numeric.loc[finite_mask]
+    prepared = numeric.loc[valid_mask]
     if len(prepared) < 10:
         raise ValueError("At least 10 complete observations are required for a holdout regression.")
-    train_idx, test_idx = train_test_split(
-        prepared.index.to_numpy(),
-        test_size=test_fraction,
-        random_state=int(random_seed),
-        shuffle=True,
-    )
+    selected_indices = prepared.index.to_numpy()
+
+    group_overlap = None
+    chronological_order = None
+    cutoff = None
+    if split_strategy == "random":
+        train_idx, test_idx = train_test_split(
+            selected_indices,
+            test_size=test_fraction,
+            random_state=int(random_seed),
+            shuffle=True,
+        )
+    elif split_strategy == "group":
+        groups = normalized_groups.loc[prepared.index].astype(str).to_numpy()
+        if len(set(groups)) < 2:
+            raise ValueError("Group-aware validation requires at least two distinct groups.")
+        splitter = GroupShuffleSplit(
+            n_splits=1,
+            test_size=test_fraction,
+            random_state=int(random_seed),
+        )
+        train_positions, test_positions = next(
+            splitter.split(prepared, groups=groups)
+        )
+        train_idx = selected_indices[train_positions]
+        test_idx = selected_indices[test_positions]
+        train_groups = set(groups[train_positions])
+        test_groups = set(groups[test_positions])
+        group_overlap = bool(train_groups.intersection(test_groups))
+        if group_overlap:
+            raise RuntimeError("Group-aware train and holdout partitions overlap.")
+    else:
+        time_values = parsed_times.loc[prepared.index]
+        unique_times = sorted(time_values.unique())
+        if len(unique_times) < 2:
+            raise ValueError("Chronological holdout requires at least two distinct time periods.")
+        test_periods = max(1, int(math.ceil(len(unique_times) * test_fraction)))
+        test_times = set(unique_times[-test_periods:])
+        train_mask = ~time_values.isin(test_times)
+        test_mask = time_values.isin(test_times)
+        train_idx = prepared.index[train_mask].to_numpy()
+        test_idx = prepared.index[test_mask].to_numpy()
+        if len(train_idx) == 0:
+            raise ValueError("Chronological split left no earlier training observations.")
+        cutoff = min(test_times).isoformat() if test_times else None
+        chronological_order = bool(
+            time_values.loc[train_idx].max() < time_values.loc[test_idx].min()
+        )
+        if not chronological_order:
+            raise RuntimeError("Chronological training observations must precede every holdout observation.")
+
     if set(train_idx) & set(test_idx):
         raise RuntimeError("Train and holdout partitions overlap.")
     if len(test_idx) < 2:
         raise ValueError(
-            "The selected holdout fraction produces fewer than two holdout rows. "
-            "Increase the test fraction or provide more observations so R-squared is defined."
+            "The selected holdout strategy produces fewer than two holdout rows. "
+            "Provide more observations/groups/periods or adjust the test fraction."
         )
+    if len(train_idx) <= len(features):
+        raise ValueError(
+            "Training rows must exceed the number of predictors to leave residual degrees of freedom."
+        )
+
     model = LinearRegression()
     model.fit(prepared.loc[train_idx, features], prepared.loc[train_idx, target_column])
     predicted = model.predict(prepared.loc[test_idx, features])
@@ -1031,7 +1119,7 @@ def run_holdout_regression(
     train_predicted = model.predict(prepared.loc[train_idx, features])
     train_observed = prepared.loc[train_idx, target_column].to_numpy(dtype=float)
     return {
-        "method": "Ordinary least squares linear regression with random holdout",
+        "method": "Ordinary least squares linear regression with " + split_strategy + " holdout",
         "predictors": features,
         "dependent_variable": target_column,
         "sample_size": int(len(prepared)),
@@ -1044,20 +1132,27 @@ def run_holdout_regression(
         "holdout_rmse": float(math.sqrt(mean_squared_error(observed, predicted))),
         "intercept": float(model.intercept_),
         "coefficients": {name: float(value) for name, value in zip(features, model.coef_)},
-        "random_seed": int(random_seed),
+        "split_strategy": split_strategy,
+        "group_column": group_column if split_strategy == "group" else None,
+        "time_column": time_column if split_strategy == "chronological" else None,
+        "group_overlap": group_overlap,
+        "chronological_order_verified": chronological_order,
+        "holdout_time_cutoff_utc": cutoff,
+        "random_seed": int(random_seed) if split_strategy in {"random", "group"} else None,
         "holdout_fraction": float(test_fraction),
         "partition_overlap": False,
         "fit_scope": "TRAINING_ROWS_ONLY",
         "assumptions_and_limitations": [
             "Linearity and residual assumptions require separate diagnostics and researcher review.",
-            "Random row splitting is unsuitable for temporal, grouped or repeated-measures data unless the design is changed.",
+            "Random row splits can leak repeated-subject or time-ordered information; choose a group or chronological strategy when the study design requires it.",
+            "Group split prevents the same declared group from entering both partitions, but does not prevent all forms of feature/target leakage.",
+            "Chronological split trains only on earlier dates and holds out the latest periods; it does not simulate rolling-origin validation.",
             "Holdout metrics estimate performance only for the sampled partition and do not prove generalisation to a new institution or period.",
         ],
         "data_fingerprint": hashlib.sha256(
             pd.util.hash_pandas_object(prepared, index=True).to_numpy().tobytes()
         ).hexdigest(),
     }
-
 
 
 def run_before_after_analysis(
