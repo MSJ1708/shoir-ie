@@ -192,7 +192,7 @@ def build_supply_chain_evidence_bundle(artifact: dict[str, Any], table: pd.DataF
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("source/" + artifact["source_file_name"], raw)
-        archive.writestr("analysis/result.csv", table.to_csv(index=False))
+        archive.writestr("analysis/result.csv", safe_csv_bytes(table))
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
     return result.getvalue()
 
@@ -323,7 +323,7 @@ def render_supply_chain_workbench() -> None:
         st.caption("Required: movement_id, item_id, event_date, event_type, quantity, unit, location. Quantity is a positive magnitude; event type determines direction.")
         st.download_button(
             "Download CSV template",
-            pd.DataFrame(columns=["movement_id","item_id","event_date","event_type","quantity","unit","location"]).to_csv(index=False),
+            safe_csv_bytes(pd.DataFrame(columns=["movement_id","item_id","event_date","event_type","quantity","unit","location"])),
             "inventory_movements_template.csv", "text/csv", key="sc_inventory_template",
         )
         upload = st.file_uploader("Upload movements (CSV / Excel)", type=["csv","xlsx","xls"], key="sc_inventory_upload")
@@ -357,7 +357,7 @@ def render_supply_chain_workbench() -> None:
         st.caption("Required: po_id, item_id, supplier_id, order_date, order_quantity, unit, requested_delivery_date. Optional: actual_delivery_date and aggregate received_quantity per PO for partial-delivery/fill-rate analysis; unit_price and currency together for procurement-spend analysis. Blank receipt quantities remain unknown, not zero.")
         st.download_button(
             "Download CSV template",
-            pd.DataFrame(columns=["po_id","item_id","supplier_id","order_date","order_quantity","unit","requested_delivery_date","actual_delivery_date","received_quantity","unit_price","currency"]).to_csv(index=False),
+            safe_csv_bytes(pd.DataFrame(columns=["po_id","item_id","supplier_id","order_date","order_quantity","unit","requested_delivery_date","actual_delivery_date","received_quantity","unit_price","currency"])),
             "purchase_orders_template.csv", "text/csv", key="sc_po_template",
         )
         upload=st.file_uploader("Upload purchase orders (CSV / Excel)",type=["csv","xlsx","xls"],key="sc_po_upload")
@@ -408,7 +408,7 @@ def render_supply_chain_workbench() -> None:
         st.subheader("Stockout, unfulfilled demand and fill-rate analysis")
         st.caption("Required: event_id, item_id, location, event_start, requested_quantity, fulfilled_quantity, unit. Optional: event_end, backorder_quantity, lost_demand_quantity.")
         template=pd.DataFrame(columns=["event_id","item_id","location","event_start","event_end","requested_quantity","fulfilled_quantity","backorder_quantity","lost_demand_quantity","unit"])
-        st.download_button("Download CSV template",template.to_csv(index=False),"stockout_events_template.csv","text/csv",key="sc_stockout_template")
+        st.download_button("Download CSV template",safe_csv_bytes(template),"stockout_events_template.csv","text/csv",key="sc_stockout_template")
         upload=st.file_uploader("Upload stockout / fulfilment records (CSV / Excel)",type=["csv","xlsx","xls"],key="sc_stockout_upload")
         if upload:
             provenance=st.selectbox("Provenance",["IMPORTED","REAL","SYNTHETIC","SIMULATED","ESTIMATED"],key="sc_stockout_prov")
@@ -906,7 +906,7 @@ def render_supply_chain_workbench() -> None:
                     st.dataframe(result["orders"], use_container_width=True, hide_index=True)
                     st.download_button(
                         "Export supplier order plan",
-                        result["orders"].to_csv(index=False).encode("utf-8-sig"),
+                        safe_csv_bytes(result["orders"]),
                         "time_phased_supplier_order_plan.csv",
                         "text/csv",
                         key="sc_network_orders_export",
@@ -916,7 +916,7 @@ def render_supply_chain_workbench() -> None:
                     st.dataframe(result["inventory_plan"], use_container_width=True, hide_index=True)
                     st.download_button(
                         "Export inventory and service plan",
-                        result["inventory_plan"].to_csv(index=False).encode("utf-8-sig"),
+                        safe_csv_bytes(result["inventory_plan"]),
                         "time_phased_inventory_service_plan.csv",
                         "text/csv",
                         key="sc_network_inventory_export",
