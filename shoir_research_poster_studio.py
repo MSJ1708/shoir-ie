@@ -11,11 +11,57 @@ import streamlit as st
 
 from shoir_ieom_competition import build_poster_exports, poster_readiness
 from shoir_tool_registry import require_tool_access
+from shoir_ieom_project_store import list_projects
+from shoir_research_workspace_ui import (
+    _ensure_loaded,
+    attach_generated_evidence_to_project,
+    load_project_evidence_file,
+)
 
 
 def _available_analysis_artifacts() -> dict[str, dict[str, Any]]:
     raw = st.session_state.get("shoir_supply_chain_analysis_artifacts")
     return raw if isinstance(raw, dict) else {}
+
+
+def _available_project_analysis_artifacts() -> dict[str, dict[str, Any]]:
+    user = str(st.session_state.get("current_user") or "").strip()
+    if not user:
+        return {}
+    _ensure_loaded(user)
+    projects = st.session_state.get("shoir_research_workspace_projects") or {}
+    records: dict[str, dict[str, Any]] = {}
+    for project_id in list_projects(projects, user, include_archived=False):
+        project = projects.get(project_id) or {}
+        content = project.get("content") or {}
+        for item in content.get("analysis_records", []):
+            if not isinstance(item, dict) or not item.get("output_file_id"):
+                continue
+            try:
+                raw = load_project_evidence_file(user, str(item["output_file_id"]))
+                frame = pd.read_csv(io.BytesIO(raw))
+                if frame.empty:
+                    continue
+                record = {
+                    "label": str(project.get("title") or project_id) + " · " + str(item.get("method") or "Project analysis"),
+                    "table_json": frame.to_json(orient="split"),
+                    "summary": item.get("summary") or item.get("result") or {},
+                    "source_file_name": str(item.get("source_filename") or item.get("output_filename") or "Project evidence"),
+                    "source_sha256": str(item.get("source_sha256") or ""),
+                    "output_sha256": str(item.get("output_sha256") or ""),
+                    "source_reference": str(item.get("source_reference") or "Owner-scoped project evidence"),
+                    "unit": str(item.get("measurement_unit") or ""),
+                    "provenance": str(item.get("provenance") or "PROJECT_EVIDENCE"),
+                    "project_id": project_id,
+                    "analysis_record_id": str(item.get("record_id") or ""),
+                }
+                records[f"project:{project_id}:{item.get('record_id')}"] = record
+            except Exception as exc:
+                st.warning(
+                    "A saved project analysis could not be loaded for poster use and was excluded: "
+                    + type(exc).__name__
+                )
+    return records
 
 
 def _artifact_table(record: dict[str, Any]) -> pd.DataFrame:
@@ -26,7 +72,8 @@ def _artifact_table(record: dict[str, Any]) -> pd.DataFrame:
 
 
 def _select_computed_chart() -> dict[str, Any] | None:
-    artifacts = _available_analysis_artifacts()
+    artifacts = dict(_available_analysis_artifacts())
+    artifacts.update(_available_project_analysis_artifacts())
     usable: dict[str, tuple[dict[str, Any], pd.DataFrame]] = {}
     for key, record in artifacts.items():
         if not isinstance(record, dict):
@@ -83,6 +130,10 @@ def _select_computed_chart() -> dict[str, Any] | None:
         "chart_source": source_label,
         "chart_unit": str(record.get("unit") or ""),
         "chart_series_label": measure,
+        "project_id": str(record.get("project_id") or ""),
+        "analysis_record_id": str(record.get("analysis_record_id") or ""),
+        "chart_source_sha256": source_hash,
+        "chart_output_sha256": str(record.get("output_sha256") or ""),
     }
 
 
@@ -144,15 +195,30 @@ def render_research_poster_studio() -> None:
         "Synthetic, simulated and estimated data must remain clearly labelled."
     )
 
-    computed = None
-    artifacts = _available_analysis_artifacts()
-    if artifacts:
-        computed = _select_computed_chart()
+    computed = _select_computed_chart()
     manual = _manual_chart()
     chart = computed or manual or {}
 
     if not chart:
-        st.info("Attach a computed result from the Supply Chain & Logistics Workbench or enter a chart with a source reference. A chart is required for the current poster template.")
+        st.info("Select a computed result from a research project or the Supply Chain & Logistics Workbench, or enter a chart with a source reference. A chart is required for the current poster template.")
+
+    _ensure_loaded(user)
+    owned_projects = st.session_state.get("shoir_research_workspace_projects") or {}
+    project_ids = list_projects(owned_projects, user, include_archived=False)
+    project_labels = {
+        project_id: str(owned_projects[project_id].get("title") or project_id)
+        for project_id in project_ids
+    }
+    default_project_id = str(chart.get("project_id") or "")
+    if default_project_id not in project_ids:
+        default_project_id = ""
+    poster_project_id = st.selectbox(
+        "Save poster exports to a research project (optional)",
+        options=[""] + project_ids,
+        index=([""] + project_ids).index(default_project_id),
+        format_func=lambda value: "Do not attach to a project" if not value else project_labels.get(value, value),
+        key="poster_studio_project_link",
+    )
 
     with st.form("shoir_general_research_poster_form"):
         poster_context = st.text_input("Event / purpose label", value="Research poster")
@@ -196,6 +262,7 @@ def render_research_poster_studio() -> None:
             "validation_evidence": validation_evidence,
             "references": references,
             "validation_completed": bool(validation_declaration),
+            "linked_project_id": poster_project_id,
             **chart,
         }
         try:
@@ -206,6 +273,29 @@ def render_research_poster_studio() -> None:
                 "pdf_hex": exports["pdf"].hex(),
                 "readiness": exports["readiness"],
             }
+            if poster_project_id:
+                pptx_result = attach_generated_evidence_to_project(
+                    user,
+                    poster_project_id,
+                    filename=(str(title or "research_poster").strip()[:60] + ".pptx"),
+                    raw=exports["pptx"],
+                    evidence_type="RESEARCH_POSTER_POWERPOINT",
+                    description="Editable research poster export. Content remains subject to author and layout review.",
+                    source_record_id=str(chart.get("analysis_record_id") or ""),
+                )
+                pdf_result = attach_generated_evidence_to_project(
+                    user,
+                    poster_project_id,
+                    filename=(str(title or "research_poster").strip()[:60] + ".pdf"),
+                    raw=exports["pdf"],
+                    evidence_type="RESEARCH_POSTER_PDF",
+                    description="Print-ready research poster export. Content remains subject to author and layout review.",
+                    source_record_id=str(chart.get("analysis_record_id") or ""),
+                )
+                st.session_state["shoir_general_poster_exports"]["project_attachment"] = {
+                    "powerpoint": pptx_result,
+                    "pdf": pdf_result,
+                }
         except Exception as exc:
             st.error(f"Poster export failed safely: {type(exc).__name__}: {exc}")
 
@@ -217,6 +307,9 @@ def render_research_poster_studio() -> None:
             record = st.session_state.get("shoir_general_poster_record") or {}
             slug = re.sub(r"[^A-Za-z0-9_-]+", "_", str(record.get("title") or "shoir_research_poster")).strip("_")[:70] or "shoir_research_poster"
             st.json(saved["readiness"])
+            if saved.get("project_attachment"):
+                st.markdown("#### Project attachment status")
+                st.json(saved["project_attachment"])
             if saved["readiness"].get("status") == "DRAFT_ONLY":
                 st.warning("These files are drafts. Complete the missing content and independently verify every value, citation, source and layout.")
             else:
