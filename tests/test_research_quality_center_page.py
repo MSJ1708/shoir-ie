@@ -11,3 +11,7 @@ def test_research_quality_center_renders_with_safe_demo_state():
     app = AppTest.from_file(page, default_timeout=120)
     app.run(timeout=120)
     assert not app.exception, "\\n".join(str(error.value) for error in app.exception)
+    assert app.button(key="rq_t1").disabled
+    assert app.button(key="rq_reg").disabled
+    assert app.button(key="rq_surrogate").disabled
+    assert app.button(key="rq_shock").disabled
