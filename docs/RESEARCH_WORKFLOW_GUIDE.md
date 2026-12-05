@@ -44,7 +44,7 @@ Import creates a new project under the currently signed-in owner. It validates t
 
 ## 3. Create a research project
 
-Open **Research Quality Center → Projects & Linked Data**.
+Open **Research Quality Center → Projects & Linked Data**. Use this project-linked workflow for actual research; the separate Statistics, Regression and Stress Lab examples in the Research Quality Center are demonstrations and must not be presented as observations from your study.
 
 Create a project and enter the title and description. In **Project protocol**, complete:
 
@@ -56,9 +56,9 @@ Create a project and enter the title and description. In **Project protocol**, c
 - Study population or observation unit.
 - Data collection method and source system.
 - Project status.
-- Optional data-owner, ethics or permission reference.
+- Data-owner, ethics or permission reference when applicable.
 
-The permission reference is recorded as supplied. The software does not verify that the user actually holds permission.
+The project-linked upload form also records a provenance class, confidentiality class, dataset description, source-system reference, data owner, collection method, observation period and dataset version for each source. REAL data require a saved project permission reference plus data owner and collection method. CONFIDENTIAL and RESTRICTED datasets are blocked from attachment; remove personal/restricted content and obtain an approved lower classification before upload. Each selected table stores a provenance manifest with the original-byte SHA-256 and an initial non-destructive structural-quality report. Permission references and metadata remain user declarations; the software does not verify them.
 
 Project actions include rename, duplicate, archive/restore and permanent deletion. Permanent deletion requires entering the exact project title. Export a backup before deletion. Version comparison is read-only; restore creates a new version rather than replacing an older snapshot.
 
@@ -69,13 +69,14 @@ Supported table sources are CSV (UTF-8 or UTF-8 with BOM) and XLSX. Legacy XLS, 
 The current limits are 20 MiB per file and 500,000 rows per selected source table, with a 250-column limit. Excel workbook ZIP expansion is bounded to reduce decompression abuse. Formula cells are never executed; formula text is retained with a warning. Replace formulas with reviewed values before analysis.
 
 When uploading multiple files:
-1. Select all files to attach.
-2. Select the worksheet(s) for each XLSX workbook. Multi-sheet workbooks require explicit selection.
-3. Attach the selected source tables.
-4. Review row counts, columns, file hashes, and source-row ranges.
-5. Inspect the role suggestions. Suggestions are not applied automatically.
-6. Explicitly map the roles you need: identifier, date, quantity, cost, category, location, supplier, product and unit.
-7. Save the confirmed mapping.
+1. Set provenance and confidentiality metadata, and complete the source/owner/collection fields.
+2. Select all files to attach.
+3. Select the worksheet(s) for each XLSX workbook. Multi-sheet workbooks require explicit selection.
+4. Attach the selected source tables. A sheet is parsed before its source bytes are retained.
+5. Review the stored provenance manifest, initial quality report, row counts, columns, file hashes and source-row ranges.
+6. Inspect the role suggestions. Suggestions are not applied automatically.
+7. Explicitly map the roles you need: identifier, date, quantity, cost, category, location, supplier, product and unit.
+8. Save the confirmed mapping.
 
 Blank and duplicate headers are rejected. Source values are not modified during intake.
 
@@ -261,12 +262,12 @@ Structural checks do not authenticate the source software, native model or actua
 ### Manuscript
 The manuscript editor is part of the project workspace. It uses only student-entered text and explicitly selected saved analysis/validation records. Sections include title, authors/affiliation, abstract, keywords, introduction, problem statement, research gap, objectives, literature review, methodology, data/variables, results, statistical analysis, discussion, limitations, conclusion and references.
 
-The DOCX is editable. Missing sections are marked rather than fabricated. The document includes selected stored evidence and its fingerprints, and records limitations. References are not generated or verified by the exporter; verify every citation and apply the required style manually. The default document is a generic working draft, not an official IEOM or journal template.
+The DOCX is editable. Missing sections are marked rather than fabricated. The document includes selected stored evidence and its fingerprints, and records limitations. References are not generated or verified by the exporter; verify every citation and apply the required style manually. The default document is a generic working draft, not an official organiser or journal template.
 
 ### Poster Studio
 Poster Studio accepts a computed analysis chart from the Supply Chain session or project evidence, as well as a manually supplied chart source reference. The poster exports editable PowerPoint and PDF and can attach both to the selected project.
 
-The current template uses 30 inches wide by 40 inches high, portrait. The IEOM Malaysia 2027 poster page specifies 30 inches wide by 40 inches high. Geometry alone does not prove content compliance or layout quality. Review all text, chart labels, citations, image rights, overflow, clipping, readability and print output before use.
+The current generic template uses 30 inches wide by 40 inches high, portrait. This is a default export size, not a universal poster specification. Geometry alone does not prove content compliance or layout quality; confirm the target event or institution's required dimensions. Review all text, chart labels, citations, image rights, overflow, clipping, readability and print output before use.
 
 ## 10. Backups and recovery
 
