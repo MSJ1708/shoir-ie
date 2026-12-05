@@ -1,0 +1,188 @@
+"""Independent regression tests for advanced supply-chain methods."""
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+from shoir_supply_chain_advanced import (
+    analyze_abc_xyz,
+    analyze_inventory_ageing,
+    analyze_supplier_price_variance,
+    identify_slow_moving_inventory,
+    match_inventory_transfers,
+    optimize_multi_sku_multi_location,
+    reconcile_physical_counts,
+)
+
+
+def test_inventory_ageing_flags_aged_expired_and_expiring_batches():
+    frame = pd.DataFrame([
+        {"item_id": "A", "location": "L1", "batch_id": "B1", "quantity": 10, "unit": "each", "received_date": "2026-01-01", "expiry_date": "2026-12-10"},
+        {"item_id": "A", "location": "L1", "batch_id": "B2", "quantity": 5, "unit": "each", "received_date": "2026-10-01", "expiry_date": "2026-11-30"},
+        {"item_id": "B", "location": "L2", "batch_id": "B3", "quantity": 7, "unit": "kg", "received_date": "2026-11-01", "expiry_date": ""},
+    ])
+    result = analyze_inventory_ageing(
+        frame, as_of_date="2026-12-05", ageing_warning_days=180, expiry_warning_days=30
+    )
+    assert result["batches"]["expiry_status"].tolist() == [
+        "EXPIRING_SOON", "EXPIRED", "NO_EXPIRY_DATE"
+    ]
+    assert result["batches"]["ageing_status"].tolist()[0] == "AGED_REVIEW"
+    assert result["summary"]["on_hand_quantity"].sum() == 22
+
+
+def test_ageing_rejects_future_receipt_dates_and_invalid_expiry_dates():
+    future = pd.DataFrame([{
+        "item_id": "A", "location": "L1", "batch_id": "B1", "quantity": 1,
+        "unit": "each", "received_date": "2026-12-06",
+    }])
+    with pytest.raises(ValueError, match="after the selected as-of date"):
+        analyze_inventory_ageing(future, as_of_date="2026-12-05")
+    invalid = future.copy()
+    invalid["received_date"] = "2026-12-01"
+    invalid["expiry_date"] = "not-a-date"
+    with pytest.raises(ValueError, match="invalid non-empty"):
+        analyze_inventory_ageing(invalid, as_of_date="2026-12-05")
+
+
+def test_slow_moving_inventory_requires_explicit_last_movement_date():
+    frame = pd.DataFrame([
+        {"item_id": "A", "location": "L1", "quantity": 10, "unit": "each", "last_movement_date": "2026-04-01"},
+        {"item_id": "B", "location": "L2", "quantity": 5, "unit": "kg", "last_movement_date": "2026-11-20"},
+    ])
+    result = identify_slow_moving_inventory(
+        frame, as_of_date="2026-12-05", slow_days=90, obsolete_days=180
+    )
+    assert result["records"]["movement_status"].tolist() == ["OBSOLETE_REVIEW", "RECENT_MOVEMENT"]
+    with pytest.raises(ValueError, match="last_movement_date"):
+        identify_slow_moving_inventory(frame.drop(columns=["last_movement_date"]), as_of_date="2026-12-05")
+
+
+def test_physical_count_reconciliation_reports_variances_without_adjusting_ledger():
+    ledger = pd.DataFrame([
+        {"item_id": "A", "location": "L1", "unit": "each", "ending_on_hand": 10},
+        {"item_id": "B", "location": "L1", "unit": "each", "ending_on_hand": -2},
+    ])
+    counts = pd.DataFrame([
+        {"item_id": "A", "location": "L1", "unit": "each", "counted_quantity": 8},
+        {"item_id": "C", "location": "L2", "unit": "each", "counted_quantity": 4},
+    ])
+    result = reconcile_physical_counts(ledger, counts)
+    assert result["variance_rows"] == 1
+    assert result["unmatched_ledger_rows"] == 1
+    assert result["unmatched_count_rows"] == 1
+    assert result["adjustment_applied"] is False
+    row_b = result["records"].loc[result["records"]["item_id"] == "B"].iloc[0]
+    assert row_b["ending_on_hand"] == -2
+
+
+def test_transfer_matching_uses_only_explicit_transfer_id_and_checks_quantity_and_time():
+    frame = pd.DataFrame([
+        {"movement_id": "M1", "transfer_id": "T1", "item_id": "A", "location": "L1", "event_date": "2026-12-01", "event_type": "TRANSFER_OUT", "quantity": 10, "unit": "each"},
+        {"movement_id": "M2", "transfer_id": "T1", "item_id": "A", "location": "L2", "event_date": "2026-12-02", "event_type": "TRANSFER_IN", "quantity": 10, "unit": "each"},
+        {"movement_id": "M3", "transfer_id": "T2", "item_id": "B", "location": "L1", "event_date": "2026-12-01", "event_type": "TRANSFER_OUT", "quantity": 5, "unit": "each"},
+        {"movement_id": "M4", "transfer_id": "T2", "item_id": "B", "location": "L2", "event_date": "2026-12-02", "event_type": "TRANSFER_IN", "quantity": 4, "unit": "each"},
+    ])
+    result = match_inventory_transfers(frame)
+    assert result["matched_count"] == 1
+    assert result["unmatched_count"] == 1
+    t2 = result["records"].loc[result["records"]["transfer_id"] == "T2"].iloc[0]
+    assert t2["status"] == "QUANTITY_VARIANCE_REQUIRES_REVIEW"
+
+
+def test_transfer_matching_refuses_missing_transfer_id():
+    frame = pd.DataFrame([{
+        "movement_id": "M1", "transfer_id": "", "item_id": "A", "location": "L1",
+        "event_date": "2026-12-01", "event_type": "TRANSFER_OUT", "quantity": 1, "unit": "each",
+    }])
+    with pytest.raises(ValueError, match="explicit transfer_id"):
+        match_inventory_transfers(frame)
+
+
+def test_abc_xyz_requires_aligned_periods_and_reports_classes():
+    frame = pd.DataFrame([
+        {"sku": "A", "period": "P1", "qty": 100, "price": 2},
+        {"sku": "A", "period": "P2", "qty": 100, "price": 2},
+        {"sku": "A", "period": "P3", "qty": 100, "price": 2},
+        {"sku": "B", "period": "P1", "qty": 10, "price": 1},
+        {"sku": "B", "period": "P2", "qty": 12, "price": 1},
+        {"sku": "B", "period": "P3", "qty": 8, "price": 1},
+        {"sku": "C", "period": "P1", "qty": 1, "price": 1},
+        {"sku": "C", "period": "P2", "qty": 8, "price": 1},
+        {"sku": "C", "period": "P3", "qty": 1, "price": 1},
+    ])
+    result = analyze_abc_xyz(
+        frame, item_column="sku", period_column="period", quantity_column="qty",
+        unit_cost_column="price",
+    )
+    classes = result["classification"].set_index("item_id")
+    assert classes.loc["A", "ABC"] == "A"
+    assert classes.loc["A", "XYZ"] == "X"
+    assert "ABC_XYZ" in result["classification"].columns
+
+
+def test_abc_xyz_does_not_silently_fill_missing_periods():
+    frame = pd.DataFrame([
+        {"sku": "A", "period": "P1", "qty": 5, "price": 2},
+        {"sku": "A", "period": "P2", "qty": 5, "price": 2},
+        {"sku": "A", "period": "P3", "qty": 5, "price": 2},
+        {"sku": "B", "period": "P1", "qty": 1, "price": 1},
+        {"sku": "B", "period": "P2", "qty": 2, "price": 1},
+    ])
+    with pytest.raises(ValueError, match="absent"):
+        analyze_abc_xyz(
+            frame, item_column="sku", period_column="period", quantity_column="qty",
+            unit_cost_column="price",
+        )
+    result = analyze_abc_xyz(
+        frame, item_column="sku", period_column="period", quantity_column="qty",
+        unit_cost_column="price", missing_periods_as_zero=True,
+    )
+    assert result["missing_periods_filled_as_zero"] is True
+
+
+def test_supplier_price_variance_never_compares_different_currencies():
+    frame = pd.DataFrame([
+        {"item_id": "A", "supplier_id": "S1", "unit": "each", "currency": "SAR", "unit_price": 10},
+        {"item_id": "A", "supplier_id": "S2", "unit": "each", "currency": "SAR", "unit_price": 12},
+        {"item_id": "A", "supplier_id": "S3", "unit": "each", "currency": "USD", "unit_price": 5},
+    ])
+    result = analyze_supplier_price_variance(frame)
+    assert set(result["supplier_summary"]["currency"]) == {"SAR", "USD"}
+    usd = result["supplier_summary"].loc[result["supplier_summary"]["currency"] == "USD"].iloc[0]
+    assert pd.isna(usd["variance_pct_from_observed_median"])
+
+
+def test_network_optimizer_solves_multiple_skus_locations_and_suppliers_with_constraints():
+    demand = pd.DataFrame([
+        {"sku": "A", "location": "L1", "scenario_id": "base", "demand_qty": 10, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 0.9, "delivery_window_periods": 1, "storage_capacity_units": 20},
+        {"sku": "B", "location": "L2", "scenario_id": "base", "demand_qty": 5, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "delivery_window_periods": 1, "storage_capacity_units": 10},
+    ])
+    lanes = pd.DataFrame([
+        {"sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2, "lead_time_periods": 1, "supplier_capacity_per_period": 20, "minimum_order_quantity": 5, "order_multiple": 2},
+        {"sku": "B", "location": "L2", "supplier_id": "S2", "unit_cost": 3, "lead_time_periods": 1, "supplier_capacity_per_period": 10, "minimum_order_quantity": 1, "order_multiple": 1},
+    ])
+    result = optimize_multi_sku_multi_location(
+        demand, lanes, scenario_id="base", budget=100
+    )
+    assert result["status"] == "OPTIMAL"
+    assert result["recommended_decisions"] is True
+    assert result["orders"]["sku"].nunique() == 2
+    assert set(item["status"] for item in result["feasibility_checks"]) == {"PASSED"}
+    assert result["optimized"]["service_level"] >= 0.9
+
+
+def test_network_optimizer_refuses_nonoptimal_or_infeasible_solution_recommendation():
+    demand = pd.DataFrame([{
+        "sku": "A", "location": "L1", "scenario_id": "base", "demand_qty": 10,
+        "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100,
+        "service_level": 1.0, "delivery_window_periods": 1,
+    }])
+    lanes = pd.DataFrame([{
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1,
+        "lead_time_periods": 5, "supplier_capacity_per_period": 20,
+        "minimum_order_quantity": 1, "order_multiple": 1,
+    }])
+    result = optimize_multi_sku_multi_location(demand, lanes, scenario_id="base")
+    assert result["status"] == "NOT_OPTIMAL"
+    assert result["recommended_decisions"] is False
