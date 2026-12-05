@@ -27,7 +27,7 @@ The research workspace stores project metadata and version history in the user's
 
 - 20 MiB per source file.
 - 50 MiB aggregate raw source bytes per authenticated workspace.
-- 10 MiB aggregate compressed source bytes per authenticated workspace.
+- 2 MiB aggregate compressed source bytes per authenticated workspace. This intentionally leaves headroom below the existing 8 MiB managed workspace JSON request cap after base64 encoding and unrelated workspace records.
 - 20 source-file objects per authenticated workspace.
 
 A save result is not proof that a remote database/object store is configured. When local fallback is active or a managed save is not confirmed, download and retain the complete project archive before leaving the session. Keep a second copy in an approved secure location under the institution's data-handling rules.
