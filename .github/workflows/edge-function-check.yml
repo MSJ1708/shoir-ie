@@ -2,15 +2,9 @@ name: Shoir-IE Edge Function verification
 
 on:
   push:
-    branches: ["main", "feature/**"]
-    paths:
-      - "supabase/functions/**"
-      - ".github/workflows/edge-function-check.yml"
+    branches: ["main", "staging-e2e-20261019", "feature/**", "feat/**"]
   pull_request:
-    branches: ["main", "feat/shoir-100-tools-integration-20261025"]
-    paths:
-      - "supabase/functions/**"
-      - ".github/workflows/edge-function-check.yml"
+    branches: ["main", "staging-e2e-20261019"]
 
 permissions:
   contents: read
