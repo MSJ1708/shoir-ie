@@ -127,3 +127,27 @@ def test_research_projects_source_vault_and_prepared_tables_round_trip_through_w
         restored["shoir_research_prepared_tables"]["prepared-a"],
         state["shoir_research_prepared_tables"]["prepared-a"],
     )
+
+
+
+def test_research_record_json_normalization_handles_pandas_and_nonfinite_values():
+    import json
+    import numpy as np
+
+    from shoir_research_workspace_ui import _json_safe_value
+
+    normalized = _json_safe_value({
+        "nan": float("nan"),
+        "positive_infinity": float("inf"),
+        "numpy_integer": np.int64(7),
+        "numpy_float": np.float64(2.5),
+        "timestamp": pd.Timestamp("2026-12-05T00:00:00Z"),
+        "nested": [pd.NA, np.float64("-inf"), "kept"],
+    })
+    assert normalized["nan"] is None
+    assert normalized["positive_infinity"] is None
+    assert normalized["numpy_integer"] == 7
+    assert normalized["numpy_float"] == 2.5
+    assert normalized["timestamp"] == "2026-12-05T00:00:00+00:00"
+    assert normalized["nested"] == [None, None, "kept"]
+    json.dumps(normalized, allow_nan=False)
