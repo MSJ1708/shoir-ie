@@ -1,6 +1,7 @@
 """Reusable customer-facing supply-chain and logistics analysis workbench."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import json
@@ -45,6 +46,19 @@ def read_supply_chain_upload(uploaded: Any) -> tuple[pd.DataFrame, bytes]:
         raise ValueError("Upload must be non-empty and no larger than 20 MB.")
     name = str(uploaded.name or "").lower()
     if name.endswith(".csv"):
+        try:
+            source_headers = next(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline="")))
+        except (UnicodeDecodeError, csv.Error, StopIteration) as exc:
+            raise ValueError("CSV must contain a readable UTF-8 header row.") from exc
+        normalized_headers = [str(value).strip().casefold() for value in source_headers]
+        duplicate_headers = sorted({
+            value for value in normalized_headers
+            if value and normalized_headers.count(value) > 1
+        })
+        if duplicate_headers:
+            raise ValueError("Duplicate source CSV headers are not allowed: " + ", ".join(duplicate_headers))
+        if not source_headers or any(not str(value).strip() for value in source_headers):
+            raise ValueError("CSV source headers must be non-empty.")
         # Preserve SKU/PO/supplier IDs and literal codes (including leading
         # zeroes and "NA") exactly. Numeric coercion belongs to the selected
         # calculation, not to file ingestion.
@@ -82,6 +96,19 @@ def read_supply_chain_upload(uploaded: Any) -> tuple[pd.DataFrame, bytes]:
             from openpyxl import load_workbook
             book = load_workbook(io.BytesIO(raw), read_only=True, data_only=False)
             try:
+                first_sheet = book.worksheets[0]
+                raw_headers = list(next(first_sheet.iter_rows(min_row=1, max_row=1, values_only=True), ()))
+                while raw_headers and (raw_headers[-1] is None or str(raw_headers[-1]).strip() == ""):
+                    raw_headers.pop()
+                normalized_headers = [str(value).strip().casefold() if value is not None else "" for value in raw_headers]
+                if not normalized_headers or any(not value for value in normalized_headers):
+                    raise ValueError("Excel source headers must be non-empty.")
+                duplicate_headers = sorted({
+                    value for value in normalized_headers
+                    if normalized_headers.count(value) > 1
+                })
+                if duplicate_headers:
+                    raise ValueError("Duplicate source Excel headers are not allowed: " + ", ".join(duplicate_headers))
                 formula_cells = []
                 for sheet in book.worksheets:
                     if (sheet.max_row or 0) > 500_001 or (sheet.max_column or 0) > 250:
