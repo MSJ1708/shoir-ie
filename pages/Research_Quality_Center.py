@@ -119,6 +119,12 @@ with tabs[0]:
         )
 
     df = st.data_editor(default, num_rows="dynamic", width="stretch", hide_index=True, key="rq_stats_df")
+    data_attested = st.checkbox(
+        "I checked this table's provenance and permission, and confirm these are the intended observations/simulation outputs for this analysis (not unreviewed demo values).",
+        key="rq_stats_data_attestation",
+    )
+    if not data_attested:
+        st.info("Confirm the table's provenance and permitted use before running or presenting a statistical result.")
     numeric_columns = [column for column in df.columns if pd.api.types.is_numeric_dtype(df[column])]
     if df.empty or not numeric_columns:
         st.error("The current table needs at least one numeric measurement column before a test can run.")
@@ -128,14 +134,14 @@ with tabs[0]:
             ["One-sample t-test","Independent two-sample t-test","Mann-Whitney U","One-way ANOVA"],
         )
         alpha = st.number_input("α", 0.001, 0.20, 0.05, 0.001)
-        run_spec = {"test":test, "alpha":float(alpha)}
-        render_current_result = True
+        run_spec = {"test":test, "alpha":float(alpha), "data_provenance_owner_confirmed":bool(data_attested)}
+        render_current_result = bool(data_attested)
 
         if test == "One-sample t-test":
             value_col = st.selectbox("Measurement", numeric_columns, key="rq_value_one")
             target = st.number_input("Reference mean", value=10.0, key="rq_expected_one")
             run_spec.update({"value_col":value_col, "expected":float(target)})
-            if st.button("▶ Compute test", type="primary", key="rq_t1"):
+            if st.button("▶ Compute test", type="primary", key="rq_t1", disabled=not data_attested):
                 try:
                     result = hypothesis_test(df, test, alpha, value_col=value_col, expected=[target])
                     st.session_state["rq_test"] = result
@@ -152,7 +158,7 @@ with tabs[0]:
                 st.warning("Choose a grouping column with at least two non-empty groups.")
             elif test == "One-way ANOVA":
                 run_spec.update({"value_col":value_col, "group_col":group_col})
-                if st.button("▶ Compute ANOVA", type="primary", key="rq_anova"):
+                if st.button("▶ Compute ANOVA", type="primary", key="rq_anova", disabled=not data_attested):
                     try:
                         result = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col)
                         st.session_state["rq_test"] = result
@@ -165,7 +171,7 @@ with tabs[0]:
                 ga = g1.selectbox("Group A", groups, key="rq_ga")
                 gb = g2.selectbox("Group B", groups, index=min(1,len(groups)-1), key="rq_gb")
                 run_spec.update({"value_col":value_col, "group_col":group_col, "group_a":ga, "group_b":gb})
-                if st.button("▶ Compute comparison", type="primary", key="rq_comp"):
+                if st.button("▶ Compute comparison", type="primary", key="rq_comp", disabled=not data_attested):
                     try:
                         result = hypothesis_test(
                             df, test, alpha, value_col=value_col, group_col=group_col,
@@ -215,6 +221,10 @@ with tabs[1]:
             "Import authorized observations in the Statistics tab before treating R², MAE or RMSE as research evidence."
         )
     reg = st.data_editor(reg_default, num_rows="dynamic", width="stretch", hide_index=True, key="rq_reg_df")
+    regression_data_attested = st.checkbox(
+        "I checked the regression table's provenance and permission and confirm it contains appropriate non-demo observations or simulation outputs.",
+        key="rq_reg_data_attestation",
+    )
     numeric_regression_columns = [
         column for column in reg.columns
         if pd.api.types.is_numeric_dtype(reg[column])
@@ -233,8 +243,11 @@ with tabs[1]:
             key="rq_reg_features",
         )
     degree = st.slider("Polynomial degree", 1, 3, 1)
-    regression_spec = {"target":target_col, "features":features, "degree":int(degree)}
-    if st.button("📈 Fit regression", type="primary", key="rq_reg", disabled=not features or target_col is None):
+    regression_spec = {
+        "target":target_col, "features":features, "degree":int(degree),
+        "data_provenance_owner_confirmed":bool(regression_data_attested),
+    }
+    if st.button("📈 Fit regression", type="primary", key="rq_reg", disabled=not features or target_col is None or not regression_data_attested):
         try:
             from research_quality import regression_analysis
             coef, metrics, residuals = regression_analysis(reg, target_col, features, degree)
@@ -258,8 +271,13 @@ with tabs[1]:
             with c2:
                 st.plotly_chart(px.scatter(residuals, x="Predicted", y="Residual", trendline="ols", title="Residual diagnostics"), width="stretch")
     st.markdown("#### Surrogate hold-out validation")
-    surrogate_spec = {"target":target_col, "features":features, "seed":2026, "model":"Random Forest"}
-    if features and target_col and st.button("🧠 Fit Random Forest surrogate", key="rq_surrogate"):
+    surrogate_spec = {
+        "target":target_col, "features":features, "seed":2026, "model":"Random Forest",
+        "data_provenance_owner_confirmed":bool(regression_data_attested),
+    }
+    if features and target_col and st.button(
+        "🧠 Fit Random Forest surrogate", key="rq_surrogate", disabled=not regression_data_attested
+    ):
         try:
             pred, surrogate_metrics = fit_surrogate(reg[features], reg[target_col], seed=2026)
             st.session_state.rq_surrogate=(pred,surrogate_metrics)
@@ -290,14 +308,29 @@ with tabs[2]:
     ]
     noise = st.slider("Random noise (%)",0.0,20.0,3.0,0.5)
     reps = st.slider("Replications per shock",50,1000,250,50)
-    if st.button("🧪 Generate reproducible shock matrix", type="primary", key="rq_shock"):
+    baseline_attested = st.checkbox(
+        "I entered observed/authorized baseline values and checked their units and period.",
+        key="rq_shock_baseline_attestation",
+    )
+    shock_spec = {"baseline":base,"shocks":shocks,"noise_pct":float(noise),"replications":int(reps),"seed":2026}
+    shock_signature = hashlib.sha256(
+        json.dumps(shock_spec,sort_keys=True,separators=(",",":"),default=str).encode("utf-8")
+    ).hexdigest()
+    if st.button(
+        "🧪 Generate reproducible shock matrix",
+        type="primary", key="rq_shock", disabled=not baseline_attested,
+    ):
         out=shock_matrix(base,shocks,seed=2026,noise_pct=noise,replications=reps)
         st.session_state.rq_shocks=out
+        st.session_state.rq_shocks_signature=shock_signature
     if st.session_state.get("rq_shocks") is not None:
-        out=st.session_state.rq_shocks
-        st.dataframe(out.head(100),width="stretch",hide_index=True)
-        summary=out.groupby("Scenario",as_index=False).agg({"Demand":"mean","Capacity":"mean","Cost":"mean"})
-        st.plotly_chart(px.scatter(summary,x="Demand",y="Capacity",size="Cost",color="Scenario",title="Shock response surface"),width="stretch")
+        if st.session_state.get("rq_shocks_signature") != shock_signature:
+            st.warning("STALE SCENARIO — the baseline, shock assumptions or replications changed. Regenerate before reporting this scenario.")
+        else:
+            out=st.session_state.rq_shocks
+            st.dataframe(out.head(100),width="stretch",hide_index=True)
+            summary=out.groupby("Scenario",as_index=False).agg({"Demand":"mean","Capacity":"mean","Cost":"mean"})
+            st.plotly_chart(px.scatter(summary,x="Demand",y="Capacity",size="Cost",color="Scenario",title="Shock response surface"),width="stretch")
 
 with tabs[3]:
     st.subheader("Cryptographic reproducibility")
