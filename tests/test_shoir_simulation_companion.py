@@ -53,3 +53,61 @@ def test_companion_bundle_contains_templates_not_native_model_files():
         assert "templates/simulation_outputs.csv" in names
         assert not any(name.endswith(".s8") for name in names)
         assert "does not create or execute a native model" in archive.read("README.txt").decode()
+
+
+
+def test_experiment_plan_bundle_requires_explicit_model_fields_and_scenario_values():
+    model = {
+        "problem_definition": "Reduce queue waiting time.",
+        "system_boundary": "One service station and its queue.",
+        "entities": "Jobs with arrival timestamp.",
+        "arrivals": "Poisson arrivals; lambda 4 jobs/hour.",
+        "activities": "One processing activity; mean 10 minutes.",
+        "queues": "FCFS, capacity 100.",
+        "resources": "One operator; 1 server.",
+        "routing": "All jobs to service then exit.",
+        "assumptions": "No breakdowns; stationary arrival pattern.",
+        "software_name": "Simul8",
+        "software_version": "User supplied version",
+        "time_unit": "minutes",
+    }
+    scenarios = [
+        {"scenario_id": "base", "scenario_name": "Baseline", "run_length": 480, "warm_up": 60, "replications": 30, "random_seed": 2026, "time_unit": "minutes"},
+        {"scenario_id": "staff2", "scenario_name": "Two operators", "changed_inputs": "servers=2", "run_length": 480, "warm_up": 60, "replications": 30, "random_seed": 2027, "time_unit": "minutes"},
+    ]
+    bundle = build_experiment_plan_bundle(model, scenarios)
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        assert "model_specification.json" in archive.namelist()
+        assert "scenario_plan.csv" in archive.namelist()
+        plan = pd.read_csv(io.BytesIO(archive.read("scenario_plan.csv")))
+        assert plan["scenario_id"].tolist() == ["base", "staff2"]
+        assert plan["replications"].tolist() == [30, 30]
+        assert not any(name.endswith(".s8") for name in archive.namelist())
+
+
+def test_experiment_plan_bundle_rejects_duplicate_scenario_and_invalid_warmup():
+    model = {
+        "problem_definition": "p", "system_boundary": "s", "entities": "e",
+        "arrivals": "a", "activities": "a", "queues": "q", "resources": "r",
+        "routing": "r", "assumptions": "x", "software_name": "software",
+        "software_version": "1", "time_unit": "minutes",
+    }
+    duplicate = [
+        {"scenario_id": "base", "scenario_name": "A", "run_length": 10, "warm_up": 2, "replications": 2, "random_seed": 1},
+        {"scenario_id": "base", "scenario_name": "B", "run_length": 10, "warm_up": 2, "replications": 2, "random_seed": 2},
+    ]
+    with pytest.raises(ValueError, match="Duplicate scenario ID"):
+        build_experiment_plan_bundle(model, duplicate)
+    invalid = [
+        {"scenario_id": "bad", "scenario_name": "Bad", "run_length": 10, "warm_up": 10, "replications": 2, "random_seed": 1},
+    ]
+    with pytest.raises(ValueError, match="run_length > warm_up"):
+        build_experiment_plan_bundle(model, invalid)
+
+
+def test_single_replication_summary_marks_confidence_interval_unavailable():
+    frame = _outputs().iloc[[0]].copy()
+    summary = summarize_simulation_replications(frame)
+    assert summary.iloc[0]["replications"] == 1
+    assert summary.iloc[0]["ci_lower"] is None
+    assert summary.iloc[0]["interval_status"] == "NOT_CALCULABLE_SINGLE_REPLICATION"
