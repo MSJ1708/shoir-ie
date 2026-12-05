@@ -1,0 +1,115 @@
+"""Tests for project-linked statistical methods and leakage-safe holdout fits."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from shoir_research_data import (
+    run_holdout_regression,
+    run_two_group_analysis,
+    summarize_numeric_columns,
+)
+
+
+def test_descriptive_statistics_report_valid_missing_and_invalid_counts():
+    frame = pd.DataFrame({"cycle_time": [10.0, 12.0, None, "not-recorded", 14.0]})
+    result = summarize_numeric_columns(frame, ["cycle_time"]).iloc[0]
+    assert result["n_valid"] == 3
+    assert result["n_missing"] == 1
+    assert result["n_non_numeric"] == 1
+    assert result["mean"] == pytest.approx(12.0)
+    assert result["standard_deviation"] == pytest.approx(2.0)
+
+
+def test_welch_analysis_returns_ci_effect_assumptions_and_fingerprint():
+    frame = pd.DataFrame({
+        "group": ["A"] * 8 + ["B"] * 8,
+        "value": [10, 11, 9, 10, 12, 11, 10, 9, 13, 14, 12, 15, 14, 13, 16, 12],
+    })
+    result = run_two_group_analysis(
+        frame, value_column="value", group_column="group",
+        group_a="A", group_b="B", method="welch_t",
+    )
+    assert result["method"] == "Welch independent-samples t-test"
+    assert result["sample_sizes"] == {"a": 8, "b": 8}
+    assert result["confidence_interval"][0] < result["estimate_a_minus_b"] < result["confidence_interval"][1]
+    assert result["effect_size_name"].startswith("Hedges")
+    assert result["p_value"] < 0.05
+    assert result["assumptions_and_checks"]["variance_equality"] == "NOT_REQUIRED_WELCH"
+    assert len(result["data_fingerprint"]) == 64
+
+
+def test_mann_whitney_analysis_produces_reproducible_bootstrap_interval():
+    frame = pd.DataFrame({
+        "group": ["A"] * 5 + ["B"] * 5,
+        "value": [1, 2, 1, 3, 2, 7, 8, 7, 9, 8],
+    })
+    first = run_two_group_analysis(
+        frame, value_column="value", group_column="group",
+        group_a="A", group_b="B", method="mann_whitney",
+    )
+    second = run_two_group_analysis(
+        frame, value_column="value", group_column="group",
+        group_a="A", group_b="B", method="mann_whitney",
+    )
+    assert first["effect_size_name"] == "Rank-biserial correlation"
+    assert first["effect_size"] < 0
+    assert first["confidence_interval"] == second["confidence_interval"]
+    assert first["assumptions_and_checks"]["bootstrap"]["resamples"] == 3000
+
+
+def test_two_group_analysis_rejects_same_group_and_too_small_samples():
+    frame = pd.DataFrame({"group": ["A", "A", "B"], "value": [1, 2, 3]})
+    with pytest.raises(ValueError, match="different groups"):
+        run_two_group_analysis(
+            frame, value_column="value", group_column="group",
+            group_a="A", group_b="A",
+        )
+    with pytest.raises(ValueError, match="at least two"):
+        run_two_group_analysis(
+            frame, value_column="value", group_column="group",
+            group_a="A", group_b="B",
+        )
+
+
+def test_holdout_regression_fits_training_rows_only_and_is_reproducible():
+    x = np.arange(1, 41, dtype=float)
+    frame = pd.DataFrame({"demand": x, "capacity": x * 2, "output": 3 + 4 * x})
+    first = run_holdout_regression(
+        frame, feature_columns=["demand", "capacity"], target_column="output",
+        test_fraction=0.25, random_seed=17,
+    )
+    second = run_holdout_regression(
+        frame, feature_columns=["demand", "capacity"], target_column="output",
+        test_fraction=0.25, random_seed=17,
+    )
+    assert first["fit_scope"] == "TRAINING_ROWS_ONLY"
+    assert first["partition_overlap"] is False
+    assert first["train_rows"] + first["holdout_rows"] == 40
+    assert first["holdout_rmse"] == pytest.approx(0.0, abs=1e-8)
+    assert first["data_fingerprint"] == second["data_fingerprint"]
+    assert first["random_seed"] == 17
+
+
+def test_holdout_regression_refuses_missing_rows_until_exclusion_is_confirmed():
+    frame = pd.DataFrame({
+        "x": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, None],
+        "y": [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+    })
+    with pytest.raises(ValueError, match="explicitly confirm"):
+        run_holdout_regression(frame, feature_columns=["x"], target_column="y")
+    result = run_holdout_regression(
+        frame, feature_columns=["x"], target_column="y",
+        allow_complete_case_exclusion=True,
+    )
+    assert result["excluded_rows"] == 1
+    assert result["sample_size"] == 11
+
+
+def test_holdout_regression_rejects_target_leakage_and_invalid_features():
+    frame = pd.DataFrame({"x": range(20), "y": range(20)})
+    with pytest.raises(ValueError, match="cannot also be a predictor"):
+        run_holdout_regression(frame, feature_columns=["y"], target_column="y")
+    with pytest.raises(ValueError, match="unique predictor"):
+        run_holdout_regression(frame, feature_columns=[], target_column="y")
