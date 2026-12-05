@@ -1667,6 +1667,18 @@ def test_research_ai_integrates_and_builds_the_competition_deliverables_bundle(t
         for item in at.markdown
     )
 
+    # Save the first owner-scoped project, then verify a separate blank brief
+    # can be opened without carrying the first project's form state forward.
+    at.button(key="shoir_deliverables_save").click()
+    at.run(timeout=120)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+    assert at.session_state.get("shoir_research_deliverable_study_id")
+
+    at.selectbox(key="research_ai_study").select("＋ Create a new research project")
+    at.run(timeout=120)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+    assert "shoir_research_deliverable_brief_new" in at.session_state
+
     at.button(key="shoir_deliverables_build").click()
     at.run(timeout=120)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
