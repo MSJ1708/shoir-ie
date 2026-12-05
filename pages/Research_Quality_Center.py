@@ -229,9 +229,9 @@ with tabs[6]:
     st.download_button(
         "Download blank data-collection templates",
         data=build_supply_chain_template_bundle(),
-        file_name="shoir_ieom_2027_university_data_templates.zip",
+        file_name="shoir_research_data_collection_templates.zip",
         mime="application/zip",
-        key="ieom_download_templates",
+        key="research_download_templates",
     )
 
     template_options = {
@@ -246,7 +246,7 @@ with tabs[6]:
     uploaded = st.file_uploader(
         "Upload a CSV export",
         type=["csv"],
-        key="ieom_dataset_upload",
+        key="research_dataset_upload",
         help="Keep an unchanged copy of the original source export outside this application.",
     )
     if uploaded is not None:
@@ -264,7 +264,7 @@ with tabs[6]:
 
             meta_a, meta_b = st.columns(2)
             with meta_a:
-                dataset_name = st.text_input("Dataset name", value=uploaded.name, key="ieom_dataset_name")
+                dataset_name = st.text_input("Dataset name", value=uploaded.name, key="research_dataset_name")
                 dataset_description = st.text_area("Dataset description", key="ieom_dataset_description")
                 dataset_source = st.text_input(
                     "Source system / record owner",
@@ -362,7 +362,7 @@ with tabs[6]:
                 "Inspect dataset and build evidence bundle",
                 type="primary",
                 disabled=(provenance == "REAL" and (not real_permission_confirmed or not permission_reference.strip())),
-                key="ieom_inspect_dataset",
+                key="research_inspect_dataset",
             ):
                 try:
                     quality_report = validate_supply_chain_dataset(intake_frame, selected_template)
@@ -436,14 +436,14 @@ with tabs[6]:
                 st.download_button(
                     "Download original data + provenance and quality evidence",
                     data=evidence["bundle"],
-                    file_name="shoir_ieom_dataset_evidence.zip",
+                    file_name="shoir_research_dataset_evidence.zip",
                     mime="application/zip",
                     key="ieom_download_evidence",
                 )
                 st.download_button(
                     "Download provenance manifest (JSON)",
                     data=json.dumps(evidence["manifest"], indent=2, ensure_ascii=False).encode("utf-8"),
-                    file_name="shoir_ieom_provenance_manifest.json",
+                    file_name="shoir_research_provenance_manifest.json",
                     mime="application/json",
                     key="ieom_download_manifest",
                 )
