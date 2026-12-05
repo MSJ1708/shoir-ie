@@ -250,7 +250,11 @@ def _available_projects(user: str) -> tuple[dict[str, Any], list[str]]:
 
 
 def _render_project_selector(user: str, key: str, title: str) -> str:
-    projects, project_ids = _available_projects(user)
+    try:
+        projects, project_ids = _available_projects(user)
+    except PermissionError:
+        st.info("Attaching simulation evidence to a research project also requires the Research Pack (T090) entitlement.")
+        return ""
     if not project_ids:
         st.info("Create a research project in Research Quality Center → Projects & Linked Data to attach simulation evidence.")
         return ""
