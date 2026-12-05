@@ -471,6 +471,8 @@ def render_research_deliverables(
         for key,source in (("title","title"),("research_question","research_question"),("objectives","objective"),("methodology","methodology"),("data_source","data_source")):
             if not initial.get(key):
                 initial[key]=loaded.get(source,"")
+        if not initial.get("title"):
+            initial["title"]="Beyond Downtime"
         st.session_state[state_key]=normalise_brief(initial)
     brief=normalise_brief(st.session_state[state_key])
     types=["General industrial engineering research","Supply Chain & Logistics case study","Operations research / optimization study","Simulation or productivity study","Other applied engineering research"]
@@ -524,13 +526,20 @@ def render_research_deliverables(
                 import uuid
                 sid="STUDY-"+uuid.uuid4().hex[:12].upper()
             stored=dict(loaded)
+            previous_notes=notes
+            try:
+                prior_note_payload=json.loads(notes)
+                if prior_note_payload.get("_shoir_deliverables_version")==1:
+                    previous_notes=str(prior_note_payload.get("previous_notes") or "")
+            except (ValueError,TypeError,AttributeError):
+                pass
             stored.update({
               "title":updated["title"],"objective":updated["objectives"],
               "research_question":updated["research_question"],
               "methodology":updated["methodology"] or loaded.get("methodology",""),
               "primary_domain":"Industrial Engineering and Operations Management",
               "primary_endpoint":updated["primary_endpoint"],"data_source":updated["data_source"],
-              "protocol_notes":json.dumps({"_shoir_deliverables_version":1,"brief":updated,"previous_notes":notes},ensure_ascii=False),
+              "protocol_notes":json.dumps({"_shoir_deliverables_version":1,"brief":updated,"previous_notes":previous_notes},ensure_ascii=False),
               "evidence_references":_lines(updated["references"]),
             })
             try:
