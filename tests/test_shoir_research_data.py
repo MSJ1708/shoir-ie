@@ -19,6 +19,7 @@ from shoir_research_data import (
     list_workbook_sheets,
     read_research_source,
     safe_csv_bytes,
+    summarize_numeric_columns,
     validate_research_dataset,
 )
 
