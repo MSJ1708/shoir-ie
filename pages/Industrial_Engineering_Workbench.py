@@ -1470,31 +1470,63 @@ with st.expander("🧭 100-tool directory & readiness", expanded=_expand_target_
                                     type="primary", width="stretch", key="tool046_run",
                                 )
                             elif selected_tool["tool_id"] == "T060":
-                                st.caption(
-                                    "Single-period capacitated transportation optimization. Unmet demand remains visible; this is not a multi-period network design model."
+                                supply_network_mode = st.radio(
+                                    "Planning horizon",
+                                    ["Single period", "Multi-period"],
+                                    horizontal=True,
+                                    key="tool060_planning_horizon",
                                 )
-                                supply_network_suppliers_json = st.text_area(
-                                    "Suppliers (JSON list)",
-                                    value='[{"supplier":"Supplier A","supply_capacity":100},{"supplier":"Supplier B","supply_capacity":60}]',
-                                    key="tool060_suppliers",
-                                )
-                                supply_network_sites_json = st.text_area(
-                                    "Demand sites (JSON list)",
-                                    value='[{"site":"Plant 1","demand":80},{"site":"Plant 2","demand":70}]',
-                                    key="tool060_sites",
-                                )
-                                supply_network_routes_json = st.text_area(
-                                    "Available and disrupted routes (JSON list)",
-                                    value='[{"supplier":"Supplier A","site":"Plant 1","unit_cost":2,"capacity":80,"available":true},{"supplier":"Supplier A","site":"Plant 2","unit_cost":3,"capacity":50,"available":true},{"supplier":"Supplier B","site":"Plant 1","unit_cost":4,"capacity":50,"available":true},{"supplier":"Supplier B","site":"Plant 2","unit_cost":1,"capacity":60,"available":true}]',
-                                    key="tool060_routes",
-                                )
+                                if supply_network_mode == "Single period":
+                                    st.caption(
+                                        "Single-period capacitated transportation optimization. Route disruption and unmet demand remain explicit."
+                                    )
+                                    supply_network_suppliers_json = st.text_area(
+                                        "Suppliers (JSON list)",
+                                        value='[{"supplier":"Supplier A","supply_capacity":100},{"supplier":"Supplier B","supply_capacity":60}]',
+                                        key="tool060_suppliers",
+                                    )
+                                    supply_network_sites_json = st.text_area(
+                                        "Demand sites (JSON list)",
+                                        value='[{"site":"Plant 1","demand":80},{"site":"Plant 2","demand":70}]',
+                                        key="tool060_sites",
+                                    )
+                                    supply_network_routes_json = st.text_area(
+                                        "Available and disrupted routes (JSON list)",
+                                        value='[{"supplier":"Supplier A","site":"Plant 1","unit_cost":2,"capacity":80,"available":true},{"supplier":"Supplier A","site":"Plant 2","unit_cost":3,"capacity":50,"available":true},{"supplier":"Supplier B","site":"Plant 1","unit_cost":4,"capacity":50,"available":true},{"supplier":"Supplier B","site":"Plant 2","unit_cost":1,"capacity":60,"available":true}]',
+                                        key="tool060_routes",
+                                    )
+                                else:
+                                    st.caption(
+                                        "Time-phased supplier/site planning with period capacity, site inventory carry-over, holding cost and explicit shortage. Lead times, multi-echelon transfers and stochastic demand are not modelled."
+                                    )
+                                    supply_network_periods_json = st.text_area(
+                                        "Ordered planning periods (JSON list)",
+                                        value='["W1","W2","W3"]',
+                                        key="tool060_periods",
+                                    )
+                                    supply_network_suppliers_json = st.text_area(
+                                        "Suppliers with period capacity (JSON list)",
+                                        value='[{"supplier":"Supplier A","capacity_by_period":{"W1":100,"W2":80,"W3":80}},{"supplier":"Supplier B","capacity_by_period":{"W1":60,"W2":60,"W3":60}}]',
+                                        key="tool060_multi_suppliers",
+                                    )
+                                    supply_network_sites_json = st.text_area(
+                                        "Demand sites with period demand and inventory policy (JSON list)",
+                                        value='[{"site":"Plant 1","demand_by_period":{"W1":80,"W2":90,"W3":70},"opening_inventory":10,"holding_cost_per_unit_period":0.2,"max_inventory":100},{"site":"Plant 2","demand_by_period":{"W1":70,"W2":65,"W3":80},"opening_inventory":0,"holding_cost_per_unit_period":0.15,"max_inventory":100}]',
+                                        key="tool060_multi_sites",
+                                    )
+                                    supply_network_routes_json = st.text_area(
+                                        "Supplier-to-site routes with period capacity (JSON list)",
+                                        value='[{"supplier":"Supplier A","site":"Plant 1","unit_cost":2,"capacity_by_period":{"W1":80,"W2":80,"W3":80}},{"supplier":"Supplier A","site":"Plant 2","unit_cost":3,"capacity_by_period":{"W1":50,"W2":50,"W3":50}},{"supplier":"Supplier B","site":"Plant 1","unit_cost":4,"capacity_by_period":{"W1":50,"W2":50,"W3":50}},{"supplier":"Supplier B","site":"Plant 2","unit_cost":1,"capacity_by_period":{"W1":60,"W2":60,"W3":60}}]',
+                                        key="tool060_multi_routes",
+                                    )
                                 supply_network_penalty = st.number_input(
                                     "Unmet-demand penalty per unit", min_value=0.01, value=1000.0, step=50.0, key="tool060_penalty"
                                 )
                                 supply_network_time_limit = st.number_input(
-                                    "Solver time limit (seconds)", min_value=0.1, max_value=120.0, value=10.0, step=1.0, key="tool060_time_limit"
+                                    "Solver time limit (seconds)", min_value=0.1, max_value=120.0, value=15.0, step=1.0, key="tool060_time_limit"
                                 )
-                                run_method = st.form_submit_button("Optimize supply chain network", type="primary", width="stretch", key="tool060_run")
+                                run_label = "Optimize supply chain network" if supply_network_mode == "Single period" else "Optimize multi-period supply plan"
+                                run_method = st.form_submit_button(run_label, type="primary", width="stretch", key="tool060_run")
                             elif selected_tool["tool_id"] == "T074":
                                 st.caption(
                                     "Affine simulation-output calibration with a chronological holdout. It does not tune simulator physics or connect to live equipment."
@@ -2450,6 +2482,7 @@ with st.expander("🧭 100-tool directory & readiness", expanded=_expand_target_
                                         calculate_niosh_revised_lifting_equation,
                                         build_rcm_decision_support,
                                         optimize_supply_chain_network,
+                                        optimize_multiperiod_supply_chain_network,
                                         calibrate_simulation_outputs,
                                         evaluate_kpi_alerts,
                                     )
@@ -2892,13 +2925,26 @@ with st.expander("🧭 100-tool directory & readiness", expanded=_expand_target_
                                         parsed_routes = json.loads(supply_network_routes_json)
                                         if not isinstance(parsed_suppliers, list) or not isinstance(parsed_sites, list) or not isinstance(parsed_routes, list):
                                             raise ValueError("Suppliers, sites and routes must each be JSON lists.")
-                                        result = optimize_supply_chain_network(
-                                            parsed_suppliers,
-                                            parsed_sites,
-                                            parsed_routes,
-                                            unmet_demand_penalty_per_unit=supply_network_penalty,
-                                            time_limit_seconds=supply_network_time_limit,
-                                        )
+                                        if supply_network_mode == "Multi-period":
+                                            parsed_periods = json.loads(supply_network_periods_json)
+                                            if not isinstance(parsed_periods, list):
+                                                raise ValueError("Planning periods must be a JSON list.")
+                                            result = optimize_multiperiod_supply_chain_network(
+                                                parsed_periods,
+                                                parsed_suppliers,
+                                                parsed_sites,
+                                                parsed_routes,
+                                                unmet_demand_penalty_per_unit=supply_network_penalty,
+                                                time_limit_seconds=supply_network_time_limit,
+                                            )
+                                        else:
+                                            result = optimize_supply_chain_network(
+                                                parsed_suppliers,
+                                                parsed_sites,
+                                                parsed_routes,
+                                                unmet_demand_penalty_per_unit=supply_network_penalty,
+                                                time_limit_seconds=supply_network_time_limit,
+                                            )
                                         result["data_provenance"] = "USER_ENTERED_UNVERIFIED"
                                     elif selected_tool["tool_id"] == "T074":
                                         try:
