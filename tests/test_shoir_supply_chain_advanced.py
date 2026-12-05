@@ -249,3 +249,24 @@ def test_time_phased_optimizer_requires_full_period_panel_and_consistent_initial
     }])
     with pytest.raises(ValueError, match="contiguous"):
         optimize_multi_period_network(demand, lanes, scenario_id="base")
+
+
+
+def test_time_phased_optimizer_returns_valid_inventory_evidence_when_no_orders_are_needed():
+    from shoir_supply_chain_advanced import optimize_multi_period_network
+
+    demand = pd.DataFrame([
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "stocked", "demand_qty": 2, "initial_inventory": 10, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "stocked", "demand_qty": 3, "initial_inventory": 10, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+    ])
+    lanes = pd.DataFrame([{
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2,
+        "lead_time_periods": 1, "supplier_capacity_per_period": 10,
+        "minimum_order_quantity": 1, "order_multiple": 1,
+    }])
+    result = optimize_multi_period_network(demand, lanes, scenario_id="stocked")
+    assert result["status"] == "OPTIMAL"
+    assert result["recommended_decisions"] is True
+    assert result["orders"].empty
+    assert len(result["inventory_plan"]) == 2
+    assert result["optimized"]["unfulfilled_qty"] == pytest.approx(0)
