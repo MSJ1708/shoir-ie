@@ -49,6 +49,7 @@ from shoir_research_data import (
     validate_research_dataset,
 )
 from workspace_persistence import load_user_workspace, save_user_workspace
+from shoir_tool_registry import require_tool_access
 from shoir_research_writing import audit_manuscript, build_manuscript_docx
 from shoir_validation_center import validate_project_evidence_integrity
 
@@ -147,6 +148,13 @@ def _retain_owner_workspace(owner: str, session_state: Any) -> None:
 
 def _ensure_loaded(username: str) -> None:
     owner = _owner(username)
+    current_user = _owner(str(st.session_state.get("current_user") or ""))
+    if (
+        not bool(st.session_state.get("authenticated"))
+        or owner != current_user
+    ):
+        raise PermissionError("Research workspace access requires the same authenticated account.")
+    require_tool_access(str(st.session_state.get("user_tier") or "Starter"), "T090")
     if str(st.session_state.get(LOADED_USER_KEY) or "") == owner:
         return
     # Streamlit can reuse a browser session across logout/login. Remove stale
@@ -2116,6 +2124,7 @@ def attach_supply_chain_analysis_to_project(
     original_source_bytes: bytes,
 ) -> dict[str, Any]:
     """Attach an uploaded supply-chain source and derived table as project evidence."""
+    _ensure_loaded(username)
     user = _owner(username)
     if not isinstance(artifact, dict) or not isinstance(table, pd.DataFrame):
         raise TypeError("A saved supply-chain result and output table are required.")
