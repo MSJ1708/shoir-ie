@@ -470,6 +470,8 @@ def render_research_deliverables(
     scope_id=str(study_id or loaded.get("study_id") or "new").strip()
     scope_token=re.sub(r"[^A-Za-z0-9_-]", "_", scope_id)[:80] or "new"
     state_key="shoir_research_deliverable_brief_" + scope_token
+    bundle_key="shoir_research_deliverables_bundle_" + scope_token
+    bundle_hash_key="shoir_research_deliverables_sha256_" + scope_token
     if state_key not in st.session_state:
         initial=dict(saved)
         for key,source in (("title","title"),("research_question","research_question"),("objectives","objective"),("methodology","methodology"),("data_source","data_source")):
@@ -619,11 +621,11 @@ def render_research_deliverables(
                     poster_template=poster_file.getvalue() if poster_file else None,
                     chart_series=series,chart_title=chart_title,
                 )
-                st.session_state["shoir_research_deliverables_bundle"]=bundle
-                st.session_state["shoir_research_deliverables_sha256"]=hashlib.sha256(bundle).hexdigest()
+                st.session_state[bundle_key]=bundle
+                st.session_state[bundle_hash_key]=hashlib.sha256(bundle).hexdigest()
             except Exception as exc:
                 st.error(f"Draft bundle failed safely: {type(exc).__name__}: {exc}")
-        bundle=st.session_state.get("shoir_research_deliverables_bundle")
+        bundle=st.session_state.get(bundle_key)
         if isinstance(bundle,bytes) and bundle:
             st.download_button("Download complete research deliverables (.zip)",bundle,"shoir_research_deliverables_draft.zip","application/zip",width="stretch",key="shoir_deliverables_download")
             st.caption(f"Bundle SHA-256: {st.session_state.get('shoir_research_deliverables_sha256','')}")
