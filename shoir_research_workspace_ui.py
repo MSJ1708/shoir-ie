@@ -400,10 +400,23 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
         referenced = {
             str(item.get("file_id"))
             for item in content.get("datasets", [])
-            if isinstance(item, dict)
+            if isinstance(item, dict) and item.get("file_id")
         }
+        referenced.update(
+            str(item.get("source_file_id"))
+            for item in content.get("generated_evidence", [])
+            if isinstance(item, dict) and item.get("source_file_id")
+        )
+        referenced.update(
+            str(item.get("derived_file_id"))
+            for item in content.get("generated_evidence", [])
+            if isinstance(item, dict) and item.get("derived_file_id")
+        )
         if referenced != set(source_files):
-            raise ValueError("The archive's source files do not exactly match the project's dataset references.")
+            raise ValueError(
+                "The archive's source/derived files do not exactly match the project's "
+                "dataset and generated-evidence references."
+            )
 
         if len(source_files) > MAX_PROJECT_SOURCE_FILES:
             raise ValueError(f"Archive contains more than {MAX_PROJECT_SOURCE_FILES} source files.")
