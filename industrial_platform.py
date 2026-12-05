@@ -45,8 +45,8 @@ PLATFORM_CATALOG = [
      "when":"Turn raw Excel/CSV exports into structured, traceable and presentation-ready engineering workbooks.",
      "example":"Upload a messy multi-sheet workbook and receive CLEAN working sheets, a START HERE map, quality checks, data dictionary, cleaning audit and hidden RAW archives."},
     {"tier":"Research Pack","category":"Research AI","name":"Research AI",
-     "when":"Use a research-focused assistant for protocols, hypotheses, statistical planning, reproducibility and peer-review preparation.",
-     "example":"Load a study and dataset, then ask Research AI to structure the analysis plan and identify evidence gaps without inventing results or citations."},
+     "when":"Use a research-focused assistant for protocols, hypotheses, statistical planning, reproducibility, peer-review preparation and editable research deliverables.",
+     "example":"Save separate study briefs, inspect data and evidence gaps, then build editable abstract/paper drafts, a poster, a timed oral deck, a panel Q&A guide and a readiness audit without inventing results or citations."},
 
     {"tier":"Starter","category":"Core Platform","name":"Industrial Workbook","when":"Work with engineering data in an editable Excel-like workspace that connects formulas, analysis, templates and the Digital Thread.","example":"Import an existing workbook, edit cells, calculate engineering formulas, clean data, analyze results and send the evidence into Shoir-IE workflows."},
     {"tier":"Enterprise","category":"Platform","name":"Industrial Operating System","when":"Unified KPI, method, scenario, process, model-health, improvement and decision-verification workspace.","example":"Connect engineering analysis outputs through one governed decision layer with reusable templates and exports."},
