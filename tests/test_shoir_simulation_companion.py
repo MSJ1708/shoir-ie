@@ -8,6 +8,7 @@ import pytest
 from shoir_simulation_companion import (
     build_experiment_plan_bundle,
     build_simulation_companion_bundle,
+    build_native_simulation_evidence_bundle,
     summarize_simulation_replications,
     validate_simulation_output_import,
 )
@@ -112,3 +113,66 @@ def test_single_replication_summary_marks_confidence_interval_unavailable():
     assert summary.iloc[0]["replications"] == 1
     assert summary.iloc[0]["ci_lower"] is None
     assert summary.iloc[0]["interval_status"] == "NOT_CALCULABLE_SINGLE_REPLICATION"
+
+
+
+def test_native_t071_evidence_bundle_contains_inputs_replications_station_metrics_and_hashes():
+    import hashlib
+    import json
+
+    from shoir_target_engines import simulate_discrete_event_process
+
+    inputs = {
+        "stations": [
+            {"station": "Receiving", "servers": 1, "mean_service_time": 2, "service_distribution": "deterministic"},
+            {"station": "Picking", "servers": 2, "mean_service_time": 3, "service_distribution": "exponential"},
+        ],
+        "job_count": 40,
+        "mean_interarrival_time": 1.5,
+        "arrival_distribution": "exponential",
+        "warmup_jobs": 5,
+        "replications": 3,
+        "random_seed": 17,
+        "time_unit": "minutes",
+        "engine": "SHOIR-IE T071",
+    }
+    result = simulate_discrete_event_process(
+        inputs["stations"],
+        job_count=inputs["job_count"],
+        mean_interarrival_time=inputs["mean_interarrival_time"],
+        arrival_distribution=inputs["arrival_distribution"],
+        warmup_jobs=inputs["warmup_jobs"],
+        replications=inputs["replications"],
+        random_seed=inputs["random_seed"],
+        time_unit=inputs["time_unit"],
+    )
+    bundle = build_native_simulation_evidence_bundle(inputs, result)
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        names = set(archive.namelist())
+        assert "model_inputs.json" in names
+        assert "analysis/metric_summary.csv" in names
+        assert "analysis/replication_results.csv" in names
+        assert "analysis/station_summary.csv" in names
+        assert "analysis/station_replication_details.csv" in names
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["engine"] == "SHOIR-IE T071 native FCFS serial discrete-event engine"
+        assert manifest["model_input_sha256"] == hashlib.sha256(archive.read("model_inputs.json")).hexdigest()
+        assert manifest["row_counts"]["replication_results"] == 3
+        assert manifest["row_counts"]["station_summary"] == 2
+        assert "not Simul8 output" in manifest["competition_boundary"]
+
+
+def test_native_t071_evidence_bundle_refuses_incomplete_or_unfinished_results():
+    with pytest.raises(ValueError, match="completed native T071"):
+        build_native_simulation_evidence_bundle(
+            {"model": "test"},
+            {"status": "SPECIFICATION_SAVED_NOT_SIMULATED"},
+        )
+    with pytest.raises(ValueError, match="missing output tables"):
+        build_native_simulation_evidence_bundle(
+            {"model": "test"},
+            {
+                "status": "DISCRETE_EVENT_SIMULATION_COMPLETED",
+                "metric_summary": pd.DataFrame(),
+            },
+        )
