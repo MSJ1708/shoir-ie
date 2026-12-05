@@ -291,3 +291,45 @@ def test_three_file_chained_join_preserves_all_original_source_lineage():
         "inventory.csv", "products.csv", "locations.csv"
     }
     assert final["__join_status"].tolist() == ["both", "both"]
+
+
+
+def test_blank_join_keys_never_match_each_other_and_are_retained_as_unmatched():
+    left, _ = read_research_source(
+        _csv("record_id,value\n,Left blank\nA,Left A\n"),
+        "left_blank.csv",
+    )
+    right, _ = read_research_source(
+        _csv("record_id,flag\n,Right blank\nA,Right A\n"),
+        "right_blank.csv",
+    )
+    joined, report = join_research_datasets(
+        left, right,
+        left_key="record_id", right_key="record_id",
+        how="outer", relationship="one_to_one",
+    )
+    assert report["matched_rows"] == 1
+    assert report["left_only_rows"] == 1
+    assert report["right_only_rows"] == 1
+    assert report["left_missing_keys"] == 1
+    assert report["right_missing_keys"] == 1
+    assert report["blank_key_semantics"] == "NEVER_MATCH_BLANK_KEYS"
+    assert set(joined["__join_status"]) == {"both", "left_only", "right_only"}
+    blank_rows = joined.loc[joined["__join_status"] != "both"]
+    assert len(blank_rows) == 2
+    assert all(len(lineage_for_row(row)) == 1 for _, row in blank_rows.iterrows())
+
+
+def test_mixed_numeric_and_string_join_keys_do_not_match_by_implicit_coercion():
+    left, _ = read_research_source(_csv("id,value\n1,Left\n"), "left_numeric.csv")
+    right, _ = read_research_source(_csv("id,flag\n1,Right\n"), "right_string.csv")
+    left["id"] = pd.to_numeric(left["id"], errors="raise")
+    right["id"] = right["id"].astype(str)
+    joined, report = join_research_datasets(
+        left, right,
+        left_key="id", right_key="id",
+        how="outer", relationship="one_to_one",
+    )
+    assert report["matched_rows"] == 0
+    assert report["left_only_rows"] == 1
+    assert report["right_only_rows"] == 1
