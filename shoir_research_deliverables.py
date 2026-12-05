@@ -50,6 +50,12 @@ def normalise_brief(payload: Mapping[str, Any]) -> dict[str, Any]:
         "data_is_synthetic": bool(payload.get("data_is_synthetic", False)),
         "data_permission_confirmed": bool(payload.get("data_permission_confirmed", False)),
         "evidence_reviewed": bool(payload.get("evidence_reviewed", False)),
+        "first_author_confirmed": bool(payload.get("first_author_confirmed", False)),
+        "author_led_work_confirmed": bool(payload.get("author_led_work_confirmed", False)),
+        "references_verified": bool(payload.get("references_verified", False)),
+        "dual_entry_permission_confirmed": bool(payload.get("dual_entry_permission_confirmed", False)),
+        "data_governance_reviewed": bool(payload.get("data_governance_reviewed", False)),
+        "official_templates_confirmed": bool(payload.get("official_templates_confirmed", False)),
     })
     encoded_size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     if encoded_size > 190_000:
@@ -116,6 +122,7 @@ def build_readiness_report(
     has_paper_template: bool=False, has_abstract_template: bool=False,
     has_poster_template: bool=False,
 ) -> dict[str, Any]:
+    """Audit completeness and owner attestations without certifying research."""
     b = normalise_brief(payload)
     refs = _lines(b["references"])
     paper_fields = [
@@ -123,8 +130,13 @@ def build_readiness_report(
         "background","literature_review","data_source","data_collection","methodology","results",
         "statistical_analysis","validation","conclusion","limitations","references",
     ]
-    presentation_fields = ["title","authors","research_question","objectives","methodology","results","validation","conclusion"]
-    poster_fields = ["title","authors","affiliation","contact","background","objectives","methodology","results","conclusion"]
+    presentation_fields = [
+        "title","authors","research_question","objectives","methodology","results","validation","conclusion"
+    ]
+    poster_fields = [
+        "title","authors","affiliation","contact","background","objectives","methodology","results","conclusion"
+    ]
+
     def missing(fields):
         gaps = []
         for key in fields:
@@ -134,44 +146,98 @@ def build_readiness_report(
             elif _looks_like_placeholder(value):
                 gaps.append(FIELDS[key] + " (placeholder text remains)")
         return gaps
+
+    priority_attestations = [
+        ("first_author_confirmed", "Confirm the submitting author is listed first"),
+        ("author_led_work_confirmed", "Confirm the core research and manuscript are primarily the author's own work"),
+        ("references_verified", "Check every reference against its original source"),
+        ("data_governance_reviewed", "Review institutional ethics, privacy and data-governance requirements (or document why they do not apply)"),
+        ("dual_entry_permission_confirmed", "Obtain organizer confirmation that this work may be entered in both priority competitions"),
+    ]
+
+    def priority_missing(fields):
+        gaps = missing(fields)
+        for key, label in priority_attestations:
+            if not b[key]:
+                gaps.append(label)
+        return gaps
+
     workstreams = {
-        "Undergraduate Research presentation":missing(presentation_fields),
-        "Undergraduate Student Paper":missing(paper_fields),
-        "Poster presentation":missing(poster_fields),
+        "Undergraduate Research presentation": priority_missing(presentation_fields),
+        "Undergraduate Student Paper": priority_missing(paper_fields),
+        "Poster presentation": missing(poster_fields),
     }
     is_supply = "supply" in b["project_type"].casefold() or bool(b["case_context"])
     if is_supply:
-        supply = ["case_context","baseline_definition","improvement_scenario","data_source","data_collection","methodology","results","statistical_analysis","validation","references"]
-        workstreams["Supply Chain & Logistics case study"] = missing(supply)
-        if b["data_is_synthetic"] or any(x in b["data_source"].casefold() for x in ("synthetic","simulated")):
-            workstreams["Supply Chain & Logistics case study"].append("Real-world case data required; the source is marked synthetic/simulated")
-        if not b["data_permission_confirmed"]:
-            workstreams["Supply Chain & Logistics case study"].append("Confirm data source authorization and permitted use")
+        supply_fields = [
+            "case_context","baseline_definition","improvement_scenario","data_source","data_collection",
+            "methodology","results","statistical_analysis","validation","references",
+        ]
+        supply_gaps = missing(supply_fields)
+        if b["data_is_synthetic"] or any(x in b["data_source"].casefold() for x in ("synthetic", "simulated")):
+            supply_gaps.append("Real-world case data required; the source is marked synthetic/simulated")
+        for key, label in (
+            ("data_permission_confirmed", "Confirm data source authorization and permitted use"),
+            ("data_governance_reviewed", "Review institutional ethics, privacy and data-governance requirements"),
+            ("references_verified", "Check every reference against its original source"),
+            ("evidence_reviewed", "Review each case claim against source data and model outputs"),
+        ):
+            if not b[key]:
+                supply_gaps.append(label)
+        workstreams["Supply Chain & Logistics case study"] = list(dict.fromkeys(supply_gaps))
+
     citation_hint = bool(refs) and all(
-        re.search(r"\b(19|20)\d{2}\b|doi\.org|https?://", x, re.I)
-        for x in refs
+        re.search(r"\b(19|20)\d{2}\b|doi\.org|https?://", item, re.I)
+        for item in refs
     )
+    templates_attached = all((has_paper_template, has_abstract_template, has_poster_template))
     checks = [
         {"check":"Data source/provenance described","status":"REVIEW" if b["data_source"] else "MISSING"},
         {"check":"References entered","status":"PRESENT" if refs else "MISSING"},
-        {"check":"Every reference has a year/DOI/URL pattern","status":"REVIEW" if citation_hint else "MISSING"},
+        {"check":"Reference year/DOI/URL patterns (format hint only)","status":"PATTERN_FOUND_NOT_AUTHENTICATED" if citation_hint else "MISSING_OR_INCOMPLETE"},
+        {"check":"References checked against originals (owner attestation)","status":"OWNER_ATTESTED" if b["references_verified"] else "NOT_CONFIRMED"},
         {"check":"Results entered by the project owner","status":"PRESENT" if b["results"] else "MISSING"},
-        {"check":"Evidence reviewed by the owner","status":"OWNER_ATTESTED" if b["evidence_reviewed"] else "NOT_CONFIRMED"},
+        {"check":"Source-to-claim evidence reviewed (owner attestation)","status":"OWNER_ATTESTED" if b["evidence_reviewed"] else "NOT_CONFIRMED"},
+        {"check":"Submitting author confirmed as first author","status":"OWNER_ATTESTED" if b["first_author_confirmed"] else "NOT_CONFIRMED"},
+        {"check":"Core research and writing confirmed as author-led","status":"OWNER_ATTESTED" if b["author_led_work_confirmed"] else "NOT_CONFIRMED"},
+        {"check":"Organizer confirmation for dual-category entry","status":"OWNER_ATTESTED — retain written confirmation" if b["dual_entry_permission_confirmed"] else "NOT_CONFIRMED"},
+        {"check":"Ethics/privacy/data-governance requirements reviewed","status":"OWNER_ATTESTED" if b["data_governance_reviewed"] else "NOT_CONFIRMED"},
         {"check":"Data use permission checked","status":"OWNER_ATTESTED" if b["data_permission_confirmed"] else "NOT_CONFIRMED"},
-        {"check":"Organizer templates uploaded","status":"PRESENT" if all((has_paper_template,has_abstract_template,has_poster_template)) else "PARTIAL" if any((has_paper_template,has_abstract_template,has_poster_template)) else "MISSING"},
+        {"check":"Paper, abstract and poster template files attached","status":"ATTACHED — inspect versions" if templates_attached else "MISSING_OR_PARTIAL"},
+        {"check":"Owner confirmed current official template versions","status":"OWNER_ATTESTED" if b["official_templates_confirmed"] else "NOT_CONFIRMED"},
         {"check":"Dataset supplied to this session","status":"SUPPLIED" if has_dataset else "NOT_SUPPLIED"},
     ]
-    gaps = sum(len(v) for v in workstreams.values())
-    critical = all((b["data_source"],b["methodology"],b["results"],b["validation"],refs,citation_hint))
-    owner_checks = b["evidence_reviewed"] and b["data_permission_confirmed"]
-    templates_present = all((has_paper_template, has_abstract_template, has_poster_template))
+    gaps = sum(len(items) for items in workstreams.values())
+    critical = all((
+        b["data_source"], b["methodology"], b["results"], b["validation"],
+        refs, citation_hint, b["references_verified"], b["data_governance_reviewed"],
+    ))
+    owner_checks = all((
+        b["evidence_reviewed"], b["data_permission_confirmed"],
+        b["first_author_confirmed"], b["author_led_work_confirmed"],
+        b["dual_entry_permission_confirmed"], b["official_templates_confirmed"],
+    ))
     return {
-        "status":"READY_FOR_FINAL_HUMAN_REVIEW" if gaps == 0 and critical and owner_checks and has_dataset and templates_present else "IN_PROGRESS",
-        "submission_ready":False,
-        "note":"This audit checks field completeness only. It does not authenticate sources, verify permissions, certify methods/results, approve ethics, or confirm organizer acceptance. Independent review and final template inspection remain mandatory.",
-        "workstreams":{k:{"missing_count":len(v),"missing":v,"complete":not v} for k,v in workstreams.items()},
-        "checks":checks,"reference_count":len(refs),
-        "data_is_synthetic":b["data_is_synthetic"],"dataset_supplied":has_dataset,
+        "status": "READY_FOR_FINAL_HUMAN_REVIEW" if gaps == 0 and critical and owner_checks and has_dataset and templates_attached else "IN_PROGRESS",
+        "submission_ready": False,
+        "note": (
+            "This audit checks field completeness and records owner attestations only. It does not authenticate "
+            "sources, verify permissions, certify methods/results, approve ethics, prove authorship, or confirm "
+            "organizer acceptance. Keep the organizer's written dual-entry confirmation, obtain independent "
+            "subject-matter review, inspect all official templates and follow the final submission instructions."
+        ),
+        "workstreams": {
+            name: {"missing_count": len(items), "missing": items, "complete": not items}
+            for name, items in workstreams.items()
+        },
+        "checks": checks,
+        "reference_count": len(refs),
+        "data_is_synthetic": b["data_is_synthetic"],
+        "dataset_supplied": has_dataset,
+        "templates_attached": templates_attached,
+        "first_author_confirmed": b["first_author_confirmed"],
+        "dual_entry_permission_confirmed": b["dual_entry_permission_confirmed"],
+        "submission_ready_requires_human_and_organizer_acceptance": True,
     }
 
 
@@ -413,6 +479,109 @@ def build_qa_guide(payload: Mapping[str, Any]) -> str:
     ])
 
 
+
+def build_supply_chain_case_docx(payload: Mapping[str, Any], template: bytes | None=None) -> bytes:
+    """Create a focused case-study draft without inventing operational results."""
+    doc = _doc_base(template)
+    b = normalise_brief(payload)
+    _doc_title(doc, b)
+    doc.add_heading("Supply Chain & Logistics Case Study", level=1)
+    sections = [
+        ("1. Case context and motivation", b["case_context"] or b["background"]),
+        ("2. Problem statement and measurable objectives", b["problem_statement"] + "\\n\\n" + b["objectives"]),
+        ("3. Current-state baseline", b["baseline_definition"]),
+        ("4. Data source, scope and preprocessing", b["data_source"] + "\\n\\n" + b["data_collection"]),
+        ("5. Improvement scenario and operating assumptions", b["improvement_scenario"]),
+        ("6. Methodology and model formulation", b["methodology"]),
+        ("7. Numerical and graphical results", b["results"]),
+        ("8. Statistical analysis and uncertainty", b["statistical_analysis"]),
+        ("9. Verification and validation", b["validation"]),
+        ("10. Discussion and practical implications", b["discussion"] + "\\n\\n" + b["conclusion"]),
+        ("11. Limitations and future work", b["limitations"]),
+    ]
+    for heading, value in sections:
+        doc.add_heading(heading, level=1)
+        content = value.strip()
+        doc.add_paragraph(content if content else f"[PENDING: add {heading.lower()} using traceable case evidence.]")
+    doc.add_heading("References", level=1)
+    references = _lines(b["references"])
+    if references:
+        for reference in references:
+            doc.add_paragraph(reference, style="List Number")
+    else:
+        doc.add_paragraph("[PENDING: add and verify genuine references; do not invent citations.]")
+    doc.add_heading("Case-data integrity", level=1)
+    provenance = "SYNTHETIC / NOT VALID FOR REAL-LIFE CASE ACCEPTANCE" if b["data_is_synthetic"] else "OWNER-DESCRIBED; INDEPENDENT PROOF REQUIRED"
+    doc.add_paragraph(f"Data provenance: {provenance}")
+    doc.add_paragraph(f"Data permission owner-attested: {'Yes' if b['data_permission_confirmed'] else 'No / not confirmed'}")
+    doc.add_paragraph(f"Governance review owner-attested: {'Yes' if b['data_governance_reviewed'] else 'No / not confirmed'}")
+    doc.add_paragraph("This is a working draft. Confirm that the case is genuinely real-life, anonymize confidential details, obtain written permission, and reconcile every result to source records and model runs.")
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
+def build_simul8_support_checklist(payload: Mapping[str, Any]) -> str:
+    """Create a native-Simul8 handoff checklist; no Simul8 model is fabricated."""
+    b = normalise_brief(payload)
+    title = b["title"] or "[PROJECT TITLE]"
+    return "\\n".join([
+        f"# Simul8 competition handoff — {title}",
+        "",
+        "**Mandatory tool boundary:** the official IEOM Malaysia 2027 Simulation Competition rules say all simulation modelling and analysis must use Simul8. Shoir-IE can support input-data preparation, experimental design, statistical analysis, independent checks and reporting; it cannot replace Simul8 or produce the required native Simul8 model files.",
+        "",
+        "## Published timeline (Malaysia time, GMT+8)",
+        "- Team registration closes: 13 December 2026.",
+        "- Official case description and final contest rules release: 21 December 2026.",
+        "- Submission deadline: 1 February 2027.",
+        "- Finalist announcement: mid-February 2027.",
+        "- Finalist presentation: 23–25 March 2027; verify final venue details against the conference homepage.",
+        "",
+        "## Required handoff",
+        "- [ ] Official case description and version recorded; final rules and team requirements checked.",
+        "- [ ] Native Simul8 model/project file(s) and all supporting model files preserved.",
+        "- [ ] Conceptual process map covers system boundary, entities, arrivals, routing, queues, resources, shifts and operating rules.",
+        "- [ ] Input-data dictionary records units, source, time coverage, cleaning, missing-data treatment and distribution-fit rationale.",
+        "- [ ] Run settings record warm-up, run length, replications, random seeds and confidence level.",
+        "- [ ] Verification checks entity flow/conservation, routing, queue logic, resource schedules, event timing and model stability.",
+        "- [ ] Validation compares model outputs with observed or approved reference evidence; calibration/holdout checks are documented where applicable.",
+        "- [ ] Baseline and improvement scenarios use comparable assumptions and explicitly define response measures.",
+        "- [ ] Results explain throughput, waiting time, utilization, WIP, service level, bottlenecks and uncertainty where relevant.",
+        "- [ ] English report stays within the official maximum of 10 pages and follows the latest competition package.",
+        "- [ ] English presentation video stays within 5 minutes and demonstrates the model, data, validation, scenarios and recommendation.",
+        "",
+        "## Shoir-IE support evidence",
+        "- Keep a redacted source-data profile and SHA-256 fingerprint; do not put confidential raw data in public reports.",
+        "- Use T060 only for the bounded supplier-to-site allocation/inventory analysis it actually models; it is not a discrete-event Simul8 model.",
+        "- Preserve exported inputs, assumptions, independent calculations, analysis outputs and limitations beside the Simul8 project.",
+        "",
+        "**Do not mark this workstream complete until the official case has arrived, the native Simul8 model runs, the model has been independently verified/validated, and the required files/video have been inspected.**",
+        "",
+        "Official rules: https://ieomsociety.org/malaysia2027/simulation-competition/",
+    ])
+
+
+def build_simul8_video_outline(payload: Mapping[str, Any]) -> str:
+    b = normalise_brief(payload)
+    return "\\n".join([
+        f"# Five-minute simulation video outline — {b['title'] or '[PROJECT TITLE]'}",
+        "",
+        "Draft structure only. Fill this with the actual official case and a screen recording of the native Simul8 model. Do not narrate hypothetical results as observed findings.",
+        "",
+        "| Time | Segment | Evidence to show |",
+        "|---|---|---|",
+        "| 0:00–0:30 | Problem and objective | Official case statement, problem boundary and measurable objective |",
+        "| 0:30–1:10 | System and conceptual model | Process map, entities, resources, queues, routing and key assumptions |",
+        "| 1:10–2:00 | Simul8 model walkthrough | Native model running; explain its logic and input data |",
+        "| 2:00–2:50 | Verification and validation | Checks, observed/reference comparison and any calibration/holdout evidence |",
+        "| 2:50–4:20 | Scenarios and results | Baseline vs alternatives, numerical outputs, variability and trade-offs |",
+        "| 4:20–5:00 | Recommendation and conclusion | Recommended scenario, implementation conditions and main limitations |",
+        "",
+        "The official competition page specifies an English video not exceeding 5 minutes. Confirm the final case package for exact file and submission requirements.",
+        "Official rules: https://ieomsociety.org/malaysia2027/simulation-competition/",
+    ])
+
+
 def build_submission_bundle(
     payload: Mapping[str, Any], *, dataset: pd.DataFrame | None=None,
     paper_template: bytes | None=None, abstract_template: bytes | None=None,
@@ -433,6 +602,9 @@ def build_submission_bundle(
       "panel_qa_practice.md":build_qa_guide(b).encode(),
       "readiness_report.json":json.dumps(readiness,indent=2,ensure_ascii=False).encode(),
       "research_brief.json":json.dumps(b,indent=2,ensure_ascii=False).encode(),
+      "supply_chain_case_study_draft.docx":build_supply_chain_case_docx(b,paper_template),
+      "simul8_competition_handoff_checklist.md":build_simul8_support_checklist(b).encode("utf-8"),
+      "simul8_five_minute_video_outline.md":build_simul8_video_outline(b).encode("utf-8"),
       "README_REVIEW_BEFORE_SUBMISSION.txt":(
         "Editable academic draft bundle from Shoir-IE. Files are not submitted to the organizer. "
         "They are not organizer-approved unless the uploaded templates were used and the output inspected. "
@@ -449,6 +621,15 @@ def build_submission_bundle(
         for name,data in items.items():
             zf.writestr(name,data)
     return output.getvalue()
+
+
+def _research_deliverables_scope_token(username: str, study_id: str) -> str:
+    """Bind session-only editor state to both the signed-in owner and study."""
+    owner = str(username or "").strip().casefold()
+    study = str(study_id or "").strip()
+    if not owner:
+        raise ValueError("An authenticated research owner is required.")
+    return hashlib.sha256((owner + "|" + study).encode("utf-8")).hexdigest()[:20]
 
 
 def render_research_deliverables(
@@ -473,7 +654,7 @@ def render_research_deliverables(
     except (ValueError,TypeError,AttributeError):
         pass
     scope_id=str(study_id or loaded.get("study_id") or "new").strip()
-    scope_token=re.sub(r"[^A-Za-z0-9_-]", "_", scope_id)[:80] or "new"
+    scope_token=_research_deliverables_scope_token(username,scope_id)
     state_key="shoir_research_deliverable_brief_" + scope_token
     bundle_key="shoir_research_deliverables_bundle_" + scope_token
     bundle_hash_key="shoir_research_deliverables_sha256_" + scope_token
@@ -520,6 +701,13 @@ def render_research_deliverables(
             synthetic=st.checkbox("Data is synthetic or simulated",brief["data_is_synthetic"])
             permission=st.checkbox("I checked source authorization and permitted data use",brief["data_permission_confirmed"])
             evidence=st.checkbox("I reviewed source-to-claim traceability; no result or citation is invented",brief["evidence_reviewed"])
+            st.markdown("#### Competition authorship and integrity confirmations")
+            first_author=st.checkbox("The submitting author will be listed first",brief["first_author_confirmed"])
+            author_led=st.checkbox("The core research and manuscript are primarily the author's own work; outside help is limited to permitted editorial/advisory support",brief["author_led_work_confirmed"])
+            references_verified=st.checkbox("I checked every reference against its original source (not just its DOI/URL format)",brief["references_verified"])
+            data_governance=st.checkbox("I reviewed institutional ethics, privacy and data-governance requirements, or documented why they do not apply",brief["data_governance_reviewed"])
+            dual_entry=st.checkbox("The organizer has confirmed that this research may be considered in both priority competitions; I will retain written confirmation",brief["dual_entry_permission_confirmed"])
+            official_templates=st.checkbox("I confirmed the attached paper, abstract and poster files are the current official IEOM Malaysia 2027 templates",brief["official_templates_confirmed"])
             save=st.form_submit_button("Save project brief to Research AI",type="primary",width="stretch",key="shoir_deliverables_save")
         if save:
             updated=normalise_brief({
@@ -531,6 +719,9 @@ def render_research_deliverables(
               "abstract":abstract,"keywords":keywords,"primary_endpoint":endpoint,"case_context":case,
               "baseline_definition":baseline,"improvement_scenario":improvement,"data_is_synthetic":synthetic,
               "data_permission_confirmed":permission,"evidence_reviewed":evidence,
+              "first_author_confirmed":first_author,"author_led_work_confirmed":author_led,
+              "references_verified":references_verified,"dual_entry_permission_confirmed":dual_entry,
+              "data_governance_reviewed":data_governance,"official_templates_confirmed":official_templates,
             })
             sid=str(study_id or loaded.get("study_id") or st.session_state.get("shoir_research_deliverable_study_id") or "").strip()
             if not sid:
@@ -561,7 +752,13 @@ def render_research_deliverables(
             except Exception as exc:
                 st.error(f"Brief could not be saved: {type(exc).__name__}: {exc}")
     brief=normalise_brief(st.session_state.get(state_key,brief))
-    report=build_readiness_report(brief,has_dataset=isinstance(dataset,pd.DataFrame) and not dataset.empty)
+    report=build_readiness_report(
+        brief,
+        has_dataset=isinstance(dataset,pd.DataFrame) and not dataset.empty,
+        has_paper_template=bool(st.session_state.get("shoir_deliverables_paper_template")),
+        has_abstract_template=bool(st.session_state.get("shoir_deliverables_abstract_template")),
+        has_poster_template=bool(st.session_state.get("shoir_deliverables_poster_template")),
+    )
     c1,c2,c3=st.columns(3)
     c1.metric("Readiness",report["status"])
     c2.metric("References entered",report["reference_count"])
@@ -593,9 +790,24 @@ def render_research_deliverables(
             st.switch_page("pages/Industrial_Engineering_Workbench.py")
         if not allowed:
             st.caption("The network planner requires Enterprise entitlement.")
-    with st.expander("Organizer templates and file requirements",expanded=False):
-        st.markdown("Upload the event's current DOCX/PPTX templates below. Available styles, page setup and slide theme are retained, but inspect the final documents against the organizer's instructions.")
-        st.markdown("The default poster canvas is 30 inches wide by 40 inches high; change it only when the organizer specifies another size.")
+    with st.expander("Official IEOM Malaysia 2027 rules, templates and deadlines",expanded=True):
+        st.markdown(
+            "- [Conference homepage, submission link and current templates](https://ieomsociety.org/malaysia2027/)\n"
+            "- [Paper template (.docx)](https://docs.google.com/document/d/1-8tOdNTtw1aGXlby6W294OzSSRPTCGQO/edit?ouid=102543267666412053935&rtpof=true&sd=true&usp=sharing)\n"
+            "- [Abstract template (.docx)](https://docs.google.com/document/d/1CG1z-0RxlLbdTokbetL0rRWM0s9TPu48/edit?ouid=102543267666412053935&rtpof=true&sd=true&usp=sharing)\n"
+            "- [Poster template (.pptx)](https://docs.google.com/presentation/d/1AhZE6OsrcpA39Rd8_2SbgFF7GPN5QSGC/edit?ouid=102543267666412053935&rtpof=true&sd=true&usp=sharing)\n"
+            "- [Undergraduate Research rules](https://ieomsociety.org/malaysia2027/undergraduate-research-competition/) · "
+            "[Undergraduate Student Paper rules](https://ieomsociety.org/malaysia2027/undergraduate-paper-competition/)\n"
+            "- [Supply Chain & Logistics rules](https://ieomsociety.org/malaysia2027/supply-chain-competition/) · "
+            "[Poster rules](https://ieomsociety.org/malaysia2027/poster-competition/)"
+        )
+        st.caption("Published dates: paper/abstract submission 30 Dec 2026; conference registration 30 Jan 2027; final revised paper/abstract 15 Mar 2027; conference 23–25 Mar 2027. Re-check the organizer's page before acting.")
+        st.warning(
+            "The two priority competitions have separate pages. The published pages do not clearly state whether the same research may be entered in both. "
+            "Obtain written organizer confirmation before submitting the same work twice; do not treat the owner checkbox as proof."
+        )
+        st.markdown("Upload the current official DOCX/PPTX templates below. Inspect the exported files before using them.")
+        st.markdown("The poster canvas is 30 inches wide × 40 inches high. The oral deck is paced for 12 minutes plus 3 minutes Q&A.")
     with st.expander("Build editable files",expanded=True):
         paper_file=st.file_uploader("Paper template (.docx, optional)",type=["docx"],key="shoir_deliverables_paper_template")
         abstract_file=st.file_uploader("Abstract template (.docx, optional)",type=["docx"],key="shoir_deliverables_abstract_template")
@@ -633,5 +845,5 @@ def render_research_deliverables(
         bundle=st.session_state.get(bundle_key)
         if isinstance(bundle,bytes) and bundle:
             st.download_button("Download complete research deliverables (.zip)",bundle,"shoir_research_deliverables_draft.zip","application/zip",width="stretch",key="shoir_deliverables_download")
-            st.caption(f"Bundle SHA-256: {st.session_state.get('shoir_research_deliverables_sha256','')}")
+            st.caption(f"Bundle SHA-256: {st.session_state.get(bundle_hash_key,'')}")
             st.warning("These are drafts. Replace placeholders and complete supervisor/domain review, citation checks, data-permission review and organizer-template inspection before submission.")

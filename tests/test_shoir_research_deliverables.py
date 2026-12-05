@@ -51,6 +51,12 @@ def complete_brief():
         "data_is_synthetic":False,
         "data_permission_confirmed":False,
         "evidence_reviewed":False,
+        "first_author_confirmed":False,
+        "author_led_work_confirmed":False,
+        "references_verified":False,
+        "dual_entry_permission_confirmed":False,
+        "data_governance_reviewed":False,
+        "official_templates_confirmed":False,
     }
 
 
@@ -70,7 +76,13 @@ def test_final_review_state_requires_data_templates_and_owner_attestations():
     brief = complete_brief()
     brief["data_permission_confirmed"] = True
     brief["evidence_reviewed"] = True
-    # Complete only the fields required by the three requested workstreams.
+    brief["first_author_confirmed"] = True
+    brief["author_led_work_confirmed"] = True
+    brief["references_verified"] = True
+    brief["dual_entry_permission_confirmed"] = True
+    brief["data_governance_reviewed"] = True
+    brief["official_templates_confirmed"] = True
+    # Complete only the fields required by the requested workstreams.
     report = build_readiness_report(
         brief,
         has_dataset=True,
@@ -184,3 +196,62 @@ def test_qa_guide_and_bundle_are_complete_but_exclude_raw_dataset_rows():
         assert b"DO_NOT_EXPORT_ROW_B" not in payloads
         readiness = json.loads(archive.read("readiness_report.json"))
         assert readiness["submission_ready"] is False
+
+
+
+def test_priority_competitions_require_authorship_source_and_dual_entry_attestations():
+    brief = complete_brief()
+    report = build_readiness_report(
+        brief, has_dataset=True, has_paper_template=True,
+        has_abstract_template=True, has_poster_template=True,
+    )
+    research_missing = report["workstreams"]["Undergraduate Research presentation"]["missing"]
+    paper_missing = report["workstreams"]["Undergraduate Student Paper"]["missing"]
+    assert "Confirm the submitting author is listed first" in research_missing
+    assert "Confirm the core research and manuscript are primarily the author's own work" in paper_missing
+    assert "Check every reference against its original source" in paper_missing
+    assert "Obtain organizer confirmation that this work may be entered in both priority competitions" in paper_missing
+    assert report["submission_ready"] is False
+
+
+def test_owner_and_study_are_both_included_in_research_session_scope():
+    from shoir_research_deliverables import _research_deliverables_scope_token
+
+    assert _research_deliverables_scope_token("account-a", "study-1") != _research_deliverables_scope_token("account-b", "study-1")
+    assert _research_deliverables_scope_token("account-a", "study-1") != _research_deliverables_scope_token("account-a", "study-2")
+
+
+def test_supply_chain_and_simul8_outputs_are_in_bundle_without_raw_dataset_rows():
+    from shoir_research_deliverables import (
+        build_simul8_support_checklist,
+        build_simul8_video_outline,
+        build_supply_chain_case_docx,
+    )
+
+    brief = complete_brief()
+    case = Document(io.BytesIO(build_supply_chain_case_docx(brief)))
+    case_text = "\\n".join(p.text for p in case.paragraphs)
+    assert "Supply Chain & Logistics Case Study" in case_text
+    assert "Current-state baseline" in case_text
+    assert "Improvement scenario" in case_text
+
+    checklist = build_simul8_support_checklist(brief)
+    outline = build_simul8_video_outline(brief)
+    assert "all simulation modelling and analysis must use Simul8" in checklist
+    assert "1 February 2027" in checklist
+    assert "not replace Simul8" in checklist
+    assert "0:00–0:30" in outline
+    assert "not exceeding 5 minutes" in outline
+
+    private_frame = pd.DataFrame({"Demand":[10,20],"PrivateNote":["DO_NOT_EXPORT_ROW_A","DO_NOT_EXPORT_ROW_B"]})
+    bundle = build_submission_bundle(brief,dataset=private_frame)
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        names = set(archive.namelist())
+        assert {
+            "supply_chain_case_study_draft.docx",
+            "simul8_competition_handoff_checklist.md",
+            "simul8_five_minute_video_outline.md",
+        }.issubset(names)
+        all_bytes = b"".join(archive.read(name) for name in names)
+        assert b"DO_NOT_EXPORT_ROW_A" not in all_bytes
+        assert b"DO_NOT_EXPORT_ROW_B" not in all_bytes
