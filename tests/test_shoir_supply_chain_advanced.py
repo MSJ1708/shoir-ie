@@ -270,3 +270,75 @@ def test_time_phased_optimizer_returns_valid_inventory_evidence_when_no_orders_a
     assert result["orders"].empty
     assert len(result["inventory_plan"]) == 2
     assert result["optimized"]["unfulfilled_qty"] == pytest.approx(0)
+
+
+
+def test_inventory_turnover_uses_supplied_cogs_and_open_close_average_value():
+    from shoir_supply_chain_advanced import calculate_inventory_turnover
+
+    frame = pd.DataFrame([
+        {
+            "item_id": "A", "location": "L1", "currency": "SAR",
+            "period_id": "2026-Q1", "beginning_inventory_value": 1000,
+            "ending_inventory_value": 1500, "cogs_value": 5000, "period_days": 90,
+        },
+        {
+            "item_id": "A", "location": "L1", "currency": "SAR",
+            "period_id": "2026-Q2", "beginning_inventory_value": 1500,
+            "ending_inventory_value": 1000, "cogs_value": 6000, "period_days": 91,
+        },
+    ])
+    result = calculate_inventory_turnover(frame)
+    rows = result["records"]
+    assert result["status"] == "TURNOVER_CALCULATED"
+    assert rows["average_inventory_value"].tolist() == [1250, 1250]
+    assert rows["inventory_turnover_ratio"].tolist() == pytest.approx([4.0, 4.8])
+    assert rows["days_inventory_on_hand"].tolist() == pytest.approx([22.5, 91 / 4.8])
+
+
+def test_inventory_turnover_marks_zero_denominator_undefined_and_rejects_mixed_currency():
+    from shoir_supply_chain_advanced import calculate_inventory_turnover
+
+    frame = pd.DataFrame([{
+        "item_id": "A", "location": "L1", "currency": "SAR",
+        "period_id": "Q1", "beginning_inventory_value": 0,
+        "ending_inventory_value": 0, "cogs_value": 100, "period_days": 90,
+    }])
+    result = calculate_inventory_turnover(frame)
+    assert result["records"].iloc[0]["turnover_status"] == "UNDEFINED_ZERO_AVERAGE_INVENTORY"
+    assert pd.isna(result["records"].iloc[0]["inventory_turnover_ratio"])
+
+    frame.loc[0, "currency"] = ""
+    with pytest.raises(ValueError, match="currency contains blank"):
+        calculate_inventory_turnover(frame)
+
+
+def test_eoq_respects_user_cost_assumptions_moq_multiple_and_reorder_point():
+    from shoir_supply_chain_advanced import calculate_economic_order_quantity
+
+    result = calculate_economic_order_quantity(
+        annual_demand_units=12000,
+        order_cost_per_order=50,
+        annual_holding_cost_per_unit=2,
+        working_days_per_year=240,
+        supplier_lead_time_days=5,
+        safety_stock_units=20,
+        minimum_order_quantity=300,
+        order_multiple=50,
+    )
+    assert result["eoq_unrounded_units"] == pytest.approx(math.sqrt(600000))
+    assert result["recommended_order_quantity_scenario"] >= 300
+    assert result["recommended_order_quantity_scenario"] % 50 == 0
+    assert result["reorder_point_units"] == pytest.approx(270)
+    assert "Planning estimate only" in result["warning"]
+
+
+def test_eoq_rejects_missing_or_nonpositive_cost_assumptions():
+    from shoir_supply_chain_advanced import calculate_economic_order_quantity
+
+    with pytest.raises(ValueError, match="annual_holding_cost_per_unit"):
+        calculate_economic_order_quantity(
+            annual_demand_units=1000, order_cost_per_order=10,
+            annual_holding_cost_per_unit=0, working_days_per_year=250,
+            supplier_lead_time_days=5,
+        )
