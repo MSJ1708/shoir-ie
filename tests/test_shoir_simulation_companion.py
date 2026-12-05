@@ -176,3 +176,32 @@ def test_native_t071_evidence_bundle_refuses_incomplete_or_unfinished_results():
                 "metric_summary": pd.DataFrame(),
             },
         )
+
+
+
+def test_simulation_csv_import_preserves_run_ids_leading_zeroes_and_na_codes():
+    from shoir_simulation_companion import read_simulation_output_csv
+
+    raw = (
+        b"run_id,scenario_id,replication,metric_name,metric_value,unit,software_name,software_version\n"
+        b"0001,NA,1,throughput,10,jobs,Simul8,18.0\n"
+        b"0002,BASE,2,throughput,12,jobs,Simul8,18.0\n"
+    )
+    frame = read_simulation_output_csv(raw)
+    assert frame["run_id"].tolist() == ["0001", "0002"]
+    assert frame["scenario_id"].tolist() == ["NA", "BASE"]
+    checked = validate_simulation_output_import(frame)
+    assert checked["runs"] == 2
+    summary = summarize_simulation_replications(frame)
+    assert summary.loc[summary["scenario_id"] == "NA", "mean"].iloc[0] == 10
+
+
+def test_simulation_csv_import_rejects_duplicate_source_headers():
+    from shoir_simulation_companion import read_simulation_output_csv
+
+    raw = (
+        b"run_id,scenario_id,run_id,replication,metric_name,metric_value,unit,software_name,software_version\n"
+        b"0001,BASE,0002,1,throughput,10,jobs,Simul8,18.0\n"
+    )
+    with pytest.raises(ValueError, match="Duplicate source CSV headers"):
+        read_simulation_output_csv(raw)
