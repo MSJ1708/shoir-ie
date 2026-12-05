@@ -213,6 +213,98 @@ def _load_source_file(vault: dict[str, Any], file_id: str, username: str) -> byt
     return raw
 
 
+
+
+
+def load_project_evidence_file(username: str, file_id: str) -> bytes:
+    """Load and fingerprint-check one owner-scoped original or derived evidence file."""
+    _ensure_loaded(username)
+    return _load_source_file(_state_dict(VAULT_KEY), str(file_id), username)
+
+
+def attach_generated_evidence_to_project(
+    username: str,
+    project_id: str,
+    *,
+    filename: str,
+    raw: bytes,
+    evidence_type: str,
+    description: str,
+    source_record_id: str = "",
+) -> dict[str, Any]:
+    """Attach a generated DOCX/PPTX/PDF or other evidence artifact to a project."""
+    _ensure_loaded(username)
+    projects = _state_dict(PROJECTS_KEY)
+    project = _get_project(projects, project_id, username)
+    if bool(project.get("archived")):
+        raise ValueError("Restore the project before attaching generated evidence.")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("Generated evidence file exceeds the 20 MiB per-file limit.")
+    if evidence_type not in {
+        "RESEARCH_MANUSCRIPT_DRAFT",
+        "RESEARCH_POSTER_POWERPOINT",
+        "RESEARCH_POSTER_PDF",
+        "ANALYSIS_REPORT",
+        "OTHER_RESEARCH_EVIDENCE",
+    }:
+        raise ValueError("Unsupported generated-evidence type.")
+    content = copy.deepcopy(dict(project.get("content") or {}))
+    vault = _state_dict(VAULT_KEY)
+    file_id = _store_source_file(vault, username, filename, raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    file_record = {
+        "file_id": file_id,
+        "filename": str(filename).replace("\\", "/").split("/")[-1][:180],
+        "source_sha256": digest,
+        "raw_bytes": len(raw),
+        "evidence_type": evidence_type,
+        "attached_at_utc": _now(),
+    }
+    content.setdefault("source_files", {})[file_id] = file_record
+    evidence = {
+        "evidence_id": hashlib.sha256(
+            (project_id + file_id + digest + evidence_type).encode()
+        ).hexdigest()[:24],
+        "file_id": file_id,
+        "filename": file_record["filename"],
+        "sha256": digest,
+        "bytes": len(raw),
+        "evidence_type": evidence_type,
+        "description": str(description or "")[:1000],
+        "source_record_id": str(source_record_id or ""),
+        "created_at_utc": _now(),
+    }
+    existing = list(content.get("generated_evidence") or [])
+    if not any(
+        item.get("file_id") == file_id and item.get("evidence_type") == evidence_type
+        for item in existing if isinstance(item, dict)
+    ):
+        content["generated_evidence"] = (existing + [evidence])[-500:]
+    updated = save_project_version(
+        projects,
+        project_id,
+        owner=username,
+        content=content,
+        message=f"Generated evidence attached: {evidence_type}",
+        now=_now(),
+        action="ATTACH_GENERATED_EVIDENCE",
+    )
+    st.session_state[PROJECTS_KEY] = updated
+    st.session_state[VAULT_KEY] = vault
+    try:
+        saved = bool(save_user_workspace(username, st.session_state))
+    except Exception as exc:
+        return {
+            "status": "SESSION_STATE_UPDATED_SAVE_NOT_CONFIRMED",
+            "evidence": evidence,
+            "warning": f"{type(exc).__name__}: {exc}",
+        }
+    return {
+        "status": "SAVED" if saved else "SAVE_NOT_CONFIRMED",
+        "evidence": evidence,
+        "durable_backend_configured": durable_backend_configured(),
+    }
+
 def _dataset_record(project: dict[str, Any], dataset_id: str) -> dict[str, Any]:
     matches = [
         item for item in project.get("content", {}).get("datasets", [])
@@ -413,6 +505,11 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
             str(item.get("derived_file_id"))
             for item in content.get("generated_evidence", [])
             if isinstance(item, dict) and item.get("derived_file_id")
+        )
+        referenced.update(
+            str(item.get("file_id"))
+            for item in content.get("generated_evidence", [])
+            if isinstance(item, dict) and item.get("file_id")
         )
         if referenced != set(source_files):
             raise ValueError(
