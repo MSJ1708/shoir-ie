@@ -474,6 +474,15 @@ def optimize_multi_sku_multi_location(
         lanes[column] = lanes[column].astype(str).str.strip()
         if lanes[column].eq("").any():
             raise ValueError(f"Supplier lane {column} contains blanks.")
+    lanes["currency"] = lanes["currency"].astype(str).str.strip().str.upper()
+    if lanes["currency"].eq("").any() or lanes["currency"].eq("NAN").any():
+        raise ValueError("Supplier lane currency must be supplied for every lane.")
+    lane_currencies = sorted(lanes["currency"].unique().tolist())
+    if len(lane_currencies) != 1 or lane_currencies[0] != scenario_currency:
+        raise ValueError(
+            "Supplier unit costs, holding/shortage costs and the scenario must use the same single currency. "
+            f"Demand currency={scenario_currency}; supplier lane currencies={lane_currencies}."
+        )
     if lanes.duplicated(["sku", "location", "supplier_id"]).any():
         raise ValueError("Each SKU/location/supplier lane must be unique.")
     for column in ("unit_cost", "supplier_capacity_per_period", "minimum_order_quantity", "order_multiple", "lead_time_periods"):
@@ -838,12 +847,12 @@ def optimize_multi_period_network(
     from scipy.sparse import coo_matrix
 
     demand_required = [
-        "sku", "location", "period", "scenario_id", "demand_qty",
+        "sku", "location", "period", "scenario_id", "cost_currency", "demand_qty",
         "initial_inventory", "holding_cost_per_unit",
         "shortage_penalty_per_unit", "service_level",
     ]
     lane_required = [
-        "sku", "location", "supplier_id", "unit_cost",
+        "sku", "location", "supplier_id", "currency", "unit_cost",
         "lead_time_periods", "supplier_capacity_per_period",
         "minimum_order_quantity", "order_multiple",
     ]
@@ -859,6 +868,13 @@ def optimize_multi_period_network(
     d = demand.loc[demand["scenario_id"].astype(str) == str(scenario_id)].copy()
     if d.empty:
         raise ValueError(f"Demand scenario {scenario_id!r} has no records.")
+    d["cost_currency"] = d["cost_currency"].astype(str).str.strip().str.upper()
+    if d["cost_currency"].eq("").any() or d["cost_currency"].eq("NAN").any():
+        raise ValueError("Demand cost_currency must be supplied on every selected scenario row.")
+    demand_currencies = sorted(d["cost_currency"].unique().tolist())
+    if len(demand_currencies) != 1:
+        raise ValueError("All holding and shortage costs in a scenario must use one common currency.")
+    scenario_currency = demand_currencies[0]
     for column in ("sku", "location"):
         d[column] = d[column].astype(str).str.strip()
         if d[column].eq("").any():
@@ -1128,6 +1144,7 @@ def optimize_multi_period_network(
             "sku": lane["sku"],
             "location": lane["location"],
             "supplier_id": lane["supplier_id"],
+            "currency": lane["currency"],
             "order_period": int(lane["order_period"]),
             "arrival_period": int(lane["arrival_period"]),
             "lead_time_periods": int(lane["lead_time_periods"]),
@@ -1142,7 +1159,7 @@ def optimize_multi_period_network(
     order_frame = pd.DataFrame(
         orders,
         columns=[
-            "sku", "location", "supplier_id", "order_period", "arrival_period",
+            "sku", "location", "supplier_id", "currency", "order_period", "arrival_period",
             "lead_time_periods", "order_packs", "order_multiple",
             "order_quantity", "minimum_order_quantity", "unit_cost",
             "purchase_cost", "supplier_capacity_per_period",
