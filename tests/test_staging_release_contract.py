@@ -30,6 +30,10 @@ def test_staging_matrix_requires_candidate_build_and_explicit_active_route():
 
     assert 'EXPECTED_MARKER = "SHOIR-IE SHELL VERSION: 3.3"' in preflight
     assert "validate_app_from_env" in preflight
+    assert "SHOIR_E2E_EXPECTED_CANDIDATE_SHA" in preflight
+    assert "candidate_sha_match" in preflight
+    assert "deployed_build_sha" in preflight
+    assert 'assert \'data-testid="shoir-active-module"\' in script' in testText
 
 
 def test_staging_module_inventory_is_unique_and_covers_the_research_modules():
@@ -56,6 +60,12 @@ def test_staging_release_gate_runs_candidate_preflight_before_authenticated_chec
     assert "steps.candidate_build.conclusion == 'success'" in workflow
     assert "SHOIR_E2E_RESEARCH_MODULE_USERNAME" in workflow
     assert "SHOIR_E2E_EXPECTED_STAGING_APP_HOST" in workflow
+    assert "candidate_branch:" in workflow
+    assert "candidate_sha:" in workflow
+    assert "ref: ${{ inputs.candidate_sha }}" in workflow
+    assert "git rev-parse HEAD" in workflow
+    assert "git ls-remote" in workflow
+    assert "SHOIR_E2E_EXPECTED_CANDIDATE_SHA" in workflow
 
 
 def test_staging_guard_rejects_production_and_service_role_credentials():
