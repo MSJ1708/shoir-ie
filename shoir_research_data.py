@@ -1223,18 +1223,32 @@ def run_before_after_analysis(
         ),
         "independence_between_subjects": "Requires confirmation from the study design; not inferable from the data table.",
     }
+    analysis_status = "COMPUTED"
     if method == "paired_t":
-        if sd_difference <= 0:
-            raise ValueError("All paired differences are identical; paired t statistic is undefined.")
-        test = stats.ttest_rel(after_values, before_values, alternative="two-sided")
-        se = sd_difference / math.sqrt(len(differences))
-        critical = float(stats.t.ppf(1 - (1 - confidence) / 2, len(differences) - 1))
-        interval = [mean_difference - critical * se, mean_difference + critical * se]
-        effect = mean_difference / sd_difference
-        effect_name = "Cohen dz (mean paired difference / SD of differences)"
         estimate = mean_difference
-        statistic = float(test.statistic)
-        p_value = float(test.pvalue)
+        if sd_difference <= 0:
+            # The mean change is estimable, but the paired t statistic,
+            # inferential confidence interval and Cohen dz are undefined when
+            # all observed differences are identical. Preserve the data audit
+            # and report inferential quantities as unavailable.
+            interval = None
+            effect = None
+            effect_name = "Undefined (zero variance in paired differences)"
+            statistic = None
+            p_value = None
+            analysis_status = "INDETERMINATE_ZERO_VARIANCE"
+            assumptions["paired_t_test_estimable"] = False
+            assumptions["zero_variance_in_paired_differences"] = True
+        else:
+            test = stats.ttest_rel(after_values, before_values, alternative="two-sided")
+            se = sd_difference / math.sqrt(len(differences))
+            critical = float(stats.t.ppf(1 - (1 - confidence) / 2, len(differences) - 1))
+            interval = [mean_difference - critical * se, mean_difference + critical * se]
+            effect = mean_difference / sd_difference
+            effect_name = "Cohen dz (mean paired difference / SD of differences)"
+            statistic = float(test.statistic)
+            p_value = float(test.pvalue)
+            assumptions["paired_t_test_estimable"] = True
     else:
         if np.allclose(differences, 0):
             raise ValueError("All paired differences are zero; Wilcoxon statistic is undefined.")
@@ -1262,6 +1276,7 @@ def run_before_after_analysis(
         p_value = float(test.pvalue)
         assumptions["bootstrap"] = {"resamples": 3000, "seed": 2026, "interval": "percentile CI for median paired difference"}
     return {
+        "status": analysis_status,
         "method": "Paired-samples t-test" if method == "paired_t" else "Wilcoxon signed-rank test",
         "subject_column": subject_column,
         "before_column": before_column,
@@ -1291,6 +1306,9 @@ def run_before_after_analysis(
             ).to_numpy().tobytes()
         ).hexdigest(),
         "interpretation": (
+            "All paired differences are identical; inferential paired-t statistics, confidence intervals and standardized effect sizes are undefined. "
+            "The observed mean change is descriptive only. "
+            if analysis_status == "INDETERMINATE_ZERO_VARIANCE" else
             "Paired sample change only. The analysis does not establish causation, exclude secular trends, "
             "control concurrent changes, or validate the measurement process."
         ),
