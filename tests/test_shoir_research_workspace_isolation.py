@@ -240,3 +240,72 @@ def test_source_file_lineage_resolves_unprefixed_original_dataset_ids_and_chaine
     assert _source_file_ids_for_dataset_option(project, "prepared:prepared-abc") == {
         "file-a", "file-b", "file-c"
     }
+
+
+
+def test_mutated_cached_prepared_table_is_rebuilt_from_sources_before_use(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import shoir_research_workspace_ui as workspace
+    from shoir_research_data import LINEAGE_COLUMN, join_research_datasets
+
+    left = pd.DataFrame({
+        "sku": ["A"],
+        "inventory": ["10"],
+        LINEAGE_COLUMN: [json.dumps([{
+            "file_id": "file-a", "filename": "inventory.csv",
+            "source_row": 2, "source_sha256": "a" * 64,
+        }])],
+    })
+    right = pd.DataFrame({
+        "sku": ["A"],
+        "description": ["Widget A"],
+        LINEAGE_COLUMN: [json.dumps([{
+            "file_id": "file-b", "filename": "products.csv",
+            "source_row": 2, "source_sha256": "b" * 64,
+        }])],
+    })
+    canonical, report = join_research_datasets(
+        left, right, left_key="sku", right_key="sku",
+        how="left", relationship="one_to_one",
+    )
+    mutated = canonical.copy(deep=True)
+    mutated.loc[0, "inventory"] = "999"
+
+    state = {workspace.PREPARED_KEY: {"prepared-ab": mutated}}
+    monkeypatch.setattr(workspace, "st", SimpleNamespace(session_state=state))
+    monkeypatch.setattr(
+        workspace,
+        "_load_dataset",
+        lambda project, dataset_id, username: {
+            "dataset-a": left,
+            "dataset-b": right,
+        }[dataset_id],
+    )
+    project = {
+        "content": {
+            "datasets": [
+                {"dataset_id": "dataset-a"},
+                {"dataset_id": "dataset-b"},
+            ],
+            "prepared_datasets": [{
+                "prepared_id": "prepared-ab",
+                "left_dataset_id": "source:dataset-a",
+                "right_dataset_id": "source:dataset-b",
+                "left_key": "sku",
+                "right_key": "sku",
+                "join_type": "left",
+                "relationship": "one_to_one",
+                "confirm_many_to_many": False,
+                "data_sha256": workspace._frame_fingerprint(canonical),
+            }],
+        }
+    }
+    rebuilt = workspace._load_dataset_option(
+        project, "prepared:prepared-ab", "student-a"
+    )
+    pd.testing.assert_frame_equal(rebuilt, canonical)
+    pd.testing.assert_frame_equal(
+        state[workspace.PREPARED_KEY]["prepared-ab"], canonical
+    )
