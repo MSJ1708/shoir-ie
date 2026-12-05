@@ -1467,6 +1467,7 @@ def calculate_economic_order_quantity(
     annual_demand_units: float,
     order_cost_per_order: float,
     annual_holding_cost_per_unit: float,
+    cost_currency: str,
     working_days_per_year: float,
     supplier_lead_time_days: float,
     safety_stock_units: float = 0.0,
@@ -1482,7 +1483,10 @@ def calculate_economic_order_quantity(
     safety = _number(pd.Series([safety_stock_units]), "safety_stock_units", allow_zero=True).iloc[0]
     moq = _number(pd.Series([minimum_order_quantity]), "minimum_order_quantity", allow_zero=True).iloc[0]
     multiple = _number(pd.Series([order_multiple]), "order_multiple", allow_zero=False).iloc[0]
-
+    currency = str(cost_currency or "").strip().upper()
+    if not currency or len(currency) > 12 or not re.fullmatch(r"[A-Z0-9_-]+", currency):
+        raise ValueError("cost_currency must be an explicit short currency code.")
+    
     raw_eoq = math.sqrt((2.0 * demand * order_cost) / holding)
     rounded_base = max(raw_eoq, moq)
     rounded_quantity = math.ceil(rounded_base / multiple - 1e-12) * multiple
@@ -1499,6 +1503,7 @@ def calculate_economic_order_quantity(
     reorder_point = lead_time_demand + safety
     return {
         "status": "CALCULATED_DETERMINISTIC_EOQ_ESTIMATE",
+        "cost_currency": currency,
         "annual_demand_units": float(demand),
         "order_cost_per_order": float(order_cost),
         "annual_holding_cost_per_unit": float(holding),
