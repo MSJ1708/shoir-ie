@@ -980,8 +980,8 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
         numeric_chart_values = []
         for index, value in enumerate(chart_values):
             number = float(value)
-            if not math.isfinite(number) or number < 0:
-                raise ValueError(f"Poster chart value {index + 1} must be finite and non-negative.")
+            if not math.isfinite(number):
+                raise ValueError(f"Poster chart value {index + 1} must be finite.")
             numeric_chart_values.append(number)
         if any(not str(label).strip() for label in chart_labels):
             raise ValueError("Poster chart categories cannot be blank.")
@@ -1209,18 +1209,31 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
             chart_height = 4.25 * inch
             chart_width = (w - 1.3) * inch
             pdf.setStrokeColor(colors.HexColor("#9B9289"))
-            pdf.line(chart_left, chart_bottom, chart_left + chart_width, chart_bottom)
-            max_value = max(chart["values"]) or 1.0
+            minimum_value = min(0.0, min(chart["values"]))
+            maximum_value = max(0.0, max(chart["values"]))
+            value_range = maximum_value - minimum_value
+            if value_range <= 0:
+                value_range = 1.0
+            zero_axis_y = chart_bottom + chart_height * (0.0 - minimum_value) / value_range
+            pdf.line(chart_left, zero_axis_y, chart_left + chart_width, zero_axis_y)
             slot = chart_width / len(chart["values"])
             bar_width = slot * 0.52
             for index, (label, value) in enumerate(zip(chart["labels"], chart["values"])):
-                bar_height = chart_height * value / max_value
+                value_y = chart_bottom + chart_height * (value - minimum_value) / value_range
+                if value >= 0:
+                    bar_y = zero_axis_y
+                    bar_height = max(0.0, value_y - zero_axis_y)
+                    value_label_y = min(chart_bottom + chart_height - 8, value_y + 5)
+                else:
+                    bar_y = value_y
+                    bar_height = max(0.0, zero_axis_y - value_y)
+                    value_label_y = max(chart_bottom + 4, value_y - 12)
                 bar_x = chart_left + index * slot + (slot - bar_width) / 2
                 pdf.setFillColor(colors.HexColor("#A62432"))
-                pdf.rect(bar_x, chart_bottom, bar_width, bar_height, stroke=0, fill=1)
+                pdf.rect(bar_x, bar_y, bar_width, bar_height, stroke=0, fill=1)
                 pdf.setFillColor(colors.HexColor("#303030"))
                 pdf.setFont("Helvetica", 9)
-                pdf.drawCentredString(bar_x + bar_width / 2, chart_bottom + bar_height + 5, f"{value:,.3g}")
+                pdf.drawCentredString(bar_x + bar_width / 2, value_label_y, f"{value:,.3g}")
                 label_lines = textwrap.wrap(label, width=13)[:2]
                 pdf.setFont("Helvetica", 8)
                 for line_index, line in enumerate(label_lines):
