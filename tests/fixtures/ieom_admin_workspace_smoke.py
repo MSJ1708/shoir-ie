@@ -1,0 +1,3 @@
+from shoir_ieom_admin_workspace import render_ieom_admin_workspace
+
+render_ieom_admin_workspace()

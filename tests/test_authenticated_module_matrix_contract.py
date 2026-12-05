@@ -42,3 +42,10 @@ def test_runbook_documents_matrix_scope_and_account_setup():
     assert "SHOIR_E2E_MODULE_USERNAME" in docs
     assert "SHOIR_E2E_RESEARCH_MODULE_USERNAME" in docs
     assert "not calculation correctness" in docs.casefold()
+
+def test_runbook_describes_the_complete_inventory_without_a_stale_fixed_count():
+    docs = DOCS.read_text(encoding="utf-8")
+    assert "against every entry in `docs/MODULE_TIER_INVENTORY.csv`" in docs
+    assert "verify every module's calculations" in docs
+    assert "96-name `docs/MODULE_TIER_INVENTORY.csv`" not in docs
+    assert "96 modules' calculations" not in docs

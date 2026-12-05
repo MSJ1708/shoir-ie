@@ -56,6 +56,7 @@ MODULE_REQUIREMENTS = {
     "Advanced Regression Analysis": "Research Pack",
     "Paper-to-Simulation Auto-Engine": "Research Pack",
     "Adversarial AI Peer-Review Swarm": "Research Pack",
+    "Research Poster Studio": "Research Pack",
     # These are Enterprise Plus-only modules in app.py's tier4_features menu.
     "Advanced Engineering Copilot": "Enterprise Plus",
     "Live Industrial Digital Twin": "Enterprise Plus",
@@ -125,6 +126,7 @@ MODULE_REQUIREMENTS = {
     "Lean Manufacturing & Shop Floor Operations": "Mid-Tier Pro",
     "Quality Control, Six Sigma & Reliability": "Mid-Tier Pro",
     "Engineering Economics & Finance": "Mid-Tier Pro",
+    "Supply Chain & Logistics Workbench": "Mid-Tier Pro",
     # Explicit minimum tier from app.py's subscription feature registry: Enterprise.
     "FastAPI Gateway": "Enterprise",
     "Webhook Alerts": "Enterprise",
@@ -134,6 +136,7 @@ MODULE_REQUIREMENTS = {
     "Predictive Maintenance Hub": "Enterprise",
     "Human Factors & Ergonomics (NIOSH)": "Enterprise",
     "Green IE & Sustainability": "Enterprise",
+    "Simulation Experiment Companion": "Enterprise",
     # Explicit minimum tier from app.py's subscription feature registry: Research Pack.
     "Evidence Degradation & Decision-Readiness Lab": "Research Pack",
     "LaTeX Document Formatter": "Research Pack",

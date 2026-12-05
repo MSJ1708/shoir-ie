@@ -1,9 +1,12 @@
 name: Shoir-IE tests
 on:
   push:
-    branches: ["feature/platform-upgrade-v2"]
+    branches: ["main", "staging-e2e-20261019"]
   pull_request:
-    branches: ["main"]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest

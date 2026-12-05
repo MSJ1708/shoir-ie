@@ -114,3 +114,103 @@ def test_workspace_change_signature_is_stable_for_unchanged_large_frame():
     state["large"] = df.copy()
     third = _workspace_change_signature(state)
     assert third != first
+
+
+def test_workspace_save_excludes_session_secrets_at_every_depth(tmp_path: Path):
+    import json
+    import sqlite3
+
+    db = str(tmp_path / "workspace.db")
+    source = {
+        "REMOTE_SESSION_TOKEN": "old-revoked-top-level-token",
+        "renewal_session_token": "old-renewal-token",
+        "api_secret": "old-api-secret",
+        "research_title": "A real research project",
+        "research_metadata": {
+            "Access_Token": "nested-access-token",
+            "safe_note": "retain this research note",
+            "provenance": {
+                "client_secret": "nested-client-secret",
+                "password": "nested-password",
+                "method": "Welch t-test",
+            },
+        },
+    }
+
+    assert save_user_workspace("Alice", source, db)
+
+    with sqlite3.connect(db) as conn:
+        row = conn.execute(
+            "SELECT state_json FROM workspace_states WHERE username = ?",
+            ("alice",),
+        ).fetchone()
+    assert row is not None
+    stored = row[0]
+    for secret in (
+        "old-revoked-top-level-token",
+        "old-renewal-token",
+        "old-api-secret",
+        "nested-access-token",
+        "nested-client-secret",
+        "nested-password",
+    ):
+        assert secret not in stored
+    json.loads(stored)
+
+    restored = {"remote_session_token": "fresh-session-issued-at-login"}
+    assert load_user_workspace("Alice", restored, db)
+    assert restored["remote_session_token"] == "fresh-session-issued-at-login"
+    assert restored["research_title"] == "A real research project"
+    assert restored["research_metadata"] == {
+        "safe_note": "retain this research note",
+        "provenance": {"method": "Welch t-test"},
+    }
+
+
+def test_legacy_workspace_hydration_cannot_restore_revoked_session_tokens(tmp_path: Path):
+    import json
+    import sqlite3
+
+    from workspace_persistence import ensure_workspace_state_db
+
+    db = str(tmp_path / "legacy-workspace.db")
+    ensure_workspace_state_db(db)
+    # Simulate a pre-hardening snapshot written before credential filtering.
+    legacy = {
+        "remote_session_token": "legacy-revoked-session-token",
+        "fresh_research_value": "preserve this",
+        "research_metadata": {
+            "__type__": "dict",
+            "value": {
+                "renewal_session_token": "legacy-nested-renewal-token",
+                "API_SECRET": "legacy-nested-api-secret",
+                "study": "approved synthetic study",
+                "details": {
+                    "__type__": "dict",
+                    "value": {
+                        "password_hash": "legacy-password-hash",
+                        "method": "paired t-test",
+                    },
+                },
+            },
+        },
+    }
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO workspace_states (username, state_json, updated_at) VALUES (?, ?, ?)",
+            ("alice", json.dumps(legacy), "2026-12-05T00:00:00+00:00"),
+        )
+        conn.commit()
+
+    restored = {
+        "remote_session_token": "fresh-session-issued-at-login",
+        "renewal_session_token": "fresh-renewal-token",
+    }
+    assert load_user_workspace("Alice", restored, db)
+    assert restored["remote_session_token"] == "fresh-session-issued-at-login"
+    assert restored["renewal_session_token"] == "fresh-renewal-token"
+    assert restored["fresh_research_value"] == "preserve this"
+    assert restored["research_metadata"] == {
+        "study": "approved synthetic study",
+        "details": {"method": "paired t-test"},
+    }

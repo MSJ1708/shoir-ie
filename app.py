@@ -175,6 +175,9 @@ from shoir_enterprise_layer import (
 )
 from shoir_unified_product import render_unified_workspace, render_global_product_dock, copilot_context
 from shoir_application_shell import SHELL_VERSION, render_application_shell, render_shell_surface, render_post_module_context, shell_health_snapshot
+from shoir_build_identity import get_deployed_commit_sha
+
+_SHOIR_DEPLOYED_COMMIT_SHA = get_deployed_commit_sha()
 from shoir_adoption_engine import render_adoption_center
 from shoir_universal_engine import render_universal_engine_surface, postflight_contract
 from shoir_commercial import render_module_enrichment
@@ -970,6 +973,9 @@ MODULE_CATALOG = [
      "when": "You're comparing two capital investments and need NPV/IRR/payback, not a gut call.",
      "example": "Compare buying a $180,000 automated conveyor vs. staying manual: get NPV, IRR, and payback period side by side, so the capex request to leadership comes with numbers, not just a recommendation."},
 
+    {"tier": "Mid-Tier Pro", "category": "Inventory", "name": "Supply Chain & Logistics Workbench",
+     "when": "You need to reconcile inventory movements, review supplier delivery performance, quantify stockout and fulfilment gaps, and prepare evidence-based replenishment decisions in one workflow.",
+     "example": "Import inventory movements, purchase orders or stockout events, calculate balances and supplier delivery measures, analyse fill rate, and export the original source with its calculation manifest. Advanced network optimisation remains protected by its existing Enterprise entitlement."},
     # ---------------- ENTERPRISE ($199) adds ----------------
     {"tier": "Starter", "category": "AI & Automation", "name": "AI Copilot",
      "when": "You want a plain-language engineering assistant that works inside the tools included in your package.",
@@ -1008,7 +1014,13 @@ MODULE_CATALOG = [
      "when": "You need sustainability metrics built into engineering decisions, not bolted on as an afterthought report.",
      "example": "Compare two process redesigns on energy use and waste generation alongside cost and cycle time, in the same view - so sustainability is a design input, not a separate audit."},
 
+    {"tier": "Enterprise", "category": "Simulation", "name": "Simulation Experiment Companion",
+     "when": "You need to plan a simulation experiment, document its assumptions and replications, and analyse run outputs from your chosen simulation software.",
+     "example": "Prepare arrivals, activities, queues, resources, routing and scenario templates, import replication-level output, calculate confidence intervals, and export the original results with an evidence manifest. This does not create or execute native third-party simulation models."},
     # ---------------- RESEARCH PACK ($30 add-on) adds ----------------
+    {"tier": "Research Pack", "category": "Research Authoring", "name": "Research Poster Studio",
+     "when": "You need to prepare an editable research poster from your own study material and source-labelled results.",
+     "example": "Reuse a computed table from the Supply Chain workbench or provide a sourced chart, complete your problem, objectives, methods, results, limitations and references, and export PowerPoint plus print-ready PDF. Exports remain drafts until content and validation evidence are reviewed."},
     {"tier": "Research Pack", "category": "Research AI", "name": "Research AI",
      "when": "You need a research-focused assistant for protocols, hypotheses, statistical planning, reproducibility, manuscript structure and peer-review preparation.",
      "example": "Ask Research AI to inspect your study design, identify the appropriate analysis plan, review reproducibility risks, and structure reviewer-facing evidence without inventing results or citations."},
@@ -1578,6 +1590,7 @@ if st.session_state.get("renewal_mode") and not st.session_state.get("current_us
 if not st.session_state.get("current_user"):
     if getattr(_durable_account_store, "APP_ENVIRONMENT", "production") == "staging":
         st.warning(f"STAGING TEST ENVIRONMENT · SHOIR-IE SHELL VERSION: {SHELL_VERSION} — use disposable test accounts and synthetic data only.", icon="🧪")
+        st.caption(f"SHOIR-IE BUILD SHA: {_SHOIR_DEPLOYED_COMMIT_SHA or 'UNAVAILABLE'}")
     st.title("🔐 Welcome to Shoir-IE Workspace")
     if st.session_state.pop("subscription_expired_notice", False):
         st.warning(
@@ -2508,12 +2521,12 @@ if _current_username.casefold() == "sho" and not _current_role:
 
 
 tier1_features = ["MILP Solvers", "Inventory Playback", "Core IE Tools", "Subscriptions", "Persistence", "Facility Layout & Warehousing", "Enterprise Integration & Collaboration", "Engineering Validation Center", "Excel Data Cleaning & Import", "Industrial Workbook", "AI Copilot", "Venture Studio"]
-tier2_features = tier1_features + ["Carbon Accounting", "IoT Digital Twin", "MEIO Matrix", "Slotting & Gantt", "Fleet Routing", "Warehouse Heatmap", "Supplier Risk Matrix", "Scenarios", "AGV Fleet Dispatcher", "Geospatial Network Designer", "Production Planning & Control (PPC)", "Production Bottleneck & Capacity Recovery Study", "Lean Manufacturing & Shop Floor Operations", "Quality Control, Six Sigma & Reliability", "Engineering Economics & Finance", "Industrial Data Model & Digital Thread", "Scenario Versioning & Comparison", "Localization & Multi-Currency"]
+tier2_features = tier1_features + ["Supply Chain & Logistics Workbench", "Carbon Accounting", "IoT Digital Twin", "MEIO Matrix", "Slotting & Gantt", "Fleet Routing", "Warehouse Heatmap", "Supplier Risk Matrix", "Scenarios", "AGV Fleet Dispatcher", "Geospatial Network Designer", "Production Planning & Control (PPC)", "Production Bottleneck & Capacity Recovery Study", "Lean Manufacturing & Shop Floor Operations", "Quality Control, Six Sigma & Reliability", "Engineering Economics & Finance", "Industrial Data Model & Digital Thread", "Scenario Versioning & Comparison", "Localization & Multi-Currency"]
 professional_features = tier2_features + ["Advanced Planning & Scheduling", "Quality Engineering & Reliability", "Capital Investment & Engineering Economics", "Workforce Engineering", "Industrial Sustainability & LCA", "Benchmarking & Engineering Standards"]
-tier3_features = professional_features + ["AI Copilot", "FastAPI Gateway", "Monte Carlo Sim", "Sensitivity Analysis", "Webhook Alerts", "Agentic Workflows", "Control Tower", "Cryptographic Ledger", "Predictive Maintenance Hub", "Human Factors & Ergonomics (NIOSH)", "Digital Twin & Discrete-Event Simulation", "Green IE & Sustainability", "Manufacturing Execution System", "Industrial Simulation Lab", "3D Factory Designer", "Industrial Connectivity Hub", "Multi-Objective Optimization", "Robust & Resilient Optimization", "Engineering Model Registry", "Experiment Lab", "Experiment Engine", "Industrial Control Center", "Engineering Decision Center", "Advanced ML Demand Forecasting", "Team Workspaces & RBAC", "Executive Report Center", "Global Project & Digital Thread", "ShadowShift — Micro-Loss & Recovery Intelligence", "Industrial Operating System", "Industrial Data Platform", "Autonomous Global Supply Chain & Resilient Logistics Network", "Zero-Waste Closed-Loop Mega-Factory (Industrial Symbiosis Engine)", "Real-Time Urban Mobility & Smart Infrastructure Grid", "Fully Automated Emergency Response & Humanitarian Disaster Logistics System", "L-SIMS — Local Capability & Dynamic Industrial Readiness Simulator"]
+tier3_features = professional_features + ["Simulation Experiment Companion", "AI Copilot", "FastAPI Gateway", "Monte Carlo Sim", "Sensitivity Analysis", "Webhook Alerts", "Agentic Workflows", "Control Tower", "Cryptographic Ledger", "Predictive Maintenance Hub", "Human Factors & Ergonomics (NIOSH)", "Digital Twin & Discrete-Event Simulation", "Green IE & Sustainability", "Manufacturing Execution System", "Industrial Simulation Lab", "3D Factory Designer", "Industrial Connectivity Hub", "Multi-Objective Optimization", "Robust & Resilient Optimization", "Engineering Model Registry", "Experiment Lab", "Experiment Engine", "Industrial Control Center", "Engineering Decision Center", "Advanced ML Demand Forecasting", "Team Workspaces & RBAC", "Executive Report Center", "Global Project & Digital Thread", "ShadowShift — Micro-Loss & Recovery Intelligence", "Industrial Operating System", "Industrial Data Platform", "Autonomous Global Supply Chain & Resilient Logistics Network", "Zero-Waste Closed-Loop Mega-Factory (Industrial Symbiosis Engine)", "Real-Time Urban Mobility & Smart Infrastructure Grid", "Fully Automated Emergency Response & Humanitarian Disaster Logistics System", "L-SIMS — Local Capability & Dynamic Industrial Readiness Simulator"]
 tier4_features = tier3_features + ["Industrial Data Platform", "Advanced Engineering Copilot", "Live Industrial Digital Twin", "Enterprise Security & Governance", "Predictive Maintenance Digital Twin", "Autonomous Kinetic-Digital Twin (AKDT) for Industrial Logistics Resilience"]
 research_pack_features = tier3_features + [
-    "Research AI", "Statistical Hypothesis Testing", "Evidence Degradation & Decision-Readiness Lab",
+    "Research Poster Studio", "Research AI", "Statistical Hypothesis Testing", "Evidence Degradation & Decision-Readiness Lab",
     "LaTeX Document Formatter", "Literature & Citation Matrix", "Advanced Regression Analysis",
     "Paper-to-Simulation Auto-Engine", "Adversarial AI Peer-Review Swarm", "Live Reproducible Paper Canvas",
     "Adversarial Chaos & Shock Injector", "Adversarially Stressed Synthetic Industrial Twins",
@@ -2548,6 +2561,8 @@ if is_admin:
     allowed_modules = list(allowed_modules)
     if "Admin Panel" not in allowed_modules:
         allowed_modules.append("Admin Panel")
+    if "IEOM Competition Workspace" not in allowed_modules:
+        allowed_modules.append("IEOM Competition Workspace")
 
 # Deep-link compatibility from the existing global product dock.
 if st.session_state.pop("force_workbook_module", False):
@@ -9984,7 +9999,42 @@ else:
 
     mod = selected_module
     
-    if mod == "Subscriptions":
+    if mod == "IEOM Competition Workspace":
+        from shoir_admin_access import is_shoir_admin_session
+        if not is_admin or not is_shoir_admin_session(st.session_state):
+            st.error("Access denied. This internal research workspace is restricted to the authorised administrator.")
+        else:
+            from shoir_ieom_admin_workspace import render_ieom_admin_workspace
+            render_ieom_admin_workspace()
+        _shoir_module_stop()
+    elif mod == "Supply Chain & Logistics Workbench":
+        try:
+            from shoir_supply_chain_workbench import render_supply_chain_workbench
+            render_supply_chain_workbench()
+        except Exception as exc:
+            st.error("Supply Chain & Logistics Workbench could not render safely.")
+            with st.expander("Diagnostic", expanded=False):
+                st.code(f"{type(exc).__name__}: {exc}")
+        _shoir_module_stop()
+    elif mod == "Simulation Experiment Companion":
+        try:
+            from shoir_simulation_companion import render_simulation_companion
+            render_simulation_companion()
+        except Exception as exc:
+            st.error("Simulation Experiment Companion could not render safely.")
+            with st.expander("Diagnostic", expanded=False):
+                st.code(f"{type(exc).__name__}: {exc}")
+        _shoir_module_stop()
+    elif mod == "Research Poster Studio":
+        try:
+            from shoir_research_poster_studio import render_research_poster_studio
+            render_research_poster_studio()
+        except Exception as exc:
+            st.error("Research Poster Studio could not render safely.")
+            with st.expander("Diagnostic", expanded=False):
+                st.code(f"{type(exc).__name__}: {exc}")
+        _shoir_module_stop()
+    elif mod == "Subscriptions":
         st.header("💳 Subscriptions & Ticket Management")
         col_p1, col_p2, col_p3 = st.columns(3)
         with col_p1:
@@ -12248,6 +12298,11 @@ if mod == "Admin Panel":
         st.error("Access Denied: The Admin Panel is exclusively restricted to administrator 'sho'.")
     else:
         st.success("Welcome, Administrator sho! Full administrative controls unlocked.")
+        if st.button("Open private IEOM research workspace", type="primary", key="admin_open_ieom_workspace"):
+            st.session_state["_shoir_requested_module"] = "IEOM Competition Workspace"
+            st.session_state["selected_module"] = "IEOM Competition Workspace"
+            st.session_state["shoir_shell_section"] = "DECISIONS"
+            st.rerun()
         
         st.subheader("📥 Pending Payment & Ticket Requests")
         

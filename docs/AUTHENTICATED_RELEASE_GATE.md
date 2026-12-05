@@ -63,39 +63,47 @@ The script writes six random test passwords to `.staging-e2e-credentials.json` i
 
 ## GitHub Actions configuration
 
-Add these as **GitHub Actions secrets** under repository Settings → Secrets and variables → Actions → Secrets:
+Store authenticated test configuration only in the dedicated **GitHub Environment** named `staging-e2e`. The workflow declares this environment at the job level, so it does not read repository-wide Actions secrets for these values.
 
-- `SHOIR_E2E_EDGE_URL` — the configured `shoir-persistence` Edge Function endpoint for the target environment.
-- `SHOIR_E2E_PUBLISHABLE_KEY` — the publishable key for the approved staging environment. Do **not** provide a service-role key.
-- `SHOIR_E2E_APP_URL` — the full HTTPS URL of the dedicated staging Streamlit app (not `https://shoir-ie-app.streamlit.app/`).
+In GitHub, open repository **Settings → Environments → New environment**, create `staging-e2e`, and restrict deployment branches to **Selected branches and tags → main**. The workflow is deliberately dispatched from `main`; do not enable production application credentials or reuse production secrets. You may configure an authorized required reviewer if the repository's operating model supports an independent approver.
+
+Under **Environment secrets**, add:
+
+- `SHOIR_E2E_EDGE_URL` — staging `shoir-persistence` Edge Function HTTPS endpoint.
+- `SHOIR_E2E_PUBLISHABLE_KEY` — staging publishable/anon key only; never a service-role or secret key.
+- `SHOIR_E2E_APP_URL` — full HTTPS URL of the separate staging Streamlit app, never `https://shoir-ie-app.streamlit.app/`.
 - `SHOIR_E2E_ACTIVE_USERNAME`, `SHOIR_E2E_ACTIVE_PASSWORD`
 - `SHOIR_E2E_SECOND_USERNAME`, `SHOIR_E2E_SECOND_PASSWORD`
 - `SHOIR_E2E_STARTER_USERNAME`, `SHOIR_E2E_STARTER_PASSWORD`
 - `SHOIR_E2E_EXPIRED_USERNAME`, `SHOIR_E2E_EXPIRED_PASSWORD`
-- `SHOIR_E2E_MODULE_USERNAME`, `SHOIR_E2E_MODULE_PASSWORD` — a distinct Enterprise Plus test account used only for route/default-state module traversal.
-- `SHOIR_E2E_RESEARCH_MODULE_USERNAME`, `SHOIR_E2E_RESEARCH_MODULE_PASSWORD` — a distinct Research Pack add-on test account for the modules unavailable to the base-tier matrix.
+- `SHOIR_E2E_MODULE_USERNAME`, `SHOIR_E2E_MODULE_PASSWORD` — a distinct Enterprise Plus module-matrix identity.
+- `SHOIR_E2E_RESEARCH_MODULE_USERNAME`, `SHOIR_E2E_RESEARCH_MODULE_PASSWORD` — a distinct Research Pack module-matrix identity.
+- Optional pair: `SHOIR_E2E_INACTIVE_USERNAME`, `SHOIR_E2E_INACTIVE_PASSWORD`.
 
-Add this as a GitHub Actions **variable** under Settings → Secrets and variables → Actions → Variables:
+Under **Environment variables**, add:
 
-- `SHOIR_E2E_EXPECTED_STAGING_APP_HOST` — the exact hostname of the staging Streamlit app, for example `your-staging-app.streamlit.app` (hostname only; no scheme or path).
+- `SHOIR_E2E_EXPECTED_STAGING_APP_HOST` — the staging hostname only, without scheme or path.
+- Optional `SHOIR_E2E_ACTIVE_EXPECTED_TIER` — only when the Active account intentionally uses a tier other than `Enterprise Plus Tier ($399)`.
+- Optional `SHOIR_E2E_VERIFY_LOGIN_THROTTLE` — set to `true` only for an intentional synthetic login-throttle probe.
 
-Optional inactive-account verification uses `SHOIR_E2E_INACTIVE_USERNAME` and `SHOIR_E2E_INACTIVE_PASSWORD` together. Set the Actions **variable** `SHOIR_E2E_ACTIVE_EXPECTED_TIER` if the Active test account should be a tier other than `Enterprise Plus Tier ($399)`. There is intentionally no default application URL: missing or mismatched staging configuration stops the tests before browser navigation.
+All six primary test identities must be distinct disposable `shoir-e2e-*` accounts. The module-matrix identities must also be distinct from all backend lifecycle identities. Do not put credentials in workflow inputs, repository-wide secrets, source files, issues, pull requests, artifacts, or chat messages. The report deliberately omits usernames, passwords, tokens, workspace payloads, and response bodies.
 
-Do not put passwords or tokens in workflow inputs, source files, issues, pull requests, or chat messages. Reports deliberately omit usernames, passwords, tokens, workspace payloads, and response bodies.
+The staging Environment protects **credential availability**, not the safety of the application target by itself. The workflow's `staging_e2e_guard.py` and the candidate preflight still validate the exact staging Supabase project, reject the production host, and require the staging banner and shell version before any credentials are submitted.
 
 ## Running and evidence
 
-1. Confirm a dedicated staging Streamlit deployment exists and that its own app secrets point to staging Supabase project `hfhrosthswcybccepmak` (not production). Confirm the Edge Function endpoint and publishable key refer to that same project. Changing the approved staging project requires an explicit reviewed code change.
-2. Confirm the configured Edge Function and Streamlit deployment contain the revisions being tested.
-3. Open GitHub Actions → **Authenticated release gate** → **Run workflow** on `main`.
-4. Review the run summary and download `shoir-ie-authenticated-release-evidence`.
-5. Record the run URL, commit SHA, timestamp, target environment, and each case's result in `docs/RELEASE_VERIFICATION_MATRIX.md`. Treat any failed cleanup or workspace restore as a release blocker.
+1. Confirm a dedicated staging Streamlit deployment exists for this repository. Its selected branch must be the candidate branch you intend to test, its entrypoint must be `app.py`, and its own app secrets must point only to staging Supabase project `hfhrosthswcybccepmak` (not production). Confirm the Edge Function endpoint and publishable key refer to that same project.
+2. Wait until Streamlit has deployed the latest candidate commit. The app's staging sign-in page reports its checked-out Git commit as `SHOIR-IE BUILD SHA`; if Git metadata is unavailable, the page reports `UNAVAILABLE` and acceptance must fail closed.
+3. Open GitHub Actions → **Authenticated release gate** → **Run workflow** on `main`. Enter the exact staging deployment branch in `candidate_branch` and its full 40-character commit SHA in `candidate_sha`.
+4. The workflow checks that the branch still points to the requested SHA, checks out that exact SHA, and then compares the hosted staging app's reported SHA to it. The workflow does not submit any test-account credentials unless the hosted SHA matches exactly.
+5. Review the run summary and download `shoir-ie-authenticated-release-evidence`.
+6. Record the run URL, candidate branch, exact commit SHA, timestamp, target environment, and each case's result in `docs/RELEASE_VERIFICATION_MATRIX.md`. Treat any failed cleanup or workspace restore as a release blocker.
 
-The gate checks active/invalid-password/expired authentication, dedicated-account tier metadata, server-side non-admin denial, owner-bound workspace access, workspace save/re-login/restore, renewal-only restrictions and reference validation, server logout revocation, and an authenticated browser route to the Excel module. It also runs `scripts/authenticated_module_matrix.py` against the 96-name `docs/MODULE_TIER_INVENTORY.csv`: Enterprise Plus routes are exercised using a dedicated Enterprise Plus test account, and Research Pack-only entries are exercised using a distinct Research Pack test account. The script records per-module route/default-state rendering outcomes and fails closed on missing inventory entries, blank content, fatal renderer markers, or horizontal overflow. The Edge login path consumes server-side buckets: 8 attempts per username per 10 minutes and, when the trusted Cloudflare client-IP header is present, 30 attempts per IP per 10 minutes. A successful login clears that user's bucket; the IP bucket expires naturally after the window. The throttle table and RPC are restricted to service_role, and login fails closed with 503 if the throttle RPC is unavailable. Production already records the login-throttle SQL under version `20261019124815`. The production and staging ledger statements have matching fingerprints; the tracked source filename now reflects the production version. This does not imply the separate atomic subscription-decision migration or its Edge Function dependency is present in production. For an intentional live limiter test, set the Actions variable `SHOIR_E2E_VERIFY_LOGIN_THROTTLE=true`; it generates nine invalid attempts against a random synthetic username (never a real account). This consumes nine attempts from the ephemeral runner's IP bucket, so do not run the optional probe repeatedly inside one 10-minute window.
+The gate checks active/invalid-password/expired authentication, dedicated-account tier metadata, server-side non-admin denial, owner-bound workspace access, workspace save/re-login/restore, renewal-only restrictions and reference validation, server logout revocation, and an authenticated browser route to the Excel module. It also runs `scripts/authenticated_module_matrix.py` against every entry in `docs/MODULE_TIER_INVENTORY.csv`: Enterprise Plus routes are exercised using a dedicated Enterprise Plus test account, and Research Pack-only entries are exercised using a distinct Research Pack test account. The script records per-module route/default-state rendering outcomes and fails closed on missing inventory entries, blank content, fatal renderer markers, or horizontal overflow. The Edge login path consumes server-side buckets: 8 attempts per username per 10 minutes and, when the trusted Cloudflare client-IP header is present, 30 attempts per IP per 10 minutes. A successful login clears that user's bucket; the IP bucket expires naturally after the window. The throttle table and RPC are restricted to service_role, and login fails closed with 503 if the throttle RPC is unavailable. Production already records the login-throttle SQL under version `20261019124815`. The production and staging ledger statements have matching fingerprints; the tracked source filename now reflects the production version. This does not imply the separate atomic subscription-decision migration or its Edge Function dependency is present in production. For an intentional live limiter test, set the Actions variable `SHOIR_E2E_VERIFY_LOGIN_THROTTLE=true`; it generates nine invalid attempts against a random synthetic username (never a real account). This consumes nine attempts from the ephemeral runner's IP bucket, so do not run the optional probe repeatedly inside one 10-minute window.
 
 ## Explicit limits
 
-This gate does not approve or decline renewal requests, change any subscription, run a penetration test, restore a database backup, or verify every one of the 96 modules' calculations and file-export round-trips. Those require separate test-environment workflows and evidence. A successful run improves release confidence, but must not be described as an independent security certification.
+This gate does not approve or decline renewal requests, change any subscription, run a penetration test, restore a database backup, or verify every module's calculations and file-export round-trips. Those require separate test-environment workflows and evidence. A successful run improves release confidence, but must not be described as an independent security certification.
 
 
 ## Module-rendering matrix
