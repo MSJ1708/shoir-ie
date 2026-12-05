@@ -55,5 +55,5 @@ jobs:
             tests/test_shoir_simulation_companion.py \
             tests/test_shoir_supply_chain_advanced.py \
             tests/test_shoir_supply_chain_uploads.py \
-            tests/test_shoir_supply_chain_workbench.py \\
+            tests/test_shoir_supply_chain_workbench.py \
             tests/test_staging_release_contract.py
