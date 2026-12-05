@@ -1489,7 +1489,9 @@ def calculate_economic_order_quantity(
         raise ValueError("EOQ rounded order quantity is not positive.")
     annual_orders = demand / rounded_quantity
     annual_ordering_cost = annual_orders * order_cost
-    annual_holding_cost = (rounded_quantity / 2.0) * holding
+    annual_cycle_stock_holding_cost = (rounded_quantity / 2.0) * holding
+    annual_safety_stock_holding_cost = safety * holding
+    annual_holding_cost = annual_cycle_stock_holding_cost + annual_safety_stock_holding_cost
     annual_relevant_cost = annual_ordering_cost + annual_holding_cost
     average_daily_demand = demand / working_days
     lead_time_demand = average_daily_demand * lead
@@ -1505,6 +1507,8 @@ def calculate_economic_order_quantity(
         "recommended_order_quantity_scenario": float(rounded_quantity),
         "annual_orders_at_scenario_quantity": float(annual_orders),
         "annual_ordering_cost_at_scenario_quantity": float(annual_ordering_cost),
+        "annual_cycle_stock_holding_cost": float(annual_cycle_stock_holding_cost),
+        "annual_safety_stock_holding_cost": float(annual_safety_stock_holding_cost),
         "annual_holding_cost_at_scenario_quantity": float(annual_holding_cost),
         "annual_relevant_cost_excluding_purchase_spend": float(annual_relevant_cost),
         "working_days_per_year": float(working_days),
