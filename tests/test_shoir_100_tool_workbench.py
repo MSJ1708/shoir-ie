@@ -1646,3 +1646,30 @@ def test_workbench_t046_fails_closed_without_explicit_rnle_scope_confirmation():
     assert at.session_state.get("shoir_tool_result_T046") is None
     assert any("Confirm the supported single-task" in str(item.value) for item in at.error)
 
+def test_research_ai_integrates_and_builds_the_competition_deliverables_bundle(tmp_path, monkeypatch):
+    """Run the live Research AI renderer and its new deliverables studio together."""
+    from streamlit.testing.v1 import AppTest
+
+    root = ROOT.resolve()
+    monkeypatch.syspath_prepend(str(root))
+    monkeypatch.chdir(tmp_path)
+    page = tmp_path / "research_ai_deliverables_app.py"
+    page.write_text(
+        "from shoir_research_ai import render_research_ai\n"
+        "render_research_ai('Research Pack', 'research-deliverables-integration-test')\n",
+        encoding="utf-8",
+    )
+    at = AppTest.from_file(page, default_timeout=120)
+    at.run(timeout=120)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+    assert any(
+        "Research Project & Deliverables Studio" in item.value
+        for item in at.markdown
+    )
+
+    at.button(key="shoir_deliverables_build").click()
+    at.run(timeout=120)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+    bundle = at.session_state["shoir_research_deliverables_bundle"]
+    assert isinstance(bundle, bytes) and len(bundle) > 1000
+
