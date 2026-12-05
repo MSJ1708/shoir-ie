@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import json
+import re
 import zlib
 import zipfile
 from datetime import datetime, timezone
@@ -129,7 +130,10 @@ def _get_project(projects: dict[str, Any], project_id: str, username: str) -> di
 
 
 def _file_id(filename: str, raw: bytes) -> str:
-    safe_name = str(filename).replace("\\", "/").split("/")[-1].strip()
+    raw_name = str(filename or "").replace("\\", "/").split("/")[-1].strip()
+    safe_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", raw_name).strip(" .")
+    if not safe_name:
+        raise ValueError("Source filename has no safe characters.")
     digest = hashlib.sha256(raw).hexdigest()
     return hashlib.sha256((safe_name + "\0" + digest).encode("utf-8")).hexdigest()[:24]
 
@@ -326,6 +330,12 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
         raise ValueError("Project archive is empty or exceeds the 100 MiB import limit.")
     try:
         outer = zipfile.ZipFile(io.BytesIO(raw))
+        outer_infos = outer.infolist()
+        if len(outer_infos) > 2_000 or sum(item.file_size for item in outer_infos) > 150 * 1024 * 1024:
+            raise ValueError("Project archive expands beyond the safe 150 MiB limit.")
+        for info in outer_infos:
+            if info.file_size > 100 * 1024 * 1024 or (info.compress_size and info.file_size / info.compress_size > 200):
+                raise ValueError("Project archive contains an oversized or unusually compressed member.")
         bad = outer.testzip()
         if bad:
             raise ValueError(f"Project archive contains a corrupt member: {bad[:80]}")
@@ -342,7 +352,15 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
         imported_project = imported_projects[imported_id]
         content = dict(imported_project.get("content") or {})
         evidence_raw = outer.read("evidence/research_evidence.zip")
+        if len(evidence_raw) > 100 * 1024 * 1024:
+            raise ValueError("Research evidence archive exceeds its 100 MiB limit.")
         with zipfile.ZipFile(io.BytesIO(evidence_raw)) as evidence_zip:
+            evidence_infos = evidence_zip.infolist()
+            if len(evidence_infos) > 2_000 or sum(item.file_size for item in evidence_infos) > 150 * 1024 * 1024:
+                raise ValueError("Research evidence expands beyond the safe 150 MiB limit.")
+            for info in evidence_infos:
+                if info.file_size > 100 * 1024 * 1024 or (info.compress_size and info.file_size / info.compress_size > 200):
+                    raise ValueError("Research evidence contains an oversized or unusually compressed member.")
             bad_evidence = evidence_zip.testzip()
             if bad_evidence:
                 raise ValueError(f"Evidence archive contains a corrupt member: {bad_evidence[:80]}")
@@ -354,15 +372,25 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
             for item in source_manifest:
                 file_id = str(item.get("file_id") or "")
                 filename = str(item.get("filename") or "")
-                if not file_id or not filename:
-                    raise ValueError("Source-file evidence manifest is malformed.")
+                if (
+                    not re.fullmatch(r"[0-9a-f]{24}", file_id)
+                    or not filename
+                    or "/" in filename
+                    or "\\" in filename
+                    or filename in {".", ".."}
+                ):
+                    raise ValueError("Source-file evidence manifest is malformed or contains an unsafe filename.")
                 expected_metadata = (content.get("source_files") or {}).get(file_id)
                 if not isinstance(expected_metadata, dict):
                     raise ValueError(f"Project backup does not reference source file {file_id}.")
                 if expected_metadata.get("source_sha256") != item.get("sha256"):
                     raise ValueError(f"Source-file hash disagrees with the project record for {filename}.")
                 member = f"source_files/{file_id}_{filename}"
+                if member not in evidence_zip.namelist():
+                    raise ValueError(f"Source-file archive member is missing: {filename}.")
                 source_bytes = evidence_zip.read(member)
+                if len(source_bytes) > MAX_UPLOAD_BYTES:
+                    raise ValueError(f"Source file exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB per-file limit.")
                 if len(source_bytes) != int(item.get("bytes") or -1):
                     raise ValueError(f"Source-file byte count failed for {filename}.")
                 if hashlib.sha256(source_bytes).hexdigest() != str(item.get("sha256") or ""):
@@ -377,10 +405,18 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
         if referenced != set(source_files):
             raise ValueError("The archive's source files do not exactly match the project's dataset references.")
 
+        if len(source_files) > MAX_PROJECT_SOURCE_FILES:
+            raise ValueError(f"Archive contains more than {MAX_PROJECT_SOURCE_FILES} source files.")
         new_vault = {}
+        imported_raw_total = 0
+        imported_compressed_total = 0
         for file_id, source_bytes in source_files.items():
             metadata = (content.get("source_files") or {})[file_id]
             compressed = zlib.compress(source_bytes, level=6)
+            imported_raw_total += len(source_bytes)
+            imported_compressed_total += len(compressed)
+            if imported_raw_total > MAX_PROJECT_RAW_BYTES or imported_compressed_total > MAX_PROJECT_COMPRESSED_BYTES:
+                raise ValueError("Imported project sources exceed the configured raw/compressed workspace storage limits.")
             new_vault[file_id] = {
                 "owner_lc": _owner(username),
                 "filename": metadata["filename"],
@@ -407,7 +443,11 @@ def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str
             payload = outer.read(relative)
             if hashlib.sha256(payload).hexdigest() != str(item.get("sha256") or ""):
                 raise ValueError(f"Prepared dataset fingerprint failed: {prepared_id}")
+            if len(payload) > 80 * 1024 * 1024:
+                raise ValueError(f"Prepared dataset {prepared_id} exceeds the 80 MiB import limit.")
             frame = pd.read_csv(io.BytesIO(payload))
+            if len(frame) > 1_000_000 or len(frame.columns) > 252:
+                raise ValueError(f"Prepared dataset {prepared_id} exceeds safe row/column limits.")
             if len(frame) != int(item.get("rows") or -1):
                 raise ValueError(f"Prepared dataset row count failed: {prepared_id}")
             if LINEAGE_COLUMN not in frame.columns:
