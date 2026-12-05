@@ -1,0 +1,1190 @@
+"""Customer-facing, owner-scoped research project and linked-data workspace UI."""
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import io
+import json
+import zlib
+import zipfile
+from datetime import datetime, timezone
+from typing import Any
+
+import pandas as pd
+import streamlit as st
+
+from durable_account_store import durable_backend_configured
+from shoir_ieom_project_store import (
+    archive_project,
+    compare_project_versions,
+    create_project,
+    delete_project,
+    duplicate_project,
+    export_project_bundle,
+    import_project_bundle,
+    list_projects,
+    rename_project,
+    restore_project_version,
+    save_project_version,
+)
+from shoir_research_data import (
+    JOIN_STATUS_COLUMN,
+    LINEAGE_COLUMN,
+    MAX_UPLOAD_BYTES,
+    build_research_evidence_bundle,
+    infer_column_roles,
+    join_research_datasets,
+    lineage_for_row,
+    list_workbook_sheets,
+    read_research_source,
+    run_holdout_regression,
+    run_two_group_analysis,
+    safe_csv_bytes,
+    summarize_numeric_columns,
+    validate_research_dataset,
+)
+from workspace_persistence import load_user_workspace, save_user_workspace
+
+
+PROJECTS_KEY = "shoir_research_workspace_projects"
+VAULT_KEY = "shoir_research_file_vault"
+PREPARED_KEY = "shoir_research_prepared_tables"
+LOADED_USER_KEY = "_shoir_research_project_loaded_user"
+MAX_PROJECT_RAW_BYTES = 50 * 1024 * 1024
+MAX_PROJECT_COMPRESSED_BYTES = 10 * 1024 * 1024
+MAX_PROJECT_SOURCE_FILES = 20
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _owner(username: str) -> str:
+    value = str(username or "").strip()
+    if not value or value.casefold() in {"guest", "guest visitor"}:
+        raise PermissionError("Sign in to manage research projects.")
+    return value.casefold()
+
+
+def _ensure_loaded(username: str) -> None:
+    owner = _owner(username)
+    if str(st.session_state.get(LOADED_USER_KEY) or "") == owner:
+        return
+    # The main application normally restores workspaces during login. This
+    # one-time page-level load also supports the authenticated direct page.
+    load_user_workspace(username, st.session_state)
+    st.session_state[LOADED_USER_KEY] = owner
+
+
+def _state_dict(key: str) -> dict[str, Any]:
+    value = st.session_state.get(key)
+    if not isinstance(value, dict):
+        value = {}
+        st.session_state[key] = value
+    return value
+
+
+def _persist(username: str) -> None:
+    try:
+        saved = bool(save_user_workspace(username, st.session_state))
+    except Exception as exc:
+        st.error(f"Research workspace save failed safely: {type(exc).__name__}: {exc}")
+        return
+    if durable_backend_configured() and saved:
+        st.success("Project changes saved to the configured managed workspace.")
+    elif saved:
+        st.warning(
+            "Changes were saved using local SQLite fallback only. This is not a durable cloud backup. "
+            "Download the complete project archive before leaving or restarting the application."
+        )
+    else:
+        st.error(
+            "A persistent save could not be confirmed. Download the complete project archive before leaving this page."
+        )
+
+
+def _save_content(username: str, project_id: str, content: dict[str, Any], message: str) -> None:
+    projects = _state_dict(PROJECTS_KEY)
+    updated = save_project_version(
+        projects,
+        project_id,
+        owner=username,
+        content=content,
+        message=message,
+        now=_now(),
+    )
+    st.session_state[PROJECTS_KEY] = updated
+    _persist(username)
+
+
+def _project_label(project: dict[str, Any]) -> str:
+    state = "Archived · " if project.get("archived") else ""
+    return state + str(project.get("title") or "Untitled project")
+
+
+def _get_project(projects: dict[str, Any], project_id: str, username: str) -> dict[str, Any]:
+    from shoir_ieom_project_store import _owned_project  # owner check remains in the canonical store
+    return dict(_owned_project(projects, project_id, username))
+
+
+def _file_id(filename: str, raw: bytes) -> str:
+    safe_name = str(filename).replace("\\", "/").split("/")[-1].strip()
+    digest = hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256((safe_name + "\0" + digest).encode("utf-8")).hexdigest()[:24]
+
+
+def _vault_sizes(vault: dict[str, Any], username: str) -> tuple[int, int]:
+    raw_total = 0
+    compressed_total = 0
+    for record in vault.values():
+        if not isinstance(record, dict) or str(record.get("owner_lc") or "") != _owner(username):
+            continue
+        raw_total += int(record.get("raw_bytes") or 0)
+        compressed_total += int(record.get("compressed_bytes") or 0)
+    return raw_total, compressed_total
+
+
+def _store_source_file(vault: dict[str, Any], username: str, filename: str, raw: bytes) -> str:
+    if not raw:
+        raise ValueError("Empty source file cannot be attached.")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("A source file exceeds the 20 MiB per-file limit.")
+    digest = hashlib.sha256(raw).hexdigest()
+    file_id = _file_id(filename, raw)
+    existing = vault.get(file_id)
+    if isinstance(existing, dict):
+        if existing.get("source_sha256") != digest or existing.get("owner_lc") != _owner(username):
+            raise PermissionError("Existing source-file record failed its owner or fingerprint check.")
+        return file_id
+
+    current_raw, current_compressed = _vault_sizes(vault, username)
+    compressed = zlib.compress(raw, level=6)
+    if current_raw + len(raw) > MAX_PROJECT_RAW_BYTES:
+        raise ValueError("Project raw-source storage would exceed the 50 MiB per-user workspace limit.")
+    if current_compressed + len(compressed) > MAX_PROJECT_COMPRESSED_BYTES:
+        raise ValueError(
+            "Compressed source files would exceed the 10 MiB managed-workspace payload limit. "
+            "Split the source into smaller files or keep the original separately and use its evidence export."
+        )
+    if sum(
+        1 for item in vault.values()
+        if isinstance(item, dict) and item.get("owner_lc") == _owner(username)
+    ) >= MAX_PROJECT_SOURCE_FILES:
+        raise ValueError(f"A workspace may retain at most {MAX_PROJECT_SOURCE_FILES} source files.")
+    vault[file_id] = {
+        "owner_lc": _owner(username),
+        "filename": str(filename).replace("\\", "/").split("/")[-1][:180],
+        "source_sha256": digest,
+        "raw_bytes": len(raw),
+        "compressed_bytes": len(compressed),
+        "compression": "zlib",
+        "content_b64": base64.b64encode(compressed).decode("ascii"),
+        "attached_at_utc": _now(),
+    }
+    return file_id
+
+
+def _load_source_file(vault: dict[str, Any], file_id: str, username: str) -> bytes:
+    record = vault.get(str(file_id))
+    if not isinstance(record, dict) or record.get("owner_lc") != _owner(username):
+        raise PermissionError("Source file is unavailable or is not owned by this user.")
+    try:
+        compressed = base64.b64decode(str(record["content_b64"]), validate=True)
+        raw = zlib.decompress(compressed, max_length=MAX_UPLOAD_BYTES + 1)
+    except Exception as exc:
+        raise ValueError("Stored source file is corrupt or cannot be decompressed.") from exc
+    if len(raw) != int(record.get("raw_bytes") or -1):
+        raise ValueError("Stored source file byte count does not match its manifest.")
+    if hashlib.sha256(raw).hexdigest() != str(record.get("source_sha256") or ""):
+        raise ValueError("Stored source file fingerprint failed; source was not used.")
+    return raw
+
+
+def _dataset_record(project: dict[str, Any], dataset_id: str) -> dict[str, Any]:
+    matches = [
+        item for item in project.get("content", {}).get("datasets", [])
+        if isinstance(item, dict) and str(item.get("dataset_id")) == str(dataset_id)
+    ]
+    if not matches:
+        raise KeyError("Dataset is not attached to the selected project.")
+    return matches[0]
+
+
+def _load_dataset(project: dict[str, Any], dataset_id: str, username: str) -> pd.DataFrame:
+    record = _dataset_record(project, dataset_id)
+    vault = _state_dict(VAULT_KEY)
+    raw = _load_source_file(vault, str(record["file_id"]), username)
+    sheet = str(record.get("sheet") or "")
+    frame, manifest = read_research_source(
+        raw,
+        str(record["filename"]),
+        sheet_name=sheet if sheet != "CSV" else None,
+    )
+    if manifest["source_sha256"] != record["source_sha256"]:
+        raise ValueError("Source dataset fingerprint differs from the attached project record.")
+    return frame
+
+
+def _frame_fingerprint(frame: pd.DataFrame) -> str:
+    return hashlib.sha256(safe_csv_bytes(frame)).hexdigest()
+
+
+def _record_project_output(
+    username: str,
+    project_id: str,
+    *,
+    collection: str,
+    record: dict[str, Any],
+    message: str,
+) -> None:
+    projects = _state_dict(PROJECTS_KEY)
+    project = _get_project(projects, project_id, username)
+    content = copy.deepcopy(dict(project.get("content") or {}))
+    items = list(content.get(collection) or [])
+    items.append(record)
+    content[collection] = items[-200:]
+    _save_content(username, project_id, content, message)
+
+
+def _full_archive(
+    project: dict[str, Any],
+    project_id: str,
+    username: str,
+    prepared: dict[str, Any],
+) -> bytes:
+    projects = _state_dict(PROJECTS_KEY)
+    project_record = _get_project(projects, project_id, username)
+    content = dict(project_record.get("content") or {})
+    vault = _state_dict(VAULT_KEY)
+    source_files: dict[str, bytes] = {}
+    for file_id in (content.get("source_files") or {}):
+        source_files[str(file_id)] = _load_source_file(vault, str(file_id), username)
+
+    evidence_project = {
+        "project_id": project_id,
+        "title": project_record.get("title"),
+        "source_files": dict(content.get("source_files") or {}),
+    }
+    evidence = build_research_evidence_bundle(
+        project=evidence_project,
+        source_files=source_files,
+        validation=(content.get("validation_reports") or [])[-1] if content.get("validation_reports") else {},
+        transformations=content.get("transformations") or [],
+        analyses=content.get("analysis_records") or [],
+    )
+
+    outer = io.BytesIO()
+    prepared_manifest = []
+    with zipfile.ZipFile(outer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "project/project_backup.json",
+            export_project_bundle(project_record, owner=username),
+        )
+        archive.writestr("evidence/research_evidence.zip", evidence)
+        for item in content.get("prepared_datasets") or []:
+            prepared_id = str(item.get("prepared_id") or "")
+            frame = prepared.get(prepared_id)
+            if not prepared_id or not isinstance(frame, pd.DataFrame):
+                continue
+            payload = safe_csv_bytes(frame)
+            relative = f"prepared_tables/{prepared_id}.csv"
+            archive.writestr(relative, payload)
+            prepared_manifest.append({
+                "prepared_id": prepared_id,
+                "path": relative,
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "rows": int(len(frame)),
+            })
+        archive.writestr(
+            "prepared_tables/manifest.json",
+            json.dumps(prepared_manifest, ensure_ascii=False, indent=2),
+        )
+        archive.writestr(
+            "README.txt",
+            "SHOIR-IE complete research project backup\n"
+            "project_backup.json contains owner-scoped project metadata and immutable versions.\n"
+            "research_evidence.zip contains unchanged source files and a source integrity manifest.\n"
+            "prepared_tables contains prepared CSV datasets. Each output row includes source lineage.\n"
+            "Verify all hashes after transfer. A hash is an integrity check, not proof of source authenticity or permission.\n",
+        )
+    return outer.getvalue()
+
+
+def _import_full_archive(raw: bytes, username: str) -> tuple[dict[str, Any], str, dict[str, Any], dict[str, Any]]:
+    if not raw or len(raw) > 100 * 1024 * 1024:
+        raise ValueError("Project archive is empty or exceeds the 100 MiB import limit.")
+    try:
+        outer = zipfile.ZipFile(io.BytesIO(raw))
+        bad = outer.testzip()
+        if bad:
+            raise ValueError(f"Project archive contains a corrupt member: {bad[:80]}")
+        names = set(outer.namelist())
+        required = {"project/project_backup.json", "evidence/research_evidence.zip", "prepared_tables/manifest.json"}
+        if not required.issubset(names):
+            raise ValueError("Project archive is missing its project, evidence or prepared-table manifest.")
+        projects = _state_dict(PROJECTS_KEY)
+        imported_projects, imported_id = import_project_bundle(
+            outer.read("project/project_backup.json"),
+            owner=username,
+            projects=projects,
+        )
+        imported_project = imported_projects[imported_id]
+        content = dict(imported_project.get("content") or {})
+        evidence_raw = outer.read("evidence/research_evidence.zip")
+        with zipfile.ZipFile(io.BytesIO(evidence_raw)) as evidence_zip:
+            bad_evidence = evidence_zip.testzip()
+            if bad_evidence:
+                raise ValueError(f"Evidence archive contains a corrupt member: {bad_evidence[:80]}")
+            manifest = json.loads(evidence_zip.read("manifest.json").decode("utf-8"))
+            if manifest.get("format") != "shoir-research-evidence":
+                raise ValueError("Unsupported research evidence archive format.")
+            source_manifest = manifest.get("source_files") or []
+            source_files = {}
+            for item in source_manifest:
+                file_id = str(item.get("file_id") or "")
+                filename = str(item.get("filename") or "")
+                if not file_id or not filename:
+                    raise ValueError("Source-file evidence manifest is malformed.")
+                expected_metadata = (content.get("source_files") or {}).get(file_id)
+                if not isinstance(expected_metadata, dict):
+                    raise ValueError(f"Project backup does not reference source file {file_id}.")
+                if expected_metadata.get("source_sha256") != item.get("sha256"):
+                    raise ValueError(f"Source-file hash disagrees with the project record for {filename}.")
+                member = f"source_files/{file_id}_{filename}"
+                source_bytes = evidence_zip.read(member)
+                if len(source_bytes) != int(item.get("bytes") or -1):
+                    raise ValueError(f"Source-file byte count failed for {filename}.")
+                if hashlib.sha256(source_bytes).hexdigest() != str(item.get("sha256") or ""):
+                    raise ValueError(f"Source-file fingerprint failed for {filename}.")
+                source_files[file_id] = source_bytes
+
+        referenced = {
+            str(item.get("file_id"))
+            for item in content.get("datasets", [])
+            if isinstance(item, dict)
+        }
+        if referenced != set(source_files):
+            raise ValueError("The archive's source files do not exactly match the project's dataset references.")
+
+        new_vault = {}
+        for file_id, source_bytes in source_files.items():
+            metadata = (content.get("source_files") or {})[file_id]
+            compressed = zlib.compress(source_bytes, level=6)
+            new_vault[file_id] = {
+                "owner_lc": _owner(username),
+                "filename": metadata["filename"],
+                "source_sha256": metadata["source_sha256"],
+                "raw_bytes": len(source_bytes),
+                "compressed_bytes": len(compressed),
+                "compression": "zlib",
+                "content_b64": base64.b64encode(compressed).decode("ascii"),
+                "attached_at_utc": _now(),
+            }
+
+        imported_prepared = {}
+        prepared_manifest = json.loads(outer.read("prepared_tables/manifest.json").decode("utf-8"))
+        referenced_prepared = {
+            str(item.get("prepared_id"))
+            for item in content.get("prepared_datasets", [])
+            if isinstance(item, dict)
+        }
+        for item in prepared_manifest:
+            prepared_id = str(item.get("prepared_id") or "")
+            relative = str(item.get("path") or "")
+            if not prepared_id or relative != f"prepared_tables/{prepared_id}.csv":
+                raise ValueError("Prepared-table manifest path is invalid.")
+            payload = outer.read(relative)
+            if hashlib.sha256(payload).hexdigest() != str(item.get("sha256") or ""):
+                raise ValueError(f"Prepared dataset fingerprint failed: {prepared_id}")
+            frame = pd.read_csv(io.BytesIO(payload))
+            if len(frame) != int(item.get("rows") or -1):
+                raise ValueError(f"Prepared dataset row count failed: {prepared_id}")
+            if LINEAGE_COLUMN not in frame.columns:
+                raise ValueError(f"Prepared dataset {prepared_id} has no source-lineage column.")
+            imported_prepared[prepared_id] = frame
+        if referenced_prepared != set(imported_prepared):
+            raise ValueError("Prepared datasets in the archive do not exactly match the project manifest.")
+        return imported_projects, imported_id, new_vault, imported_prepared
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Research project archive is not a valid ZIP file.") from exc
+
+
+def render_research_project_workspace(username: str) -> None:
+    """Render project lifecycle, linked intake, validation, analysis and backups."""
+    _ensure_loaded(username)
+    user = _owner(username)
+    projects = _state_dict(PROJECTS_KEY)
+    vault = _state_dict(VAULT_KEY)
+    prepared = _state_dict(PREPARED_KEY)
+
+    st.subheader("Research Projects & Linked Data")
+    st.caption(
+        "Owner-scoped research records, multi-file datasets, explicit joins, source-row lineage, "
+        "independent structural checks, project-linked analysis and complete export/recovery."
+    )
+    st.warning(
+        "Use only data you are permitted to process. This workspace records the source and any permission reference you enter; "
+        "it does not independently verify authorisation, source authenticity or research validity."
+    )
+
+    with st.expander("Create a research project", expanded=not bool(list_projects(projects, user, include_archived=True))):
+        with st.form("rp_create_project_form"):
+            title = st.text_input("Project title", max_chars=200)
+            description = st.text_area("Short project description")
+            submitted = st.form_submit_button("Create project", type="primary")
+        if submitted:
+            try:
+                projects, project_id = create_project(
+                    projects,
+                    owner=username,
+                    title=title,
+                    content={
+                        "schema_version": 1,
+                        "description": description.strip(),
+                        "research_metadata": {
+                            "research_question": "",
+                            "objectives": "",
+                            "hypotheses": "",
+                            "methodology": "",
+                            "study_scope": "",
+                            "independent_variables": "",
+                            "dependent_variables": "",
+                            "control_variables": "",
+                            "measurement_units": "",
+                            "study_population": "",
+                            "data_collection_method": "",
+                            "status": "Planning",
+                        },
+                        "source_files": {},
+                        "datasets": [],
+                        "transformations": [],
+                        "prepared_datasets": [],
+                        "validation_reports": [],
+                        "analysis_records": [],
+                    },
+                )
+                st.session_state[PROJECTS_KEY] = projects
+                st.session_state["shoir_research_active_project_id"] = project_id
+                _persist(username)
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Project could not be created safely: {type(exc).__name__}: {exc}")
+
+    all_ids = list_projects(projects, user, include_archived=True)
+    if not all_ids:
+        st.info("Create a research project to begin. Project records are kept separate by authenticated owner.")
+        return
+
+    label_by_id = {project_id: _project_label(projects[project_id]) for project_id in all_ids}
+    active_id = str(st.session_state.get("shoir_research_active_project_id") or "")
+    if active_id not in all_ids:
+        active_id = all_ids[0]
+        st.session_state["shoir_research_active_project_id"] = active_id
+    project_id = st.selectbox(
+        "Selected project",
+        options=all_ids,
+        index=all_ids.index(active_id),
+        format_func=lambda item: label_by_id.get(item, item),
+        key="shoir_research_project_selector",
+    )
+    st.session_state["shoir_research_active_project_id"] = project_id
+    project = _get_project(projects, project_id, username)
+    content = copy.deepcopy(dict(project.get("content") or {}))
+    archived = bool(project.get("archived"))
+    st.caption(
+        f"Owner: {project.get('owner_lc')} · Version {project.get('current_version', 1)} · "
+        f"Created {str(project.get('created_at_utc') or '')[:19]} · "
+        + ("Archived" if archived else "Active")
+    )
+
+    lifecycle = st.columns(4)
+    with lifecycle[0]:
+        with st.form(f"rp_rename_{project_id}"):
+            new_title = st.text_input("Rename project", value=str(project.get("title") or ""), key=f"rp_title_{project_id}")
+            rename_clicked = st.form_submit_button("Save title", disabled=archived)
+        if rename_clicked:
+            try:
+                st.session_state[PROJECTS_KEY] = rename_project(
+                    _state_dict(PROJECTS_KEY), project_id, owner=username,
+                    title=new_title, now=_now(),
+                )
+                _persist(username)
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Rename failed safely: {exc}")
+    with lifecycle[1]:
+        if st.button("Duplicate", key=f"rp_duplicate_{project_id}", disabled=archived):
+            try:
+                updated, new_id = duplicate_project(
+                    _state_dict(PROJECTS_KEY), project_id, owner=username, now=_now()
+                )
+                st.session_state[PROJECTS_KEY] = updated
+                st.session_state["shoir_research_active_project_id"] = new_id
+                _persist(username)
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Duplicate failed safely: {exc}")
+    with lifecycle[2]:
+        label = "Restore project" if archived else "Archive project"
+        if st.button(label, key=f"rp_archive_{project_id}"):
+            try:
+                st.session_state[PROJECTS_KEY] = archive_project(
+                    _state_dict(PROJECTS_KEY), project_id, owner=username,
+                    archived=not archived, now=_now(),
+                )
+                _persist(username)
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Archive/restore failed safely: {exc}")
+    with lifecycle[3]:
+        with st.popover("Permanent deletion"):
+            st.warning("This permanently removes the selected project record. Export a backup first.")
+            confirmation = st.text_input("Type the exact project title", key=f"rp_delete_confirm_{project_id}")
+            if st.button("Permanently delete", key=f"rp_delete_{project_id}"):
+                try:
+                    st.session_state[PROJECTS_KEY] = delete_project(
+                        _state_dict(PROJECTS_KEY), project_id,
+                        owner=username, confirmation_title=confirmation,
+                    )
+                    remaining = list_projects(st.session_state[PROJECTS_KEY], username, include_archived=True)
+                    # Remove prepared tables for this project and raw blobs no longer referenced by any project.
+                    prepared_map = _state_dict(PREPARED_KEY)
+                    for item in content.get("prepared_datasets", []):
+                        prepared_map.pop(str(item.get("prepared_id") or ""), None)
+                    referenced_files = {
+                        str(file_id)
+                        for candidate_id in remaining
+                        for file_id in (
+                            st.session_state[PROJECTS_KEY][candidate_id].get("content", {}).get("source_files", {}) or {}
+                        )
+                    }
+                    vault_map = _state_dict(VAULT_KEY)
+                    for file_id in list(content.get("source_files", {}) or {}):
+                        if str(file_id) not in referenced_files:
+                            vault_map.pop(str(file_id), None)
+                    st.session_state["shoir_research_active_project_id"] = remaining[0] if remaining else ""
+                    _persist(username)
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Permanent deletion refused or failed: {exc}")
+
+    project_tabs = st.tabs(["Project protocol", "Datasets & joins", "Validation & analysis", "Versions & recovery"])
+
+    with project_tabs[0]:
+        if archived:
+            st.info("Archived projects are read-only. Restore the project before editing its protocol.")
+        metadata = dict(content.get("research_metadata") or {})
+        with st.form(f"rp_metadata_form_{project_id}"):
+            description = st.text_area("Project description", value=str(content.get("description") or ""), key=f"rp_description_{project_id}")
+            question = st.text_area("Research question", value=str(metadata.get("research_question") or ""), key=f"rp_question_{project_id}")
+            objectives = st.text_area("Objectives", value=str(metadata.get("objectives") or ""), key=f"rp_objectives_{project_id}")
+            hypotheses = st.text_area("Hypotheses", value=str(metadata.get("hypotheses") or ""), key=f"rp_hypotheses_{project_id}")
+            methodology = st.text_area("Methodology / study design", value=str(metadata.get("methodology") or ""), key=f"rp_methodology_{project_id}")
+            scope = st.text_area("Study scope and boundaries", value=str(metadata.get("study_scope") or ""), key=f"rp_scope_{project_id}")
+            variables = st.columns(3)
+            independent = variables[0].text_area("Independent variables", value=str(metadata.get("independent_variables") or ""), key=f"rp_independent_{project_id}")
+            dependent = variables[1].text_area("Dependent variables", value=str(metadata.get("dependent_variables") or ""), key=f"rp_dependent_{project_id}")
+            controls = variables[2].text_area("Control variables", value=str(metadata.get("control_variables") or ""), key=f"rp_controls_{project_id}")
+            units = st.text_area("Measurement units and conventions", value=str(metadata.get("measurement_units") or ""), key=f"rp_units_{project_id}")
+            population = st.text_area("Study population / observation unit", value=str(metadata.get("study_population") or ""), key=f"rp_population_{project_id}")
+            collection = st.text_area("Data collection method and source system", value=str(metadata.get("data_collection_method") or ""), key=f"rp_collection_{project_id}")
+            status = st.selectbox(
+                "Project status",
+                ["Planning", "Protocol drafted", "Data collection", "Data preparation", "Analysis", "Review", "Completed"],
+                index=["Planning", "Protocol drafted", "Data collection", "Data preparation", "Analysis", "Review", "Completed"].index(str(metadata.get("status") or "Planning"))
+                if str(metadata.get("status") or "Planning") in ["Planning", "Protocol drafted", "Data collection", "Data preparation", "Analysis", "Review", "Completed"] else 0,
+                key=f"rp_status_{project_id}",
+            )
+            save_metadata = st.form_submit_button("Save research protocol", type="primary", disabled=archived)
+        if save_metadata:
+            content["description"] = description.strip()
+            content["research_metadata"] = {
+                "research_question": question.strip(),
+                "objectives": objectives.strip(),
+                "hypotheses": hypotheses.strip(),
+                "methodology": methodology.strip(),
+                "study_scope": scope.strip(),
+                "independent_variables": independent.strip(),
+                "dependent_variables": dependent.strip(),
+                "control_variables": controls.strip(),
+                "measurement_units": units.strip(),
+                "study_population": population.strip(),
+                "data_collection_method": collection.strip(),
+                "status": status,
+            }
+            try:
+                _save_content(username, project_id, content, "Research protocol updated")
+                st.success("Research protocol saved as a new immutable project version.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Protocol could not be saved safely: {exc}")
+
+        st.markdown("#### Declared provenance and permission references")
+        st.caption(
+            "Record the data owner, source system, collection method and permission/reference ID in the protocol. "
+            "A user-entered declaration is not independently verified authorisation."
+        )
+        provenance_ref = st.text_input(
+            "Permission / ethics / data-owner reference (optional)",
+            value=str(content.get("permission_reference") or ""),
+            key=f"rp_permission_reference_{project_id}",
+            disabled=archived,
+        )
+        if st.button("Save provenance reference", key=f"rp_save_permission_{project_id}", disabled=archived):
+            content["permission_reference"] = provenance_ref.strip()
+            _save_content(username, project_id, content, "Data provenance reference recorded")
+            st.rerun()
+
+    with project_tabs[1]:
+        if archived:
+            st.info("Archived projects are read-only. Restore the project to attach or join datasets.")
+        st.markdown("#### Attach multiple CSV/XLSX sources")
+        uploads = st.file_uploader(
+            "Choose one or more CSV or XLSX source files (20 MiB per file; 50 MiB total raw bytes per workspace)",
+            type=["csv", "xlsx"],
+            accept_multiple_files=True,
+            key=f"rp_uploads_{project_id}",
+            disabled=archived,
+        )
+        selected_sheets: dict[str, list[str]] = {}
+        if uploads:
+            for uploaded in uploads:
+                raw = uploaded.getvalue()
+                try:
+                    if uploaded.name.casefold().endswith(".xlsx"):
+                        sheets = list_workbook_sheets(raw, uploaded.name)
+                        selected_sheets[uploaded.name] = st.multiselect(
+                            f"Worksheets to attach from {uploaded.name}",
+                            options=sheets,
+                            default=sheets,
+                            key=f"rp_sheets_{project_id}_{hashlib.sha256(uploaded.name.encode()).hexdigest()[:8]}",
+                            disabled=archived,
+                        )
+                    else:
+                        selected_sheets[uploaded.name] = ["CSV"]
+                    st.caption(
+                        f"{uploaded.name}: {len(raw):,} bytes · SHA-256 {hashlib.sha256(raw).hexdigest()}"
+                    )
+                except Exception as exc:
+                    st.error(f"{uploaded.name}: {exc}")
+        if st.button(
+            "Attach selected source tables",
+            key=f"rp_attach_{project_id}",
+            type="primary",
+            disabled=archived or not uploads,
+        ):
+            attached = []
+            errors = []
+            try:
+                vault_map = _state_dict(VAULT_KEY)
+                for uploaded in uploads or []:
+                    raw = uploaded.getvalue()
+                    try:
+                        file_id = _store_source_file(vault_map, username, uploaded.name, raw)
+                        sheets = selected_sheets.get(uploaded.name) or []
+                        if not sheets:
+                            errors.append(f"{uploaded.name}: no worksheet was selected.")
+                            continue
+                        for sheet in sheets:
+                            frame, manifest = read_research_source(
+                                raw,
+                                uploaded.name,
+                                sheet_name=sheet if sheet != "CSV" else None,
+                            )
+                            dataset_id = file_id + ":" + hashlib.sha256(str(sheet).encode()).hexdigest()[:8]
+                            if any(str(item.get("dataset_id")) == dataset_id for item in content.get("datasets", [])):
+                                continue
+                            content.setdefault("source_files", {})[file_id] = {
+                                "file_id": file_id,
+                                "filename": manifest["filename"],
+                                "source_sha256": manifest["source_sha256"],
+                                "raw_bytes": manifest["source_bytes"],
+                                "attached_at_utc": _now(),
+                            }
+                            content.setdefault("datasets", []).append({
+                                "dataset_id": dataset_id,
+                                "file_id": file_id,
+                                "filename": manifest["filename"],
+                                "sheet": manifest["sheet"],
+                                "source_sha256": manifest["source_sha256"],
+                                "row_count": manifest["row_count"],
+                                "column_count": manifest["column_count"],
+                                "columns": manifest["columns"],
+                                "warnings": manifest["warnings"],
+                                "column_mapping": {},
+                                "attached_at_utc": _now(),
+                            })
+                            attached.append(dataset_id)
+                    except Exception as exc:
+                        errors.append(f"{uploaded.name}: {type(exc).__name__}: {exc}")
+                st.session_state[VAULT_KEY] = vault_map
+                if attached:
+                    _save_content(username, project_id, content, "Source datasets attached")
+                    st.success(f"Attached {len(attached)} source table(s). Original bytes and row references are retained in the workspace vault.")
+                if errors:
+                    st.error("Some source tables were not attached:\n" + "\n".join(errors))
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Dataset attachment failed safely: {type(exc).__name__}: {exc}")
+
+        projects = _state_dict(PROJECTS_KEY)
+        project = _get_project(projects, project_id, username)
+        content = dict(project.get("content") or {})
+        datasets = list(content.get("datasets") or [])
+        if datasets:
+            st.dataframe(pd.DataFrame([
+                {
+                    "dataset_id": item["dataset_id"],
+                    "source_file": item["filename"],
+                    "sheet": item["sheet"],
+                    "rows": item["row_count"],
+                    "columns": item["column_count"],
+                    "source_sha256": item["source_sha256"],
+                    "mapped_roles": sum(bool(value) for value in (item.get("column_mapping") or {}).values()),
+                }
+                for item in datasets
+            ]), use_container_width=True, hide_index=True)
+
+            st.markdown("#### Confirm column roles")
+            dataset_options = [str(item["dataset_id"]) for item in datasets]
+            dataset_labels = {str(item["dataset_id"]): f"{item['filename']} · {item['sheet']}" for item in datasets}
+            selected_dataset = st.selectbox(
+                "Dataset to map",
+                options=dataset_options,
+                format_func=lambda item: dataset_labels.get(item, item),
+                key=f"rp_mapping_dataset_{project_id}",
+            )
+            try:
+                frame = _load_dataset(project, selected_dataset, username)
+                suggestions = infer_column_roles(frame)
+                st.caption("Suggestions are not applied automatically. Confirm every role explicitly.")
+                columns = ["Not mapped"] + [str(column) for column in frame.columns if str(column) != LINEAGE_COLUMN]
+                roles = ["identifier", "date", "quantity", "cost", "category", "location", "supplier", "product", "unit"]
+                mapping = {}
+                for role in roles:
+                    candidates = suggestions["suggested_roles"].get(role, [])
+                    hint = (
+                        f" Suggested: {candidates[0]['column']} ({candidates[0]['confidence']:.0%})"
+                        if candidates else ""
+                    )
+                    mapping[role] = st.selectbox(
+                        role.replace("_", " ").title() + hint,
+                        options=columns,
+                        index=0,
+                        key=f"rp_map_{project_id}_{selected_dataset}_{role}",
+                    )
+                if st.button("Save confirmed column mapping", key=f"rp_save_mapping_{project_id}", disabled=archived):
+                    current = _get_project(_state_dict(PROJECTS_KEY), project_id, username)
+                    current_content = copy.deepcopy(dict(current.get("content") or {}))
+                    for item in current_content.get("datasets", []):
+                        if item.get("dataset_id") == selected_dataset:
+                            item["column_mapping"] = {
+                                role: (column if column != "Not mapped" else None)
+                                for role, column in mapping.items()
+                            }
+                            item["mapping_confirmed_at_utc"] = _now()
+                    current_content.setdefault("transformations", []).append({
+                        "type": "COLUMN_MAPPING_CONFIRMED",
+                        "dataset_id": selected_dataset,
+                        "mapping": mapping,
+                        "created_at_utc": _now(),
+                    })
+                    _save_content(username, project_id, current_content, "Column mapping saved")
+                    st.rerun()
+                st.caption(f"Column types: {json.dumps(suggestions['column_types'], ensure_ascii=False)}")
+                st.dataframe(frame.head(50), use_container_width=True, hide_index=True)
+            except Exception as exc:
+                st.error(f"Dataset preview failed safely: {type(exc).__name__}: {exc}")
+
+            st.markdown("#### Join two related datasets")
+            if len(datasets) >= 2:
+                left_id = st.selectbox(
+                    "Left dataset",
+                    options=dataset_options,
+                    format_func=lambda item: dataset_labels.get(item, item),
+                    key=f"rp_join_left_{project_id}",
+                )
+                right_options = [item for item in dataset_options if item != left_id]
+                right_id = st.selectbox(
+                    "Right dataset",
+                    options=right_options,
+                    format_func=lambda item: dataset_labels.get(item, item),
+                    key=f"rp_join_right_{project_id}",
+                )
+                try:
+                    left_frame = _load_dataset(project, left_id, username)
+                    right_frame = _load_dataset(project, right_id, username)
+                    left_columns = [str(column) for column in left_frame.columns if str(column) != LINEAGE_COLUMN]
+                    right_columns = [str(column) for column in right_frame.columns if str(column) != LINEAGE_COLUMN]
+                    keys = st.columns(2)
+                    left_key = keys[0].selectbox("Left join key", left_columns, key=f"rp_left_key_{project_id}")
+                    right_key = keys[1].selectbox("Right join key", right_columns, key=f"rp_right_key_{project_id}")
+                    how = st.selectbox("Join type", ["left", "outer", "inner", "right"], key=f"rp_join_how_{project_id}")
+                    relationship = st.selectbox(
+                        "Expected relationship",
+                        ["many_to_one", "one_to_one", "one_to_many", "many_to_many"],
+                        format_func=lambda value: {
+                            "many_to_one": "Many left records → one right record",
+                            "one_to_many": "One left record → many right records",
+                            "one_to_one": "One-to-one",
+                            "many_to_many": "Many-to-many (record multiplication risk)",
+                        }[value],
+                        key=f"rp_join_relationship_{project_id}",
+                    )
+                    confirm_many = st.checkbox(
+                        "I have reviewed and explicitly confirm the many-to-many relationship and its row multiplication risk.",
+                        key=f"rp_join_confirm_many_{project_id}",
+                        disabled=(relationship != "many_to_many"),
+                    )
+                    if st.button(
+                        "Validate join and prepare linked dataset",
+                        key=f"rp_join_run_{project_id}",
+                        type="primary",
+                        disabled=archived or (relationship == "many_to_many" and not confirm_many),
+                    ):
+                        try:
+                            joined, report = join_research_datasets(
+                                left_frame, right_frame,
+                                left_key=left_key, right_key=right_key,
+                                how=how, relationship=relationship,
+                                confirm_many_to_many=confirm_many,
+                            )
+                            prepared_id = hashlib.sha256(
+                                (project_id + left_id + right_id + left_key + right_key + how + _frame_fingerprint(joined)).encode()
+                            ).hexdigest()[:24]
+                            prepared_map = _state_dict(PREPARED_KEY)
+                            prepared_map[prepared_id] = joined
+                            st.session_state[PREPARED_KEY] = prepared_map
+                            current = _get_project(_state_dict(PROJECTS_KEY), project_id, username)
+                            current_content = copy.deepcopy(dict(current.get("content") or {}))
+                            current_content.setdefault("prepared_datasets", []).append({
+                                "prepared_id": prepared_id,
+                                "left_dataset_id": left_id,
+                                "right_dataset_id": right_id,
+                                "left_key": left_key,
+                                "right_key": right_key,
+                                "join_type": how,
+                                "relationship": relationship,
+                                "confirm_many_to_many": bool(confirm_many),
+                                "rows": int(len(joined)),
+                                "columns": int(len(joined.columns)),
+                                "data_sha256": _frame_fingerprint(joined),
+                                "join_report": report,
+                                "created_at_utc": _now(),
+                            })
+                            current_content.setdefault("transformations", []).append({
+                                "type": "DATASET_JOIN",
+                                "prepared_id": prepared_id,
+                                "left_dataset_id": left_id,
+                                "right_dataset_id": right_id,
+                                "left_key": left_key,
+                                "right_key": right_key,
+                                "join_type": how,
+                                "relationship": relationship,
+                                "report": report,
+                                "created_at_utc": _now(),
+                            })
+                            _save_content(username, project_id, current_content, "Linked dataset prepared")
+                            st.success(f"Prepared linked dataset with {len(joined):,} row(s). Source lineage was retained.")
+                            st.json(report)
+                            st.dataframe(joined.head(100), use_container_width=True, hide_index=True)
+                        except Exception as exc:
+                            st.error(f"Join was refused or failed safely: {type(exc).__name__}: {exc}")
+                except Exception as exc:
+                    st.error(f"Selected source tables could not be prepared: {type(exc).__name__}: {exc}")
+            else:
+                st.info("Attach at least two source tables to create a linked dataset.")
+        else:
+            st.info("Attach CSV/XLSX tables to begin. The original files are retained separately from prepared data.")
+
+    with project_tabs[2]:
+        projects = _state_dict(PROJECTS_KEY)
+        project = _get_project(projects, project_id, username)
+        content = dict(project.get("content") or {})
+        datasets = list(content.get("datasets") or [])
+        prepared_records = list(content.get("prepared_datasets") or [])
+        prepared_map = _state_dict(PREPARED_KEY)
+        options = {}
+        for item in datasets:
+            options["source:" + str(item["dataset_id"])] = f"Source · {item['filename']} · {item['sheet']}"
+        for item in prepared_records:
+            options["prepared:" + str(item["prepared_id"])] = f"Prepared · {item['prepared_id']} · {item.get('rows', 0)} rows"
+        if not options:
+            st.info("Attach a source dataset before validation or analysis.")
+        else:
+            selected = st.selectbox(
+                "Dataset for validation and analysis",
+                options=list(options),
+                format_func=lambda item: options[item],
+                key=f"rp_analysis_dataset_{project_id}",
+            )
+            dataset_kind, dataset_key = selected.split(":", 1)
+            frame = None
+            if dataset_kind == "source":
+                try:
+                    frame = _load_dataset(project, dataset_key, username)
+                except Exception as exc:
+                    st.error(f"Source dataset could not be loaded: {exc}")
+            else:
+                frame = prepared_map.get(dataset_key)
+                if not isinstance(frame, pd.DataFrame):
+                    st.warning("This prepared table is not loaded in the current session. Rebuild it from the saved source references and join specification.")
+                    recipe = next((item for item in prepared_records if str(item.get("prepared_id")) == dataset_key), None)
+                    if recipe and st.button("Rebuild from saved join specification", key=f"rp_rebuild_{project_id}_{dataset_key}", disabled=archived):
+                        try:
+                            left = _load_dataset(project, str(recipe["left_dataset_id"]), username)
+                            right = _load_dataset(project, str(recipe["right_dataset_id"]), username)
+                            rebuilt, report = join_research_datasets(
+                                left, right,
+                                left_key=str(recipe["left_key"]),
+                                right_key=str(recipe["right_key"]),
+                                how=str(recipe["join_type"]),
+                                relationship=str(recipe["relationship"]),
+                                confirm_many_to_many=bool(recipe.get("confirm_many_to_many")),
+                            )
+                            if _frame_fingerprint(rebuilt) != recipe.get("data_sha256"):
+                                raise ValueError("Rebuilt table fingerprint differs from the saved result; source or transformation history changed.")
+                            prepared_map[dataset_key] = rebuilt
+                            st.session_state[PREPARED_KEY] = prepared_map
+                            st.success("Prepared dataset rebuilt and fingerprint verified.")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Rebuild refused: {type(exc).__name__}: {exc}")
+            if isinstance(frame, pd.DataFrame):
+                st.caption(f"{len(frame):,} rows · {len(frame.columns):,} columns · SHA-256 { _frame_fingerprint(frame) }")
+                columns = [str(column) for column in frame.columns if str(column) not in {LINEAGE_COLUMN, JOIN_STATUS_COLUMN}]
+                with st.expander("Independent structural validation", expanded=True):
+                    key_columns = st.multiselect("Key columns to check", columns, key=f"rp_validate_keys_{project_id}")
+                    required_columns = st.multiselect("Required columns", columns, key=f"rp_validate_required_{project_id}")
+                    if st.button("Run validation checks", key=f"rp_validate_run_{project_id}", disabled=archived):
+                        try:
+                            report = validate_research_dataset(
+                                frame, key_columns=key_columns, required_columns=required_columns
+                            )
+                            record = {
+                                "record_id": hashlib.sha256((_frame_fingerprint(frame) + _now()).encode()).hexdigest()[:24],
+                                "dataset": selected,
+                                "data_sha256": _frame_fingerprint(frame),
+                                "report": report,
+                                "created_at_utc": _now(),
+                            }
+                            _record_project_output(
+                                username, project_id, collection="validation_reports",
+                                record=record, message="Independent structural validation recorded",
+                            )
+                            st.json(report)
+                        except Exception as exc:
+                            st.error(f"Validation failed safely: {type(exc).__name__}: {exc}")
+
+                with st.expander("Descriptive statistics", expanded=False):
+                    numeric_columns = [
+                        column for column in columns
+                        if pd.api.types.is_numeric_dtype(frame[column])
+                        or pd.to_numeric(frame[column], errors="coerce").notna().any()
+                    ]
+                    selected_numeric = st.multiselect(
+                        "Numeric variables",
+                        numeric_columns,
+                        key=f"rp_descriptive_cols_{project_id}",
+                    )
+                    if st.button("Calculate descriptive statistics", key=f"rp_descriptive_run_{project_id}", disabled=archived or not selected_numeric):
+                        try:
+                            summary = summarize_numeric_columns(frame, selected_numeric)
+                            record = {
+                                "record_id": hashlib.sha256((_frame_fingerprint(frame) + "descriptive" + _now()).encode()).hexdigest()[:24],
+                                "method": "Descriptive statistics",
+                                "dataset": selected,
+                                "data_sha256": _frame_fingerprint(frame),
+                                "result": summary.to_dict(orient="records"),
+                                "created_at_utc": _now(),
+                            }
+                            _record_project_output(username, project_id, collection="analysis_records", record=record, message="Descriptive analysis saved")
+                            st.dataframe(summary, use_container_width=True, hide_index=True)
+                        except Exception as exc:
+                            st.error(f"Descriptive analysis failed: {type(exc).__name__}: {exc}")
+
+                with st.expander("Two-group hypothesis test", expanded=False):
+                    numeric_columns = [
+                        column for column in columns
+                        if pd.api.types.is_numeric_dtype(frame[column])
+                        or pd.to_numeric(frame[column], errors="coerce").notna().any()
+                    ]
+                    if numeric_columns and columns:
+                        value_column = st.selectbox("Outcome / measurement", numeric_columns, key=f"rp_test_value_{project_id}")
+                        group_candidates = [column for column in columns if column != value_column and frame[column].nunique(dropna=True) <= 30]
+                        if group_candidates:
+                            group_column = st.selectbox("Grouping variable", group_candidates, key=f"rp_test_group_{project_id}")
+                            group_values = [value for value in frame[group_column].dropna().unique().tolist()]
+                            if len(group_values) >= 2:
+                                groups = st.columns(2)
+                                group_a = groups[0].selectbox("Group A", group_values, key=f"rp_test_a_{project_id}")
+                                group_b = groups[1].selectbox("Group B", group_values, index=1, key=f"rp_test_b_{project_id}")
+                                method = st.selectbox("Method", ["welch_t", "mann_whitney"], format_func=lambda value: "Welch independent-samples t-test" if value == "welch_t" else "Mann-Whitney U", key=f"rp_test_method_{project_id}")
+                                alpha = st.number_input("Significance threshold α", 0.001, 0.20, 0.05, 0.001, key=f"rp_test_alpha_{project_id}")
+                                if st.button("Run declared two-group test", key=f"rp_test_run_{project_id}", disabled=archived or group_a == group_b):
+                                    try:
+                                        result = run_two_group_analysis(
+                                            frame, value_column=value_column, group_column=group_column,
+                                            group_a=group_a, group_b=group_b, method=method, alpha=alpha,
+                                        )
+                                        record = {
+                                            "record_id": hashlib.sha256((_frame_fingerprint(frame) + method + _now()).encode()).hexdigest()[:24],
+                                            "method": result["method"],
+                                            "dataset": selected,
+                                            "data_sha256": _frame_fingerprint(frame),
+                                            "result": result,
+                                            "created_at_utc": _now(),
+                                        }
+                                        _record_project_output(username, project_id, collection="analysis_records", record=record, message="Hypothesis test evidence saved")
+                                        st.json(result)
+                                    except Exception as exc:
+                                        st.error(f"Hypothesis test failed safely: {type(exc).__name__}: {exc}")
+                            else:
+                                st.info("The selected grouping variable needs at least two observed groups.")
+                        else:
+                            st.info("No suitable categorical grouping variable is available.")
+                    else:
+                        st.info("Select a dataset with numeric measurement columns.")
+
+                with st.expander("Holdout regression", expanded=False):
+                    numeric_columns = [
+                        column for column in columns
+                        if pd.api.types.is_numeric_dtype(frame[column])
+                        or pd.to_numeric(frame[column], errors="coerce").notna().any()
+                    ]
+                    if len(numeric_columns) >= 2:
+                        target = st.selectbox("Dependent variable", numeric_columns, key=f"rp_reg_target_{project_id}")
+                        features = st.multiselect(
+                            "Independent variables",
+                            [item for item in numeric_columns if item != target],
+                            key=f"rp_reg_features_{project_id}",
+                        )
+                        fraction = st.slider("Holdout share", 0.1, 0.4, 0.2, 0.05, key=f"rp_reg_fraction_{project_id}")
+                        exclude = st.checkbox(
+                            "Confirm complete-case exclusion for rows with missing/non-numeric model inputs",
+                            key=f"rp_reg_exclude_{project_id}",
+                        )
+                        if st.button("Fit training rows and evaluate holdout", key=f"rp_reg_run_{project_id}", disabled=archived or not features):
+                            try:
+                                result = run_holdout_regression(
+                                    frame, feature_columns=features, target_column=target,
+                                    test_fraction=fraction, allow_complete_case_exclusion=exclude,
+                                )
+                                record = {
+                                    "record_id": hashlib.sha256((_frame_fingerprint(frame) + "regression" + _now()).encode()).hexdigest()[:24],
+                                    "method": result["method"],
+                                    "dataset": selected,
+                                    "data_sha256": _frame_fingerprint(frame),
+                                    "result": result,
+                                    "created_at_utc": _now(),
+                                }
+                                _record_project_output(username, project_id, collection="analysis_records", record=record, message="Holdout regression evidence saved")
+                                st.json(result)
+                            except Exception as exc:
+                                st.error(f"Regression failed safely: {type(exc).__name__}: {exc}")
+
+                if LINEAGE_COLUMN in frame.columns:
+                    with st.expander("Trace a prepared row to source records", expanded=False):
+                        row_number = st.number_input(
+                            "Prepared row number",
+                            min_value=1,
+                            max_value=max(1, len(frame)),
+                            value=1,
+                            step=1,
+                            key=f"rp_lineage_row_{project_id}",
+                        )
+                        st.json(lineage_for_row(frame.iloc[int(row_number) - 1]))
+
+    with project_tabs[3]:
+        projects = _state_dict(PROJECTS_KEY)
+        project = _get_project(projects, project_id, username)
+        content = dict(project.get("content") or {})
+        versions = list(project.get("versions") or [])
+        st.markdown("#### Immutable project versions")
+        if versions:
+            version_numbers = [int(item["version"]) for item in versions]
+            st.dataframe(pd.DataFrame([
+                {
+                    "version": item.get("version"),
+                    "created_at_utc": item.get("created_at_utc"),
+                    "created_by": item.get("created_by"),
+                    "message": item.get("message"),
+                    "sha256": item.get("sha256"),
+                }
+                for item in versions
+            ]), use_container_width=True, hide_index=True)
+            compare_columns = st.columns(2)
+            first = compare_columns[0].selectbox("Compare version", version_numbers, index=max(0, len(version_numbers) - 2), key=f"rp_compare_a_{project_id}")
+            second = compare_columns[1].selectbox("With version", version_numbers, index=len(version_numbers) - 1, key=f"rp_compare_b_{project_id}")
+            if st.button("Compare selected snapshots", key=f"rp_compare_run_{project_id}"):
+                try:
+                    comparison = compare_project_versions(
+                        projects, project_id, owner=username, version_a=first, version_b=second
+                    )
+                    st.json(comparison)
+                except Exception as exc:
+                    st.error(f"Version comparison failed: {exc}")
+            restore = st.selectbox("Restore an earlier version as a new version", version_numbers, key=f"rp_restore_version_{project_id}")
+            if st.button("Restore selected snapshot", key=f"rp_restore_run_{project_id}", disabled=archived):
+                try:
+                    st.session_state[PROJECTS_KEY] = restore_project_version(
+                        projects, project_id, owner=username, version_number=restore, now=_now()
+                    )
+                    _persist(username)
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Version restoration failed safely: {exc}")
+        else:
+            st.info("No saved versions are available.")
+
+        st.markdown("#### Full project backup and recovery")
+        st.caption("The archive contains immutable project history, original source files, prepared datasets and source-row lineage.")
+        if st.button("Build complete project archive", key=f"rp_export_run_{project_id}"):
+            try:
+                archive_bytes = _full_archive(project, project_id, username, _state_dict(PREPARED_KEY))
+                st.session_state[f"rp_export_payload_{project_id}"] = archive_bytes
+                st.success(f"Complete archive prepared ({len(archive_bytes):,} bytes). Verify the SHA-256 after downloading.")
+            except Exception as exc:
+                st.error(f"Project archive could not be created: {type(exc).__name__}: {exc}")
+        archive_bytes = st.session_state.get(f"rp_export_payload_{project_id}")
+        if archive_bytes:
+            st.download_button(
+                "Download full project archive",
+                data=archive_bytes,
+                file_name=f"shoir_research_project_{project_id}.zip",
+                mime="application/zip",
+                key=f"rp_export_download_{project_id}",
+            )
+            st.caption("Archive SHA-256: " + hashlib.sha256(archive_bytes).hexdigest())
+
+        restore_upload = st.file_uploader(
+            "Import a complete project archive",
+            type=["zip"],
+            key=f"rp_restore_archive_{project_id}",
+            disabled=archived,
+        )
+        if st.button("Verify and import archive as a new project", key=f"rp_import_archive_{project_id}", disabled=restore_upload is None or archived):
+            try:
+                imported_projects, imported_id, imported_vault, imported_prepared = _import_full_archive(
+                    restore_upload.getvalue(), username
+                )
+                current_vault = _state_dict(VAULT_KEY)
+                current_prepared = _state_dict(PREPARED_KEY)
+                current_vault.update(imported_vault)
+                current_prepared.update(imported_prepared)
+                st.session_state[VAULT_KEY] = current_vault
+                st.session_state[PREPARED_KEY] = current_prepared
+                st.session_state[PROJECTS_KEY] = imported_projects
+                st.session_state["shoir_research_active_project_id"] = imported_id
+                _persist(username)
+                st.success("Project, version history, source hashes and prepared datasets were verified and imported as a new owner-scoped project.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Project archive import refused: {type(exc).__name__}: {exc}")
+
+        st.markdown("#### Activity and evidence records")
+        activity = project.get("activity_log") or []
+        if activity:
+            st.dataframe(pd.DataFrame(activity[-50:]), use_container_width=True, hide_index=True)
+        st.caption("Contribution and permission entries are user-recorded declarations; they do not authenticate authorship, data ownership or institutional approval.")
