@@ -114,3 +114,18 @@ def test_statistical_evidence_validator_flags_invalid_p_value():
     assert report["status"] == "FAILED"
     assert report["counts"]["failed"] >= 1
     assert report["not_performed"]
+
+
+
+def test_independent_optimizer_validator_detects_tampered_supplier_currency():
+    demand, lanes = _network_inputs()
+    result = optimize_multi_period_network(demand, lanes, scenario_id="base", total_budget=100)
+    result["orders"].loc[0, "currency"] = "USD"
+    report = validate_time_phased_network_solution(
+        demand, lanes, result, scenario_id="base", total_budget=100
+    )
+    assert report["status"] == "FAILED"
+    assert any(
+        item["check"] == "supplier_lane_input_consistency"
+        for item in report["confirmed_errors"]
+    )
