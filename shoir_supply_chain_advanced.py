@@ -315,8 +315,18 @@ def analyze_abc_xyz(
         raise ValueError("ABC classification requires positive total usage value.")
     abc = spend.sort_values(ascending=False).to_frame("annual_usage_value")
     abc["cumulative_value_share"] = abc["annual_usage_value"].cumsum() / total_value
+    # Classify a boundary SKU by the cumulative share before its own value is
+    # added. This lets the highest-value item enter A even when that single
+    # item exceeds the A cutoff, matching the common cumulative-value convention.
+    abc["cumulative_share_before_item"] = (
+        abc["cumulative_value_share"]
+        - abc["annual_usage_value"] / total_value
+    )
     abc["ABC"] = np.select(
-        [abc["cumulative_value_share"] <= a_threshold, abc["cumulative_value_share"] <= b_threshold],
+        [
+            abc["cumulative_share_before_item"] < a_threshold,
+            abc["cumulative_share_before_item"] < b_threshold,
+        ],
         ["A", "B"],
         default="C",
     )
