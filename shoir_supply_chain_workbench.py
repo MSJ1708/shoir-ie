@@ -985,6 +985,11 @@ def render_supply_chain_workbench() -> None:
                 value=2.0,
                 key="sc_eoq_holding_cost",
             )
+            cost_currency = st.text_input(
+                "Cost currency (required)",
+                placeholder="e.g. SAR",
+                key="sc_eoq_cost_currency",
+            ).strip().upper()
             eoq_cols2 = st.columns(3)
             working_days = eoq_cols2[0].number_input(
                 "Working days per year",
@@ -1023,6 +1028,7 @@ def render_supply_chain_workbench() -> None:
                         annual_demand_units=annual_demand,
                         order_cost_per_order=order_cost,
                         annual_holding_cost_per_unit=holding_cost,
+                        cost_currency=cost_currency,
                         working_days_per_year=working_days,
                         supplier_lead_time_days=lead_days,
                         safety_stock_units=safety_stock,
@@ -1033,6 +1039,7 @@ def render_supply_chain_workbench() -> None:
                         "annual_demand_units": annual_demand,
                         "order_cost_per_order": order_cost,
                         "annual_holding_cost_per_unit": holding_cost,
+                        "cost_currency": cost_currency,
                         "working_days_per_year": working_days,
                         "supplier_lead_time_days": lead_days,
                         "safety_stock_units": safety_stock,
