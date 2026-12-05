@@ -198,3 +198,18 @@ def test_evidence_bundle_includes_original_source_prepared_rows_and_manifest():
         saved = json.loads(archive.read("manifest.json"))
         assert saved["source_files"][0]["sha256"] == manifest["source_sha256"]
         assert saved["prepared_rows"] == 1
+
+
+
+def test_blank_csv_rows_are_preserved_so_source_row_numbers_do_not_shift():
+    frame, manifest = read_research_source(
+        _csv("id,value\nA,1\n\nB,2\n"),
+        "blank_line.csv",
+    )
+    assert len(frame) == 3
+    source_rows = [
+        json.loads(value)[0]["source_row"]
+        for value in frame[LINEAGE_COLUMN]
+    ]
+    assert source_rows == [2, 3, 4]
+    assert manifest["source_row_numbers"]["last"] == 4
