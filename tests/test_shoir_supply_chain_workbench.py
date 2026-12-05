@@ -143,3 +143,44 @@ def test_procurement_workbench_evidence_combines_delivery_receipt_and_spend_tabl
     ]
     assert combined.loc[combined["metric_type"] == "SUPPLIER_ITEM_FILL", "aggregate_fill_rate_pct"].iloc[0] == 75.0
     assert combined.loc[combined["metric_type"] == "SUPPLIER_ITEM_SPEND", "currency"].iloc[0] == "SAR"
+
+
+
+def test_purchase_order_template_price_field_is_accepted_for_spend_analysis():
+    frame = pd.DataFrame([{
+        "po_id": "P-TEMPLATE",
+        "item_id": "SKU-T",
+        "supplier_id": "SUP-T",
+        "order_date": "2026-01-01",
+        "order_quantity": "4",
+        "unit": "each",
+        "requested_delivery_date": "2026-01-05",
+        "actual_delivery_date": "2026-01-04",
+        "received_quantity": "3",
+        "unit_purchase_price": "12.50",
+        "currency": "SAR",
+    }])
+    result = analyze_purchase_orders(frame)
+    assert result["summary"]["spend_available"] is True
+    spend = result["supplier_item_spend_summary"].iloc[0]
+    assert spend["currency"] == "SAR"
+    assert spend["ordered_spend"] == 50
+    assert spend["received_spend_recorded"] == 37.5
+    assert result["purchase_orders"].loc[0, "unit_price"] == 12.5
+
+
+def test_conflicting_legacy_and_template_po_price_columns_are_refused():
+    frame = pd.DataFrame([{
+        "po_id": "P-TEMPLATE",
+        "item_id": "SKU-T",
+        "supplier_id": "SUP-T",
+        "order_date": "2026-01-01",
+        "order_quantity": "4",
+        "unit": "each",
+        "requested_delivery_date": "2026-01-05",
+        "unit_purchase_price": "12.50",
+        "unit_price": "10.00",
+        "currency": "SAR",
+    }])
+    with pytest.raises(ValueError, match="conflicting values"):
+        analyze_purchase_orders(frame)
