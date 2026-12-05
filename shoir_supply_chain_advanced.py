@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import re
+import re
 from typing import Any, Mapping, Sequence
 
 import numpy as np
