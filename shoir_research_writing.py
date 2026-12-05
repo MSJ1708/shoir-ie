@@ -25,19 +25,22 @@ def _reference_authors(value: Any) -> list[str]:
         values = list(value)
     else:
         values = []
-    return [str(item).strip().rstrip(".") for item in values if str(item).strip()]
+    return [str(item).strip() for item in values if str(item).strip()]
 
 
 def _apa7_author_text(authors: list[str]) -> str:
     if not authors:
         raise ValueError("At least one author or corporate author is required.")
     if len(authors) > 20:
-        return ", ".join(authors[:19]) + ", …, " + authors[-1] + "."
-    if len(authors) == 1:
-        return authors[0] + "."
-    if len(authors) == 2:
-        return authors[0] + ", & " + authors[1] + "."
-    return ", ".join(authors[:-1]) + ", & " + authors[-1] + "."
+        rendered = ", ".join(authors[:19]) + ", …, " + authors[-1]
+    elif len(authors) == 1:
+        rendered = authors[0]
+    elif len(authors) == 2:
+        rendered = authors[0] + ", & " + authors[1]
+    else:
+        rendered = ", ".join(authors[:-1]) + ", & " + authors[-1]
+    # Preserve periods in initials and add only a missing sentence terminator.
+    return rendered if rendered.endswith(".") else rendered + "."
 
 
 def _reference_locator(reference: Mapping[str, Any]) -> str:
@@ -328,6 +331,7 @@ def build_manuscript_docx(
     run.bold = True
     run.font.size = Pt(16)
     doc.add_paragraph("DRAFT — complete and review all sections before academic or competition submission.")
+    doc.add_paragraph("This document is NOT an official organiser template. Confirm the required format with the organiser before submission.")
     doc.add_paragraph("Project: " + (_nonblank(project.get("title")) or "Untitled project"))
     doc.add_paragraph("Authors / affiliation: " + (_nonblank(manuscript.get("authors_affiliation")) or "NOT PROVIDED"))
     doc.add_paragraph("Research status: " + _nonblank(metadata.get("status") or "Planning"))
