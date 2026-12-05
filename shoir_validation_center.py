@@ -186,50 +186,129 @@ def validate_time_phased_network_solution(
 ) -> dict[str, Any]:
     """Independently recompute the critical feasibility checks on an optimizer result."""
     checks: list[dict[str, Any]] = []
-    if not isinstance(result, Mapping) or not isinstance(result.get("orders"), pd.DataFrame) or not isinstance(result.get("inventory_plan"), pd.DataFrame):
+    if not isinstance(result, Mapping):
         return _report([{
             "check": "optimizer_result_structure",
             "status": "FAILED",
-            "detail": "Optimizer result does not contain the expected order and inventory tables.",
+            "detail": "Optimizer result is not a mapping.",
         }])
+    checks.append({
+        "check": "solver_optimality",
+        "status": "PASSED" if result.get("solver_status") == 0 and result.get("status") == "OPTIMAL" else "FAILED",
+        "detail": "Solver reported an optimal solution." if result.get("solver_status") == 0 and result.get("status") == "OPTIMAL" else "Solver did not report a verified optimal status.",
+    })
+    if (
+        not isinstance(result.get("orders"), pd.DataFrame)
+        or not isinstance(result.get("inventory_plan"), pd.DataFrame)
+    ):
+        checks.append({
+            "check": "optimizer_result_tables",
+            "status": "FAILED",
+            "detail": "Optimizer result does not contain the expected order and inventory tables.",
+        })
+        return _report(checks)
     orders = result["orders"].copy()
     inventory = result["inventory_plan"].copy()
-    required_demand = {"sku", "location", "period", "scenario_id", "demand_qty", "initial_inventory", "service_level"}
-    required_lanes = {"sku", "location", "supplier_id", "lead_time_periods", "supplier_capacity_per_period", "minimum_order_quantity", "order_multiple"}
+    required_demand = {
+        "sku", "location", "period", "scenario_id", "demand_qty",
+        "initial_inventory", "service_level",
+    }
+    required_lanes = {
+        "sku", "location", "supplier_id", "unit_cost",
+        "lead_time_periods", "supplier_capacity_per_period",
+        "minimum_order_quantity", "order_multiple",
+    }
     if not required_demand.issubset(demand.columns) or not required_lanes.issubset(supplier_lanes.columns):
-        return _report([{
+        return _report(checks + [{
             "check": "input_schema",
             "status": "FAILED",
             "detail": "Original demand or supplier-lane input is missing required validation fields.",
         }])
     d = demand.loc[demand["scenario_id"].astype(str) == str(scenario_id)].copy()
     if d.empty:
-        return _report([{
+        return _report(checks + [{
             "check": "scenario",
             "status": "FAILED",
             "detail": "Selected scenario has no original demand records.",
         }])
-    if orders.empty:
-        checks.append({
-            "check": "order_rows",
-            "status": "WARNING" if not result.get("recommended_decisions") else "PASSED",
-            "detail": "No supplier orders are present in the returned solution.",
-        })
     required_order_cols = {
         "sku", "location", "supplier_id", "order_period", "arrival_period",
         "lead_time_periods", "order_quantity", "order_multiple",
-        "minimum_order_quantity", "supplier_capacity_per_period",
+        "minimum_order_quantity", "supplier_capacity_per_period", "unit_cost",
     }
     if not required_order_cols.issubset(orders.columns):
-        return _report([{
+        return _report(checks + [{
             "check": "order_schema",
             "status": "FAILED",
             "detail": "Order table is missing fields required for independent verification.",
         }])
+    required_inventory_cols = {
+        "sku", "location", "period", "opening_inventory", "arrivals", "demand_qty",
+        "fulfilled_qty", "unmet_qty", "ending_inventory", "service_level",
+    }
+    if not required_inventory_cols.issubset(inventory.columns):
+        return _report(checks + [{
+            "check": "inventory_schema",
+            "status": "FAILED",
+            "detail": "Inventory plan is missing fields required for independent verification.",
+        }])
+
+    demand_pair_periods = {
+        (str(row["sku"]), str(row["location"]), int(row["period"]))
+        for row in d.to_dict("records")
+    }
+    inventory_pair_periods = {
+        (str(row["sku"]), str(row["location"]), int(row["period"]))
+        for row in inventory.to_dict("records")
+    }
+    checks.append({
+        "check": "demand_inventory_panel",
+        "status": "PASSED" if demand_pair_periods == inventory_pair_periods else "FAILED",
+        "detail": "Inventory output covers exactly the selected demand SKU/location/period panel." if demand_pair_periods == inventory_pair_periods else "Inventory output does not match the selected demand panel.",
+    })
+
+    lane_lookup = {
+        (str(row["sku"]), str(row["location"]), str(row["supplier_id"])): row
+        for row in supplier_lanes.to_dict("records")
+    }
+    lane_errors = []
+    for row in orders.to_dict("records"):
+        key = (str(row["sku"]), str(row["location"]), str(row["supplier_id"]))
+        lane = lane_lookup.get(key)
+        if lane is None:
+            lane_errors.append({"order": key, "reason": "UNKNOWN_SUPPLIER_LANE"})
+            continue
+        for output_key, source_key in (
+            ("unit_cost", "unit_cost"),
+            ("lead_time_periods", "lead_time_periods"),
+            ("minimum_order_quantity", "minimum_order_quantity"),
+            ("order_multiple", "order_multiple"),
+            ("supplier_capacity_per_period", "supplier_capacity_per_period"),
+        ):
+            try:
+                if abs(float(row[output_key]) - float(lane[source_key])) > 1e-6:
+                    lane_errors.append({
+                        "order": key,
+                        "field": output_key,
+                        "reported": row[output_key],
+                        "input": lane[source_key],
+                    })
+            except (TypeError, ValueError):
+                lane_errors.append({"order": key, "field": output_key, "reason": "NON_NUMERIC"})
+    checks.append({
+        "check": "supplier_lane_input_consistency",
+        "status": "PASSED" if not lane_errors else "FAILED",
+        "violations": lane_errors,
+        "detail": "Every chosen lane exists and its costs, lead time, capacity and order rules match the input." if not lane_errors else "One or more order decisions do not match the supplied supplier lane.",
+    })
 
     if not orders.empty:
-        multiples = pd.to_numeric(orders["order_quantity"], errors="coerce") / pd.to_numeric(orders["order_multiple"], errors="coerce")
-        multiple_ok = bool(np.isfinite(multiples.to_numpy(dtype=float)).all() and np.allclose(multiples, np.round(multiples), atol=1e-6))
+        quantities = pd.to_numeric(orders["order_quantity"], errors="coerce")
+        multiples = quantities / pd.to_numeric(orders["order_multiple"], errors="coerce")
+        multiple_ok = bool(
+            np.isfinite(multiples.to_numpy(dtype=float)).all()
+            and np.allclose(multiples, np.round(multiples), atol=1e-6)
+        )
         minimum_ok = bool((orders["order_quantity"] + 1e-6 >= orders["minimum_order_quantity"]).all())
         lead_ok = bool((orders["arrival_period"] == orders["order_period"] + orders["lead_time_periods"]).all())
     else:
@@ -241,20 +320,36 @@ def validate_time_phased_network_solution(
     ])
 
     capacity_errors = []
-    for (supplier, period), group in orders.groupby(["supplier_id", "order_period"], sort=True):
-        lane_capacity = supplier_lanes.loc[supplier_lanes["supplier_id"].astype(str) == str(supplier), "supplier_capacity_per_period"]
-        if lane_capacity.empty:
-            capacity_errors.append({"supplier": supplier, "period": int(period), "reason": "UNKNOWN_SUPPLIER"})
+    suppliers = sorted(supplier_lanes["supplier_id"].astype(str).unique().tolist())
+    periods = sorted(pd.to_numeric(d["period"], errors="raise").astype(int).unique().tolist())
+    for supplier in suppliers:
+        supplier_lanes_for_id = supplier_lanes.loc[
+            supplier_lanes["supplier_id"].astype(str) == supplier
+        ]
+        caps = pd.to_numeric(supplier_lanes_for_id["supplier_capacity_per_period"], errors="coerce").dropna().unique()
+        if len(caps) != 1:
+            capacity_errors.append({"supplier": supplier, "reason": "INCONSISTENT_OR_MISSING_CAPACITY"})
             continue
-        capacity = float(pd.to_numeric(lane_capacity.iloc[0], errors="coerce"))
-        used = float(pd.to_numeric(group["order_quantity"], errors="coerce").sum())
-        if not math.isfinite(capacity) or used > capacity + 1e-6:
-            capacity_errors.append({"supplier": supplier, "period": int(period), "used": used, "capacity": capacity})
+        cap = float(caps[0])
+        for period in periods:
+            used = float(pd.to_numeric(
+                orders.loc[
+                    (orders["supplier_id"].astype(str) == supplier)
+                    & (orders["order_period"] == period),
+                    "order_quantity",
+                ],
+                errors="coerce",
+            ).sum()) if not orders.empty else 0.0
+            if used > cap + 1e-6:
+                capacity_errors.append({
+                    "supplier": supplier, "period": int(period),
+                    "used": used, "capacity": cap,
+                })
     checks.append({
         "check": "supplier_capacity_by_period",
         "status": "PASSED" if not capacity_errors else "FAILED",
         "violations": capacity_errors,
-        "detail": "Supplier capacity limits are met in every order period." if not capacity_errors else "Supplier capacity was exceeded or supplier records were missing.",
+        "detail": "Supplier capacity limits are met in every order period." if not capacity_errors else "Supplier capacity was exceeded or supplier capacity data was inconsistent.",
     })
 
     flow_errors = []
@@ -277,8 +372,11 @@ def validate_time_phased_network_solution(
             ].sum()) if not orders.empty else 0.0
             expected = previous + incoming - float(input_row["demand_qty"]) + float(row["unmet_qty"])
             if (
-                abs(float(row["arrivals"]) - incoming) > 1e-6
+                abs(float(row["opening_inventory"]) - previous) > 1e-6
+                or abs(float(row["arrivals"]) - incoming) > 1e-6
+                or abs(float(row["demand_qty"]) - float(input_row["demand_qty"])) > 1e-6
                 or abs(float(row["ending_inventory"]) - expected) > 1e-6
+                or abs(float(row["fulfilled_qty"]) - (float(input_row["demand_qty"]) - float(row["unmet_qty"]))) > 1e-6
                 or float(row["ending_inventory"]) < -1e-6
                 or float(row["unmet_qty"]) < -1e-6
                 or float(row["unmet_qty"]) > float(input_row["demand_qty"]) + 1e-6
@@ -315,20 +413,53 @@ def validate_time_phased_network_solution(
         "detail": "Every SKU/location meets its stated horizon service target." if not service_errors else "One or more service targets are not met.",
     })
 
+    if "storage_capacity_units" in d.columns:
+        storage_errors = []
+        for location, group in d.groupby("location", sort=True):
+            capacities = pd.to_numeric(group["storage_capacity_units"], errors="coerce").dropna().unique()
+            if len(capacities) > 1:
+                storage_errors.append({"location": str(location), "reason": "INCONSISTENT_STORAGE_CAPACITY"})
+                continue
+            if len(capacities) == 1:
+                for period in periods:
+                    used = float(inventory.loc[
+                        (inventory["location"].astype(str) == str(location))
+                        & (inventory["period"] == period),
+                        "ending_inventory",
+                    ].sum())
+                    if used > float(capacities[0]) + 1e-6:
+                        storage_errors.append({
+                            "location": str(location), "period": int(period),
+                            "used": used, "capacity": float(capacities[0]),
+                        })
+        checks.append({
+            "check": "storage_capacity_by_location_period",
+            "status": "PASSED" if not storage_errors else "FAILED",
+            "violations": storage_errors,
+        })
+
+    purchase_cost = float((orders["order_quantity"] * orders["unit_cost"]).sum()) if not orders.empty else 0.0
     if total_budget is not None:
-        purchase = float((orders["order_quantity"] * orders.get("unit_cost", 0)).sum()) if not orders.empty else 0.0
         checks.append({
             "check": "total_budget",
-            "status": "PASSED" if purchase <= float(total_budget) + 1e-6 else "FAILED",
-            "purchase_cost_recomputed": purchase,
+            "status": "PASSED" if purchase_cost <= float(total_budget) + 1e-6 else "FAILED",
+            "purchase_cost_recomputed": purchase_cost,
             "budget": float(total_budget),
         })
+    reported_purchase = float((result.get("cost_components") or {}).get("purchase_cost") or 0.0)
+    checks.append({
+        "check": "purchase_cost_reconciliation",
+        "status": "PASSED" if abs(reported_purchase - purchase_cost) <= 1e-6 else "FAILED",
+        "recomputed": purchase_cost,
+        "reported": reported_purchase,
+    })
+
     return _report(
         checks,
         not_performed=[
-            "Native solver optimality is not independently proven by these arithmetic checks.",
-            "Demand forecasts, source values, supplier promises, unit comparability and operational assumptions require human/source review.",
-            "Transportation, transfers, expiry, stochastic demand and supplier disruption are not part of this optimizer's model.",
+            "Native solver optimality is not independently proven by arithmetic checks.",
+            "Demand forecasts, source values, supplier promises, unit comparability and operational assumptions require source/human review.",
+            "Transportation, inter-location transfers, expiry, stochastic demand and supplier disruption are not included in this optimizer's model.",
         ],
     )
 
