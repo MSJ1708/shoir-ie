@@ -747,8 +747,34 @@ def render_supply_chain_workbench() -> None:
                     scenarios,
                     key="sc_network_scenario",
                 ) if scenarios else ""
+                scenario_currency = ""
+                if (
+                    selected_scenario
+                    and "cost_currency" in demand_frame.columns
+                    and "currency" in lane_frame.columns
+                ):
+                    demand_currency_values = sorted(
+                        demand_frame.loc[
+                            demand_frame["scenario_id"].astype(str) == str(selected_scenario),
+                            "cost_currency",
+                        ].astype(str).str.strip().str.upper().unique().tolist()
+                    )
+                    lane_currency_values = sorted(
+                        lane_frame["currency"].astype(str).str.strip().str.upper().unique().tolist()
+                    )
+                    scenario_currency = demand_currency_values[0] if len(demand_currency_values) == 1 else ""
+                    st.caption(
+                        f"Selected scenario cost currency: {demand_currency_values}; "
+                        f"supplier-lane currencies: {lane_currency_values}. "
+                        "The optimizer accepts one common matching currency only."
+                    )
+                budget_label = (
+                    f"Optional total purchase budget ({scenario_currency}; blank = no budget constraint)"
+                    if scenario_currency
+                    else "Optional total purchase budget (enter in the one common input currency)"
+                )
                 budget_text = st.text_input(
-                    "Optional total purchase budget (blank = no budget constraint)",
+                    budget_label,
                     key="sc_network_budget",
                 )
                 if st.button(
