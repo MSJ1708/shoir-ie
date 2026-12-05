@@ -47,6 +47,36 @@ def parse_utc(value: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+def measure_recovery_point(
+    manifest: dict[str, Any],
+    restore_started_at: datetime,
+) -> dict[str, Any]:
+    """Validate backup timestamps and measure RPO from verified data completion."""
+    if manifest.get("rpo_measurement_basis") != "DATABASE_AND_STORAGE_DATA_VERIFIED":
+        raise ValueError("Backup manifest does not declare a verified database-and-Storage recovery point.")
+    export_started_at = parse_utc(str(manifest.get("export_started_at_utc") or ""))
+    recovery_point_completed_at = parse_utc(
+        str(manifest.get("recovery_point_completed_at_utc") or "")
+    )
+    manifest_created_at = parse_utc(str(manifest.get("created_at_utc") or ""))
+    restore_started_at = restore_started_at.astimezone(timezone.utc)
+
+    if recovery_point_completed_at < export_started_at:
+        raise ValueError("Verified recovery-point completion cannot precede export start.")
+    if manifest_created_at < recovery_point_completed_at:
+        raise ValueError("Backup manifest creation cannot precede verified recovery-point completion.")
+    if restore_started_at < recovery_point_completed_at:
+        raise ValueError("Restore began before the verified backup recovery point existed.")
+
+    return {
+        "export_started_at": export_started_at,
+        "recovery_point_completed_at": recovery_point_completed_at,
+        "manifest_created_at": manifest_created_at,
+        "rpo_seconds": (restore_started_at - recovery_point_completed_at).total_seconds(),
+        "rpo_measurement_basis": "DATABASE_AND_STORAGE_DATA_VERIFIED",
+    }
+
+
 def safe_object_path(root: Path, bucket_id: str, object_name: str) -> Path:
     if not bucket_id or bucket_id in {".", ".."} or "/" in bucket_id or "\\" in bucket_id:
         raise ValueError("Invalid Storage bucket identifier in backup metadata.")
@@ -666,8 +696,9 @@ def main() -> int:
     if not restore_started_raw:
         raise RuntimeError("Restore start timestamp is missing; refusing to report an incomplete RTO.")
     started_at = parse_utc(restore_started_raw)
-    backup_at = parse_utc(manifest["created_at_utc"])
-    rpo_seconds = max(0.0, (started_at - backup_at).total_seconds())
+    recovery_point = measure_recovery_point(manifest, started_at)
+    backup_at = recovery_point["recovery_point_completed_at"]
+    rpo_seconds = float(recovery_point["rpo_seconds"])
     source_buckets = json.loads(
         (args.recovery_dir / "storage-buckets.json").read_text(encoding="utf-8")
     )
@@ -831,7 +862,11 @@ def main() -> int:
         "shoir_workspace_save_load": "PASS",
         "shoir_logout_revocation": "PASS",
         "shoir_synthetic_account_and_session_cleanup": "PASS",
-        "backup_created_at_utc": backup_at.isoformat(),
+        "backup_export_started_at_utc": recovery_point["export_started_at"].isoformat(),
+        "recovery_point_completed_at_utc": backup_at.isoformat(),
+        "backup_manifest_created_at_utc": recovery_point["manifest_created_at"].isoformat(),
+        "rpo_measurement_basis": recovery_point["rpo_measurement_basis"],
+        "rpo_is_measured_from_verified_data_completion": True,
         "restore_started_at_utc": started_at.isoformat(),
         "restore_completed_at_utc": finished_at.isoformat(),
         "rpo_seconds": round(rpo_seconds, 3),
