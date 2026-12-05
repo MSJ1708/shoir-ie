@@ -20,6 +20,8 @@ from shoir_supply_chain_advanced import (
     analyze_abc_xyz,
     analyze_inventory_ageing,
     analyze_supplier_price_variance,
+    calculate_inventory_turnover,
+    calculate_economic_order_quantity,
     identify_slow_moving_inventory,
     match_inventory_transfers,
     optimize_multi_sku_multi_location,
@@ -420,6 +422,7 @@ def render_supply_chain_workbench() -> None:
             "Physical counts & transfers",
             "ABC/XYZ & supplier prices",
             "Multi-SKU network optimizer",
+            "Turnover & EOQ",
         ])
 
         with analytics_tabs[0]:
@@ -851,5 +854,161 @@ def render_supply_chain_workbench() -> None:
                     _render_project_attachment(
                         "network_multi_sku_milp", network_artifact, evidence_table, network_raw
                     )
+
+        with analytics_tabs[4]:
+            st.subheader("Inventory turnover and days on hand")
+            st.caption(
+                "Supply beginning inventory value, ending inventory value and COGS in the same currency and period. "
+                "The calculation uses the arithmetic average of opening and closing inventory; it is not time-weighted."
+            )
+            turnover_upload = st.file_uploader(
+                "Upload period inventory values and COGS",
+                type=["csv", "xlsx"],
+                key="sc_advanced_turnover_upload",
+            )
+            if st.button(
+                "Calculate inventory turnover",
+                key="sc_advanced_turnover_run",
+                disabled=turnover_upload is None,
+            ):
+                try:
+                    frame, raw = read_supply_chain_upload(turnover_upload)
+                    result = calculate_inventory_turnover(frame)
+                    table = result["records"]
+                    summary = {
+                        key: value for key, value in result.items()
+                        if key != "records"
+                    }
+                    save_supply_chain_result(
+                        "advanced_inventory_turnover",
+                        "Inventory turnover and days on hand",
+                        table,
+                        summary,
+                        turnover_upload,
+                        raw,
+                        "IMPORTED",
+                        "User-supplied beginning/ending inventory values and COGS",
+                        "As supplied by period_id",
+                        "Source currency and period units",
+                    )
+                    st.json(summary)
+                    st.dataframe(table, use_container_width=True, hide_index=True)
+                except Exception as exc:
+                    st.error(f"Turnover calculation refused or failed safely: {type(exc).__name__}: {exc}")
+            saved_turnover = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_inventory_turnover")
+            if saved_turnover and turnover_upload is not None:
+                turnover_table = _load_table(saved_turnover)
+                _render_project_attachment(
+                    "advanced_inventory_turnover",
+                    saved_turnover,
+                    turnover_table,
+                    turnover_upload.getvalue(),
+                )
+
+            st.divider()
+            st.subheader("Economic order quantity (EOQ) scenario")
+            st.caption(
+                "Enter observed or explicitly declared annual demand and cost assumptions. "
+                "The result is a deterministic estimate, not a purchase order."
+            )
+            eoq_cols = st.columns(3)
+            annual_demand = eoq_cols[0].number_input(
+                "Annual demand (units)",
+                min_value=0.0001,
+                value=1200.0,
+                key="sc_eoq_annual_demand",
+            )
+            order_cost = eoq_cols[1].number_input(
+                "Cost per order",
+                min_value=0.0001,
+                value=50.0,
+                key="sc_eoq_order_cost",
+            )
+            holding_cost = eoq_cols[2].number_input(
+                "Annual holding cost per unit",
+                min_value=0.0001,
+                value=2.0,
+                key="sc_eoq_holding_cost",
+            )
+            eoq_cols2 = st.columns(3)
+            working_days = eoq_cols2[0].number_input(
+                "Working days per year",
+                min_value=1.0,
+                value=250.0,
+                key="sc_eoq_working_days",
+            )
+            lead_days = eoq_cols2[1].number_input(
+                "Supplier lead time (days)",
+                min_value=0.0,
+                value=7.0,
+                key="sc_eoq_lead_days",
+            )
+            safety_stock = eoq_cols2[2].number_input(
+                "Safety stock (units)",
+                min_value=0.0,
+                value=0.0,
+                key="sc_eoq_safety_stock",
+            )
+            eoq_cols3 = st.columns(2)
+            moq = eoq_cols3[0].number_input(
+                "Minimum order quantity",
+                min_value=0.0,
+                value=0.0,
+                key="sc_eoq_moq",
+            )
+            multiple = eoq_cols3[1].number_input(
+                "Order multiple",
+                min_value=0.0001,
+                value=1.0,
+                key="sc_eoq_multiple",
+            )
+            if st.button("Calculate EOQ scenario", key="sc_eoq_run", type="primary"):
+                try:
+                    result = calculate_economic_order_quantity(
+                        annual_demand_units=annual_demand,
+                        order_cost_per_order=order_cost,
+                        annual_holding_cost_per_unit=holding_cost,
+                        working_days_per_year=working_days,
+                        supplier_lead_time_days=lead_days,
+                        safety_stock_units=safety_stock,
+                        minimum_order_quantity=moq,
+                        order_multiple=multiple,
+                    )
+                    inputs = {
+                        "annual_demand_units": annual_demand,
+                        "order_cost_per_order": order_cost,
+                        "annual_holding_cost_per_unit": holding_cost,
+                        "working_days_per_year": working_days,
+                        "supplier_lead_time_days": lead_days,
+                        "safety_stock_units": safety_stock,
+                        "minimum_order_quantity": moq,
+                        "order_multiple": multiple,
+                        "assumption_type": "USER_DECLARED_SCENARIO_NOT_OBSERVED_DATA",
+                    }
+                    st.session_state["shoir_supply_chain_eoq_result"] = result
+                    st.session_state["shoir_supply_chain_eoq_inputs"] = inputs
+                except Exception as exc:
+                    st.error(f"EOQ scenario refused or failed: {type(exc).__name__}: {exc}")
+            eoq_result = st.session_state.get("shoir_supply_chain_eoq_result")
+            eoq_inputs = st.session_state.get("shoir_supply_chain_eoq_inputs") or {}
+            if isinstance(eoq_result, dict):
+                st.json(eoq_result)
+                eoq_evidence = pd.DataFrame([{
+                    **eoq_inputs,
+                    **{
+                        key: value for key, value in eoq_result.items()
+                        if isinstance(value, (str, int, float, bool)) or value is None
+                    },
+                }])
+                st.download_button(
+                    "Download EOQ inputs and result",
+                    safe_csv_bytes(eoq_evidence),
+                    "eoq_scenario_evidence.csv",
+                    "text/csv",
+                    key="sc_eoq_export",
+                )
+                st.caption(
+                    "This scenario record is based on user-entered assumptions. It is not an observed operational result."
+                )
 
     st.caption("The existing native T071/T072 simulation tools and existing customer plan entitlements remain unchanged.")
