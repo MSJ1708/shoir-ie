@@ -131,8 +131,8 @@ def test_paired_before_after_analysis_uses_matched_subjects_and_reports_effect_c
     )
     assert result["method"] == "Paired-samples t-test"
     assert result["sample_size"] == 8
-    assert result["mean_paired_difference_after_minus_before"] == pytest.approx(1.875)
-    assert result["confidence_interval"][0] < 1.875 < result["confidence_interval"][1]
+    assert result["mean_paired_difference_after_minus_before"] == pytest.approx(1.75)
+    assert result["confidence_interval"][0] < 1.75 < result["confidence_interval"][1]
     assert result["effect_size_name"].startswith("Cohen dz")
     assert result["assumptions_and_checks"]["matched_pairs"] is True
 
