@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from shoir_simulation_companion import (
+    build_experiment_plan_bundle,
     build_simulation_companion_bundle,
     summarize_simulation_replications,
     validate_simulation_output_import,
