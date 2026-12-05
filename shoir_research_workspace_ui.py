@@ -670,8 +670,9 @@ def _full_archive(
         prepared_id = str(recipe.get("prepared_id") or "")
         if not prepared_id:
             raise ValueError("A prepared dataset has no stable identifier; complete export was refused.")
-        if isinstance(prepared.get(prepared_id), pd.DataFrame):
-            continue
+        # Always pass through the verified loader, including when a cached
+        # DataFrame exists. It compares the current frame fingerprint with the
+        # immutable saved recipe and rebuilds from raw sources if mutated.
         left_reference = str(recipe.get("left_dataset_id") or "")
         right_reference = str(recipe.get("right_dataset_id") or "")
         left = _load_dataset_option(project_record, left_reference, username)
@@ -1620,30 +1621,20 @@ def render_research_project_workspace(username: str) -> None:
                 except Exception as exc:
                     st.error(f"Source dataset could not be loaded: {exc}")
             else:
-                frame = prepared_map.get(dataset_key)
+                try:
+                    # Verify a cached prepared table against its immutable recipe
+                    # before exposing it to analysis or export.
+                    frame = _load_dataset_option(
+                        project, "prepared:" + dataset_key, username
+                    )
+                except Exception as exc:
+                    frame = None
+                    st.error(
+                        f"Prepared dataset integrity check failed; use the saved sources/recipe to investigate. "
+                        f"{type(exc).__name__}: {exc}"
+                    )
                 if not isinstance(frame, pd.DataFrame):
-                    st.warning("This prepared table is not loaded in the current session. Rebuild it from the saved source references and join specification.")
-                    recipe = next((item for item in prepared_records if str(item.get("prepared_id")) == dataset_key), None)
-                    if recipe and st.button("Rebuild from saved join specification", key=f"rp_rebuild_{project_id}_{dataset_key}", disabled=archived):
-                        try:
-                            left = _load_dataset_option(project, str(recipe["left_dataset_id"]), username)
-                            right = _load_dataset_option(project, str(recipe["right_dataset_id"]), username)
-                            rebuilt, report = join_research_datasets(
-                                left, right,
-                                left_key=str(recipe["left_key"]),
-                                right_key=str(recipe["right_key"]),
-                                how=str(recipe["join_type"]),
-                                relationship=str(recipe["relationship"]),
-                                confirm_many_to_many=bool(recipe.get("confirm_many_to_many")),
-                            )
-                            if _frame_fingerprint(rebuilt) != recipe.get("data_sha256"):
-                                raise ValueError("Rebuilt table fingerprint differs from the saved result; source or transformation history changed.")
-                            prepared_map[dataset_key] = rebuilt
-                            st.session_state[PREPARED_KEY] = prepared_map
-                            st.success("Prepared dataset rebuilt and fingerprint verified.")
-                            st.rerun()
-                        except Exception as exc:
-                            st.error(f"Rebuild refused: {type(exc).__name__}: {exc}")
+                    st.warning("This prepared table could not be loaded or verified. It cannot be analysed until the source/recipe integrity check succeeds.")
             if isinstance(frame, pd.DataFrame):
                 st.caption(f"{len(frame):,} rows · {len(frame.columns):,} columns · SHA-256 { _frame_fingerprint(frame) }")
                 columns = [str(column) for column in frame.columns if str(column) not in {LINEAGE_COLUMN, JOIN_STATUS_COLUMN}]
