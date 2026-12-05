@@ -354,7 +354,7 @@ def render_supply_chain_workbench() -> None:
 
     with tabs[1]:
         st.subheader("Procurement and supplier delivery performance")
-        st.caption("Required: po_id, item_id, supplier_id, order_date, order_quantity, unit, requested_delivery_date. Optional: actual_delivery_date and aggregate received_quantity per PO for partial-delivery/fill-rate analysis; unit_price and currency together for procurement-spend analysis. Blank receipt quantities remain unknown, not zero.")
+        st.caption("Required: po_id, item_id, supplier_id, order_date, order_quantity, unit, requested_delivery_date. Optional: actual_delivery_date and aggregate received_quantity per PO for partial-delivery/fill-rate analysis; unit_purchase_price (or legacy unit_price) and currency together for procurement-spend analysis. Blank receipt quantities remain unknown, not zero.")
         st.download_button(
             "Download CSV template",
             safe_csv_bytes(pd.DataFrame(columns=["po_id","item_id","supplier_id","order_date","order_quantity","unit","requested_delivery_date","actual_delivery_date","received_quantity","unit_price","currency"])),
