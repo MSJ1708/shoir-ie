@@ -191,3 +191,15 @@ def render_research_ai(tier: str, username: str) -> None:
         "Question → Hypothesis → Protocol → Data → Analysis → Uncertainty → "
         "Reproducibility → Manuscript → Review"
     )
+
+    # Keep the academic deliverables workflow inside the existing Research AI
+    # module; do not add a separate competition-branded customer-facing page.
+    from shoir_research_deliverables import render_research_deliverables
+
+    render_research_deliverables(
+        tier,
+        username,
+        protocol=protocol,
+        dataset=df,
+        study_id=(protocol or {}).get("study_id") if isinstance(protocol, dict) else None,
+    )
