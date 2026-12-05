@@ -519,11 +519,14 @@ def join_research_datasets(
         raise ValueError("Both selected join-key columns must exist.")
     if LINEAGE_COLUMN not in left.columns or LINEAGE_COLUMN not in right.columns:
         raise ValueError("Both source tables must carry row-level source lineage.")
-    if JOIN_STATUS_COLUMN in left.columns or JOIN_STATUS_COLUMN in right.columns:
-        raise ValueError(f"Rename or remove the reserved {JOIN_STATUS_COLUMN} column before another join.")
-
     l = left.copy()
     r = right.copy()
+    # A prepared table can participate in a subsequent join. The prior join
+    # outcome remains recorded in the previous transformation report; the
+    # current row's full source lineage remains in LINEAGE_COLUMN. Remove only
+    # the prior stage's single-row match indicator before creating the next.
+    l.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
+    r.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
     l_missing = int(l[left_key].isna().sum() + l[left_key].astype(str).str.strip().eq("").sum())
     r_missing = int(r[right_key].isna().sum() + r[right_key].astype(str).str.strip().eq("").sum())
     l_dup = int(l.loc[l[left_key].notna(), left_key].astype(str).duplicated().sum())
@@ -562,6 +565,8 @@ def join_research_datasets(
     # the source data. A temporary positional ID maps rows back to their lineage.
     l = left.copy().reset_index(drop=True)
     r = right.copy().reset_index(drop=True)
+    l.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
+    r.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
     l["__join_left_position"] = np.arange(len(l), dtype=np.int64)
     r["__join_right_position"] = np.arange(len(r), dtype=np.int64)
     l.drop(columns=[LINEAGE_COLUMN], inplace=True)
