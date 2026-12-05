@@ -307,7 +307,14 @@ def validate_time_phased_network_solution(
             ("supplier_capacity_per_period", "supplier_capacity_per_period"),
         ):
             try:
-                if abs(float(row[output_key]) - float(lane[source_key])) > 1e-6:
+                if source_key == "currency":
+                    matches = (
+                        str(row[output_key]).strip().upper()
+                        == str(lane[source_key]).strip().upper()
+                    )
+                else:
+                    matches = abs(float(row[output_key]) - float(lane[source_key])) <= 1e-6
+                if not matches:
                     lane_errors.append({
                         "order": key,
                         "field": output_key,
@@ -315,7 +322,7 @@ def validate_time_phased_network_solution(
                         "input": lane[source_key],
                     })
             except (TypeError, ValueError):
-                lane_errors.append({"order": key, "field": output_key, "reason": "NON_NUMERIC"})
+                lane_errors.append({"order": key, "field": output_key, "reason": "INVALID_VALUE"})
     checks.append({
         "check": "supplier_lane_input_consistency",
         "status": "PASSED" if not lane_errors else "FAILED",
