@@ -287,3 +287,34 @@ def test_descriptive_statistics_reconciles_blank_missing_non_numeric_and_nonfini
         result["n_valid"] + result["n_missing"]
         + result["n_non_numeric"] + result["n_non_finite"]
     ) == len(frame)
+
+
+
+def test_holdout_regression_uses_positional_rows_when_source_index_labels_repeat():
+    rows = []
+    for group in range(10):
+        for repeat in range(2):
+            x = group * 2 + repeat + 1
+            rows.append({
+                "subject_id": f"S{group:02d}",
+                "x": x,
+                "y": 3 * x + 2,
+            })
+    frame = pd.DataFrame(rows)
+    # Simulate a source frame created by concatenating tables that retained
+    # their original index labels.
+    frame.index = [index // 2 for index in range(len(frame))]
+    assert frame.index.has_duplicates
+    result = run_holdout_regression(
+        frame,
+        feature_columns=["x"],
+        target_column="y",
+        test_fraction=0.3,
+        random_seed=11,
+        split_strategy="group",
+        group_column="subject_id",
+    )
+    assert result["sample_size"] == 20
+    assert result["train_rows"] + result["holdout_rows"] == 20
+    assert result["partition_overlap"] is False
+    assert result["group_overlap"] is False
