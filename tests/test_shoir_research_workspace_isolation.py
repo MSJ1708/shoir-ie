@@ -204,3 +204,39 @@ def test_research_workspace_loader_refuses_cross_account_owner_reference(monkeyp
     )
     with pytest.raises(PermissionError, match="same authenticated account"):
         workspace._ensure_loaded("student-b")
+
+
+
+def test_source_file_lineage_resolves_unprefixed_original_dataset_ids_and_chained_prepared_ids():
+    from shoir_research_workspace_ui import (
+        _normalise_dataset_reference,
+        _source_file_ids_for_dataset_option,
+    )
+
+    project = {
+        "content": {
+            "datasets": [
+                {"dataset_id": "dataset-a", "file_id": "file-a"},
+                {"dataset_id": "dataset-b", "file_id": "file-b"},
+                {"dataset_id": "dataset-c", "file_id": "file-c"},
+            ],
+            "prepared_datasets": [
+                {
+                    "prepared_id": "prepared-ab",
+                    "left_dataset_id": "source:dataset-a",
+                    "right_dataset_id": "source:dataset-b",
+                },
+                {
+                    "prepared_id": "prepared-abc",
+                    "left_dataset_id": "prepared:prepared-ab",
+                    "right_dataset_id": "source:dataset-c",
+                },
+            ],
+        }
+    }
+    assert _normalise_dataset_reference(project, "dataset-a") == "source:dataset-a"
+    assert _normalise_dataset_reference(project, "prepared-abc") == "prepared:prepared-abc"
+    assert _source_file_ids_for_dataset_option(project, "dataset-a") == {"file-a"}
+    assert _source_file_ids_for_dataset_option(project, "prepared:prepared-abc") == {
+        "file-a", "file-b", "file-c"
+    }
