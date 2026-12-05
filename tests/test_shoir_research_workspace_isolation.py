@@ -151,3 +151,56 @@ def test_research_record_json_normalization_handles_pandas_and_nonfinite_values(
     assert normalized["timestamp"] == "2026-12-05T00:00:00+00:00"
     assert normalized["nested"] == [None, None, "kept"]
     json.dumps(normalized, allow_nan=False)
+
+
+
+def test_research_workspace_loader_refuses_authenticated_non_research_pack_user(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    import shoir_research_workspace_ui as workspace
+
+    state = {
+        "authenticated": True,
+        "current_user": "student-a",
+        "user_tier": "Enterprise",
+    }
+    monkeypatch.setattr(workspace, "st", SimpleNamespace(session_state=state))
+    monkeypatch.setattr(
+        workspace,
+        "require_tool_access",
+        lambda tier, code: (_ for _ in ()).throw(PermissionError("T090 required")),
+    )
+    monkeypatch.setattr(
+        workspace,
+        "load_user_workspace",
+        lambda username, target: pytest.fail("Workspace must not load before the tier check."),
+    )
+    with pytest.raises(PermissionError, match="T090 required"):
+        workspace._ensure_loaded("student-a")
+
+
+def test_research_workspace_loader_refuses_cross_account_owner_reference(monkeypatch):
+    from types import SimpleNamespace
+
+    import pytest
+    import shoir_research_workspace_ui as workspace
+
+    state = {
+        "authenticated": True,
+        "current_user": "student-a",
+        "user_tier": "Research Pack ($30 add-on)",
+    }
+    monkeypatch.setattr(workspace, "st", SimpleNamespace(session_state=state))
+    monkeypatch.setattr(
+        workspace,
+        "require_tool_access",
+        lambda tier, code: pytest.fail("Owner mismatch must be checked before entitlement."),
+    )
+    monkeypatch.setattr(
+        workspace,
+        "load_user_workspace",
+        lambda username, target: pytest.fail("Cross-account workspace loading is forbidden."),
+    )
+    with pytest.raises(PermissionError, match="same authenticated account"):
+        workspace._ensure_loaded("student-b")
