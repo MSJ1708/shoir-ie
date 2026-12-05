@@ -191,7 +191,13 @@ def _load_source_file(vault: dict[str, Any], file_id: str, username: str) -> byt
         raise PermissionError("Source file is unavailable or is not owned by this user.")
     try:
         compressed = base64.b64decode(str(record["content_b64"]), validate=True)
-        raw = zlib.decompress(compressed, max_length=MAX_UPLOAD_BYTES + 1)
+        inflater = zlib.decompressobj()
+        raw = inflater.decompress(compressed, MAX_UPLOAD_BYTES + 1)
+        if len(raw) > MAX_UPLOAD_BYTES or inflater.unconsumed_tail:
+            raise ValueError("Decompressed source exceeds the per-file limit.")
+        raw += inflater.flush()
+        if len(raw) > MAX_UPLOAD_BYTES or not inflater.eof or inflater.unused_data:
+            raise ValueError("Compressed source stream is incomplete, oversized or contains trailing data.")
     except Exception as exc:
         raise ValueError("Stored source file is corrupt or cannot be decompressed.") from exc
     if len(raw) != int(record.get("raw_bytes") or -1):
@@ -285,8 +291,12 @@ def _full_archive(
         for item in content.get("prepared_datasets") or []:
             prepared_id = str(item.get("prepared_id") or "")
             frame = prepared.get(prepared_id)
-            if not prepared_id or not isinstance(frame, pd.DataFrame):
-                continue
+            if not prepared_id:
+                raise ValueError("Prepared dataset has no stable identifier.")
+            if not isinstance(frame, pd.DataFrame):
+                raise ValueError(
+                    f"Prepared dataset {prepared_id} is not loaded. Rebuild it from its saved source references before exporting."
+                )
             payload = safe_csv_bytes(frame)
             relative = f"prepared_tables/{prepared_id}.csv"
             archive.writestr(relative, payload)
