@@ -513,36 +513,12 @@ def _record_project_output(
     projects = _state_dict(PROJECTS_KEY)
     project = _get_project(projects, project_id, username)
     content = copy.deepcopy(dict(project.get("content") or {}))
-    prepared_id = ""
     dataset_reference = str(record.get("dataset") or "")
-    source_file_ids: list[str] = []
-
-    if dataset_reference.startswith("source:"):
-        dataset_id = dataset_reference.split(":", 1)[1]
-        source = next(
-            (item for item in content.get("datasets", [])
-             if isinstance(item, dict) and str(item.get("dataset_id")) == dataset_id),
-            None,
-        )
-        if source and source.get("file_id"):
-            source_file_ids.append(str(source["file_id"]))
-    elif dataset_reference.startswith("prepared:"):
-        prepared_id = dataset_reference.split(":", 1)[1]
-        recipe = next(
-            (item for item in content.get("prepared_datasets", [])
-             if isinstance(item, dict) and str(item.get("prepared_id")) == prepared_id),
-            None,
-        )
-        if recipe:
-            source_ids = {str(recipe.get("left_dataset_id") or ""), str(recipe.get("right_dataset_id") or "")}
-            for dataset in content.get("datasets", []):
-                if (
-                    isinstance(dataset, dict)
-                    and str(dataset.get("dataset_id")) in source_ids
-                    and dataset.get("file_id")
-                ):
-                    source_file_ids.append(str(dataset["file_id"]))
-
+    source_file_ids = (
+        sorted(_source_file_ids_for_dataset_option(project, dataset_reference))
+        if dataset_reference.startswith(("source:", "prepared:"))
+        else []
+    )
     record["source_file_ids"] = sorted(set(source_file_ids))
     source_metadata = content.get("source_files") or {}
     source_names = [
