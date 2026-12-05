@@ -429,6 +429,11 @@ def _record_project_output(
                     source_file_ids.append(str(dataset["file_id"]))
 
     record["source_file_ids"] = sorted(set(source_file_ids))
+    source_metadata = content.get("source_files") or {}
+    source_names = [
+        str(source_metadata.get(file_id, {}).get("filename") or file_id)
+        for file_id in record["source_file_ids"]
+    ]
     if collection == "analysis_records":
         result = record.get("result")
         if isinstance(result, list):
@@ -461,6 +466,12 @@ def _record_project_output(
         record["output_sha256"] = output_sha256
         record["output_rows"] = int(len(table))
         record["output_columns"] = [str(column) for column in table.columns]
+        record["source_sha256"] = str(record.get("data_sha256") or "")
+        record["source_reference"] = (
+            "Prepared dataset fingerprint " + str(record.get("data_sha256") or "")
+            + (" · original file(s): " + ", ".join(source_names) if source_names else " · source file reference not available")
+        )
+        record["provenance"] = "PROJECT_LINKED_DATASET_COMPUTATION"
         evidence = {
             "evidence_id": str(record.get("record_id") or output_file_id),
             "file_id": output_file_id,
