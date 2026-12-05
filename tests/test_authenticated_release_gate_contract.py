@@ -62,7 +62,9 @@ def test_authenticated_gate_requires_explicit_staging_targets_and_guard():
     assert "shoir-ie-app.streamlit.app" in guard
     assert "https://shoir-ie-app.streamlit.app/" not in browser
     assert "https://shoir-ie-app.streamlit.app/" not in module_matrix
-    assert "There is intentionally no default application URL" in docs
+    assert "candidate_branch" in docs
+    assert "candidate_sha" in docs
+    assert "does not submit any test-account credentials unless the hosted SHA matches exactly" in docs
 
 
 def test_staging_app_must_declare_staging_and_refuses_production_backend_fallback():
