@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+
+import pandas as pd
+from docx import Document
+from pptx import Presentation
+
+from shoir_research_deliverables import (
+    build_abstract_docx,
+    build_abstract_text,
+    build_oral_presentation_pptx,
+    build_paper_docx,
+    build_poster_pptx,
+    build_qa_guide,
+    build_readiness_report,
+    build_submission_bundle,
+    dataset_profile,
+)
+
+
+def complete_brief():
+    return {
+        "title":"Beyond Downtime",
+        "project_type":"Supply Chain & Logistics case study",
+        "authors":"Author Name",
+        "affiliation":"University",
+        "contact":"author@example.invalid",
+        "conference":"Research conference",
+        "research_question":"How does the proposed policy affect the primary operational outcome?",
+        "problem_statement":"A documented operational problem requires a measurable improvement.",
+        "objectives":"Compare the baseline with the defined improvement scenario using the same demand assumptions.",
+        "background":"The case is motivated by a documented operating need.",
+        "literature_review":"[Insert verified literature synthesis and identify the supported gap.]",
+        "data_source":"Authorized, de-identified operational records; source and date range to be confirmed.",
+        "data_collection":"Records are cleaned using documented inclusion rules and unit checks.",
+        "methodology":"A constrained network optimization model compares the baseline and proposed policy.",
+        "results":"[Insert actual computed findings after the analysis is run.]",
+        "statistical_analysis":"[Insert suitable statistical tests and uncertainty after checking the study design.]",
+        "validation":"Capacity, inventory balance and objective values are independently reconciled.",
+        "discussion":"Interpretation must remain within the observed case and model assumptions.",
+        "conclusion":"[Write conclusions only after results have been independently checked.]",
+        "limitations":"The model is single-echelon and does not include lead times or stochastic demand.",
+        "references":"[Replace with verified complete bibliographic references.]",
+        "keywords":"supply chain, operations research, inventory",
+        "case_context":"A real operating case; organization and personal details are anonymized.",
+        "baseline_definition":"The current sourcing and inventory process based on the authorized case data.",
+        "improvement_scenario":"A time-phased sourcing and inventory plan.",
+        "data_is_synthetic":False,
+        "data_permission_confirmed":False,
+        "evidence_reviewed":False,
+    }
+
+
+def test_readiness_audit_is_conservative_and_never_self_certifies_submission():
+    report = build_readiness_report(complete_brief(), has_dataset=True)
+    assert report["submission_ready"] is False
+    assert report["status"] == "IN_PROGRESS"
+    assert report["workstreams"]["Undergraduate Student Paper"]["missing"] == []
+    supply = report["workstreams"]["Supply Chain & Logistics case study"]
+    assert "Confirm data source authorization and permitted use" in supply["missing"]
+    assert report["checks"][-1]["status"] == "SUPPLIED"
+
+
+def test_synthetic_data_is_explicitly_flagged_for_real_life_supply_chain_case():
+    brief = complete_brief()
+    brief["data_is_synthetic"] = True
+    report = build_readiness_report(brief)
+    supply = report["workstreams"]["Supply Chain & Logistics case study"]
+    assert any("Real-world case data required" in item for item in supply["missing"])
+    assert report["data_is_synthetic"] is True
+
+
+def test_abstract_generation_uses_only_supplied_content():
+    brief = complete_brief()
+    text = build_abstract_text(brief)
+    assert "Purpose:" in text
+    assert "Results:" in text
+    assert "[Insert actual computed findings" in text
+    assert "invented p-value" not in text.lower()
+
+
+def test_dataset_profile_contains_hash_and_no_raw_rows():
+    frame = pd.DataFrame({"Demand":[10,20,30],"Site":["A","B","A"]})
+    profile = dataset_profile(frame)
+    assert profile["rows"] == 3
+    assert profile["numeric_columns"] == ["Demand"]
+    assert profile["duplicate_rows"] == 0
+    assert len(profile["dataset_sha256"]) == 64
+    assert profile["raw_dataset_included"] is False
+    assert "A" not in json.dumps(profile["numeric_summary"])
+
+
+def test_abstract_and_paper_docx_are_valid_and_include_project_content():
+    brief = complete_brief()
+    abstract = Document(io.BytesIO(build_abstract_docx(brief)))
+    paper = Document(io.BytesIO(build_paper_docx(brief)))
+    abstract_text = "\n".join(p.text for p in abstract.paragraphs)
+    paper_text = "\n".join(p.text for p in paper.paragraphs)
+    assert "Beyond Downtime" in abstract_text
+    assert "Abstract" in abstract_text
+    assert "Beyond Downtime" in paper_text
+    assert "Literature Review" in paper_text
+    assert "Results" in paper_text
+    assert "References" in paper_text
+
+
+def test_poster_is_one_editable_30_by_40_inch_slide():
+    brief = complete_brief()
+    series = pd.Series([10,20],index=["Baseline","Proposed"])
+    presentation = Presentation(io.BytesIO(build_poster_pptx(brief,chart_series=series,chart_title="Demand")))
+    assert len(presentation.slides) == 1
+    assert round(presentation.slide_width / 914400,2) == 30.00
+    assert round(presentation.slide_height / 914400,2) == 40.00
+    text = "\n".join(shape.text for shape in presentation.slides[0].shapes if shape.has_text_frame)
+    assert "Beyond Downtime" in text
+    assert "Results" in text
+
+
+def test_oral_deck_has_twelve_minute_paced_sections_and_nine_content_slides():
+    presentation = Presentation(io.BytesIO(build_oral_presentation_pptx(complete_brief())))
+    assert len(presentation.slides) == 10
+    footers = [
+        shape.text
+        for slide in presentation.slides
+        for shape in slide.shapes
+        if shape.has_text_frame and "Total talk 12 min" in shape.text
+    ]
+    assert len(footers) == 9
+    assert all("Q&A" in footer for footer in footers)
+
+
+def test_qa_guide_and_bundle_are_complete_but_exclude_raw_dataset_rows():
+    brief = complete_brief()
+    qa = build_qa_guide(brief)
+    assert "Claim → Evidence → Method" in qa
+    assert "What is new compared" in qa
+    frame = pd.DataFrame({"Demand":[10,20],"PrivateNote":["DO_NOT_EXPORT_ROW_A","DO_NOT_EXPORT_ROW_B"]})
+    bundle = build_submission_bundle(brief,dataset=frame,chart_series=frame["Demand"])
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        names = set(archive.namelist())
+        assert {
+            "abstract_draft.docx",
+            "paper_draft.docx",
+            "poster_30x40in_draft.pptx",
+            "oral_presentation_12min_draft.pptx",
+            "panel_qa_practice.md",
+            "readiness_report.json",
+            "research_brief.json",
+            "dataset_profile.json",
+            "README_REVIEW_BEFORE_SUBMISSION.txt",
+        }.issubset(names)
+        payloads = b"\n".join(archive.read(name) for name in names)
+        assert b"DO_NOT_EXPORT_ROW_A" not in payloads
+        assert b"DO_NOT_EXPORT_ROW_B" not in payloads
+        readiness = json.loads(archive.read("readiness_report.json"))
+        assert readiness["submission_ready"] is False
