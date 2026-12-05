@@ -101,6 +101,23 @@ def _load_table(record: dict[str, Any]) -> pd.DataFrame:
     return pd.read_json(io.StringIO(str(record["table_json"])), orient="split")
 
 
+def _build_input_evidence_zip(files: list[tuple[str, bytes]], manifest: dict[str, Any]) -> bytes:
+    """Build a deterministic ZIP so an identical source pair has an identical hash."""
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for filename, raw in files:
+            safe_path = str(filename).replace("\\", "/").lstrip("/")
+            info = zipfile.ZipInfo(safe_path, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            archive.writestr(info, raw)
+        info = zipfile.ZipInfo("manifest.json", date_time=(1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o600 << 16
+        archive.writestr(info, json.dumps(manifest, sort_keys=True, indent=2).encode("utf-8"))
+    return output.getvalue()
+
+
 def _render_project_attachment(
     artifact_key: str,
     record: dict[str, Any],
@@ -442,17 +459,16 @@ def render_supply_chain_workbench() -> None:
                     result = reconcile_physical_counts(ledger, counts)
                     table = result["records"]
                     summary = {k: v for k, v in result.items() if k != "records"}
-                    source_bundle = io.BytesIO()
-                    with zipfile.ZipFile(source_bundle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-                        bundle.writestr("ledger/" + str(ledger_upload.name).replace("\\", "/").split("/")[-1], ledger_raw)
-                        bundle.writestr("physical_counts/" + str(count_upload.name).replace("\\", "/").split("/")[-1], counts_raw)
-                        bundle.writestr("manifest.json", json.dumps({
-                            "ledger_filename": str(ledger_upload.name),
-                            "ledger_sha256": hashlib.sha256(ledger_raw).hexdigest(),
-                            "count_filename": str(count_upload.name),
-                            "count_sha256": hashlib.sha256(counts_raw).hexdigest(),
-                        }, sort_keys=True, indent=2))
-                    combined_raw = source_bundle.getvalue()
+                    manifest = {
+                        "ledger_filename": str(ledger_upload.name),
+                        "ledger_sha256": hashlib.sha256(ledger_raw).hexdigest(),
+                        "count_filename": str(count_upload.name),
+                        "count_sha256": hashlib.sha256(counts_raw).hexdigest(),
+                    }
+                    combined_raw = _build_input_evidence_zip([
+                        ("ledger/" + str(ledger_upload.name).replace("\\", "/").split("/")[-1], ledger_raw),
+                        ("physical_counts/" + str(count_upload.name).replace("\\", "/").split("/")[-1], counts_raw),
+                    ], manifest)
                     combined_upload = type(
                         "CombinedEvidenceUpload",
                         (),
@@ -473,18 +489,18 @@ def render_supply_chain_workbench() -> None:
             if saved_count and ledger_upload is not None and count_upload is not None:
                 ledger_current = ledger_upload.getvalue()
                 counts_current = count_upload.getvalue()
-                source_bundle = io.BytesIO()
-                with zipfile.ZipFile(source_bundle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-                    bundle.writestr("ledger/" + str(ledger_upload.name).replace("\\", "/").split("/")[-1], ledger_current)
-                    bundle.writestr("physical_counts/" + str(count_upload.name).replace("\\", "/").split("/")[-1], counts_current)
-                    bundle.writestr("manifest.json", json.dumps({
-                        "ledger_filename": str(ledger_upload.name),
-                        "ledger_sha256": hashlib.sha256(ledger_current).hexdigest(),
-                        "count_filename": str(count_upload.name),
-                        "count_sha256": hashlib.sha256(counts_current).hexdigest(),
-                    }, sort_keys=True, indent=2))
+                manifest = {
+                    "ledger_filename": str(ledger_upload.name),
+                    "ledger_sha256": hashlib.sha256(ledger_current).hexdigest(),
+                    "count_filename": str(count_upload.name),
+                    "count_sha256": hashlib.sha256(counts_current).hexdigest(),
+                }
+                combined_raw = _build_input_evidence_zip([
+                    ("ledger/" + str(ledger_upload.name).replace("\\", "/").split("/")[-1], ledger_current),
+                    ("physical_counts/" + str(count_upload.name).replace("\\", "/").split("/")[-1], counts_current),
+                ], manifest)
                 _render_project_attachment(
-                    "advanced_physical_count", saved_count, _load_table(saved_count), source_bundle.getvalue()
+                    "advanced_physical_count", saved_count, _load_table(saved_count), combined_raw
                 )
 
             st.divider()
