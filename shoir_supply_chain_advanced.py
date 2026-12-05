@@ -1376,6 +1376,7 @@ def calculate_inventory_turnover(
     closing_value_column: str = "ending_inventory_value",
     cogs_column: str = "cogs_value",
     period_days_column: str = "period_days",
+    period_column: str = "period_id",
 ) -> dict[str, Any]:
     """Calculate inventory turnover using the arithmetic mean of opening/closing value.
 
@@ -1384,7 +1385,7 @@ def calculate_inventory_turnover(
     average when only beginning/end balances are supplied.
     """
     required = [
-        item_column, location_column, currency_column,
+        item_column, location_column, currency_column, period_column,
         opening_value_column, closing_value_column, cogs_column,
         period_days_column,
     ]
@@ -1394,7 +1395,9 @@ def calculate_inventory_turnover(
         d[column] = d[column].astype(str).str.strip()
         if d[column].eq("").any():
             raise ValueError(f"{column} contains blank values.")
-    if d.duplicated([item_column, location_column, currency_column, period_days_column]).any():
+    if d[period_column].isna().any() or d[period_column].astype(str).str.strip().eq("").any():
+        raise ValueError("period_id contains missing values.")
+    if d.duplicated([item_column, location_column, currency_column, period_column]).any():
         raise ValueError("Inventory turnover input contains duplicate item/location/currency/period rows.")
     for column in (opening_value_column, closing_value_column, cogs_column, period_days_column):
         d[column] = _number(d[column], column, allow_zero=True)
