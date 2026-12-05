@@ -1,0 +1,540 @@
+"""Safe multi-file research data intake, relational joins and source-row lineage.
+
+This module is deliberately independent of Streamlit. It never mutates source
+files, silently drops records, guesses join keys, or evaluates spreadsheet
+formulas. Every prepared row carries a JSON list of its contributing source
+file/sheet/row references.
+"""
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import zipfile
+from collections import Counter
+from pathlib import PurePath
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_TOTAL_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_ROWS = 500_000
+MAX_COLUMNS = 250
+MAX_JOIN_ROWS = 1_000_000
+LINEAGE_COLUMN = "__source_lineage_json"
+JOIN_STATUS_COLUMN = "__join_status"
+
+_ROLE_PATTERNS = {
+    "identifier": (r"\bid\b", r"_id$", r"code$", r"number$"),
+    "date": (r"date", r"datetime", r"timestamp", r"\btime\b"),
+    "quantity": (r"qty", r"quantity", r"units?", r"count", r"volume"),
+    "cost": (r"cost", r"price", r"amount", r"spend", r"value"),
+    "category": (r"category", r"type", r"class", r"group", r"segment"),
+    "location": (r"location", r"site", r"warehouse", r"plant", r"store", r"facility"),
+    "supplier": (r"supplier", r"vendor", r"provider"),
+    "product": (r"product", r"sku", r"item", r"material", r"part"),
+    "unit": (r"\bunit\b", r"uom", r"measure"),
+}
+
+
+def _safe_filename(filename: str) -> str:
+    raw = str(filename or "").replace("\\", "/").split("/")[-1].strip()
+    raw = re.sub(r"[^A-Za-z0-9._ -]+", "_", raw).strip(" .")
+    if not raw or raw in {".", ".."}:
+        raise ValueError("A safe, non-empty source filename is required.")
+    return raw[:180]
+
+
+def _check_xlsx_container(raw: bytes) -> None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            bad = archive.testzip()
+            if bad:
+                raise ValueError(f"Excel workbook contains a corrupt ZIP member: {bad[:80]}")
+            infos = archive.infolist()
+            total_uncompressed = sum(item.file_size for item in infos)
+            if len(infos) > 2_000 or total_uncompressed > 150 * 1024 * 1024:
+                raise ValueError("Excel workbook expands beyond the safe 150 MiB processing limit.")
+            for item in infos:
+                if item.compress_size and item.file_size / item.compress_size > 200:
+                    raise ValueError("Excel workbook contains an unusually high compression ratio.")
+                if item.file_size > 80 * 1024 * 1024:
+                    raise ValueError("Excel workbook contains an oversized embedded member.")
+            names = set(archive.namelist())
+            if "[Content_Types].xml" not in names or "xl/workbook.xml" not in names:
+                raise ValueError("The uploaded XLSX file is not a valid Excel workbook.")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("The uploaded XLSX file is not a valid workbook container.") from exc
+
+
+def list_workbook_sheets(raw: bytes, filename: str) -> list[str]:
+    """List sheets without evaluating formulas or modifying the workbook."""
+    safe_name = _safe_filename(filename)
+    if not safe_name.lower().endswith(".xlsx"):
+        raise ValueError("Sheet selection is available only for XLSX workbooks.")
+    if not raw or len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("Workbook is empty or exceeds the 20 MiB per-file limit.")
+    _check_xlsx_container(raw)
+    try:
+        from openpyxl import load_workbook
+        book = load_workbook(io.BytesIO(raw), read_only=True, data_only=False)
+        try:
+            return [str(name) for name in book.sheetnames]
+        finally:
+            book.close()
+    except Exception as exc:
+        raise ValueError(f"Workbook sheet listing failed safely: {type(exc).__name__}.") from exc
+
+
+def _validate_headers(headers: Sequence[Any]) -> list[str]:
+    names = [str(value).strip() if value is not None else "" for value in headers]
+    if not names or all(not name for name in names):
+        raise ValueError("The selected table has no header row.")
+    if any(not name for name in names):
+        raise ValueError("Blank column headings are not accepted. Name every source column explicitly.")
+    normalized = [re.sub(r"\s+", " ", name).casefold() for name in names]
+    duplicates = sorted(name for name, count in Counter(normalized).items() if count > 1)
+    if duplicates:
+        raise ValueError("Duplicate column headings must be corrected in the source file: " + ", ".join(duplicates))
+    if len(names) > MAX_COLUMNS:
+        raise ValueError(f"The source has more than the {MAX_COLUMNS}-column safe limit.")
+    return names
+
+
+def read_research_source(
+    raw: bytes,
+    filename: str,
+    *,
+    sheet_name: str | None = None,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Read one CSV/XLSX table and attach immutable source-row references."""
+    safe_name = _safe_filename(filename)
+    if not raw:
+        raise ValueError("The uploaded file is empty.")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("Each source file is limited to 20 MiB.")
+    suffix = PurePath(safe_name).suffix.casefold()
+    warnings: list[str] = []
+    selected_sheet = ""
+
+    if suffix == ".csv":
+        if sheet_name not in (None, ""):
+            raise ValueError("CSV files do not have sheets.")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError("CSV must be UTF-8 or UTF-8 with BOM; re-save it in that encoding.") from exc
+        try:
+            first_row = next(csv.reader(io.StringIO(text, newline="")))
+        except (StopIteration, csv.Error) as exc:
+            raise ValueError("CSV does not contain a readable header row.") from exc
+        headers = _validate_headers(first_row)
+        try:
+            frame = pd.read_csv(io.BytesIO(raw), encoding="utf-8-sig", low_memory=False)
+        except Exception as exc:
+            raise ValueError(f"CSV parsing failed safely: {type(exc).__name__}: {exc}") from exc
+        if list(map(str, frame.columns)) != headers:
+            raise ValueError("CSV parser changed the supplied header row; correct the source before analysis.")
+        selected_sheet = "CSV"
+        first_data_row = 2
+    elif suffix == ".xlsx":
+        _check_xlsx_container(raw)
+        sheets = list_workbook_sheets(raw, safe_name)
+        if not sheets:
+            raise ValueError("The workbook contains no worksheets.")
+        if sheet_name is None:
+            if len(sheets) != 1:
+                raise ValueError("Select a worksheet explicitly; the workbook contains multiple sheets.")
+            sheet_name = sheets[0]
+        if sheet_name not in sheets:
+            raise ValueError("Selected worksheet does not exist in the uploaded workbook.")
+        selected_sheet = str(sheet_name)
+        try:
+            from openpyxl import load_workbook
+            book = load_workbook(io.BytesIO(raw), read_only=True, data_only=False)
+            try:
+                sheet = book[selected_sheet]
+                headers = _validate_headers(next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), ()))
+                formula_count = 0
+                for row in sheet.iter_rows(min_row=2, max_row=min(sheet.max_row or 1, 5001), values_only=False):
+                    for cell in row:
+                        if isinstance(cell.value, str) and cell.value.startswith("="):
+                            formula_count += 1
+                if formula_count:
+                    warnings.append(
+                        f"{formula_count} formula cell(s) were found in the first 5,000 data rows. "
+                        "Formulas were not executed; use cached values or replace formulas with reviewed values."
+                    )
+            finally:
+                book.close()
+            frame = pd.read_excel(io.BytesIO(raw), sheet_name=selected_sheet, engine="openpyxl")
+        except Exception as exc:
+            raise ValueError(f"Excel parsing failed safely: {type(exc).__name__}: {exc}") from exc
+        if list(map(str, frame.columns)) != headers:
+            raise ValueError("Excel parser changed the supplied header row; correct the source before analysis.")
+        first_data_row = 2
+    else:
+        raise ValueError("Supported source formats are CSV and XLSX. Legacy XLS, macro-enabled and executable formats are rejected.")
+
+    if frame.empty:
+        raise ValueError("The selected source table contains no data rows.")
+    if len(frame) > MAX_ROWS:
+        raise ValueError(f"The selected table exceeds the {MAX_ROWS:,}-row processing limit.")
+    if len(frame.columns) > MAX_COLUMNS:
+        raise ValueError(f"The selected table exceeds the {MAX_COLUMNS}-column processing limit.")
+    frame = frame.copy()
+    source_sha256 = hashlib.sha256(raw).hexdigest()
+    file_id = hashlib.sha256((safe_name + "\0" + source_sha256).encode("utf-8")).hexdigest()[:24]
+    lineage = [
+        [{
+            "file_id": file_id,
+            "filename": safe_name,
+            "sheet": selected_sheet,
+            "source_row": int(first_data_row + position),
+            "source_sha256": source_sha256,
+        }]
+        for position in range(len(frame))
+    ]
+    frame[LINEAGE_COLUMN] = [json.dumps(refs, ensure_ascii=False, separators=(",", ":")) for refs in lineage]
+    manifest = {
+        "file_id": file_id,
+        "filename": safe_name,
+        "sheet": selected_sheet,
+        "source_sha256": source_sha256,
+        "source_bytes": len(raw),
+        "row_count": int(len(frame)),
+        "column_count": int(len(frame.columns) - 1),
+        "columns": [str(column) for column in frame.columns if column != LINEAGE_COLUMN],
+        "source_row_numbers": {"first": first_data_row, "last": first_data_row + len(frame) - 1},
+        "warnings": warnings,
+        "formula_execution": "NEVER_EXECUTED",
+    }
+    return frame, manifest
+
+
+def infer_column_roles(frame: pd.DataFrame) -> dict[str, Any]:
+    """Suggest semantic roles and physical types; caller must confirm mapping."""
+    if not isinstance(frame, pd.DataFrame):
+        raise TypeError("A dataframe is required.")
+    roles: dict[str, list[dict[str, Any]]] = {}
+    for role, patterns in _ROLE_PATTERNS.items():
+        candidates = []
+        for column in frame.columns:
+            name = str(column)
+            if name.startswith("__"):
+                continue
+            normalized = re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_")
+            score = 0
+            for pattern in patterns:
+                if re.search(pattern, normalized):
+                    score += 1
+            if score:
+                candidates.append({"column": name, "confidence": min(0.95, 0.55 + 0.2 * score)})
+        roles[role] = sorted(candidates, key=lambda item: (-item["confidence"], item["column"]))
+    column_types = {}
+    for column in frame.columns:
+        if str(column).startswith("__"):
+            continue
+        series = frame[column]
+        if pd.api.types.is_numeric_dtype(series):
+            kind = "numeric"
+        elif pd.api.types.is_datetime64_any_dtype(series):
+            kind = "datetime"
+        else:
+            sample = series.dropna().astype(str).head(100)
+            if len(sample) and sample.str.match(r"^\d{4}-\d{1,2}-\d{1,2}").mean() >= 0.8:
+                kind = "date-like text"
+            else:
+                kind = "categorical/text"
+        column_types[str(column)] = kind
+    return {"suggested_roles": roles, "column_types": column_types, "automatic_mapping": False}
+
+
+def validate_research_dataset(
+    frame: pd.DataFrame,
+    *,
+    key_columns: Sequence[str] = (),
+    required_columns: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Run independent structural checks without altering the supplied rows."""
+    if not isinstance(frame, pd.DataFrame):
+        raise TypeError("A dataframe is required.")
+    issues: list[dict[str, Any]] = []
+    columns = [str(column) for column in frame.columns if str(column) != LINEAGE_COLUMN]
+    for column in required_columns:
+        if column not in columns:
+            issues.append({"check": "required_column", "severity": "ERROR", "status": "FAILED", "detail": f"Required column missing: {column}"})
+    if frame.empty:
+        issues.append({"check": "empty_dataset", "severity": "ERROR", "status": "FAILED", "detail": "Dataset contains no rows."})
+    duplicate_rows = int(frame.drop(columns=[LINEAGE_COLUMN], errors="ignore").duplicated().sum())
+    issues.append({
+        "check": "duplicate_rows", "severity": "WARNING" if duplicate_rows else "INFO",
+        "status": "WARNING" if duplicate_rows else "PASSED",
+        "count": duplicate_rows, "detail": "Exact duplicate data rows were detected." if duplicate_rows else "No exact duplicate data rows found.",
+    })
+    for column in key_columns:
+        if column not in frame.columns:
+            issues.append({"check": "key_column", "severity": "ERROR", "status": "FAILED", "detail": f"Selected key column does not exist: {column}"})
+            continue
+        missing = int(frame[column].isna().sum() + frame[column].astype(str).str.strip().eq("").sum())
+        duplicate = int(frame[column].dropna().astype(str).duplicated().sum())
+        issues.append({
+            "check": f"key:{column}", "severity": "ERROR" if missing else ("WARNING" if duplicate else "INFO"),
+            "status": "FAILED" if missing else ("WARNING" if duplicate else "PASSED"),
+            "missing": missing, "duplicate": duplicate,
+            "detail": f"Key {column}: {missing} missing/blank value(s), {duplicate} duplicate value(s).",
+        })
+    missing_by_column = {}
+    for column in columns:
+        count = int(frame[column].isna().sum())
+        if count:
+            missing_by_column[column] = count
+    issues.append({
+        "check": "missing_values", "severity": "WARNING" if missing_by_column else "INFO",
+        "status": "WARNING" if missing_by_column else "PASSED",
+        "counts": missing_by_column,
+        "detail": "Missing values are reported and retained; no values were imputed or rows removed.",
+    })
+    invalid_numeric = {}
+    for column in columns:
+        if pd.api.types.is_numeric_dtype(frame[column]):
+            values = pd.to_numeric(frame[column], errors="coerce")
+            nonfinite = int((~np.isfinite(values.dropna().to_numpy(dtype=float))).sum())
+            if nonfinite:
+                invalid_numeric[column] = nonfinite
+    issues.append({
+        "check": "finite_numeric", "severity": "ERROR" if invalid_numeric else "INFO",
+        "status": "FAILED" if invalid_numeric else "PASSED",
+        "counts": invalid_numeric,
+        "detail": "Non-finite numeric values are not suitable for analysis." if invalid_numeric else "Numeric columns contain finite values.",
+    })
+    lineage_missing = 0
+    if LINEAGE_COLUMN in frame.columns:
+        for value in frame[LINEAGE_COLUMN].tolist():
+            try:
+                refs = json.loads(str(value))
+                if not isinstance(refs, list) or not refs:
+                    lineage_missing += 1
+            except (TypeError, ValueError):
+                lineage_missing += 1
+    else:
+        lineage_missing = len(frame)
+    issues.append({
+        "check": "source_lineage", "severity": "ERROR" if lineage_missing else "INFO",
+        "status": "FAILED" if lineage_missing else "PASSED",
+        "count": lineage_missing,
+        "detail": "Every prepared row must carry at least one source reference." if lineage_missing else "Every prepared row has source references.",
+    })
+    errors = [item for item in issues if item["status"] == "FAILED"]
+    warnings = [item for item in issues if item["status"] == "WARNING"]
+    status = "BLOCKED" if errors else ("REVIEW" if warnings else "PASSED")
+    return {
+        "status": status,
+        "row_count": int(len(frame)),
+        "column_count": len(columns),
+        "checks": issues,
+        "errors": errors,
+        "warnings": warnings,
+        "records_modified_or_removed": 0,
+        "interpretation": "Structural validation only. It does not authenticate the source, prove permission, establish measurement validity, or validate a research conclusion.",
+    }
+
+
+def join_research_datasets(
+    left: pd.DataFrame,
+    right: pd.DataFrame,
+    *,
+    left_key: str,
+    right_key: str,
+    how: str = "left",
+    relationship: str = "many_to_one",
+    confirm_many_to_many: bool = False,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Join two user-selected tables and preserve both sides' row lineage."""
+    if how not in {"left", "right", "inner", "outer"}:
+        raise ValueError("Join type must be left, right, inner or outer.")
+    if relationship not in {"one_to_one", "one_to_many", "many_to_one", "many_to_many"}:
+        raise ValueError("Select a supported relationship/cardinality.")
+    if left_key not in left.columns or right_key not in right.columns:
+        raise ValueError("Both selected join-key columns must exist.")
+    if LINEAGE_COLUMN not in left.columns or LINEAGE_COLUMN not in right.columns:
+        raise ValueError("Both source tables must carry row-level source lineage.")
+    if JOIN_STATUS_COLUMN in left.columns or JOIN_STATUS_COLUMN in right.columns:
+        raise ValueError(f"Rename or remove the reserved {JOIN_STATUS_COLUMN} column before another join.")
+
+    l = left.copy()
+    r = right.copy()
+    l_missing = int(l[left_key].isna().sum() + l[left_key].astype(str).str.strip().eq("").sum())
+    r_missing = int(r[right_key].isna().sum() + r[right_key].astype(str).str.strip().eq("").sum())
+    l_dup = int(l.loc[l[left_key].notna(), left_key].astype(str).duplicated().sum())
+    r_dup = int(r.loc[r[right_key].notna(), right_key].astype(str).duplicated().sum())
+
+    if relationship == "one_to_one" and (l_dup or r_dup):
+        raise ValueError("The selected one-to-one relationship is violated by duplicate key values.")
+    if relationship == "one_to_many" and l_dup:
+        raise ValueError("The selected one-to-many relationship requires unique keys in the left table.")
+    if relationship == "many_to_one" and r_dup:
+        raise ValueError("The selected many-to-one relationship requires unique keys in the right table.")
+    if relationship == "many_to_many" and not confirm_many_to_many:
+        raise ValueError("Many-to-many joins can multiply records. Explicitly confirm this relationship before joining.")
+
+    l_freq = l[left_key].dropna().astype(str).value_counts()
+    r_freq = r[right_key].dropna().astype(str).value_counts()
+    expected_matches = int(sum(int(count) * int(r_freq.get(key, 0)) for key, count in l_freq.items()))
+    if expected_matches > MAX_JOIN_ROWS:
+        raise ValueError(f"Join would produce at least {expected_matches:,} matched rows, above the {MAX_JOIN_ROWS:,}-row limit.")
+
+    validate_arg = relationship
+    l_lineage = l.pop(LINEAGE_COLUMN)
+    r_lineage = r.pop(LINEAGE_COLUMN)
+    try:
+        merged = l.merge(
+            r, left_on=left_key, right_on=right_key, how=how,
+            suffixes=("_left", "_right"), indicator=True,
+            validate=validate_arg, sort=False,
+        )
+    except pd.errors.MergeError as exc:
+        raise ValueError(f"Join cardinality validation failed: {exc}") from exc
+    if len(merged) > MAX_JOIN_ROWS:
+        raise ValueError(f"Joined dataset exceeds the {MAX_JOIN_ROWS:,}-row safety limit.")
+
+    # The indicator is computed by pandas; build its row index without changing
+    # the source data. A temporary positional ID maps rows back to their lineage.
+    l = left.copy().reset_index(drop=True)
+    r = right.copy().reset_index(drop=True)
+    l["__join_left_position"] = np.arange(len(l), dtype=np.int64)
+    r["__join_right_position"] = np.arange(len(r), dtype=np.int64)
+    l.drop(columns=[LINEAGE_COLUMN], inplace=True)
+    r.drop(columns=[LINEAGE_COLUMN], inplace=True)
+    traced = l.merge(
+        r, left_on=left_key, right_on=right_key, how=how,
+        suffixes=("_left", "_right"), indicator="__merge_indicator",
+        validate=validate_arg, sort=False,
+    )
+    if len(traced) != len(merged):
+        raise RuntimeError("Join lineage reconciliation produced an unexpected row count.")
+    combined_refs: list[str] = []
+    for _, row in traced.iterrows():
+        refs: list[dict[str, Any]] = []
+        left_position = row.get("__join_left_position")
+        right_position = row.get("__join_right_position")
+        if pd.notna(left_position):
+            refs.extend(json.loads(str(l_lineage.iloc[int(left_position)])))
+        if pd.notna(right_position):
+            refs.extend(json.loads(str(r_lineage.iloc[int(right_position)])))
+        combined_refs.append(json.dumps(refs, ensure_ascii=False, separators=(",", ":")))
+    merged[LINEAGE_COLUMN] = combined_refs
+    merged[JOIN_STATUS_COLUMN] = traced["__merge_indicator"].astype(str).tolist()
+
+    counts = merged[JOIN_STATUS_COLUMN].value_counts().to_dict()
+    warnings = []
+    if l_missing or r_missing:
+        warnings.append("Blank join keys were present and did not match; source rows were not silently removed.")
+    if counts.get("left_only", 0) or counts.get("right_only", 0):
+        warnings.append("Unmatched source rows remain visible in the prepared dataset.")
+    if relationship == "many_to_many":
+        warnings.append("Many-to-many cardinality was explicitly confirmed; verify row multiplication before interpreting totals.")
+    report = {
+        "status": "REVIEW" if warnings else "JOINED",
+        "join_type": how,
+        "relationship": relationship,
+        "left_key": left_key,
+        "right_key": right_key,
+        "left_rows": int(len(left)),
+        "right_rows": int(len(right)),
+        "output_rows": int(len(merged)),
+        "matched_rows": int(counts.get("both", 0)),
+        "left_only_rows": int(counts.get("left_only", 0)),
+        "right_only_rows": int(counts.get("right_only", 0)),
+        "left_missing_keys": l_missing,
+        "right_missing_keys": r_missing,
+        "left_duplicate_key_values": l_dup,
+        "right_duplicate_key_values": r_dup,
+        "warnings": warnings,
+        "rows_removed_by_join": int((len(left) + len(right)) - len(merged)) if how == "inner" else 0,
+        "source_lineage": "PRESERVED_PER_OUTPUT_ROW",
+    }
+    return merged, report
+
+
+def lineage_for_row(row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    try:
+        refs = json.loads(str(row.get(LINEAGE_COLUMN) or "[]"))
+    except (TypeError, ValueError):
+        return []
+    return refs if isinstance(refs, list) else []
+
+
+def _neutralize_formula(value: Any) -> Any:
+    if isinstance(value, str) and value[:1] in {"=", "+", "-", "@", "\t", "\r"}:
+        return "'" + value
+    return value
+
+
+def safe_csv_bytes(frame: pd.DataFrame) -> bytes:
+    """Export text safely for spreadsheet consumers; numeric values stay numeric."""
+    output = frame.copy()
+    for column in output.columns:
+        if pd.api.types.is_object_dtype(output[column]) or pd.api.types.is_string_dtype(output[column]):
+            output[column] = output[column].map(_neutralize_formula)
+    return output.to_csv(index=False, lineterminator="\n").encode("utf-8-sig")
+
+
+def build_research_evidence_bundle(
+    *,
+    project: Mapping[str, Any],
+    source_files: Mapping[str, bytes],
+    prepared: pd.DataFrame | None = None,
+    validation: Mapping[str, Any] | None = None,
+    transformations: Sequence[Mapping[str, Any]] = (),
+    analyses: Sequence[Mapping[str, Any]] = (),
+) -> bytes:
+    """Build a portable, checksum-verified ZIP without modifying source files."""
+    files_manifest = []
+    archive_buffer = io.BytesIO()
+    with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for file_id, raw in source_files.items():
+            if not raw:
+                raise ValueError("Evidence bundle contains an empty source file.")
+            digest = hashlib.sha256(raw).hexdigest()
+            safe_name = _safe_filename(str(file_id) + "_" + str(project.get("title") or "project"))
+            # Use the actual source filename recorded in the project manifest.
+            metadata = (project.get("source_files") or {}).get(file_id, {})
+            filename = _safe_filename(str(metadata.get("filename") or safe_name))
+            archive.writestr("source_files/" + str(file_id) + "_" + filename, raw)
+            files_manifest.append({"file_id": file_id, "filename": filename, "bytes": len(raw), "sha256": digest})
+        if prepared is not None:
+            archive.writestr("prepared/prepared_dataset.csv", safe_csv_bytes(prepared))
+            archive.writestr("prepared/row_lineage.json", json.dumps([
+                {"prepared_row": int(index) + 1, "source_references": lineage_for_row(row)}
+                for index, row in prepared.iterrows()
+            ], ensure_ascii=False, indent=2))
+        manifest = {
+            "format": "shoir-research-evidence",
+            "schema_version": 1,
+            "project": dict(project),
+            "source_files": files_manifest,
+            "prepared_rows": int(len(prepared)) if prepared is not None else 0,
+            "validation": dict(validation or {}),
+            "transformations": [dict(item) for item in transformations],
+            "analyses": [dict(item) for item in analyses],
+            "generated_at_utc": pd.Timestamp.now(tz="UTC").isoformat(),
+            "limitations": [
+                "File hashes establish integrity only; they do not authenticate source ownership or permission.",
+                "Structural validation does not establish scientific or operational validity.",
+                "Analysis outputs require researcher review and method-appropriate assumptions.",
+            ],
+        }
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, sort_keys=True, indent=2, default=str))
+        archive.writestr("README.txt", (
+            "SHOIR-IE research evidence package\n"
+            "Original source files are retained without transformation. Prepared datasets and row lineage are separate.\n"
+            "Check manifest.json for hashes, validation, transformation history, and limitations.\n"
+        ))
+    return archive_buffer.getvalue()
