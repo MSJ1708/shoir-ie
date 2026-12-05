@@ -332,6 +332,10 @@ def test_eoq_respects_user_cost_assumptions_moq_multiple_and_reorder_point():
     assert result["recommended_order_quantity_scenario"] >= 300
     assert result["recommended_order_quantity_scenario"] % 50 == 0
     assert result["reorder_point_units"] == pytest.approx(270)
+    assert result["annual_safety_stock_holding_cost"] == pytest.approx(40)
+    assert result["annual_holding_cost_at_scenario_quantity"] == pytest.approx(
+        result["annual_cycle_stock_holding_cost"] + 40
+    )
     assert "Planning estimate only" in result["warning"]
 
 
