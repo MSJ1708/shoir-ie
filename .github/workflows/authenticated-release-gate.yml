@@ -65,11 +65,17 @@ jobs:
             fi
           done
           python scripts/staging_e2e_guard.py
-      - name: Verify authenticated 96-module rendering matrix
-        run: python scripts/authenticated_module_matrix.py
+      - name: Verify staging candidate build before submitting credentials
+        id: candidate_build
+        run: python scripts/staging_candidate_build_preflight.py
       - name: Verify authenticated Edge API lifecycle and workspace isolation
+        if: ${{ steps.candidate_build.conclusion == 'success' }}
         run: python scripts/authenticated_release_gate.py
+      - name: Verify authenticated 99-module rendering matrix
+        if: ${{ steps.candidate_build.conclusion == 'success' }}
+        run: python scripts/authenticated_module_matrix.py
       - name: Verify authenticated browser shell, Excel module and logout
+        if: ${{ steps.candidate_build.conclusion == 'success' }}
         run: python scripts/authenticated_browser_matrix.py
       - name: Upload redacted verification evidence
         if: always()
