@@ -16,6 +16,7 @@ import streamlit as st
 from scipy.stats import t
 
 from shoir_tool_registry import require_tool_access
+from shoir_research_data import safe_csv_bytes
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_OUTPUT_ROWS = 1_000_000
@@ -134,7 +135,7 @@ def build_experiment_plan_bundle(
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("model_specification.json", json.dumps(safe, ensure_ascii=False, sort_keys=True, indent=2))
-        archive.writestr("scenario_plan.csv", pd.DataFrame(plan_rows).to_csv(index=False))
+        archive.writestr("scenario_plan.csv", safe_csv_bytes(pd.DataFrame(plan_rows)))
         archive.writestr(
             "README.txt",
             "User-authored simulation experiment specification.\n"
@@ -236,7 +237,7 @@ def build_simulation_evidence_bundle(
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("source/" + safe_name, raw)
-        archive.writestr("analysis/replication_summary.csv", summary.to_csv(index=False))
+        archive.writestr("analysis/replication_summary.csv", safe_csv_bytes(summary))
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
     return output.getvalue()
 
@@ -407,7 +408,7 @@ def render_simulation_companion() -> None:
         st.caption("Required: run_id, scenario_id, replication, metric_name, metric_value, unit, software_name and software_version.")
         st.download_button(
             "Download output schema",
-            pd.DataFrame(columns=REQUIRED_COLUMNS + ["metric_definition", "observation_period", "source_file_name", "notes"]).to_csv(index=False),
+            safe_csv_bytes(pd.DataFrame(columns=REQUIRED_COLUMNS + ["metric_definition", "observation_period", "source_file_name", "notes"])),
             "simulation_output_schema.csv",
             "text/csv",
             key="sim_companion_schema_download",
