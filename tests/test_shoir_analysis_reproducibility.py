@@ -111,3 +111,43 @@ def test_holdout_regression_result_reproduces_with_same_seed_and_partition():
     )
     assert report["status"] == "REQUIRES_REVIEW"
     assert report["counts"]["failed"] == 0
+
+
+
+def test_group_aware_regression_result_reproduces_with_same_group_partition():
+    rows = []
+    for group in range(12):
+        for repeat in range(2):
+            x = group * 2 + repeat + 1
+            rows.append({"subject_id": f"S{group:02d}", "x": x, "y": 4 * x + 3})
+    frame = pd.DataFrame(rows)
+    result = run_holdout_regression(
+        frame, feature_columns=["x"], target_column="y",
+        test_fraction=0.25, random_seed=42,
+        split_strategy="group", group_column="subject_id",
+    )
+    report = validate_analysis_reproducibility(
+        frame, _record(frame, result["method"], result)
+    )
+    assert report["status"] == "REQUIRES_REVIEW"
+    assert report["counts"]["failed"] == 0
+
+
+def test_chronological_regression_result_reproduces_with_saved_date_cutoff():
+    dates = pd.date_range("2026-01-01", periods=15, freq="D")
+    rows = []
+    for index, date in enumerate(dates):
+        for replicate in range(2):
+            x = index * 2 + replicate + 1
+            rows.append({"event_date": date.isoformat(), "x": x, "y": 2 * x + 1})
+    frame = pd.DataFrame(rows)
+    result = run_holdout_regression(
+        frame, feature_columns=["x"], target_column="y",
+        test_fraction=0.25, split_strategy="chronological",
+        time_column="event_date",
+    )
+    report = validate_analysis_reproducibility(
+        frame, _record(frame, result["method"], result)
+    )
+    assert report["status"] == "REQUIRES_REVIEW"
+    assert report["counts"]["failed"] == 0
