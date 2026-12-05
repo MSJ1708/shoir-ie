@@ -40,7 +40,9 @@ SECTIONS = (
 def normalise_brief(payload: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         raise TypeError("The research brief must be an object.")
-    result = {key: str(payload.get(key) or "").strip()[:30000] for key in FIELDS}
+    # Keep each authored section bounded so the full owner-scoped brief fits
+    # inside the durable protocol-notes field without silent truncation.
+    result = {key: str(payload.get(key) or "").strip()[:8000] for key in FIELDS}
     result.update({
         "project_type": str(payload.get("project_type") or "General industrial engineering research")[:160],
         "primary_endpoint": str(payload.get("primary_endpoint") or "")[:500],
@@ -49,6 +51,9 @@ def normalise_brief(payload: Mapping[str, Any]) -> dict[str, Any]:
         "data_permission_confirmed": bool(payload.get("data_permission_confirmed", False)),
         "evidence_reviewed": bool(payload.get("evidence_reviewed", False)),
     })
+    encoded_size = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    if encoded_size > 190_000:
+        raise ValueError("The research brief exceeds the 190 KB safe storage limit. Shorten the longest sections before saving.")
     return result
 
 
