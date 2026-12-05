@@ -15,6 +15,10 @@ The workflow is a drafting and analysis aid. It does not submit entries, authent
 - Separate readiness checks for Undergraduate Research presentation, Undergraduate Student Paper and (when selected) Supply Chain & Logistics case study.
 - Supply Chain Network Planner T060 link from the research deliverables workflow to the existing Workbench. The current planner supports single-period and bounded 2–24-period single-echelon models.
 
+## Research AI provider configuration
+
+The live Research AI chat requires the Anthropic Python SDK dependency and an owner-managed Streamlit secret at `anthropic.api_key`. The key must be configured directly in the deployment's secret manager/settings; never commit it or paste it into the repository, research brief, or chat. The configured call uses Claude Sonnet 5.5. When the provider is missing or unavailable, Shoir-IE displays a warning and falls back to built-in deterministic guidance. The fallback is not a live model response and must not be described as such.
+
 ## Standard workflow
 
 1. Open the existing Research AI module using an account with Research Pack access.
