@@ -823,7 +823,7 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     # Editable PowerPoint
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE
-    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR, MSO_AUTO_SIZE
     from pptx.dml.color import RGBColor
     from pptx.util import Inches, Pt
     from pptx.chart.data import CategoryChartData
@@ -847,6 +847,9 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
         shape = slide.shapes.add_textbox(Inches(x), Inches(y), Inches(width), Inches(height))
         frame = shape.text_frame
         frame.clear(); frame.word_wrap = True
+        # Keep every text box inside its editable shape. PowerPoint may shrink
+        # long user-entered text to fit rather than silently clipping it.
+        frame.auto_size = MSO_AUTO_SIZE.TEXT_TO_FIT_SHAPE
         frame.margin_left = Inches(0.12); frame.margin_right = Inches(0.12)
         frame.margin_top = Inches(0.08); frame.margin_bottom = Inches(0.06)
         frame.vertical_anchor = MSO_ANCHOR.TOP
@@ -956,6 +959,11 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
             style.leading = style.fontSize * 1.28
             paragraph = Paragraph(body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br/>"), style)
             p_w, p_h = paragraph.wrap(avail_w, avail_h)
+        if p_h > avail_h:
+            raise ValueError(
+                f"{heading} text does not fit the poster section at a readable minimum font size. "
+                "Shorten the content before exporting; no text was clipped silently."
+            )
         paragraph.drawOn(pdf, x + 0.2 * inch, y + h - 0.72 * inch - p_h)
 
     pdf.setFillColor(colors.white)
@@ -963,16 +971,61 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
     pdf.roundRect(0.45 * inch, height_pt - 5.1 * inch, 29.1 * inch, 4.7 * inch, 12, stroke=1, fill=1)
     pdf.setFillColor(colors.HexColor("#A62432"))
     pdf.rect(0.45 * inch, height_pt - 5.1 * inch, 0.18 * inch, 4.7 * inch, stroke=0, fill=1)
-    pdf.setFillColor(colors.HexColor("#2D2623"))
-    pdf.setFont("Helvetica-Bold", 34)
-    pdf.drawString(0.88 * inch, height_pt - 1.5 * inch, title[:140])
-    pdf.setFont("Helvetica", 18)
-    pdf.setFillColor(colors.HexColor("#5F544D"))
-    pdf.drawString(0.9 * inch, height_pt - 2.55 * inch, authors[:180])
+    title_style = ParagraphStyle(
+        "poster-title", fontName="Helvetica-Bold", fontSize=30,
+        leading=34, textColor=colors.HexColor("#2D2623"),
+    )
+    title_paragraph = Paragraph(
+        title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+        title_style,
+    )
+    title_width, title_height = title_paragraph.wrap(28.0 * inch, 1.35 * inch)
+    if title_height > 1.45 * inch:
+        title_style.fontSize = 24
+        title_style.leading = 27
+        title_paragraph = Paragraph(
+            title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+            title_style,
+        )
+        title_width, title_height = title_paragraph.wrap(28.0 * inch, 1.45 * inch)
+    if title_height > 1.45 * inch:
+        raise ValueError("Poster title is too long for the header. Shorten it before exporting to avoid clipping.")
+    title_paragraph.drawOn(
+        pdf, 0.88 * inch, height_pt - 0.7 * inch - title_height
+    )
+
+    author_style = ParagraphStyle(
+        "poster-authors", fontName="Helvetica", fontSize=16,
+        leading=20, textColor=colors.HexColor("#5F544D"),
+    )
+    author_paragraph = Paragraph(
+        authors.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+        author_style,
+    )
+    _, author_height = author_paragraph.wrap(27.8 * inch, 0.68 * inch)
+    if author_height > 0.72 * inch:
+        author_style.fontSize = 12
+        author_style.leading = 15
+        author_paragraph = Paragraph(
+            authors.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+            author_style,
+        )
+        _, author_height = author_paragraph.wrap(27.8 * inch, 0.72 * inch)
+    if author_height > 0.72 * inch:
+        raise ValueError("Author/affiliation text is too long for the poster header.")
+    author_paragraph.drawOn(
+        pdf, 0.9 * inch, height_pt - 2.52 * inch - author_height
+    )
+
     pdf.setFont("Helvetica-Bold", 13)
     pdf.setFillColor(colors.HexColor("#742D34"))
-    pdf.drawString(0.9 * inch, height_pt - 3.45 * inch, f"IEOM 2027 | Research poster | Data provenance: {data_label}"[:180])
+    context_line = f"{poster_context} | Research poster | Data provenance: {data_label}"
+    if pdf.stringWidth(context_line, "Helvetica-Bold", 13) > 27.5 * inch:
+        raise ValueError("Poster context/provenance label is too long for the header.")
+    pdf.drawString(0.9 * inch, height_pt - 3.45 * inch, context_line)
     pdf.setFillColor(colors.HexColor("#A62432" if draft else "#38624A"))
+    if pdf.stringWidth(banner, "Helvetica-Bold", 13) > 27.5 * inch:
+        raise ValueError("Poster readiness banner exceeds the header width.")
     pdf.drawString(0.9 * inch, height_pt - 4.35 * inch, banner)
     for (heading, body), (x, top, w, h) in zip(sections, positions):
         if heading == "RESULTS" and chart:
@@ -998,9 +1051,12 @@ def build_poster_exports(project: Mapping[str, Any]) -> dict[str, bytes]:
                 pdf.setFont("Helvetica", 8)
                 for line_index, line in enumerate(label_lines):
                     pdf.drawCentredString(bar_x + bar_width / 2, chart_bottom - (0.18 + 0.13 * line_index) * inch, line[:24])
-            pdf.setFont("Helvetica-Bold", 13)
+            pdf.setFont("Helvetica-Bold", 12)
             pdf.setFillColor(colors.HexColor("#A62432"))
             chart_title = chart["title"][:100] + (f" ({chart['unit']})" if chart["unit"] else "")
+            chart_title_width = pdf.stringWidth(chart_title, "Helvetica-Bold", 12)
+            if chart_title_width > chart_width:
+                raise ValueError("Chart title is too wide for the results panel. Shorten it before exporting.")
             pdf.drawString(chart_left, chart_bottom + chart_height + 0.18 * inch, chart_title)
             pdf.setFont("Helvetica", 9)
             pdf.setFillColor(colors.HexColor("#5A524B"))
