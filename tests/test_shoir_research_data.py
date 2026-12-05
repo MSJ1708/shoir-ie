@@ -362,3 +362,22 @@ def test_missing_value_validation_counts_blank_text_cells_without_mutating_sourc
     assert check["counts"]["quantity"] == 1
     assert check["counts"]["note"] == 1
     pd.testing.assert_frame_equal(frame, original)
+
+
+
+def test_safe_csv_export_neutralizes_formula_after_leading_whitespace_and_control_characters():
+    frame = pd.DataFrame({
+        "untrusted_text": [
+            " =1+1",
+            "\t@SUM(A1:A2)",
+            "\r\n+cmd",
+            "  -HYPERLINK(\"https://invalid.example\")",
+            "ordinary text",
+        ]
+    })
+    exported = safe_csv_bytes(frame).decode("utf-8-sig")
+    assert "' =1+1" in exported
+    assert "'\t@SUM(A1:A2)" in exported
+    assert "'\r\n+cmd" in exported
+    assert "'  -HYPERLINK" in exported
+    assert "ordinary text" in exported
