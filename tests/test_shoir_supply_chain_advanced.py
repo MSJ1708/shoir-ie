@@ -11,6 +11,7 @@ from shoir_supply_chain_advanced import (
     identify_slow_moving_inventory,
     match_inventory_transfers,
     optimize_multi_sku_multi_location,
+    optimize_multi_period_network,
     reconcile_physical_counts,
 )
 
