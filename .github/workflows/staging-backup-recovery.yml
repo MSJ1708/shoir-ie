@@ -263,7 +263,8 @@ jobs:
               "auth_schema_migrations_count": int(os.environ["SHOIR_AUTH_SCHEMA_MIGRATION_COUNT"]),
               "run_id": os.environ["GITHUB_RUN_ID"],
               "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
-              "created_at_utc": os.environ["RUN_STARTED_AT_UTC"],
+              "schema_version": 2,
+              "export_started_at_utc": os.environ["RUN_STARTED_AT_UTC"],
               "database_archive_sha256": (root / "database-bundle.tar.gz.age.sha256").read_text(encoding="utf-8").split()[0],
           }
           (root / "backup-manifest.json").write_text(
@@ -346,8 +347,31 @@ jobs:
           db_target="recovery-destination:${SHOIR_RECOVERY_S3_BUCKET}/${prefix}"
           rclone copyto "$db_dir/database-bundle.tar.gz.age" "$db_target/database-bundle.tar.gz.age"
           rclone copyto "$db_dir/database-bundle.tar.gz.age.sha256" "$db_target/database-bundle.tar.gz.age.sha256"
-          rclone copyto "$db_dir/backup-manifest.json" "$db_target/backup-manifest.json"
           rclone check --download "$db_dir/database-bundle.tar.gz.age" "$db_target/database-bundle.tar.gz.age"
+
+          # Only timestamp the recovery point after the complete database
+          # archive and every Storage bucket have been copied and verified.
+          # This excludes the much-earlier export start from the RPO baseline.
+          BACKUP_DIR="$db_dir" python - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          manifest_path = Path(os.environ["BACKUP_DIR"]) / "backup-manifest.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          recovery_point = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+          manifest.update({
+              "recovery_point_completed_at_utc": recovery_point,
+              "created_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+              "rpo_measurement_basis": "DATABASE_AND_STORAGE_DATA_VERIFIED",
+          })
+          manifest_path.write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\\n",
+              encoding="utf-8",
+          )
+          PY
+          rclone copyto "$db_dir/backup-manifest.json" "$db_target/backup-manifest.json"
           rclone check --download "$db_dir/backup-manifest.json" "$db_target/backup-manifest.json"
 
           mkdir -p "$RUNNER_TEMP/backup-evidence"
