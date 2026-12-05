@@ -1363,3 +1363,143 @@ def optimize_multi_period_network(
             "Calibrate inputs and compare model outputs with observed operations before implementing a decision.",
         ],
     }
+
+
+
+def calculate_inventory_turnover(
+    frame: pd.DataFrame,
+    *,
+    item_column: str = "item_id",
+    location_column: str = "location",
+    currency_column: str = "currency",
+    opening_value_column: str = "beginning_inventory_value",
+    closing_value_column: str = "ending_inventory_value",
+    cogs_column: str = "cogs_value",
+    period_days_column: str = "period_days",
+) -> dict[str, Any]:
+    """Calculate inventory turnover using the arithmetic mean of opening/closing value.
+
+    This uses user-supplied inventory values and COGS in the same currency. It
+    does not infer COGS from sales, convert currencies, or claim a time-weighted
+    average when only beginning/end balances are supplied.
+    """
+    required = [
+        item_column, location_column, currency_column,
+        opening_value_column, closing_value_column, cogs_column,
+        period_days_column,
+    ]
+    _required(frame, required, "Inventory turnover")
+    d = frame.copy()
+    for column in (item_column, location_column, currency_column):
+        d[column] = d[column].astype(str).str.strip()
+        if d[column].eq("").any():
+            raise ValueError(f"{column} contains blank values.")
+    if d.duplicated([item_column, location_column, currency_column, period_days_column]).any():
+        raise ValueError("Inventory turnover input contains duplicate item/location/currency/period rows.")
+    for column in (opening_value_column, closing_value_column, cogs_column, period_days_column):
+        d[column] = _number(d[column], column, allow_zero=True)
+    if (d[period_days_column] <= 0).any():
+        raise ValueError("period_days must be positive.")
+    d["average_inventory_value"] = (
+        d[opening_value_column] + d[closing_value_column]
+    ) / 2.0
+    d["inventory_turnover_ratio"] = np.where(
+        d["average_inventory_value"] > 0,
+        d[cogs_column] / d["average_inventory_value"],
+        np.nan,
+    )
+    d["days_inventory_on_hand"] = np.where(
+        d["inventory_turnover_ratio"] > 0,
+        d[period_days_column] / d["inventory_turnover_ratio"],
+        np.nan,
+    )
+    d["turnover_status"] = np.select(
+        [
+            d["average_inventory_value"].eq(0) & d[cogs_column].gt(0),
+            d["average_inventory_value"].eq(0) & d[cogs_column].eq(0),
+            d["inventory_turnover_ratio"].eq(0),
+        ],
+        [
+            "UNDEFINED_ZERO_AVERAGE_INVENTORY",
+            "UNDEFINED_ZERO_COGS_AND_INVENTORY",
+            "ZERO_TURNOVER_NO_DOH",
+        ],
+        default="CALCULATED",
+    )
+    return {
+        "status": "TURNOVER_CALCULATED_WITH_UNDEFINED_ROWS" if not d["turnover_status"].eq("CALCULATED").all() else "TURNOVER_CALCULATED",
+        "records": d,
+        "calculated_rows": int(d["turnover_status"].eq("CALCULATED").sum()),
+        "undefined_rows": int((~d["turnover_status"].eq("CALCULATED")).sum()),
+        "method": "Inventory turnover = supplied period COGS / arithmetic average of beginning and ending inventory value. Days inventory on hand = period_days / turnover.",
+        "assumptions": [
+            "Beginning and ending inventory values and COGS are in the same currency for each row.",
+            "Opening/closing arithmetic mean is used; it is not a time-weighted average when inventory fluctuates materially within the period.",
+            "COGS is supplied by the user and is not inferred from revenue or sales.",
+            "Zero/undefined average inventory is not replaced with a fabricated denominator.",
+        ],
+    }
+
+
+def calculate_economic_order_quantity(
+    *,
+    annual_demand_units: float,
+    order_cost_per_order: float,
+    annual_holding_cost_per_unit: float,
+    working_days_per_year: float,
+    supplier_lead_time_days: float,
+    safety_stock_units: float = 0.0,
+    minimum_order_quantity: float = 0.0,
+    order_multiple: float = 1.0,
+) -> dict[str, Any]:
+    """Calculate deterministic EOQ and a rounded order scenario under explicit inputs."""
+    demand = _number(pd.Series([annual_demand_units]), "annual_demand_units", allow_zero=False).iloc[0]
+    order_cost = _number(pd.Series([order_cost_per_order]), "order_cost_per_order", allow_zero=False).iloc[0]
+    holding = _number(pd.Series([annual_holding_cost_per_unit]), "annual_holding_cost_per_unit", allow_zero=False).iloc[0]
+    working_days = _number(pd.Series([working_days_per_year]), "working_days_per_year", allow_zero=False).iloc[0]
+    lead = _number(pd.Series([supplier_lead_time_days]), "supplier_lead_time_days", allow_zero=True).iloc[0]
+    safety = _number(pd.Series([safety_stock_units]), "safety_stock_units", allow_zero=True).iloc[0]
+    moq = _number(pd.Series([minimum_order_quantity]), "minimum_order_quantity", allow_zero=True).iloc[0]
+    multiple = _number(pd.Series([order_multiple]), "order_multiple", allow_zero=False).iloc[0]
+
+    raw_eoq = math.sqrt((2.0 * demand * order_cost) / holding)
+    rounded_base = max(raw_eoq, moq)
+    rounded_quantity = math.ceil(rounded_base / multiple - 1e-12) * multiple
+    if rounded_quantity <= 0:
+        raise ValueError("EOQ rounded order quantity is not positive.")
+    annual_orders = demand / rounded_quantity
+    annual_ordering_cost = annual_orders * order_cost
+    annual_holding_cost = (rounded_quantity / 2.0) * holding
+    annual_relevant_cost = annual_ordering_cost + annual_holding_cost
+    average_daily_demand = demand / working_days
+    lead_time_demand = average_daily_demand * lead
+    reorder_point = lead_time_demand + safety
+    return {
+        "status": "CALCULATED_DETERMINISTIC_EOQ_ESTIMATE",
+        "annual_demand_units": float(demand),
+        "order_cost_per_order": float(order_cost),
+        "annual_holding_cost_per_unit": float(holding),
+        "eoq_unrounded_units": float(raw_eoq),
+        "minimum_order_quantity": float(moq),
+        "order_multiple": float(multiple),
+        "recommended_order_quantity_scenario": float(rounded_quantity),
+        "annual_orders_at_scenario_quantity": float(annual_orders),
+        "annual_ordering_cost_at_scenario_quantity": float(annual_ordering_cost),
+        "annual_holding_cost_at_scenario_quantity": float(annual_holding_cost),
+        "annual_relevant_cost_excluding_purchase_spend": float(annual_relevant_cost),
+        "working_days_per_year": float(working_days),
+        "supplier_lead_time_days": float(lead),
+        "average_daily_demand_units": float(average_daily_demand),
+        "lead_time_demand_units": float(lead_time_demand),
+        "safety_stock_units": float(safety),
+        "reorder_point_units": float(reorder_point),
+        "assumptions": [
+            "Demand is stable and known over the year.",
+            "Order cost and holding cost are constant and expressed in compatible annual cost units.",
+            "No quantity discounts, price breaks, stockout penalties, variable supplier capacity or stochastic demand are modelled.",
+            "Lead-time demand uses the annual average daily demand and a deterministic supplier lead time.",
+            "Safety stock is supplied separately; it is not inferred by EOQ.",
+            "The rounded order quantity is the smallest order multiple not below the EOQ/MOQ scenario.",
+        ],
+        "warning": "Planning estimate only. Validate demand, holding cost, ordering cost, working days, lead time, units and supplier terms before use.",
+    }
