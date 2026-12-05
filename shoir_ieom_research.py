@@ -1,4 +1,4 @@
-"""Evidence-first intake and provenance helpers for the IEOM 2027 university case.
+"""Evidence-first intake and provenance helpers for university and organisational operations research.
 
 These helpers check supplied data structure. They do not authenticate sources,
 certify institutional permission, or validate an operational model.
@@ -224,7 +224,7 @@ def build_dataset_manifest(
         item = (data_dictionary or {}).get(str(col), {})
         dictionary[str(col)] = {"meaning": str(item.get("meaning", "Not documented")) if isinstance(item, Mapping) else str(item or "Not documented"), "unit": str(item.get("unit", "unspecified")) if isinstance(item, Mapping) else "unspecified"}
     manifest = {
-        "manifest_schema": "shoir-ieom-dataset-manifest/v1", "dataset_name": dataset_name.strip(),
+        "manifest_schema": "shoir-research-dataset-manifest/v1", "dataset_name": dataset_name.strip(),
         "description": description.strip(), "source": source.strip(), "owner": owner.strip(),
         "provenance": provenance, "observation_period": observation_period.strip(),
         "permission_reference": str(permission_reference or "").strip(),
