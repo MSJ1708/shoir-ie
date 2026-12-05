@@ -510,105 +510,166 @@ def join_research_datasets(
     relationship: str = "many_to_one",
     confirm_many_to_many: bool = False,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Join two user-selected tables and preserve both sides' row lineage."""
+    """Join user-selected tables, never match blank keys, and preserve row lineage."""
     if how not in {"left", "right", "inner", "outer"}:
         raise ValueError("Join type must be left, right, inner or outer.")
     if relationship not in {"one_to_one", "one_to_many", "many_to_one", "many_to_many"}:
         raise ValueError("Select a supported relationship/cardinality.")
+    if not isinstance(left, pd.DataFrame) or not isinstance(right, pd.DataFrame):
+        raise TypeError("Both join inputs must be dataframes.")
     if left_key not in left.columns or right_key not in right.columns:
         raise ValueError("Both selected join-key columns must exist.")
     if LINEAGE_COLUMN not in left.columns or LINEAGE_COLUMN not in right.columns:
         raise ValueError("Both source tables must carry row-level source lineage.")
-    l = left.copy()
-    r = right.copy()
-    # A prepared table can participate in a subsequent join. The prior join
-    # outcome remains recorded in the previous transformation report; the
-    # current row's full source lineage remains in LINEAGE_COLUMN. Remove only
-    # the prior stage's single-row match indicator before creating the next.
-    l.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
-    r.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
-    l_missing = int(l[left_key].isna().sum() + l[left_key].astype(str).str.strip().eq("").sum())
-    r_missing = int(r[right_key].isna().sum() + r[right_key].astype(str).str.strip().eq("").sum())
-    l_dup = int(l.loc[l[left_key].notna(), left_key].astype(str).duplicated().sum())
-    r_dup = int(r.loc[r[right_key].notna(), right_key].astype(str).duplicated().sum())
+    if len(left) + len(right) > MAX_ROWS * 2:
+        raise ValueError("Join inputs exceed the safe combined source-row limit.")
+
+    reserved = {
+        "__shoir_join_key_internal",
+        "__shoir_left_key_original",
+        "__shoir_right_key_original",
+        "__shoir_left_position",
+        "__shoir_right_position",
+        "__shoir_merge_indicator",
+    }
+    collisions = reserved.intersection(set(map(str, left.columns)) | set(map(str, right.columns)))
+    if collisions:
+        raise ValueError("Rename source fields that use reserved join metadata names: " + ", ".join(sorted(collisions)))
+
+    def blank_mask(series: pd.Series) -> pd.Series:
+        return series.isna() | series.astype(str).str.strip().eq("")
+
+    def key_token(value: Any, side: str, position: int) -> tuple[Any, ...]:
+        try:
+            if pd.isna(value) or str(value).strip() == "":
+                return ("__MISSING__", side, int(position))
+        except (TypeError, ValueError):
+            pass
+        if isinstance(value, (bool, np.bool_)):
+            return ("boolean", bool(value))
+        if isinstance(value, (int, float, np.integer, np.floating)):
+            number = float(value)
+            if not math.isfinite(number):
+                return ("__MISSING__", side, int(position))
+            return ("number", format(number, ".15g"))
+        if isinstance(value, (pd.Timestamp,)):
+            return ("datetime", value.isoformat())
+        return ("value", type(value).__name__, str(value))
+
+    # Remove the prior stage's indicator only. Its transformation report and
+    # the complete source-lineage list are retained elsewhere in the project.
+    l = left.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore").copy().reset_index(drop=True)
+    r = right.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore").copy().reset_index(drop=True)
+    left_blank = blank_mask(l[left_key])
+    right_blank = blank_mask(r[right_key])
+    l_missing = int(left_blank.sum())
+    r_missing = int(right_blank.sum())
+
+    left_tokens = [
+        key_token(value, "left", position)
+        for position, value in enumerate(l[left_key].tolist())
+    ]
+    right_tokens = [
+        key_token(value, "right", position)
+        for position, value in enumerate(r[right_key].tolist())
+    ]
+    left_counts = Counter(token for token, blank in zip(left_tokens, left_blank.tolist()) if not blank)
+    right_counts = Counter(token for token, blank in zip(right_tokens, right_blank.tolist()) if not blank)
+    l_dup = int(sum(max(0, count - 1) for count in left_counts.values()))
+    r_dup = int(sum(max(0, count - 1) for count in right_counts.values()))
 
     if relationship == "one_to_one" and (l_dup or r_dup):
-        raise ValueError("The selected one-to-one relationship is violated by duplicate key values.")
+        raise ValueError("The selected one-to-one relationship is violated by duplicate non-blank key values.")
     if relationship == "one_to_many" and l_dup:
-        raise ValueError("The selected one-to-many relationship requires unique keys in the left table.")
+        raise ValueError("The selected one-to-many relationship requires unique non-blank keys in the left table.")
     if relationship == "many_to_one" and r_dup:
-        raise ValueError("The selected many-to-one relationship requires unique keys in the right table.")
+        raise ValueError("The selected many-to-one relationship requires unique non-blank keys in the right table.")
     if relationship == "many_to_many" and not confirm_many_to_many:
         raise ValueError("Many-to-many joins can multiply records. Explicitly confirm this relationship before joining.")
 
-    l_freq = l[left_key].dropna().astype(str).value_counts()
-    r_freq = r[right_key].dropna().astype(str).value_counts()
-    expected_matches = int(sum(int(count) * int(r_freq.get(key, 0)) for key, count in l_freq.items()))
+    expected_matches = int(sum(
+        int(count) * int(right_counts.get(token, 0))
+        for token, count in left_counts.items()
+    ))
     if expected_matches > MAX_JOIN_ROWS:
         raise ValueError(f"Join would produce at least {expected_matches:,} matched rows, above the {MAX_JOIN_ROWS:,}-row limit.")
 
-    validate_arg = relationship
+    # Internal typed tokens avoid unsafe coercion, and a distinct missing token
+    # for each side/row prevents pandas' NA-equals-NA merge behaviour.
+    l["__shoir_join_key_internal"] = left_tokens
+    r["__shoir_join_key_internal"] = right_tokens
+    l["__shoir_left_position"] = np.arange(len(l), dtype=np.int64)
+    r["__shoir_right_position"] = np.arange(len(r), dtype=np.int64)
     l_lineage = l.pop(LINEAGE_COLUMN)
     r_lineage = r.pop(LINEAGE_COLUMN)
+
+    same_key = left_key == right_key
+    if same_key:
+        l.rename(columns={left_key: "__shoir_left_key_original"}, inplace=True)
+        r.rename(columns={right_key: "__shoir_right_key_original"}, inplace=True)
+
     try:
         merged = l.merge(
-            r, left_on=left_key, right_on=right_key, how=how,
-            suffixes=("_left", "_right"), indicator=True,
-            validate=validate_arg, sort=False,
+            r,
+            on="__shoir_join_key_internal",
+            how=how,
+            suffixes=("_left", "_right"),
+            indicator="__shoir_merge_indicator",
+            validate=relationship,
+            sort=False,
         )
     except pd.errors.MergeError as exc:
         raise ValueError(f"Join cardinality validation failed: {exc}") from exc
     if len(merged) > MAX_JOIN_ROWS:
         raise ValueError(f"Joined dataset exceeds the {MAX_JOIN_ROWS:,}-row safety limit.")
 
-    # The indicator is computed by pandas; build its row index without changing
-    # the source data. A temporary positional ID maps rows back to their lineage.
-    l = left.copy().reset_index(drop=True)
-    r = right.copy().reset_index(drop=True)
-    l.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
-    r.drop(columns=[JOIN_STATUS_COLUMN], errors="ignore", inplace=True)
-    l["__join_left_position"] = np.arange(len(l), dtype=np.int64)
-    r["__join_right_position"] = np.arange(len(r), dtype=np.int64)
-    l.drop(columns=[LINEAGE_COLUMN], inplace=True)
-    r.drop(columns=[LINEAGE_COLUMN], inplace=True)
-    traced = l.merge(
-        r, left_on=left_key, right_on=right_key, how=how,
-        suffixes=("_left", "_right"), indicator="__merge_indicator",
-        validate=validate_arg, sort=False,
-    )
-    if len(traced) != len(merged):
-        raise RuntimeError("Join lineage reconciliation produced an unexpected row count.")
+    if same_key:
+        merged[left_key] = merged["__shoir_left_key_original"].combine_first(
+            merged["__shoir_right_key_original"]
+        )
+        merged.drop(
+            columns=["__shoir_left_key_original", "__shoir_right_key_original"],
+            inplace=True,
+        )
+
     combined_refs: list[str] = []
-    for _, row in traced.iterrows():
+    for _, row in merged.iterrows():
         refs: list[dict[str, Any]] = []
-        left_position = row.get("__join_left_position")
-        right_position = row.get("__join_right_position")
+        left_position = row.get("__shoir_left_position")
+        right_position = row.get("__shoir_right_position")
         if pd.notna(left_position):
             refs.extend(json.loads(str(l_lineage.iloc[int(left_position)])))
         if pd.notna(right_position):
             refs.extend(json.loads(str(r_lineage.iloc[int(right_position)])))
         combined_refs.append(json.dumps(refs, ensure_ascii=False, separators=(",", ":")))
-    merged[LINEAGE_COLUMN] = combined_refs
-    merged[JOIN_STATUS_COLUMN] = traced["__merge_indicator"].astype(str).tolist()
 
-    counts = merged[JOIN_STATUS_COLUMN].value_counts().to_dict()
-    right_keys = set(r_freq.index)
-    left_keys = set(l_freq.index)
-    left_blank = l[left_key].isna() | l[left_key].astype(str).str.strip().eq("")
-    right_blank = r[right_key].isna() | r[right_key].astype(str).str.strip().eq("")
-    left_unmatched_source_rows = int(
-        left_blank.sum()
-        + (~left_blank & ~l[left_key].astype(str).isin(right_keys)).sum()
+    indicator = merged.pop("__shoir_merge_indicator").astype(str)
+    merged.drop(
+        columns=[
+            "__shoir_join_key_internal",
+            "__shoir_left_position",
+            "__shoir_right_position",
+        ],
+        inplace=True,
+        errors="ignore",
     )
-    right_unmatched_source_rows = int(
-        right_blank.sum()
-        + (~right_blank & ~r[right_key].astype(str).isin(left_keys)).sum()
-    )
+    merged[LINEAGE_COLUMN] = combined_refs
+    merged[JOIN_STATUS_COLUMN] = indicator.tolist()
+
+    counts = indicator.value_counts().to_dict()
+    left_unmatched_source_rows = int(sum(
+        1 for token in left_tokens if token not in right_counts
+    ))
+    right_unmatched_source_rows = int(sum(
+        1 for token in right_tokens if token not in left_counts
+    ))
     warnings = []
     if l_missing or r_missing:
-        warnings.append("Blank join keys were present and did not match; source rows were not silently removed.")
+        warnings.append(
+            "Blank join keys were preserved as unmatched records; blank keys on opposite sides were never paired."
+        )
     if counts.get("left_only", 0) or counts.get("right_only", 0):
-        warnings.append("Unmatched source rows remain visible in the prepared dataset.")
+        warnings.append("Unmatched source rows remain visible in the prepared dataset where permitted by the selected join type.")
     if relationship == "many_to_many":
         warnings.append("Many-to-many cardinality was explicitly confirmed; verify row multiplication before interpreting totals.")
     report = {
@@ -634,6 +695,7 @@ def join_research_datasets(
             left_unmatched_source_rows + right_unmatched_source_rows if how == "inner" else 0
         ),
         "source_lineage": "PRESERVED_PER_OUTPUT_ROW",
+        "blank_key_semantics": "NEVER_MATCH_BLANK_KEYS",
     }
     return merged, report
 
