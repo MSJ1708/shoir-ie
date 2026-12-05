@@ -413,8 +413,15 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
             "records; missing receipt quantities remain unknown, not assumed zero. Spend is separated by supplier/item/unit/currency."
         ),
     }
+    known_receipt_rows = int(d["receipt_quantity_recorded"].sum())
+    if len(completed) or known_receipt_rows:
+        overall_status = "DELIVERY_AND_RECEIPT_METRICS_COMPUTED"
+    elif receipt_available:
+        overall_status = "NO_KNOWN_DELIVERY_OR_RECEIPT_METRICS"
+    else:
+        overall_status = "NO_COMPLETED_DELIVERIES"
     return {
-        "status": "DELIVERY_AND_RECEIPT_METRICS_COMPUTED" if len(completed) or receipt_available else "NO_COMPLETED_DELIVERIES",
+        "status": overall_status,
         "purchase_orders": d,
         "supplier_summary": pd.DataFrame(supplier_rows),
         "supplier_item_fill_summary": fill_summary,
