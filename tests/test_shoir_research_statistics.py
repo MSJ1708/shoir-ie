@@ -271,3 +271,19 @@ def test_group_and_time_identifiers_cannot_be_used_as_regression_predictors():
             frame, feature_columns=["time", "x"], target_column="y",
             split_strategy="chronological", time_column="time",
         )
+
+
+
+def test_descriptive_statistics_reconciles_blank_missing_non_numeric_and_nonfinite_cells():
+    frame = pd.DataFrame({
+        "measurement": ["1", "", "not-recorded", "inf", "5", None, "-inf"],
+    })
+    result = summarize_numeric_columns(frame, ["measurement"]).iloc[0]
+    assert result["n_valid"] == 2
+    assert result["n_missing"] == 2
+    assert result["n_non_numeric"] == 1
+    assert result["n_non_finite"] == 2
+    assert (
+        result["n_valid"] + result["n_missing"]
+        + result["n_non_numeric"] + result["n_non_finite"]
+    ) == len(frame)
