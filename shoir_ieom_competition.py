@@ -397,7 +397,9 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         "receipt_quantity_unknown_orders": int((~d["receipt_quantity_recorded"]).sum()),
         "ordered_quantity": float(d["order_quantity"].sum()),
         "received_quantity_recorded": (
-            float(d["received_quantity"].fillna(0.0).sum()) if receipt_available else None
+            float(d["received_quantity"].fillna(0.0).sum())
+            if receipt_available and d["receipt_quantity_recorded"].any()
+            else None
         ),
         "outstanding_quantity_known": (
             float(d["outstanding_quantity"].sum(min_count=1)) if receipt_available and d["receipt_quantity_recorded"].any() else None
