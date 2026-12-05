@@ -171,7 +171,9 @@ def reconcile_physical_counts(
                 raise ValueError(f"{label} {column} contains blanks.")
         if frame.duplicated(keys).any():
             raise ValueError(f"{label} contains duplicate item/location/unit keys.")
-    left["ending_on_hand"] = _number(left["ending_on_hand"], "ending_on_hand")
+    left["ending_on_hand"] = pd.to_numeric(left["ending_on_hand"], errors="coerce")
+    if left["ending_on_hand"].isna().any() or not np.isfinite(left["ending_on_hand"].to_numpy(dtype=float)).all():
+        raise ValueError("ending_on_hand contains missing, non-numeric or non-finite values.")
     right["counted_quantity"] = _number(right["counted_quantity"], "counted_quantity")
     merged = left.merge(right, on=keys, how="outer", indicator=True, validate="one_to_one")
     merged["variance_quantity"] = merged["counted_quantity"] - merged["ending_on_hand"]
@@ -639,6 +641,8 @@ def optimize_multi_sku_multi_location(
             "unit_cost": float(lane["unit_cost"]),
             "purchase_cost": units * float(lane["unit_cost"]),
             "minimum_order_quantity": float(lane["minimum_order_quantity"]),
+            "supplier_capacity_per_period": float(lane["supplier_capacity_per_period"]),
+            "delivery_window_periods": float(demand_records[(lane["sku"], lane["location"])]["delivery_window_periods"]),
         })
     inventory_rows = []
     for index, pair in enumerate(keys_list):
@@ -707,6 +711,35 @@ def optimize_multi_sku_multi_location(
         "status": "PASSED" if (inventory_plan["realised_service_level"] + 1e-6 >= inventory_plan["service_level_required"]).all() else "FAILED",
         "overall_service_level": service_level,
     })
+    balance_residuals = (
+        inventory_plan["ending_inventory"]
+        - (
+            inventory_plan["initial_inventory"]
+            + inventory_plan["order_qty"]
+            - inventory_plan["demand_qty"]
+            + inventory_plan["unmet_qty"]
+        )
+    ).abs()
+    checks.append({
+        "check": "inventory_balance",
+        "status": "PASSED" if (balance_residuals <= 1e-6).all() else "FAILED",
+        "maximum_absolute_residual": float(balance_residuals.max()) if len(balance_residuals) else 0.0,
+    })
+    if not order_plan.empty:
+        multiple_ok = np.allclose(
+            order_plan["order_quantity"] / order_plan["order_multiple"],
+            np.round(order_plan["order_quantity"] / order_plan["order_multiple"]),
+            atol=1e-6,
+        )
+        min_ok = bool((order_plan["order_quantity"] + 1e-6 >= order_plan["minimum_order_quantity"]).all())
+        lead_ok = bool((order_plan["lead_time_periods"] <= order_plan["delivery_window_periods"]).all())
+    else:
+        multiple_ok = min_ok = lead_ok = True
+    checks.extend([
+        {"check": "order_multiples", "status": "PASSED" if multiple_ok else "FAILED"},
+        {"check": "minimum_order_quantities", "status": "PASSED" if min_ok else "FAILED"},
+        {"check": "supplier_lead_time_window", "status": "PASSED" if lead_ok else "FAILED"},
+    ])
     checks.append({
         "check": "solver_optimality",
         "status": "PASSED" if result.status == 0 else "FAILED",
