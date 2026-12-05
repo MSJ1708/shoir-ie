@@ -1221,23 +1221,34 @@ def render_research_project_workspace(username: str) -> None:
                 st.error(f"Dataset preview failed safely: {type(exc).__name__}: {exc}")
 
             st.markdown("#### Join two related datasets")
-            if len(datasets) >= 2:
+            prepared_for_join = list(content.get("prepared_datasets") or [])
+            join_options = ["source:" + str(item["dataset_id"]) for item in datasets]
+            join_labels = {
+                "source:" + str(item["dataset_id"]): f"Source · {item['filename']} · {item['sheet']}"
+                for item in datasets
+            }
+            for item in prepared_for_join:
+                prepared_key = "prepared:" + str(item.get("prepared_id") or "")
+                if prepared_key != "prepared:":
+                    join_options.append(prepared_key)
+                    join_labels[prepared_key] = f"Prepared · {item.get('rows', 0)} rows · {prepared_key.split(':', 1)[1]}"
+            if len(join_options) >= 2:
                 left_id = st.selectbox(
-                    "Left dataset",
-                    options=dataset_options,
-                    format_func=lambda item: dataset_labels.get(item, item),
+                    "Left dataset (source or prepared)",
+                    options=join_options,
+                    format_func=lambda item: join_labels.get(item, item),
                     key=f"rp_join_left_{project_id}",
                 )
-                right_options = [item for item in dataset_options if item != left_id]
+                right_options = [item for item in join_options if item != left_id]
                 right_id = st.selectbox(
-                    "Right dataset",
+                    "Right dataset (source or prepared)",
                     options=right_options,
-                    format_func=lambda item: dataset_labels.get(item, item),
+                    format_func=lambda item: join_labels.get(item, item),
                     key=f"rp_join_right_{project_id}",
                 )
                 try:
-                    left_frame = _load_dataset(project, left_id, username)
-                    right_frame = _load_dataset(project, right_id, username)
+                    left_frame = _load_dataset_option(project, left_id, username)
+                    right_frame = _load_dataset_option(project, right_id, username)
                     left_columns = [str(column) for column in left_frame.columns if str(column) != LINEAGE_COLUMN]
                     right_columns = [str(column) for column in right_frame.columns if str(column) != LINEAGE_COLUMN]
                     keys = st.columns(2)
