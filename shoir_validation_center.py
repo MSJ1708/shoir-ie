@@ -99,11 +99,12 @@ def validate_project_evidence_integrity(
         current_digest = _canonical_sha256(current_content)
     except (TypeError, ValueError, OverflowError):
         current_digest = ""
+    latest_version = versions[-1] if isinstance(versions, list) and versions and isinstance(versions[-1], Mapping) else {}
     latest_matches = bool(
-        versions
+        latest_version
         and current_digest
         and hmac.compare_digest(current_digest, str(project.get("current_sha256") or ""))
-        and current_content == versions[-1].get("content_snapshot")
+        and current_content == latest_version.get("content_snapshot")
     )
     checks.append({
         "check": "current_version_matches_latest",
