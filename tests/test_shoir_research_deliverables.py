@@ -55,7 +55,9 @@ def complete_brief():
 
 
 def test_readiness_audit_is_conservative_and_never_self_certifies_submission():
-    report = build_readiness_report(complete_brief(), has_dataset=True)
+    brief = complete_brief()
+    brief["results"] = "[Insert actual computed results here.]"
+    report = build_readiness_report(brief, has_dataset=True)
     assert report["submission_ready"] is False
     assert report["status"] == "IN_PROGRESS"
     assert any("placeholder text remains" in item for item in report["workstreams"]["Undergraduate Student Paper"]["missing"])
