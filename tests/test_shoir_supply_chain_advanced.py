@@ -158,12 +158,12 @@ def test_supplier_price_variance_never_compares_different_currencies():
 
 def test_network_optimizer_solves_multiple_skus_locations_and_suppliers_with_constraints():
     demand = pd.DataFrame([
-        {"sku": "A", "location": "L1", "scenario_id": "base", "demand_qty": 10, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 0.9, "delivery_window_periods": 1, "storage_capacity_units": 20},
-        {"sku": "B", "location": "L2", "scenario_id": "base", "demand_qty": 5, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "delivery_window_periods": 1, "storage_capacity_units": 10},
+        {"sku": "A", "location": "L1", "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 10, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 0.9, "delivery_window_periods": 1, "storage_capacity_units": 20},
+        {"sku": "B", "location": "L2", "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 5, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "delivery_window_periods": 1, "storage_capacity_units": 10},
     ])
     lanes = pd.DataFrame([
-        {"sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2, "lead_time_periods": 1, "supplier_capacity_per_period": 20, "minimum_order_quantity": 5, "order_multiple": 2},
-        {"sku": "B", "location": "L2", "supplier_id": "S2", "unit_cost": 3, "lead_time_periods": 1, "supplier_capacity_per_period": 10, "minimum_order_quantity": 1, "order_multiple": 1},
+        {"sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2, "currency": "SAR", "lead_time_periods": 1, "supplier_capacity_per_period": 20, "minimum_order_quantity": 5, "order_multiple": 2},
+        {"sku": "B", "location": "L2", "supplier_id": "S2", "unit_cost": 3, "currency": "SAR", "lead_time_periods": 1, "supplier_capacity_per_period": 10, "minimum_order_quantity": 1, "order_multiple": 1},
     ])
     result = optimize_multi_sku_multi_location(
         demand, lanes, scenario_id="base", budget=100
@@ -177,12 +177,12 @@ def test_network_optimizer_solves_multiple_skus_locations_and_suppliers_with_con
 
 def test_network_optimizer_refuses_nonoptimal_or_infeasible_solution_recommendation():
     demand = pd.DataFrame([{
-        "sku": "A", "location": "L1", "scenario_id": "base", "demand_qty": 10,
+        "sku": "A", "location": "L1", "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 10,
         "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100,
         "service_level": 1.0, "delivery_window_periods": 1,
     }])
     lanes = pd.DataFrame([{
-        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1,
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1, "currency": "SAR",
         "lead_time_periods": 5, "supplier_capacity_per_period": 20,
         "minimum_order_quantity": 1, "order_multiple": 1,
     }])
@@ -196,14 +196,14 @@ def test_time_phased_optimizer_respects_supplier_lead_times_period_balances_and_
     from shoir_supply_chain_advanced import optimize_multi_period_network
 
     demand = pd.DataFrame([
-        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "demand_qty": 5, "initial_inventory": 5, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 20},
-        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "base", "demand_qty": 8, "initial_inventory": 5, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 20},
-        {"sku": "B", "location": "L2", "period": 1, "scenario_id": "base", "demand_qty": 2, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 10},
-        {"sku": "B", "location": "L2", "period": 2, "scenario_id": "base", "demand_qty": 3, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 10},
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 5, "initial_inventory": 5, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 20},
+        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 8, "initial_inventory": 5, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 20},
+        {"sku": "B", "location": "L2", "period": 1, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 2, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 10},
+        {"sku": "B", "location": "L2", "period": 2, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 3, "initial_inventory": 2, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0, "storage_capacity_units": 10},
     ])
     lanes = pd.DataFrame([
-        {"sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2, "lead_time_periods": 1, "supplier_capacity_per_period": 20, "minimum_order_quantity": 4, "order_multiple": 2},
-        {"sku": "B", "location": "L2", "supplier_id": "S2", "unit_cost": 3, "lead_time_periods": 1, "supplier_capacity_per_period": 10, "minimum_order_quantity": 3, "order_multiple": 1},
+        {"sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2, "currency": "SAR", "lead_time_periods": 1, "supplier_capacity_per_period": 20, "minimum_order_quantity": 4, "order_multiple": 2},
+        {"sku": "B", "location": "L2", "supplier_id": "S2", "unit_cost": 3, "currency": "SAR", "lead_time_periods": 1, "supplier_capacity_per_period": 10, "minimum_order_quantity": 3, "order_multiple": 1},
     ])
     result = optimize_multi_period_network(
         demand, lanes, scenario_id="base", total_budget=100,
@@ -224,11 +224,11 @@ def test_time_phased_optimizer_refuses_lead_time_that_misses_first_period_servic
     from shoir_supply_chain_advanced import optimize_multi_period_network
 
     demand = pd.DataFrame([
-        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "demand_qty": 3, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
-        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "base", "demand_qty": 2, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 3, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 2, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
     ])
     lanes = pd.DataFrame([{
-        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1,
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1, "currency": "SAR",
         "lead_time_periods": 1, "supplier_capacity_per_period": 10,
         "minimum_order_quantity": 1, "order_multiple": 1,
     }])
@@ -241,11 +241,11 @@ def test_time_phased_optimizer_requires_full_period_panel_and_consistent_initial
     from shoir_supply_chain_advanced import optimize_multi_period_network
 
     demand = pd.DataFrame([
-        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "demand_qty": 1, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 10, "service_level": 0.9},
-        {"sku": "A", "location": "L1", "period": 3, "scenario_id": "base", "demand_qty": 1, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 10, "service_level": 0.9},
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 1, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 10, "service_level": 0.9},
+        {"sku": "A", "location": "L1", "period": 3, "scenario_id": "base", "cost_currency": "SAR", "demand_qty": 1, "initial_inventory": 0, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 10, "service_level": 0.9},
     ])
     lanes = pd.DataFrame([{
-        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1,
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 1, "currency": "SAR",
         "lead_time_periods": 0, "supplier_capacity_per_period": 10,
         "minimum_order_quantity": 1, "order_multiple": 1,
     }])
@@ -258,11 +258,11 @@ def test_time_phased_optimizer_returns_valid_inventory_evidence_when_no_orders_a
     from shoir_supply_chain_advanced import optimize_multi_period_network
 
     demand = pd.DataFrame([
-        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "stocked", "demand_qty": 2, "initial_inventory": 10, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
-        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "stocked", "demand_qty": 3, "initial_inventory": 10, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+        {"sku": "A", "location": "L1", "period": 1, "scenario_id": "stocked", "cost_currency": "SAR", "demand_qty": 2, "initial_inventory": 10, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
+        {"sku": "A", "location": "L1", "period": 2, "scenario_id": "stocked", "cost_currency": "SAR", "demand_qty": 3, "initial_inventory": 10, "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100, "service_level": 1.0},
     ])
     lanes = pd.DataFrame([{
-        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2,
+        "sku": "A", "location": "L1", "supplier_id": "S1", "unit_cost": 2, "currency": "SAR",
         "lead_time_periods": 1, "supplier_capacity_per_period": 10,
         "minimum_order_quantity": 1, "order_multiple": 1,
     }])
