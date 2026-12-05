@@ -136,7 +136,7 @@ def test_inner_join_reports_rows_not_present_in_output_and_does_not_claim_retent
     assert len(joined) == 1
     assert report["left_only_rows"] == 0
     assert report["right_only_rows"] == 0
-    assert report["rows_removed_by_join"] > 0
+    assert report["rows_removed_by_inner_join"] == 2
 
 
 def test_relationship_validation_blocks_unexpected_duplicate_keys():
