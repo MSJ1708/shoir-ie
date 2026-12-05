@@ -32,14 +32,12 @@ def _apa7_author_text(authors: list[str]) -> str:
     if not authors:
         raise ValueError("At least one author or corporate author is required.")
     if len(authors) > 20:
-        names = authors[:19] + ["…"] + [authors[-1]]
-    else:
-        names = authors
-    if len(names) == 1:
-        return names[0] + "."
-    if len(names) == 2:
-        return names[0] + ", & " + names[1] + "."
-    return ", ".join(names[:-1]) + ", & " + names[-1] + "."
+        return ", ".join(authors[:19]) + ", …, " + authors[-1] + "."
+    if len(authors) == 1:
+        return authors[0] + "."
+    if len(authors) == 2:
+        return authors[0] + ", & " + authors[1] + "."
+    return ", ".join(authors[:-1]) + ", & " + authors[-1] + "."
 
 
 def _reference_locator(reference: Mapping[str, Any]) -> str:
@@ -378,7 +376,18 @@ def build_manuscript_docx(
             if valid_references:
                 doc.add_heading("Structured APA 7 references (user-supplied metadata)", level=2)
                 for reference in valid_references:
-                    paragraph = doc.add_paragraph(reference["apa7_text"])
+                    paragraph = doc.add_paragraph()
+                    # The reference formatter wraps APA-italic segments in
+                    # single asterisks. Convert those markers to actual Word
+                    # run italics instead of printing Markdown characters.
+                    for segment in re.split(r"(\*[^*]+\*)", reference["apa7_text"]):
+                        if not segment:
+                            continue
+                        if segment.startswith("*") and segment.endswith("*"):
+                            run = paragraph.add_run(segment[1:-1])
+                            run.italic = True
+                        else:
+                            paragraph.add_run(segment)
                     paragraph.paragraph_format.left_indent = Inches(0.5)
                     paragraph.paragraph_format.first_line_indent = Inches(-0.5)
                     paragraph.paragraph_format.line_spacing = 2
