@@ -285,7 +285,7 @@ def render_simulation_companion() -> None:
     st.caption("Document process assumptions, prepare experiments and analyse replication-level output from your chosen simulation software.")
     st.warning(
         "This companion does not create or run a native third-party model. Keep the original model and unmodified exports. "
-        "Output validation is structural, not software attestation. Official competition software rules remain separate."
+        "Output validation is structural, not software attestation. Any external academic, accreditation or event requirements for native model files and software must be checked separately."
     )
     tabs = st.tabs(["Model definition & experiment plan", "Imported outputs & analysis"])
 
