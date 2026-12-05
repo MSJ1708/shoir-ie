@@ -148,3 +148,21 @@ def test_raw_csv_header_check_detects_duplicates_before_pandas_renames_them():
     assert find_duplicate_csv_headers(raw) == ["movement_id"]
     assert find_duplicate_csv_headers(b"\xef\xbb\xbfitem_id,quantity\nA,1\n") == []
     assert find_duplicate_csv_headers(b"\\xff\\xfe") == []
+
+
+
+def test_purchase_order_template_includes_optional_partial_receipt_and_spend_fields():
+    from shoir_ieom_research import TEMPLATE_DEFINITIONS
+
+    spec = TEMPLATE_DEFINITIONS["purchase_orders"]
+    assert "received_quantity" in spec["optional"]
+    assert "received_quantity" in spec["numeric"]
+    assert "unit_purchase_price" in spec["numeric"]
+    assert "currency" in spec["optional"]
+    assert len(spec["required"]) + len(spec["optional"]) == len(spec["sample"])
+    bundle = build_supply_chain_template_bundle()
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        header = archive.read("purchase_orders_template.csv").decode().splitlines()[0]
+    assert "received_quantity" in header
+    assert "unit_purchase_price" in header
+    assert "currency" in header
