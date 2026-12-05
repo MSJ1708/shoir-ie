@@ -180,11 +180,13 @@ def test_apa7_reference_audit_flags_bad_doi_duplicate_locator_and_missing_fields
         base,
         {**base, "reference_id": "r2", "doi": "not-a-doi"},
         {**base, "reference_id": "r1", "doi": "10.1234/example"},
+        {**base, "reference_id": "r3", "doi": "10.1234/example"},
         {**base, "reference_id": "r4", "volume": ""},
     ])
     assert report["status"] == "REQUIRES_REVIEW"
     assert report["source_verification"] == "NOT_PERFORMED"
     assert any(item["issue"] == "DUPLICATE_REFERENCE_ID" for item in report["errors"])
+    assert any(item["issue"] == "DUPLICATE_DOI_OR_URL" for item in report["errors"])
     assert any(item["issue"] == "INVALID_REFERENCE" for item in report["errors"])
 
 
