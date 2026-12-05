@@ -385,6 +385,119 @@ def _load_dataset(project: dict[str, Any], dataset_id: str, username: str) -> pd
     return frame
 
 
+
+
+
+def _normalise_dataset_reference(project: dict[str, Any], reference: str) -> str:
+    value = str(reference or "")
+    if value.startswith(("source:", "prepared:")):
+        return value
+    if any(
+        isinstance(item, dict) and str(item.get("dataset_id")) == value
+        for item in (project.get("content") or {}).get("datasets", [])
+    ):
+        return "source:" + value
+    if any(
+        isinstance(item, dict) and str(item.get("prepared_id")) == value
+        for item in (project.get("content") or {}).get("prepared_datasets", [])
+    ):
+        return "prepared:" + value
+    raise KeyError(f"Dataset reference is not part of this project: {value}")
+
+
+def _load_dataset_option(
+    project: dict[str, Any],
+    reference: str,
+    username: str,
+    *,
+    visited: set[str] | None = None,
+) -> pd.DataFrame:
+    """Load original or recursively rebuild a prepared dataset from its join recipe."""
+    selected = _normalise_dataset_reference(project, reference)
+    kind, key = selected.split(":", 1)
+    if kind == "source":
+        return _load_dataset(project, key, username)
+
+    seen = set(visited or set())
+    if key in seen:
+        raise ValueError("Prepared dataset recipes contain a cycle; rebuild was refused.")
+    seen.add(key)
+    prepared = _state_dict(PREPARED_KEY)
+    cached = prepared.get(key)
+    recipe = next(
+        (
+            item for item in (project.get("content") or {}).get("prepared_datasets", [])
+            if isinstance(item, dict) and str(item.get("prepared_id")) == key
+        ),
+        None,
+    )
+    if recipe is None:
+        raise KeyError(f"Prepared dataset {key} is not recorded in this project.")
+    if isinstance(cached, pd.DataFrame):
+        if _frame_fingerprint(cached) == str(recipe.get("data_sha256") or ""):
+            return cached
+        # A mutated in-memory prepared DataFrame is never trusted; rebuild from
+        # the stored immutable source and explicit recipe below.
+        prepared.pop(key, None)
+
+    left_reference = str(recipe.get("left_dataset_id") or "")
+    right_reference = str(recipe.get("right_dataset_id") or "")
+    left = _load_dataset_option(project, left_reference, username, visited=seen)
+    right = _load_dataset_option(project, right_reference, username, visited=seen)
+    rebuilt, _report = join_research_datasets(
+        left,
+        right,
+        left_key=str(recipe.get("left_key") or ""),
+        right_key=str(recipe.get("right_key") or ""),
+        how=str(recipe.get("join_type") or ""),
+        relationship=str(recipe.get("relationship") or ""),
+        confirm_many_to_many=bool(recipe.get("confirm_many_to_many")),
+    )
+    if _frame_fingerprint(rebuilt) != str(recipe.get("data_sha256") or ""):
+        raise ValueError(
+            f"Prepared dataset {key} could not be reproduced from the saved source and join recipe. "
+            "The source or transformation history has changed."
+        )
+    prepared[key] = rebuilt
+    st.session_state[PREPARED_KEY] = prepared
+    return rebuilt
+
+
+def _source_file_ids_for_dataset_option(
+    project: dict[str, Any],
+    reference: str,
+    *,
+    visited: set[str] | None = None,
+) -> set[str]:
+    selected = _normalise_dataset_reference(project, reference)
+    kind, key = selected.split(":", 1)
+    if kind == "source":
+        dataset = next(
+            (
+                item for item in (project.get("content") or {}).get("datasets", [])
+                if isinstance(item, dict) and str(item.get("dataset_id")) == key
+            ),
+            None,
+        )
+        return {str(dataset["file_id"])} if dataset and dataset.get("file_id") else set()
+    seen = set(visited or set())
+    if key in seen:
+        raise ValueError("Prepared dataset recipes contain a cycle.")
+    seen.add(key)
+    recipe = next(
+        (
+            item for item in (project.get("content") or {}).get("prepared_datasets", [])
+            if isinstance(item, dict) and str(item.get("prepared_id")) == key
+        ),
+        None,
+    )
+    if recipe is None:
+        raise KeyError(f"Prepared dataset {key} is not recorded in this project.")
+    return (
+        _source_file_ids_for_dataset_option(project, str(recipe.get("left_dataset_id") or ""), visited=seen)
+        | _source_file_ids_for_dataset_option(project, str(recipe.get("right_dataset_id") or ""), visited=seen)
+    )
+
 def _frame_fingerprint(frame: pd.DataFrame) -> str:
     return hashlib.sha256(safe_csv_bytes(frame)).hexdigest()
 
