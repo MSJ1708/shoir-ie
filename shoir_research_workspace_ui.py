@@ -6,6 +6,7 @@ import copy
 import hashlib
 import io
 import json
+import math
 import re
 import zlib
 import zipfile
@@ -65,6 +66,32 @@ MAX_PROJECT_SOURCE_FILES = 20
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _json_safe_value(value: Any) -> Any:
+    """Convert NumPy/pandas scalars and non-finite numbers to strict JSON values."""
+    if value is None or value is pd.NA or value is pd.NaT:
+        return None
+    if isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (datetime, pd.Timestamp)):
+        return value.isoformat()
+    if hasattr(value, "item") and type(value).__module__.startswith("numpy"):
+        try:
+            return _json_safe_value(value.item())
+        except Exception:
+            return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe_value(item) for item in value]
+    if isinstance(value, pd.DataFrame):
+        return _json_safe_value(value.to_dict(orient="records"))
+    if isinstance(value, pd.Series):
+        return _json_safe_value(value.to_dict())
+    return str(value)
 
 
 def _owner(username: str) -> str:
@@ -577,6 +604,7 @@ def _record_project_output(
         content["generated_evidence"] = existing_evidence[-500:]
         st.session_state[VAULT_KEY] = vault
 
+    record = _json_safe_value(record)
     items = list(content.get(collection) or [])
     items.append(record)
     content[collection] = items[-200:]
@@ -2127,12 +2155,7 @@ def attach_supply_chain_analysis_to_project(
         "attached_at_utc": _now(),
     }
 
-    summary = json.loads(json.dumps(
-        artifact.get("summary") or {},
-        ensure_ascii=False,
-        sort_keys=True,
-        allow_nan=False,
-    ))
+    summary = _json_safe_value(artifact.get("summary") or {})
     source_reference = str(artifact.get("source_reference") or "")
     analysis_record = {
         "record_id": hashlib.sha256(
