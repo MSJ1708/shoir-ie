@@ -11,6 +11,7 @@ import datetime as _dt
 import hashlib
 import json
 import sqlite3
+import base64
 from io import StringIO
 from typing import Any, MutableMapping
 
@@ -178,6 +179,8 @@ def _excluded_nested(key: str) -> bool:
 def _pack(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, str)):
         return value
+    if isinstance(value, bytes):
+        return {"__type__": "bytes", "value": base64.b64encode(value).decode("ascii")}
     if isinstance(value, float):
         return None if np.isnan(value) else value
     if isinstance(value, np.generic):
@@ -229,6 +232,8 @@ def _unpack(value: Any) -> Any:
         }
     kind = value["__type__"]
     payload = value.get("value")
+    if kind == "bytes":
+        return base64.b64decode(payload)
     if kind == "dataframe":
         frame = pd.read_json(StringIO(payload), orient="split")
         saved_dtypes = value.get("dtypes")

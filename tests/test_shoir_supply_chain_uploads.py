@@ -7,7 +7,10 @@ import pandas as pd
 import pytest
 from openpyxl import Workbook
 
-from shoir_supply_chain_workbench import read_supply_chain_upload
+from shoir_supply_chain_workbench import (
+    build_supply_chain_evidence_bundle,
+    read_supply_chain_upload,
+)
 
 
 class Upload:
@@ -70,6 +73,23 @@ def test_supply_chain_upload_blocks_sensitive_headers_and_oversized_files():
         read_supply_chain_upload(Upload("records.csv", b"item_id,patient_name\nA,Example\n"))
     with pytest.raises(ValueError, match="20 MB"):
         read_supply_chain_upload(Upload("large.csv", b"x" * (20 * 1024 * 1024 + 1)))
+
+
+def test_supply_chain_evidence_bundle_sanitizes_source_filename():
+    import zipfile
+    artifact = {
+        "source_file_name": "../../unsafe.csv",
+        "source_sha256": "abc",
+        "status": "TEST",
+    }
+    bundle = build_supply_chain_evidence_bundle(
+        artifact,
+        pd.DataFrame([{"sku": "A", "quantity": 1}]),
+        b"sku,quantity\nA,1\n",
+    )
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        assert "source/unsafe.csv" in archive.namelist()
+        assert not any("../" in name or name.startswith("/") for name in archive.namelist())
 
 
 

@@ -241,7 +241,11 @@ def summarize_simulation_replications(frame: pd.DataFrame, confidence: float = 0
     if not 0.5 < level < 1:
         raise ValueError("confidence must be between 0.50 and 1.00.")
     rows = []
-    for key, group in frame.groupby(["scenario_id", "metric_name", "unit"], sort=True, dropna=False):
+    grouping_columns = [
+        "run_id", "software_name", "software_version",
+        "scenario_id", "metric_name", "unit",
+    ]
+    for key, group in frame.groupby(grouping_columns, sort=True, dropna=False):
         values = pd.to_numeric(group["metric_value"], errors="raise").astype(float)
         n = len(values)
         mean = float(values.mean())
@@ -252,9 +256,12 @@ def summarize_simulation_replications(frame: pd.DataFrame, confidence: float = 0
         else:
             lower = upper = None
         rows.append({
-            "scenario_id": key[0],
-            "metric_name": key[1],
-            "unit": key[2],
+            "run_id": key[0],
+            "software_name": key[1],
+            "software_version": key[2],
+            "scenario_id": key[3],
+            "metric_name": key[4],
+            "unit": key[5],
             "replications": n,
             "mean": mean,
             "standard_deviation": sd,
@@ -468,8 +475,11 @@ def render_simulation_companion() -> None:
                 st.session_state["shoir_simulation_experiment_spec"] = model_spec
                 st.session_state["shoir_simulation_experiment_package"] = package
                 from workspace_persistence import save_user_workspace
-                save_user_workspace(user, st.session_state)
-                st.success("Experiment specification saved. This does not mean a simulation was executed.")
+                saved = save_user_workspace(user, st.session_state)
+                if saved:
+                    st.success("Experiment specification saved durably. This does not mean a simulation was executed.")
+                else:
+                    st.warning("Experiment specification is available for this session, but durable save failed.")
             except Exception as exc:
                 st.error(f"Experiment specification was not accepted: {type(exc).__name__}: {exc}")
         package = st.session_state.get("shoir_simulation_experiment_package")

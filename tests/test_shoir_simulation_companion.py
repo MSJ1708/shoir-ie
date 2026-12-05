@@ -115,6 +115,21 @@ def test_single_replication_summary_marks_confidence_interval_unavailable():
     assert summary.iloc[0]["interval_status"] == "NOT_CALCULABLE_SINGLE_REPLICATION"
 
 
+def test_replication_summary_never_pools_distinct_runs_or_software():
+    frame = pd.DataFrame([
+        {"run_id":"RUN-A","scenario_id":"base","replication":1,"metric_name":"throughput","metric_value":10,"unit":"units/hour","software_name":"Simul8","software_version":"18"},
+        {"run_id":"RUN-B","scenario_id":"base","replication":1,"metric_name":"throughput","metric_value":100,"unit":"units/hour","software_name":"Other DES","software_version":"2"},
+    ])
+    summary = summarize_simulation_replications(frame)
+    assert len(summary) == 2
+    assert summary["run_id"].tolist() == ["RUN-A", "RUN-B"]
+    assert summary["mean"].tolist() == [10.0, 100.0]
+    assert summary["interval_status"].tolist() == [
+        "NOT_CALCULABLE_SINGLE_REPLICATION",
+        "NOT_CALCULABLE_SINGLE_REPLICATION",
+    ]
+
+
 
 def test_native_t071_evidence_bundle_contains_inputs_replications_station_metrics_and_hashes():
     import hashlib

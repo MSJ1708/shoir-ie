@@ -191,7 +191,11 @@ def build_supply_chain_evidence_bundle(artifact: dict[str, Any], table: pd.DataF
     )
     result = io.BytesIO()
     with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("source/" + artifact["source_file_name"], raw)
+        source_name = str(artifact.get("source_file_name") or "source.csv").replace("\\", "/").split("/")[-1]
+        source_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", source_name).strip(" .")
+        if not source_name or source_name in {".", ".."}:
+            source_name = "source.csv"
+        archive.writestr("source/" + source_name[:180], raw)
         archive.writestr("analysis/result.csv", safe_csv_bytes(table))
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
     return result.getvalue()
