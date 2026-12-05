@@ -2197,7 +2197,7 @@ def render_research_project_workspace(username: str) -> None:
             if audit["missing_sections"]:
                 st.warning("This manuscript is incomplete. Fill the missing sections and attach relevant evidence before academic review.")
             else:
-                st.info("All requested content sections have text and selected records. This is not proof of scientific quality, valid citations or competition compliance.")
+                st.info("All requested content sections have text and selected records. This is not proof of scientific quality, valid citations or external submission compliance.")
             if st.button(
                 "Generate editable Word draft (.docx)",
                 key=f"rp_manuscript_generate_{project_id}",
