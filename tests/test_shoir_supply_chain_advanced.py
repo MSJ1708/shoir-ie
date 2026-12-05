@@ -344,3 +344,23 @@ def test_eoq_rejects_missing_or_nonpositive_cost_assumptions():
             annual_holding_cost_per_unit=0, working_days_per_year=250,
             supplier_lead_time_days=5,
         )
+
+
+
+def test_time_phased_network_optimizer_refuses_mixed_cost_currencies():
+    from shoir_supply_chain_advanced import optimize_multi_period_network
+
+    demand = pd.DataFrame([{
+        "sku": "A", "location": "L1", "period": 1, "scenario_id": "base",
+        "cost_currency": "SAR", "demand_qty": 5, "initial_inventory": 0,
+        "holding_cost_per_unit": 1, "shortage_penalty_per_unit": 100,
+        "service_level": 1.0,
+    }])
+    lanes = pd.DataFrame([{
+        "sku": "A", "location": "L1", "supplier_id": "S1",
+        "currency": "USD", "unit_cost": 2, "lead_time_periods": 0,
+        "supplier_capacity_per_period": 10, "minimum_order_quantity": 1,
+        "order_multiple": 1,
+    }])
+    with pytest.raises(ValueError, match="same single currency"):
+        optimize_multi_period_network(demand, lanes, scenario_id="base")
