@@ -326,7 +326,7 @@ def render_supply_chain_workbench() -> None:
             safe_csv_bytes(pd.DataFrame(columns=["movement_id","item_id","event_date","event_type","quantity","unit","location"])),
             "inventory_movements_template.csv", "text/csv", key="sc_inventory_template",
         )
-        upload = st.file_uploader("Upload movements (CSV / Excel)", type=["csv","xlsx","xls"], key="sc_inventory_upload")
+        upload = st.file_uploader("Upload movements (CSV / Excel)", type=["csv","xlsx"], key="sc_inventory_upload")
         if upload:
             provenance = st.selectbox("Provenance", ["IMPORTED","REAL","SYNTHETIC","SIMULATED","ESTIMATED"], key="sc_inventory_prov")
             source = st.text_input("Source / permission reference", key="sc_inventory_source")
@@ -360,7 +360,7 @@ def render_supply_chain_workbench() -> None:
             safe_csv_bytes(pd.DataFrame(columns=["po_id","item_id","supplier_id","order_date","order_quantity","unit","requested_delivery_date","actual_delivery_date","received_quantity","unit_price","currency"])),
             "purchase_orders_template.csv", "text/csv", key="sc_po_template",
         )
-        upload=st.file_uploader("Upload purchase orders (CSV / Excel)",type=["csv","xlsx","xls"],key="sc_po_upload")
+        upload=st.file_uploader("Upload purchase orders (CSV / Excel)",type=["csv","xlsx"],key="sc_po_upload")
         if upload:
             provenance=st.selectbox("Provenance",["IMPORTED","REAL","SYNTHETIC","SIMULATED","ESTIMATED"],key="sc_po_prov")
             source=st.text_input("Source / permission reference",key="sc_po_source")
@@ -409,7 +409,7 @@ def render_supply_chain_workbench() -> None:
         st.caption("Required: event_id, item_id, location, event_start, requested_quantity, fulfilled_quantity, unit. Optional: event_end, backorder_quantity, lost_demand_quantity.")
         template=pd.DataFrame(columns=["event_id","item_id","location","event_start","event_end","requested_quantity","fulfilled_quantity","backorder_quantity","lost_demand_quantity","unit"])
         st.download_button("Download CSV template",safe_csv_bytes(template),"stockout_events_template.csv","text/csv",key="sc_stockout_template")
-        upload=st.file_uploader("Upload stockout / fulfilment records (CSV / Excel)",type=["csv","xlsx","xls"],key="sc_stockout_upload")
+        upload=st.file_uploader("Upload stockout / fulfilment records (CSV / Excel)",type=["csv","xlsx"],key="sc_stockout_upload")
         if upload:
             provenance=st.selectbox("Provenance",["IMPORTED","REAL","SYNTHETIC","SIMULATED","ESTIMATED"],key="sc_stockout_prov")
             source=st.text_input("Source / permission reference",key="sc_stockout_source")
