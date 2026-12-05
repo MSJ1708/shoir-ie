@@ -30,10 +30,10 @@ TEMPLATE_DEFINITIONS: dict[str, dict[str, Any]] = {
     "purchase_orders": {
         "label": "Purchase orders and supplier lead times", "filename": "purchase_orders_template.csv",
         "required": ["po_id", "item_id", "supplier_id", "order_date", "order_quantity", "unit", "requested_delivery_date"],
-        "optional": ["actual_delivery_date", "unit_purchase_price", "currency", "minimum_order_quantity", "order_multiple", "purchase_order_status", "source_record_id", "notes"],
+        "optional": ["actual_delivery_date", "received_quantity", "unit_purchase_price", "currency", "minimum_order_quantity", "order_multiple", "purchase_order_status", "source_record_id", "notes"],
         "key": "po_id", "dates": ["order_date", "requested_delivery_date", "actual_delivery_date"],
-        "numeric": ["order_quantity", "unit_purchase_price", "minimum_order_quantity", "order_multiple"], "item": "item_id", "unit": "unit",
-        "sample": ["SYN-PO-001", "SYN-ITEM-A", "SYN-SUP-01", "2026-09-02", 40, "each", "2026-09-07", "2026-09-06", 0.45, "SAR", 20, 10, "RECEIVED", "SYN-PO-SRC-001", "SYNTHETIC demonstration row"],
+        "numeric": ["order_quantity", "received_quantity", "unit_purchase_price", "minimum_order_quantity", "order_multiple"], "item": "item_id", "unit": "unit",
+        "sample": ["SYN-PO-001", "SYN-ITEM-A", "SYN-SUP-01", "2026-09-02", 40, "each", "2026-09-07", "2026-09-06", 40, 0.45, "SAR", 20, 10, "RECEIVED", "SYN-PO-SRC-001", "SYNTHETIC demonstration row"],
     },
     "stockout_events": {
         "label": "Stockout and backorder events", "filename": "stockout_events_template.csv",
