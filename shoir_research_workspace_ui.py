@@ -55,7 +55,12 @@ from shoir_research_data import (
 )
 from workspace_persistence import load_user_workspace, save_user_workspace
 from shoir_tool_registry import require_tool_access
-from shoir_research_writing import audit_manuscript, build_manuscript_docx
+from shoir_research_writing import (
+    audit_manuscript,
+    build_manuscript_docx,
+    format_apa7_reference,
+    audit_apa7_references,
+)
 from shoir_validation_center import (
     validate_project_evidence_integrity,
     validate_analysis_reproducibility,
@@ -2192,6 +2197,145 @@ def render_research_project_workspace(username: str) -> None:
             "The exporter does not invent sources, data, findings, citations or student contributions."
         )
         manuscript = copy.deepcopy(dict(content.get("manuscript") or {}))
+        with st.expander("Structured APA 7 reference manager", expanded=False):
+            st.caption(
+                "Add bibliographic details from the original source. Authors should be entered one per line in APA form "
+                "(Surname, A. A.) or as the exact corporate-author name. Generated formatting is a draft; source details are not verified."
+            )
+            structured_references = list(content.get("structured_references") or [])
+            with st.form(f"rp_reference_add_form_{project_id}"):
+                ref_type = st.selectbox(
+                    "Source type",
+                    [
+                        "journal_article", "book", "webpage", "report",
+                        "conference_paper", "thesis",
+                    ],
+                    format_func=lambda value: {
+                        "journal_article": "Journal article",
+                        "book": "Book",
+                        "webpage": "Webpage",
+                        "report": "Report",
+                        "conference_paper": "Conference paper",
+                        "thesis": "Thesis / dissertation",
+                    }[value],
+                )
+                ref_authors = st.text_area(
+                    "Authors / corporate author (one per line)",
+                    placeholder="Aldawood, A. A.\nSmith, J. R.",
+                )
+                ref_year = st.text_input("Publication year (YYYY or n.d.)")
+                ref_title = st.text_input("Title (use APA sentence case)")
+                ref_source = st.text_input("Journal / website name (where applicable)")
+                ref_volume = st.text_input("Journal volume")
+                ref_issue = st.text_input("Journal issue")
+                ref_pages = st.text_input("Page range / article number")
+                ref_publisher = st.text_input("Publisher / issuing organization")
+                ref_conference = st.text_input("Conference name (conference papers)")
+                ref_location = st.text_input("Conference location (optional)")
+                ref_institution = st.text_input("Degree-granting institution (theses)")
+                ref_thesis_type = st.text_input("Thesis type (e.g. Undergraduate thesis)")
+                ref_repository = st.text_input("Repository (optional)")
+                ref_doi = st.text_input("DOI (preferred where available)")
+                ref_url = st.text_input("URL (used when DOI is not supplied)")
+                add_reference = st.form_submit_button(
+                    "Format and save reference",
+                    disabled=archived,
+                )
+            if add_reference:
+                try:
+                    candidate = {
+                        "reference_id": hashlib.sha256(
+                            (project_id + ref_title + ref_year + _now()).encode()
+                        ).hexdigest()[:24],
+                        "reference_type": ref_type,
+                        "authors": [line.strip() for line in ref_authors.splitlines() if line.strip()],
+                        "year": ref_year.strip(),
+                        "title": ref_title.strip(),
+                        "source_title": ref_source.strip(),
+                        "volume": ref_volume.strip(),
+                        "issue": ref_issue.strip(),
+                        "pages": ref_pages.strip(),
+                        "publisher": ref_publisher.strip(),
+                        "conference_name": ref_conference.strip(),
+                        "location": ref_location.strip(),
+                        "institution": ref_institution.strip(),
+                        "thesis_type": ref_thesis_type.strip(),
+                        "repository": ref_repository.strip(),
+                        "doi": ref_doi.strip(),
+                        "url": ref_url.strip(),
+                        "created_at_utc": _now(),
+                    }
+                    formatted = format_apa7_reference(candidate)
+                    existing_audit = audit_apa7_references(structured_references + [candidate])
+                    duplicate_locator = any(
+                        item.get("issue") == "DUPLICATE_DOI_OR_URL"
+                        for item in existing_audit.get("errors", [])
+                    )
+                    if duplicate_locator:
+                        raise ValueError("This DOI/URL already exists in the project's reference list.")
+                    current = _get_project(_state_dict(PROJECTS_KEY), project_id, username)
+                    current_content = copy.deepcopy(dict(current.get("content") or {}))
+                    current_refs = list(current_content.get("structured_references") or [])
+                    current_refs.append(candidate)
+                    current_content["structured_references"] = current_refs[-500:]
+                    _save_content(
+                        username, project_id, current_content,
+                        "APA 7 reference added to project",
+                    )
+                    st.success("Reference formatted and saved. Check the source metadata before citing it.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Reference was not saved: {type(exc).__name__}: {exc}")
+
+            if structured_references:
+                reference_report = audit_apa7_references(structured_references)
+                st.json(reference_report)
+                formatted_rows = []
+                for reference in structured_references:
+                    try:
+                        item = format_apa7_reference(reference)
+                        formatted_rows.append({
+                            "reference_id": reference.get("reference_id"),
+                            "APA 7 draft": item["apa7_text"],
+                            "In-text citation example": item["in_text_citation_example"],
+                            "source verification": item["source_verification"],
+                        })
+                    except Exception as exc:
+                        formatted_rows.append({
+                            "reference_id": reference.get("reference_id"),
+                            "APA 7 draft": f"INVALID: {type(exc).__name__}: {exc}",
+                            "In-text citation example": "",
+                            "source verification": "NOT_VERIFIED",
+                        })
+                st.dataframe(pd.DataFrame(formatted_rows), use_container_width=True, hide_index=True)
+                ref_labels = {
+                    str(item.get("reference_id")): str(item.get("title") or item.get("reference_id"))
+                    for item in structured_references
+                }
+                remove_ref_id = st.selectbox(
+                    "Reference to remove",
+                    options=list(ref_labels),
+                    format_func=lambda value: ref_labels.get(value, value),
+                    key=f"rp_reference_remove_{project_id}",
+                    disabled=archived,
+                )
+                if st.button(
+                    "Remove selected reference",
+                    key=f"rp_reference_remove_button_{project_id}",
+                    disabled=archived or not remove_ref_id,
+                ):
+                    current = _get_project(_state_dict(PROJECTS_KEY), project_id, username)
+                    current_content = copy.deepcopy(dict(current.get("content") or {}))
+                    current_content["structured_references"] = [
+                        item for item in current_content.get("structured_references", [])
+                        if str(item.get("reference_id")) != str(remove_ref_id)
+                    ]
+                    _save_content(username, project_id, current_content, "APA 7 reference removed")
+                    st.success("Reference removed from the project.")
+                    st.rerun()
+            else:
+                st.info("No structured references have been added to this project.")
+
         available_analyses = [
             item for item in content.get("analysis_records", [])
             if isinstance(item, dict) and item.get("record_id")
