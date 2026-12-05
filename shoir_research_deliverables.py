@@ -62,6 +62,8 @@ def _looks_like_placeholder(value: str) -> bool:
         re.search(r"\[(?:insert|add|pending|replace|write|author|project title|conference|verified)\b", text, re.I)
         or re.search(r"\b(?:TODO|TBD|PLACEHOLDER)\b", text, re.I)
         or re.search(r"\bnot yet (?:entered|provided|available|verified)\b", text, re.I)
+        or re.search(r"\b(?:to be confirmed|to be supplied|to be added|enter here|author name|your name|university name|institution name|conference name)\b", text, re.I)
+        or ".invalid" in text.casefold()
     )
 
 
