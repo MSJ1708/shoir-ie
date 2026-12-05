@@ -956,3 +956,198 @@ def run_holdout_regression(
             pd.util.hash_pandas_object(prepared, index=True).to_numpy().tobytes()
         ).hexdigest(),
     }
+
+
+
+def run_before_after_analysis(
+    frame: pd.DataFrame,
+    *,
+    subject_column: str,
+    before_column: str,
+    after_column: str,
+    method: str = "paired_t",
+    confidence: float = 0.95,
+) -> dict[str, Any]:
+    """Analyse matched before/after observations using one row per subject."""
+    from scipy import stats
+
+    if method not in {"paired_t", "wilcoxon"}:
+        raise ValueError("Choose paired t-test or Wilcoxon signed-rank.")
+    for column in (subject_column, before_column, after_column):
+        if column not in frame.columns:
+            raise ValueError(f"Selected field does not exist: {column}")
+    if len({subject_column, before_column, after_column}) != 3:
+        raise ValueError("Choose three different subject, before and after columns.")
+    if not (0.8 <= confidence <= 0.999):
+        raise ValueError("Confidence level must be between 0.80 and 0.999.")
+    selected = frame[[subject_column, before_column, after_column]].copy()
+    if selected[subject_column].isna().any() or selected[subject_column].astype(str).str.strip().eq("").any():
+        raise ValueError("Matched subject identifiers must be present.")
+    if selected[subject_column].astype(str).duplicated().any():
+        raise ValueError("Each subject must appear once; aggregate repeated measures or select a repeated-measures method.")
+    before = pd.to_numeric(selected[before_column], errors="coerce")
+    after = pd.to_numeric(selected[after_column], errors="coerce")
+    valid = before.notna() & after.notna() & np.isfinite(before.to_numpy(dtype=float, na_value=np.nan)) & np.isfinite(after.to_numpy(dtype=float, na_value=np.nan))
+    excluded = int((~valid).sum())
+    before_values = before.loc[valid].to_numpy(dtype=float)
+    after_values = after.loc[valid].to_numpy(dtype=float)
+    if len(before_values) < 3:
+        raise ValueError("At least three complete matched pairs are required.")
+    differences = after_values - before_values
+    if not np.isfinite(differences).all():
+        raise ValueError("Paired differences contain non-finite values.")
+    mean_difference = float(np.mean(differences))
+    median_difference = float(np.median(differences))
+    sd_difference = float(np.std(differences, ddof=1))
+    assumptions = {
+        "matched_pairs": True,
+        "unique_subjects": True,
+        "complete_pairs": int(len(differences)),
+        "excluded_incomplete_or_invalid_pairs": excluded,
+        "difference_normality_shapiro_p": (
+            float(stats.shapiro(differences).pvalue)
+            if 3 <= len(differences) <= 5000 else None
+        ),
+        "independence_between_subjects": "Requires confirmation from the study design; not inferable from the data table.",
+    }
+    if method == "paired_t":
+        if sd_difference <= 0:
+            raise ValueError("All paired differences are identical; paired t statistic is undefined.")
+        test = stats.ttest_rel(after_values, before_values, alternative="two-sided")
+        se = sd_difference / math.sqrt(len(differences))
+        critical = float(stats.t.ppf(1 - (1 - confidence) / 2, len(differences) - 1))
+        interval = [mean_difference - critical * se, mean_difference + critical * se]
+        effect = mean_difference / sd_difference
+        effect_name = "Cohen dz (mean paired difference / SD of differences)"
+        estimate = mean_difference
+        statistic = float(test.statistic)
+        p_value = float(test.pvalue)
+    else:
+        if np.allclose(differences, 0):
+            raise ValueError("All paired differences are zero; Wilcoxon statistic is undefined.")
+        test = stats.wilcoxon(after_values, before_values, alternative="two-sided", method="auto")
+        rng = np.random.default_rng(2026)
+        samples = rng.choice(differences, size=(3000, len(differences)), replace=True)
+        boot_medians = np.median(samples, axis=1)
+        tail = (1 - confidence) / 2
+        interval = [
+            float(np.quantile(boot_medians, tail)),
+            float(np.quantile(boot_medians, 1 - tail)),
+        ]
+        rank_biserial = float(test.statistic / (len(differences) * (len(differences) + 1) / 4) - 1)
+        effect = rank_biserial
+        effect_name = "Wilcoxon rank statistic scaled effect (exploratory)"
+        estimate = median_difference
+        statistic = float(test.statistic)
+        p_value = float(test.pvalue)
+        assumptions["bootstrap"] = {"resamples": 3000, "seed": 2026, "interval": "percentile CI for median paired difference"}
+    return {
+        "method": "Paired-samples t-test" if method == "paired_t" else "Wilcoxon signed-rank test",
+        "subject_column": subject_column,
+        "before_column": before_column,
+        "after_column": after_column,
+        "sample_size": int(len(differences)),
+        "excluded_pairs": excluded,
+        "mean_before": float(np.mean(before_values)),
+        "mean_after": float(np.mean(after_values)),
+        "mean_paired_difference_after_minus_before": mean_difference,
+        "median_paired_difference_after_minus_before": median_difference,
+        "estimate": estimate,
+        "confidence_level": confidence,
+        "confidence_interval": interval,
+        "test_statistic": statistic,
+        "p_value": p_value,
+        "effect_size": float(effect),
+        "effect_size_name": effect_name,
+        "assumptions_and_checks": assumptions,
+        "data_fingerprint": hashlib.sha256(
+            pd.util.hash_pandas_object(
+                pd.DataFrame({
+                    "subject": selected.loc[valid, subject_column].astype(str),
+                    "before": before_values,
+                    "after": after_values,
+                }),
+                index=True,
+            ).to_numpy().tobytes()
+        ).hexdigest(),
+        "interpretation": (
+            "Paired sample change only. The analysis does not establish causation, exclude secular trends, "
+            "control concurrent changes, or validate the measurement process."
+        ),
+    }
+
+
+def run_correlation_analysis(
+    frame: pd.DataFrame,
+    *,
+    x_column: str,
+    y_column: str,
+    method: str = "pearson",
+    confidence: float = 0.95,
+) -> dict[str, Any]:
+    """Run an explicitly selected Pearson or Spearman correlation."""
+    from scipy import stats
+
+    if method not in {"pearson", "spearman"}:
+        raise ValueError("Choose Pearson or Spearman correlation.")
+    if x_column == y_column:
+        raise ValueError("Choose two different variables.")
+    if x_column not in frame.columns or y_column not in frame.columns:
+        raise ValueError("Selected variables must exist.")
+    if not (0.8 <= confidence <= 0.999):
+        raise ValueError("Confidence level must be between 0.80 and 0.999.")
+    x = pd.to_numeric(frame[x_column], errors="coerce")
+    y = pd.to_numeric(frame[y_column], errors="coerce")
+    finite = x.notna() & y.notna() & np.isfinite(x.to_numpy(dtype=float, na_value=np.nan)) & np.isfinite(y.to_numpy(dtype=float, na_value=np.nan))
+    excluded = int((~finite).sum())
+    xv = x.loc[finite].to_numpy(dtype=float)
+    yv = y.loc[finite].to_numpy(dtype=float)
+    if len(xv) < 4:
+        raise ValueError("At least four complete numeric pairs are required for correlation.")
+    if np.std(xv) <= 0 or np.std(yv) <= 0:
+        raise ValueError("Correlation is undefined for a constant variable.")
+    if method == "pearson":
+        result = stats.pearsonr(xv, yv)
+        coefficient = float(result.statistic)
+        p_value = float(result.pvalue)
+        # Fisher z interval; the approximation is reported and needs sample-design review.
+        if len(xv) <= 3:
+            interval = None
+        else:
+            z = np.arctanh(np.clip(coefficient, -0.999999999, 0.999999999))
+            se = 1 / math.sqrt(len(xv) - 3)
+            critical = float(stats.norm.ppf(1 - (1 - confidence) / 2))
+            interval = [
+                float(np.tanh(z - critical * se)),
+                float(np.tanh(z + critical * se)),
+            ]
+        ci_method = "Fisher z approximate confidence interval"
+    else:
+        result = stats.spearmanr(xv, yv, alternative="two-sided")
+        coefficient = float(result.statistic)
+        p_value = float(result.pvalue)
+        interval = None
+        ci_method = "Not calculated for Spearman in this workflow"
+    return {
+        "method": "Pearson correlation" if method == "pearson" else "Spearman rank correlation",
+        "x_variable": x_column,
+        "y_variable": y_column,
+        "sample_size": int(len(xv)),
+        "excluded_rows": excluded,
+        "correlation_coefficient": coefficient,
+        "p_value": p_value,
+        "confidence_level": confidence,
+        "confidence_interval": interval,
+        "confidence_interval_method": ci_method,
+        "assumptions_and_limitations": [
+            "Correlation does not establish causation.",
+            "Pearson evaluates linear association and is sensitive to outliers.",
+            "Spearman evaluates monotonic rank association.",
+            "Independence and sampling design require researcher confirmation.",
+        ],
+        "data_fingerprint": hashlib.sha256(
+            pd.util.hash_pandas_object(
+                pd.DataFrame({"x": xv, "y": yv}), index=True
+            ).to_numpy().tobytes()
+        ).hexdigest(),
+    }
