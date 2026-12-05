@@ -527,18 +527,11 @@ def render_simulation_companion() -> None:
                 max_value=2**31 - 1,
                 value=int(prior_inputs.get("random_seed") or 42),
             )
-            c7, c8 = st.columns(2)
-            time_unit = c7.text_input(
+            time_unit = st.text_input(
                 "Time unit",
                 value=str(prior_inputs.get("time_unit") or "minutes"),
             )
-            max_job_replications = c8.number_input(
-                "Execution budget (jobs × replications)",
-                min_value=10,
-                max_value=50000,
-                value=min(50000, int(job_count) * int(replications)),
-                disabled=True,
-            )
+            st.caption("Interactive run guard: no more than 50,000 total jobs across all replications.")
             run_native = st.form_submit_button(
                 "Run T071 discrete-event simulation",
                 type="primary",
