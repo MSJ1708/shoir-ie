@@ -1850,10 +1850,39 @@ def render_research_project_workspace(username: str) -> None:
                 )
                 current_vault = _state_dict(VAULT_KEY)
                 current_prepared = _state_dict(PREPARED_KEY)
-                current_vault.update(imported_vault)
-                current_prepared.update(imported_prepared)
-                st.session_state[VAULT_KEY] = current_vault
-                st.session_state[PREPARED_KEY] = current_prepared
+                merged_vault = copy.deepcopy(current_vault)
+                for file_id, record in imported_vault.items():
+                    existing = merged_vault.get(file_id)
+                    if existing is not None:
+                        if (
+                            not isinstance(existing, dict)
+                            or existing.get("owner_lc") != _owner(username)
+                            or existing.get("source_sha256") != record.get("source_sha256")
+                        ):
+                            raise ValueError(
+                                f"Existing file ID {file_id} conflicts with the imported project; no workspace state was changed."
+                            )
+                        continue
+                    merged_vault[file_id] = record
+                merged_raw, merged_compressed = _vault_sizes(merged_vault, username)
+                owned_file_count = sum(
+                    1 for item in merged_vault.values()
+                    if isinstance(item, dict) and item.get("owner_lc") == _owner(username)
+                )
+                if owned_file_count > MAX_PROJECT_SOURCE_FILES:
+                    raise ValueError(
+                        f"Import would exceed the {MAX_PROJECT_SOURCE_FILES}-file per-workspace limit."
+                    )
+                if merged_raw > MAX_PROJECT_RAW_BYTES:
+                    raise ValueError("Import would exceed the 50 MiB aggregate source-file limit.")
+                if merged_compressed > MAX_PROJECT_COMPRESSED_BYTES:
+                    raise ValueError("Import would exceed the 10 MiB aggregate compressed source limit.")
+                merged_prepared = dict(current_prepared)
+                merged_prepared.update(imported_prepared)
+                # Commit the imported objects only after all ownership and
+                # storage-capacity checks have succeeded.
+                st.session_state[VAULT_KEY] = merged_vault
+                st.session_state[PREPARED_KEY] = merged_prepared
                 st.session_state[PROJECTS_KEY] = imported_projects
                 st.session_state["shoir_research_active_project_id"] = imported_id
                 _persist(username)
