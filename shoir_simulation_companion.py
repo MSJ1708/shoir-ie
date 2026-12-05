@@ -147,6 +147,45 @@ def build_experiment_plan_bundle(
     return output.getvalue()
 
 
+def read_simulation_output_csv(raw: bytes) -> pd.DataFrame:
+    """Read replication output while preserving IDs/codes and rejecting duplicate source headers."""
+    if not raw:
+        raise ValueError("Simulation output CSV is empty.")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("Simulation output CSV exceeds the 20 MiB limit.")
+    try:
+        decoded = raw.decode("utf-8-sig")
+        headers = next(csv.reader(io.StringIO(decoded, newline="")))
+    except (UnicodeDecodeError, csv.Error, StopIteration) as exc:
+        raise ValueError("Simulation output must contain a readable UTF-8 CSV header.") from exc
+    normalized = [str(value).strip().casefold() for value in headers]
+    if not normalized or any(not value for value in normalized):
+        raise ValueError("Simulation output headers must be non-empty.")
+    duplicates = sorted({
+        value for value in normalized
+        if normalized.count(value) > 1
+    })
+    if duplicates:
+        raise ValueError("Duplicate source CSV headers are not allowed: " + ", ".join(duplicates))
+    try:
+        frame = pd.read_csv(
+            io.BytesIO(raw),
+            encoding="utf-8-sig",
+            dtype=str,
+            keep_default_na=False,
+            na_filter=False,
+            low_memory=False,
+            skip_blank_lines=False,
+        )
+    except Exception as exc:
+        raise ValueError(f"Simulation output CSV could not be parsed: {type(exc).__name__}: {exc}") from exc
+    if list(map(str, frame.columns)) != [str(value).strip() for value in headers]:
+        raise ValueError("CSV parser changed the source headings; correct the original export.")
+    if frame.empty:
+        raise ValueError("Simulation output contains no replication records.")
+    return frame
+
+
 def validate_simulation_output_import(frame: pd.DataFrame) -> dict[str, Any]:
     if not isinstance(frame, pd.DataFrame) or frame.empty:
         raise ValueError("Output must be a non-empty table.")
@@ -665,7 +704,7 @@ def render_simulation_companion() -> None:
                 st.error("Upload exceeds 20 MB.")
             else:
                 try:
-                    frame = pd.read_csv(io.BytesIO(raw), low_memory=False)
+                    frame = read_simulation_output_csv(raw)
                     checked = validate_simulation_output_import(frame)
                     summary = summarize_simulation_replications(frame, confidence)
                     st.success("Output structure checked; source authenticity and model validity are not established.")
