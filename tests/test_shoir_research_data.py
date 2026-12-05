@@ -213,3 +213,48 @@ def test_blank_csv_rows_are_preserved_so_source_row_numbers_do_not_shift():
     ]
     assert source_rows == [2, 3, 4]
     assert manifest["source_row_numbers"]["last"] == 4
+
+
+
+def test_independent_validation_checks_dates_units_numeric_ranges_and_outliers_without_mutation():
+    frame, _ = read_research_source(
+        _csv(
+            "record_id,event_date,quantity,unit,currency\n"
+            "A,2026-01-01,10,each,SAR\n"
+            "B,2026-01-02,12,each,SAR\n"
+            "C,not-a-date,-3,kg,USD\n"
+            "D,2026-01-04,1000,each,SAR\n"
+        ),
+        "validation.csv",
+    )
+    original = frame.copy(deep=True)
+    report = validate_research_dataset(
+        frame,
+        key_columns=["record_id"],
+        required_columns=["quantity"],
+        date_columns=["event_date"],
+        numeric_columns=["quantity"],
+        nonnegative_columns=["quantity"],
+        unit_columns=["unit", "currency"],
+        expected_units={"unit": "each", "currency": "SAR"},
+    )
+    statuses = {item["check"]: item["status"] for item in report["checks"]}
+    assert statuses["date_validity"] == "FAILED"
+    assert statuses["numeric_validity"] == "PASSED"
+    assert statuses["nonnegative_values"] == "FAILED"
+    assert statuses["unit_consistency"] == "WARNING"
+    assert statuses["outlier_screen"] == "WARNING"
+    assert report["status"] == "BLOCKED"
+    pd.testing.assert_frame_equal(frame, original)
+
+
+def test_validation_blocks_missing_selected_numeric_and_date_columns():
+    frame, _ = read_research_source(_csv("id,value\nA,3\nB,4\n"), "minimal.csv")
+    report = validate_research_dataset(
+        frame,
+        date_columns=["event_date"],
+        numeric_columns=["absent_measurement"],
+    )
+    statuses = {item["check"]: item["status"] for item in report["checks"]}
+    assert statuses["date_validity"] == "FAILED"
+    assert statuses["numeric_validity"] == "FAILED"
