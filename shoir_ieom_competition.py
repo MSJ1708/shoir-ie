@@ -175,10 +175,18 @@ def analyze_inventory_movements(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
-    """Calculate observed procurement lead time and delivery lateness from PO dates."""
+    """Calculate observed PO lead times and optional quantity fill/spend metrics.
+
+    The input is one aggregate record per PO. Partial receipts are supported
+    through received_quantity. If receipt quantities are absent/blank, fill-rate
+    metrics are reported as unavailable rather than inferred.
+    """
     _require_columns(
         frame,
-        ["po_id", "item_id", "supplier_id", "order_date", "order_quantity", "unit", "requested_delivery_date"],
+        [
+            "po_id", "item_id", "supplier_id", "order_date", "order_quantity",
+            "unit", "requested_delivery_date",
+        ],
         "Purchase orders",
     )
     d = frame.copy()
@@ -187,20 +195,26 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         if d[col].eq("").any():
             raise ValueError(f"{col} contains blank values.")
     if d["po_id"].duplicated().any():
-        raise ValueError("po_id values must be unique.")
+        raise ValueError("po_id values must be unique; aggregate all receipts to one PO row before analysis.")
     d["order_quantity"] = _numeric_column(d, "order_quantity", allow_zero=False)
     d["order_date"] = pd.to_datetime(d["order_date"], errors="coerce", utc=True)
-    d["requested_delivery_date"] = pd.to_datetime(d["requested_delivery_date"], errors="coerce", utc=True)
+    d["requested_delivery_date"] = pd.to_datetime(
+        d["requested_delivery_date"], errors="coerce", utc=True
+    )
     if d["order_date"].isna().any() or d["requested_delivery_date"].isna().any():
         raise ValueError("order_date and requested_delivery_date must be valid dates.")
     if (d["requested_delivery_date"] < d["order_date"]).any():
         raise ValueError("A requested delivery date occurs before its order date.")
-    d["requested_lead_time_days"] = (d["requested_delivery_date"] - d["order_date"]).dt.total_seconds() / 86400.0
+    d["requested_lead_time_days"] = (
+        d["requested_delivery_date"] - d["order_date"]
+    ).dt.total_seconds() / 86400.0
 
     actual_present = "actual_delivery_date" in d.columns
     if actual_present:
         raw_actual = d["actual_delivery_date"].replace(r"^\s*$", pd.NA, regex=True)
-        d["actual_delivery_date"] = pd.to_datetime(raw_actual, errors="coerce", utc=True)
+        d["actual_delivery_date"] = pd.to_datetime(
+            raw_actual, errors="coerce", utc=True
+        )
         invalid_actual = raw_actual.notna() & d["actual_delivery_date"].isna()
         if invalid_actual.any():
             raise ValueError("actual_delivery_date contains invalid non-empty dates.")
@@ -221,7 +235,88 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         np.nan,
     )
     d["late_flag"] = d["late_days"] > 0
-    completed = d.loc[delivered].copy()
+
+    receipt_available = "received_quantity" in d.columns
+    fill_summary = None
+    fill_status = "NOT_AVAILABLE_NO_RECEIVED_QUANTITY_FIELD"
+    if receipt_available:
+        raw_received = d["received_quantity"].replace(r"^\s*$", pd.NA, regex=True)
+        received = pd.to_numeric(raw_received, errors="coerce")
+        invalid_received = raw_received.notna() & received.isna()
+        if invalid_received.any():
+            raise ValueError("received_quantity contains invalid non-empty values.")
+        known = received.notna()
+        if not np.isfinite(received.loc[known].to_numpy(dtype=float)).all():
+            raise ValueError("received_quantity contains non-finite values.")
+        if (received.loc[known] < 0).any():
+            raise ValueError("received_quantity cannot contain negative values.")
+        if (received.loc[known] > d.loc[known, "order_quantity"] + 1e-9).any():
+            raise ValueError("received_quantity cannot exceed order_quantity on the aggregate PO row.")
+        d["received_quantity"] = received.astype(float)
+        d["receipt_quantity_recorded"] = known
+        d["outstanding_quantity"] = np.where(
+            known,
+            d["order_quantity"] - d["received_quantity"].fillna(0.0),
+            np.nan,
+        )
+        d["po_fill_rate_pct"] = np.where(
+            known,
+            100.0 * d["received_quantity"].fillna(0.0) / d["order_quantity"],
+            np.nan,
+        )
+        d["receipt_status"] = np.select(
+            [
+                ~known,
+                known & d["received_quantity"].fillna(0).eq(0),
+                known & (d["received_quantity"].fillna(0) < d["order_quantity"] - 1e-9),
+            ],
+            ["RECEIPT_QUANTITY_UNKNOWN", "NOT_RECEIVED", "PARTIAL"],
+            default="COMPLETE",
+        )
+        known_rows = d.loc[known].copy()
+        if len(known_rows):
+            fill_summary = (
+                known_rows.groupby(["supplier_id", "item_id", "unit"], as_index=False)
+                .agg(
+                    purchase_orders=("po_id", "count"),
+                    receipt_quantity_known_orders=("po_id", "count"),
+                    ordered_quantity=("order_quantity", "sum"),
+                    received_quantity=("received_quantity", "sum"),
+                    outstanding_quantity=("outstanding_quantity", "sum"),
+                    mean_po_fill_rate_pct=("po_fill_rate_pct", "mean"),
+                    complete_orders=("receipt_status", lambda values: int(values.eq("COMPLETE").sum())),
+                    partial_orders=("receipt_status", lambda values: int(values.eq("PARTIAL").sum())),
+                    zero_receipt_orders=("receipt_status", lambda values: int(values.eq("NOT_RECEIVED").sum())),
+                )
+            )
+            fill_summary["aggregate_fill_rate_pct"] = np.where(
+                fill_summary["ordered_quantity"] > 0,
+                100.0 * fill_summary["received_quantity"] / fill_summary["ordered_quantity"],
+                np.nan,
+            )
+            unknown_counts = (
+                d.loc[~known]
+                .groupby(["supplier_id", "item_id", "unit"])
+                .size()
+                .to_dict()
+            )
+            fill_summary["receipt_quantity_unknown_orders"] = [
+                int(unknown_counts.get((row.supplier_id, row.item_id, row.unit), 0))
+                for row in fill_summary.itertuples()
+            ]
+            fill_status = "PARTIAL_RECEIPT_METRICS_COMPUTED_WITH_UNKNOWN_ROWS" if (~known).any() else "RECEIPT_METRICS_COMPUTED"
+        else:
+            d["outstanding_quantity"] = np.nan
+            d["po_fill_rate_pct"] = np.nan
+            d["receipt_status"] = "RECEIPT_QUANTITY_UNKNOWN"
+            fill_status = "NOT_AVAILABLE_RECEIPT_QUANTITIES_ALL_MISSING"
+    else:
+        d["received_quantity"] = np.nan
+        d["receipt_quantity_recorded"] = False
+        d["outstanding_quantity"] = np.nan
+        d["po_fill_rate_pct"] = np.nan
+        d["receipt_status"] = "RECEIPT_QUANTITY_NOT_SUPPLIED"
+
     supplier_rows = []
     for supplier, group in d.groupby("supplier_id", sort=True):
         delivered_group = group.loc[group["actual_delivery_date"].notna()]
@@ -230,14 +325,44 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
             "supplier_id": supplier,
             "orders": int(len(group)),
             "delivered_orders": int(len(delivered_group)),
+            "open_or_undated_orders": int(len(group) - len(delivered_group)),
             "delivery_completion_pct": 100.0 * len(delivered_group) / len(group),
             "mean_actual_lead_time_days": float(leads.mean()) if len(leads) else np.nan,
             "median_actual_lead_time_days": float(leads.median()) if len(leads) else np.nan,
             "p90_actual_lead_time_days": float(leads.quantile(0.90)) if len(leads) else np.nan,
             "on_time_delivery_pct_of_delivered": (
-                100.0 * float((delivered_group["late_days"] <= 0).mean()) if len(delivered_group) else np.nan
+                100.0 * float((delivered_group["late_days"] <= 0).mean())
+                if len(delivered_group) else np.nan
             ),
         })
+
+    spend_summary = None
+    has_price = "unit_price" in d.columns
+    has_currency = "currency" in d.columns
+    if has_price != has_currency:
+        raise ValueError("unit_price and currency must be supplied together to calculate procurement spend.")
+    if has_price:
+        d["unit_price"] = _numeric_column(d, "unit_price")
+        d["currency"] = d["currency"].astype(str).str.strip().str.upper()
+        if d["currency"].eq("").any() or d["currency"].eq("NAN").any():
+            raise ValueError("currency contains blank values; prices cannot be compared without a currency.")
+        d["ordered_spend"] = d["order_quantity"] * d["unit_price"]
+        d["received_spend"] = np.where(
+            d["receipt_quantity_recorded"],
+            d["received_quantity"].fillna(0.0) * d["unit_price"],
+            np.nan,
+        )
+        spend_summary = (
+            d.groupby(["supplier_id", "item_id", "unit", "currency"], as_index=False)
+            .agg(
+                purchase_orders=("po_id", "count"),
+                ordered_quantity=("order_quantity", "sum"),
+                ordered_spend=("ordered_spend", "sum"),
+                received_spend_recorded=("received_spend", "sum"),
+            )
+        )
+
+    completed = d.loc[delivered].copy()
     summary = {
         "orders": int(len(d)),
         "delivered_orders": int(len(completed)),
@@ -248,12 +373,34 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         "on_time_delivery_pct_of_delivered": (
             100.0 * float((completed["late_days"] <= 0).mean()) if len(completed) else None
         ),
-        "method": "Actual lead time = actual delivery date minus order date; late days = actual minus requested delivery date. Open orders are not counted as delivered.",
+        "receipt_quantity_available": receipt_available,
+        "receipt_metrics_status": fill_status,
+        "receipt_quantity_known_orders": int(d["receipt_quantity_recorded"].sum()),
+        "receipt_quantity_unknown_orders": int((~d["receipt_quantity_recorded"]).sum()),
+        "ordered_quantity": float(d["order_quantity"].sum()),
+        "received_quantity_recorded": (
+            float(d["received_quantity"].fillna(0.0).sum()) if receipt_available else None
+        ),
+        "outstanding_quantity_known": (
+            float(d["outstanding_quantity"].sum(min_count=1)) if receipt_available and d["receipt_quantity_recorded"].any() else None
+        ),
+        "mean_po_fill_rate_pct_of_orders_with_recorded_receipts": (
+            float(d.loc[d["receipt_quantity_recorded"], "po_fill_rate_pct"].mean())
+            if receipt_available and d["receipt_quantity_recorded"].any() else None
+        ),
+        "spend_available": bool(has_price and has_currency),
+        "method": (
+            "Actual lead time = actual delivery date minus order date; late days = actual minus requested delivery date. "
+            "Open orders are not counted as delivered. Receipt fill is calculated only from explicit received_quantity "
+            "records; missing receipt quantities remain unknown, not assumed zero. Spend is separated by supplier/item/unit/currency."
+        ),
     }
     return {
-        "status": "DELIVERY_METRICS_COMPUTED" if len(completed) else "NO_COMPLETED_DELIVERIES",
+        "status": "DELIVERY_AND_RECEIPT_METRICS_COMPUTED" if len(completed) or receipt_available else "NO_COMPLETED_DELIVERIES",
         "purchase_orders": d,
         "supplier_summary": pd.DataFrame(supplier_rows),
+        "supplier_item_fill_summary": fill_summary,
+        "supplier_item_spend_summary": spend_summary,
         "summary": summary,
         "data_provenance": "INHERITED_FROM_UPLOADED_DATASET",
     }
