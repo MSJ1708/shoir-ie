@@ -1034,7 +1034,14 @@ def run_before_after_analysis(
             float(np.quantile(boot_medians, tail)),
             float(np.quantile(boot_medians, 1 - tail)),
         ]
-        rank_biserial = float(test.statistic / (len(differences) * (len(differences) + 1) / 4) - 1)
+        absolute_ranks = stats.rankdata(np.abs(differences))
+        positive_rank_sum = float(absolute_ranks[differences > 0].sum())
+        negative_rank_sum = float(absolute_ranks[differences < 0].sum())
+        rank_total = positive_rank_sum + negative_rank_sum
+        rank_biserial = (
+            (positive_rank_sum - negative_rank_sum) / rank_total
+            if rank_total > 0 else 0.0
+        )
         effect = rank_biserial
         effect_name = "Wilcoxon rank statistic scaled effect (exploratory)"
         estimate = median_difference
