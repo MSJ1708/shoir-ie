@@ -20,6 +20,7 @@ from playwright.sync_api import sync_playwright
 from staging_e2e_guard import validate_app_from_env
 
 EXPECTED_MARKER = "SHOIR-IE SHELL VERSION: 3.3"
+SHA_PATTERN = re.compile(r"^[0-9a-fA-F]{40}$")
 WAIT_SECONDS = 90
 POLL_SECONDS = 5
 REPORT = Path(os.environ.get(
@@ -171,18 +172,29 @@ def shell_version(body: str) -> str:
     return match.group(1) if match else "not reported"
 
 
+def deployed_build_sha(body: str) -> str:
+    match = re.search(r"SHOIR-IE BUILD SHA:\s*([0-9a-fA-F]{40})(?=\s|$)", body)
+    return match.group(1).lower() if match else ""
+
+
 def main() -> int:
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat()
+    expected_sha = os.environ.get("SHOIR_E2E_EXPECTED_CANDIDATE_SHA", "").strip().lower()
     result = {
         "started_at_utc": started,
         "expected_marker": EXPECTED_MARKER,
+        "expected_candidate_sha": expected_sha if SHA_PATTERN.fullmatch(expected_sha) else None,
+        "observed_candidate_sha": None,
+        "candidate_sha_match": False,
         "overall": "FAIL",
         "observed_version": None,
         "staging_marker_present": False,
         "credentials_submitted": False,
     }
     try:
+        if not SHA_PATTERN.fullmatch(expected_sha):
+            raise ValueError("SHOIR_E2E_EXPECTED_CANDIDATE_SHA must be a full 40-character Git commit SHA.")
         target_url = validate_app_from_env()
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True)
@@ -250,24 +262,27 @@ def main() -> int:
                         )
                     result["staging_marker_present"] = True
                     result["observed_version"] = shell_version(body)
-                    if EXPECTED_MARKER in body:
+                    result["observed_candidate_sha"] = deployed_build_sha(body) or None
+                    result["candidate_sha_match"] = result["observed_candidate_sha"] == expected_sha
+                    if EXPECTED_MARKER in body and result["candidate_sha_match"]:
                         result["overall"] = "PASS"
                         print(
-                            f"[PASS] candidate_build: expected staging marker is visible "
-                            f"(shell {result['observed_version']})."
+                            f"[PASS] candidate_build: staging reports exact candidate SHA "
+                            f"{expected_sha} (shell {result['observed_version']})."
                         )
                         break
                     if time.monotonic() >= deadline:
                         raise RuntimeError(
-                            f"Staging is marked safe but is serving shell version "
-                            f"{result['observed_version']}; expected {EXPECTED_MARKER}. "
-                            "The configured Streamlit app is not serving the current "
-                            "staging-e2e-20261019 candidate. Check its branch, main file "
-                            "path, latest commit, and Manage app → Reboot before rerunning."
+                            f"Staging did not prove the requested candidate. Expected SHA "
+                            f"{expected_sha}; observed SHA {result['observed_candidate_sha'] or 'unavailable'}; "
+                            f"observed shell {result['observed_version']}. "
+                            "No credentials were submitted. Confirm the staging app's repository, "
+                            "branch, entrypoint and deployment commit, then rerun."
                         )
                     print(
-                        f"[WAIT] Candidate build not deployed yet; observed shell "
-                        f"{result['observed_version']}. Checking again for up to "
+                        f"[WAIT] Waiting for exact candidate SHA {expected_sha}; observed "
+                        f"{result['observed_candidate_sha'] or 'unavailable'} "
+                        f"(shell {result['observed_version']}). Checking again for up to "
                         f"{WAIT_SECONDS} seconds."
                     )
                     page.wait_for_timeout(POLL_SECONDS * 1000)
