@@ -136,9 +136,15 @@ def read_research_source(
             raise ValueError("CSV does not contain a readable header row.") from exc
         headers = _validate_headers(first_row)
         try:
+            # Preserve identifiers/codes and literal strings exactly. Numeric/date
+            # inference is presented as a suggestion; analysis coercion occurs
+            # only after the researcher selects a measurement column.
             frame = pd.read_csv(
                 io.BytesIO(raw),
                 encoding="utf-8-sig",
+                dtype=str,
+                keep_default_na=False,
+                na_filter=False,
                 low_memory=False,
                 skip_blank_lines=False,
             )
@@ -264,16 +270,18 @@ def infer_column_roles(frame: pd.DataFrame) -> dict[str, Any]:
         if str(column).startswith("__"):
             continue
         series = frame[column]
+        sample = series.dropna().astype(str).str.strip()
+        sample = sample[sample.ne("")].head(100)
         if pd.api.types.is_numeric_dtype(series):
             kind = "numeric"
         elif pd.api.types.is_datetime64_any_dtype(series):
             kind = "datetime"
+        elif len(sample) and pd.to_numeric(sample, errors="coerce").notna().mean() >= 0.9:
+            kind = "numeric-like text (preserved as text)"
+        elif len(sample) and pd.to_datetime(sample, errors="coerce", utc=True).notna().mean() >= 0.9:
+            kind = "date-like text (preserved as text)"
         else:
-            sample = series.dropna().astype(str).head(100)
-            if len(sample) and sample.str.match(r"^\d{4}-\d{1,2}-\d{1,2}").mean() >= 0.8:
-                kind = "date-like text"
-            else:
-                kind = "categorical/text"
+            kind = "categorical/text"
         column_types[str(column)] = kind
     return {"suggested_roles": roles, "column_types": column_types, "automatic_mapping": False}
 
@@ -331,10 +339,15 @@ def validate_research_dataset(
             missing=missing, duplicate=duplicate,
         )
 
-    missing_by_column = {
-        column: int(frame[column].isna().sum())
-        for column in columns if int(frame[column].isna().sum()) > 0
-    }
+    missing_by_column = {}
+    for column in columns:
+        series = frame[column]
+        missing_mask = series.isna()
+        if pd.api.types.is_object_dtype(series) or pd.api.types.is_string_dtype(series):
+            missing_mask = missing_mask | series.astype(str).str.strip().eq("")
+        count = int(missing_mask.sum())
+        if count:
+            missing_by_column[column] = count
     add(
         "missing_values", "WARNING" if missing_by_column else "PASSED",
         "Missing values are reported and retained; no values were imputed or rows removed.",
@@ -788,10 +801,13 @@ def summarize_numeric_columns(
         if column not in frame.columns:
             raise ValueError(f"Selected measurement column does not exist: {column}")
         raw = frame[column]
+        blank_mask = raw.isna()
+        if pd.api.types.is_object_dtype(raw) or pd.api.types.is_string_dtype(raw):
+            blank_mask = blank_mask | raw.astype(str).str.strip().eq("")
         numeric = pd.to_numeric(raw, errors="coerce")
         finite_mask = numeric.notna() & np.isfinite(numeric.astype(float))
         valid = numeric[finite_mask].astype(float)
-        invalid = int((raw.notna() & numeric.isna()).sum())
+        invalid = int((~blank_mask & numeric.isna()).sum())
         nonfinite = int((numeric.notna() & ~np.isfinite(numeric.astype(float))).sum())
         rows.append({
             "variable": str(column),
