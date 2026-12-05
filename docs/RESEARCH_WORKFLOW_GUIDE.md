@@ -88,7 +88,7 @@ Select the left and right datasets, choose both key columns, choose the join typ
 - many-to-one
 - many-to-many
 
-Many-to-many must be explicitly confirmed because it can multiply rows. Duplicate keys that contradict the declared relationship are refused. Unmatched source rows remain visible in outer/left/right joins; an inner join can exclude unmatched rows, and the report states the unmatched source counts. No key is guessed.
+Many-to-many must be explicitly confirmed because it can multiply rows. Duplicate non-blank keys that contradict the declared relationship are refused. Blank/null keys never match each other, even when both sides contain blanks. Unmatched source rows remain visible in outer/left/right joins; an inner join can exclude unmatched rows, and the report states the unmatched source counts. No key is guessed. A prepared join can be selected as the input to another join, so multiple original files can be linked in stages; each stage stores its recipe/report and every output row retains the full original source lineage.
 
 The __source_lineage_json column carries the originating file, worksheet, source row number and source SHA-256 for each contributing row. Use the row-lineage inspector to trace a prepared row back to its source record(s).
 
