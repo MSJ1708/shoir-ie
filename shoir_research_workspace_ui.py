@@ -1540,6 +1540,15 @@ def render_research_project_workspace(username: str) -> None:
                         selected_analysis_ids=analysis_ids,
                         selected_validation_ids=validation_ids,
                     )
+                    attachment = attach_generated_evidence_to_project(
+                        username,
+                        project_id,
+                        filename="research_manuscript_draft.docx",
+                        raw=docx_bytes,
+                        evidence_type="RESEARCH_MANUSCRIPT_DRAFT",
+                        description="Student-authored project manuscript working draft. Requires human academic, citation and layout review.",
+                    )
+                    export_report["project_attachment"] = attachment
                     st.session_state[f"rp_manuscript_docx_{project_id}"] = docx_bytes
                     st.session_state[f"rp_manuscript_report_{project_id}"] = export_report
                 except Exception as exc:
