@@ -1052,6 +1052,8 @@ def run_holdout_regression(
     selected_indices = prepared.index.to_numpy()
 
     group_overlap = None
+    train_group_count = None
+    holdout_group_count = None
     chronological_order = None
     cutoff = None
     if split_strategy == "random":
@@ -1077,6 +1079,8 @@ def run_holdout_regression(
         test_idx = selected_indices[test_positions]
         train_groups = set(groups[train_positions])
         test_groups = set(groups[test_positions])
+        train_group_count = len(train_groups)
+        holdout_group_count = len(test_groups)
         group_overlap = bool(train_groups.intersection(test_groups))
         if group_overlap:
             raise RuntimeError("Group-aware train and holdout partitions overlap.")
@@ -1136,6 +1140,8 @@ def run_holdout_regression(
         "group_column": group_column if split_strategy == "group" else None,
         "time_column": time_column if split_strategy == "chronological" else None,
         "group_overlap": group_overlap,
+        "train_group_count": train_group_count,
+        "holdout_group_count": holdout_group_count,
         "chronological_order_verified": chronological_order,
         "holdout_time_cutoff_utc": cutoff,
         "random_seed": int(random_seed) if split_strategy in {"random", "group"} else None,
