@@ -1335,6 +1335,7 @@ def optimize_multi_period_network(
         "solver_status": int(solver.status),
         "solver_message": str(solver.message),
         "scenario_id": str(scenario_id),
+        "cost_currency": scenario_currency,
         "periods": periods,
         "recommended_decisions": bool(feasible),
         "objective_value": float(solver.fun),
