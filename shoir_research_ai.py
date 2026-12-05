@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from typing import Any, Optional
 
 import pandas as pd
@@ -153,21 +154,25 @@ def render_research_ai(tier: str, username: str) -> None:
             "a research question or an uploaded dataset."
         )
 
+    study_scope=str((protocol or {}).get("study_id") or "new").strip()
+    study_scope_token=re.sub(r"[^A-Za-z0-9_-]", "_", study_scope)[:80] or "new"
+    dataset_key="research_ai_dataset_" + study_scope_token
+    dataset_signature_key="research_ai_dataset_signature_" + study_scope_token
     uploaded = st.file_uploader(
-        "Research dataset (optional)",
+        "Research dataset for this study (optional)",
         type=["xlsx", "csv"],
-        key="research_ai_upload",
+        key="research_ai_upload_" + study_scope_token,
     )
     if uploaded:
         signature = f"{uploaded.name}:{uploaded.size}"
-        if st.session_state.get("research_ai_dataset_signature") != signature:
+        if st.session_state.get(dataset_signature_key) != signature:
             try:
-                st.session_state["research_ai_dataset"] = _read_dataset(uploaded)
-                st.session_state["research_ai_dataset_signature"] = signature
+                st.session_state[dataset_key] = _read_dataset(uploaded)
+                st.session_state[dataset_signature_key] = signature
             except Exception as exc:
                 st.error(f"Research dataset could not be loaded safely: {exc}")
 
-    df = st.session_state.get("research_ai_dataset", pd.DataFrame())
+    df = st.session_state.get(dataset_key, pd.DataFrame())
     if not isinstance(df, pd.DataFrame):
         df = pd.DataFrame(df)
 
@@ -177,14 +182,16 @@ def render_research_ai(tier: str, username: str) -> None:
     c3.metric("Numeric", f"{len(df.select_dtypes(include='number').columns):,}")
     c4.metric("Saved studies", f"{len(studies):,}")
 
-    messages = st.session_state.setdefault("research_ai_messages", [])
+    messages_key="research_ai_messages_" + study_scope_token
+    chat_key="research_ai_chat_" + study_scope_token
+    messages = st.session_state.setdefault(messages_key, [])
     for msg in messages:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
 
     prompt = st.chat_input(
         "Ask Research AI about your protocol, experiment, data or manuscript",
-        key="research_ai_chat",
+        key=chat_key,
     )
     if prompt:
         messages.append({"role": "user", "content": prompt})
