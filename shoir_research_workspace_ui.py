@@ -1238,3 +1238,137 @@ def render_research_project_workspace(username: str) -> None:
         if activity:
             st.dataframe(pd.DataFrame(activity[-50:]), use_container_width=True, hide_index=True)
         st.caption("Contribution and permission entries are user-recorded declarations; they do not authenticate authorship, data ownership or institutional approval.")
+
+
+
+def attach_supply_chain_analysis_to_project(
+    username: str,
+    project_id: str,
+    *,
+    artifact_key: str,
+    artifact: dict[str, Any],
+    table: pd.DataFrame,
+    original_source_bytes: bytes,
+) -> dict[str, Any]:
+    """Attach an uploaded supply-chain source and derived table as project evidence."""
+    user = _owner(username)
+    if not isinstance(artifact, dict) or not isinstance(table, pd.DataFrame):
+        raise TypeError("A saved supply-chain result and output table are required.")
+    if not original_source_bytes:
+        raise ValueError("Original source bytes are required to attach evidence.")
+    expected_source_hash = str(artifact.get("source_sha256") or "")
+    actual_source_hash = hashlib.sha256(original_source_bytes).hexdigest()
+    if not expected_source_hash or expected_source_hash != actual_source_hash:
+        raise ValueError("The source upload does not match the hash used for this analysis.")
+    if table.empty:
+        raise ValueError("Empty analysis output cannot be attached as evidence.")
+
+    projects = _state_dict(PROJECTS_KEY)
+    project = _get_project(projects, project_id, username)
+    if bool(project.get("archived")):
+        raise ValueError("Restore the research project before attaching new evidence.")
+    content = copy.deepcopy(dict(project.get("content") or {}))
+    vault = _state_dict(VAULT_KEY)
+
+    source_name = str(artifact.get("source_file_name") or "supply_chain_source.csv")
+    source_id = _store_source_file(vault, username, source_name, original_source_bytes)
+    output_bytes = safe_csv_bytes(table)
+    output_name = "derived_" + re.sub(
+        r"[^A-Za-z0-9_-]+", "_", str(artifact_key)
+    ).strip("_")[:60] + ".csv"
+    output_id = _store_source_file(vault, username, output_name, output_bytes)
+
+    content.setdefault("source_files", {})
+    content["source_files"][source_id] = {
+        "file_id": source_id,
+        "filename": source_name,
+        "source_sha256": actual_source_hash,
+        "raw_bytes": len(original_source_bytes),
+        "evidence_type": "ORIGINAL_USER_UPLOAD",
+        "attached_at_utc": _now(),
+    }
+    content["source_files"][output_id] = {
+        "file_id": output_id,
+        "filename": output_name,
+        "source_sha256": hashlib.sha256(output_bytes).hexdigest(),
+        "raw_bytes": len(output_bytes),
+        "evidence_type": "DERIVED_ANALYSIS_OUTPUT",
+        "attached_at_utc": _now(),
+    }
+
+    summary = json.loads(json.dumps(
+        artifact.get("summary") or {},
+        ensure_ascii=False,
+        sort_keys=True,
+        allow_nan=False,
+    ))
+    source_reference = str(artifact.get("source_reference") or "")
+    analysis_record = {
+        "record_id": hashlib.sha256(
+            (project_id + artifact_key + actual_source_hash + hashlib.sha256(output_bytes).hexdigest()).encode()
+        ).hexdigest()[:24],
+        "method": str(artifact.get("label") or artifact_key),
+        "artifact_key": str(artifact_key),
+        "source_file_id": source_id,
+        "source_filename": source_name,
+        "source_sha256": actual_source_hash,
+        "output_file_id": output_id,
+        "output_filename": output_name,
+        "output_sha256": hashlib.sha256(output_bytes).hexdigest(),
+        "output_rows": int(len(table)),
+        "output_columns": [str(column) for column in table.columns],
+        "provenance": str(artifact.get("provenance") or "UNSPECIFIED"),
+        "source_reference": source_reference,
+        "observation_period": str(artifact.get("observation_period") or ""),
+        "measurement_unit": str(artifact.get("unit") or ""),
+        "summary": summary,
+        "created_at_utc": _now(),
+        "verification_status": "COMPUTED_FROM_HASHED_USER_SOURCE_NOT_INDEPENDENTLY_VALIDATED",
+    }
+    existing = list(content.get("analysis_records") or [])
+    if any(item.get("record_id") == analysis_record["record_id"] for item in existing if isinstance(item, dict)):
+        return {"status": "ALREADY_ATTACHED", "record_id": analysis_record["record_id"]}
+
+    content.setdefault("generated_evidence", []).append({
+        "evidence_id": analysis_record["record_id"],
+        "source_file_id": source_id,
+        "derived_file_id": output_id,
+        "method": analysis_record["method"],
+        "source_sha256": actual_source_hash,
+        "derived_sha256": analysis_record["output_sha256"],
+        "created_at_utc": analysis_record["created_at_utc"],
+    })
+    content["generated_evidence"] = content["generated_evidence"][-500:]
+    content["analysis_records"] = (existing + [analysis_record])[-500:]
+    updated = save_project_version(
+        projects,
+        project_id,
+        owner=username,
+        content=content,
+        message=f"Supply-chain evidence attached: {analysis_record['method']}",
+        now=_now(),
+        action="ATTACH_ANALYSIS_EVIDENCE",
+    )
+    st.session_state[PROJECTS_KEY] = updated
+    st.session_state[VAULT_KEY] = vault
+    try:
+        saved = bool(save_user_workspace(username, st.session_state))
+    except Exception as exc:
+        saved = False
+        save_error = f"{type(exc).__name__}: {exc}"
+    else:
+        save_error = ""
+    if not saved:
+        return {
+            "status": "SESSION_STATE_UPDATED_SAVE_NOT_CONFIRMED",
+            "record_id": analysis_record["record_id"],
+            "warning": save_error or "Managed workspace save failed. Download the complete project archive before leaving.",
+        }
+    return {
+        "status": "SAVED",
+        "record_id": analysis_record["record_id"],
+        "project_id": project_id,
+        "source_sha256": actual_source_hash,
+        "derived_sha256": analysis_record["output_sha256"],
+        "durable_backend_configured": durable_backend_configured(),
+    }
