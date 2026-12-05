@@ -136,9 +136,14 @@ Choose a measurement, categorical grouping field, two groups, and one method:
 Outputs include sample sizes, excluded invalid/missing rows, test statistic, p-value, alpha, confidence interval where calculated, effect size and diagnostics. Independence is a research-design assumption and cannot be established merely from the table. Distribution screening is not a substitute for study-design review. Do not interpret significance as causality or practical importance.
 
 ### Holdout regression
-Choose the dependent variable and one or more independent variables. The linear model is fitted on training rows only and evaluated on a separate holdout partition. A fixed seed makes the split reproducible. Missing/non-numeric rows are not excluded until the researcher explicitly confirms complete-case exclusion.
+Choose the dependent variable, one or more independent variables and a holdout strategy:
+- **Random row split:** random partition with a fixed seed; use only where observations can reasonably be treated as independently sampled.
+- **Group-aware split:** choose a subject/group ID; all observations from one group are kept wholly in either training or holdout, never both.
+- **Chronological split:** choose a date/time field; training uses earlier timestamps and the latest distinct periods are held out. Observations with the same timestamp are kept together.
 
-Temporal or grouped data generally need a time-aware or group-aware validation design; a random row split may leak information when repeated observations from the same entity or later time periods are present. The current tool refuses the target as its own predictor and reports its limitations.
+The selected group/time identifier is excluded from predictors. The code checks train/test overlap, group overlap or time ordering, and requires more training rows than predictors. Missing/non-numeric observations or missing split IDs are not excluded until the researcher explicitly confirms complete-case exclusion. The chosen strategy, fields, seed/cutoff, partition sizes and data fingerprint are saved with the result.
+
+This is a single holdout split, not rolling-origin time-series validation or nested cross-validation. Group-aware splitting does not prevent every kind of target leakage; review feature construction and temporal availability. Linear-model assumptions and residual diagnostics still require researcher review.
 
 ### Reproducibility validation
 The Validation & Analysis tab can re-run a saved supported calculation on the currently selected source or prepared dataset. It first checks the dataset fingerprint, then repeats the same method with the same selected inputs/seed and compares key statistics, intervals, effect sizes and fingerprints. The report distinguishes a changed source, a mismatched calculation and a matching calculation. A result that reproduces is still marked as requiring review because the validator uses the same method implementation; it is not an independent mathematical audit or proof of valid assumptions, sampling, permission or authorship.
