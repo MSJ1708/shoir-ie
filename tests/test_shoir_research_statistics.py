@@ -6,6 +6,8 @@ import pandas as pd
 import pytest
 
 from shoir_research_data import (
+    run_before_after_analysis,
+    run_correlation_analysis,
     run_holdout_regression,
     run_two_group_analysis,
     summarize_numeric_columns,
