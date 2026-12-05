@@ -101,6 +101,57 @@ def _load_table(record: dict[str, Any]) -> pd.DataFrame:
     return pd.read_json(io.StringIO(str(record["table_json"])), orient="split")
 
 
+def _render_project_attachment(
+    artifact_key: str,
+    record: dict[str, Any],
+    table: pd.DataFrame,
+    source_bytes: bytes,
+) -> None:
+    user = str(st.session_state.get("current_user") or "").strip()
+    if not user or not bool(st.session_state.get("authenticated")):
+        return
+    if hashlib.sha256(source_bytes).hexdigest() != str(record.get("source_sha256") or ""):
+        st.warning("Project attachment is unavailable because the selected upload no longer matches the source used for this result.")
+        return
+    projects = st.session_state.get("shoir_research_workspace_projects")
+    from shoir_ieom_project_store import list_projects
+    project_ids = list_projects(projects or {}, user, include_archived=False)
+    with st.expander("Attach this result to a research project", expanded=False):
+        if not project_ids:
+            st.info("Create a project first in Research Quality Center → Projects & Linked Data.")
+            return
+        labels = {
+            project_id: str((projects or {}).get(project_id, {}).get("title") or project_id)
+            for project_id in project_ids
+        }
+        selected = st.selectbox(
+            "Research project",
+            project_ids,
+            format_func=lambda project_id: labels.get(project_id, project_id),
+            key=f"sc_attach_project_{artifact_key}",
+        )
+        if st.button("Attach original source and derived result", key=f"sc_attach_run_{artifact_key}"):
+            try:
+                from shoir_research_workspace_ui import attach_supply_chain_analysis_to_project
+                result = attach_supply_chain_analysis_to_project(
+                    user,
+                    selected,
+                    artifact_key=artifact_key,
+                    artifact=record,
+                    table=table,
+                    original_source_bytes=source_bytes,
+                )
+                if result.get("status") == "SAVED":
+                    st.success("Original source and derived table attached to the selected project.")
+                elif result.get("status") == "ALREADY_ATTACHED":
+                    st.info("This exact source/result pair is already attached to the selected project.")
+                else:
+                    st.warning("Project state changed in this session, but durable save was not confirmed. Export the project archive before leaving.")
+                st.json(result)
+            except Exception as exc:
+                st.error(f"Project evidence attachment failed safely: {type(exc).__name__}: {exc}")
+
+
 def render_supply_chain_workbench() -> None:
     user = str(st.session_state.get("current_user") or "")
     tier = str(st.session_state.get("user_tier") or "Starter")
