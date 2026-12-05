@@ -488,15 +488,15 @@ def build_supply_chain_case_docx(payload: Mapping[str, Any], template: bytes | N
     doc.add_heading("Supply Chain & Logistics Case Study", level=1)
     sections = [
         ("1. Case context and motivation", b["case_context"] or b["background"]),
-        ("2. Problem statement and measurable objectives", b["problem_statement"] + "\\n\\n" + b["objectives"]),
+        ("2. Problem statement and measurable objectives", b["problem_statement"] + "\n\n" + b["objectives"]),
         ("3. Current-state baseline", b["baseline_definition"]),
-        ("4. Data source, scope and preprocessing", b["data_source"] + "\\n\\n" + b["data_collection"]),
+        ("4. Data source, scope and preprocessing", b["data_source"] + "\n\n" + b["data_collection"]),
         ("5. Improvement scenario and operating assumptions", b["improvement_scenario"]),
         ("6. Methodology and model formulation", b["methodology"]),
         ("7. Numerical and graphical results", b["results"]),
         ("8. Statistical analysis and uncertainty", b["statistical_analysis"]),
         ("9. Verification and validation", b["validation"]),
-        ("10. Discussion and practical implications", b["discussion"] + "\\n\\n" + b["conclusion"]),
+        ("10. Discussion and practical implications", b["discussion"] + "\n\n" + b["conclusion"]),
         ("11. Limitations and future work", b["limitations"]),
     ]
     for heading, value in sections:
@@ -525,7 +525,7 @@ def build_simul8_support_checklist(payload: Mapping[str, Any]) -> str:
     """Create a native-Simul8 handoff checklist; no Simul8 model is fabricated."""
     b = normalise_brief(payload)
     title = b["title"] or "[PROJECT TITLE]"
-    return "\\n".join([
+    return "\n".join([
         f"# Simul8 competition handoff — {title}",
         "",
         "**Mandatory tool boundary:** the official IEOM Malaysia 2027 Simulation Competition rules say all simulation modelling and analysis must use Simul8. Shoir-IE can support input-data preparation, experimental design, statistical analysis, independent checks and reporting; it cannot replace Simul8 or produce the required native Simul8 model files.",
@@ -563,7 +563,7 @@ def build_simul8_support_checklist(payload: Mapping[str, Any]) -> str:
 
 def build_simul8_video_outline(payload: Mapping[str, Any]) -> str:
     b = normalise_brief(payload)
-    return "\\n".join([
+    return "\n".join([
         f"# Five-minute simulation video outline — {b['title'] or '[PROJECT TITLE]'}",
         "",
         "Draft structure only. Fill this with the actual official case and a screen recording of the native Simul8 model. Do not narrate hypothetical results as observed findings.",

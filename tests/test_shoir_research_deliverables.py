@@ -230,7 +230,7 @@ def test_supply_chain_and_simul8_outputs_are_in_bundle_without_raw_dataset_rows(
 
     brief = complete_brief()
     case = Document(io.BytesIO(build_supply_chain_case_docx(brief)))
-    case_text = "\\n".join(p.text for p in case.paragraphs)
+    case_text = "\n".join(p.text for p in case.paragraphs)
     assert "Supply Chain & Logistics Case Study" in case_text
     assert "Current-state baseline" in case_text
     assert "Improvement scenario" in case_text
@@ -239,7 +239,7 @@ def test_supply_chain_and_simul8_outputs_are_in_bundle_without_raw_dataset_rows(
     outline = build_simul8_video_outline(brief)
     assert "all simulation modelling and analysis must use Simul8" in checklist
     assert "1 February 2027" in checklist
-    assert "not replace Simul8" in checklist
+    assert "cannot replace Simul8" in checklist
     assert "0:00–0:30" in outline
     assert "not exceeding 5 minutes" in outline
 
