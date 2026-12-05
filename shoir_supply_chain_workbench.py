@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import zipfile
 from datetime import datetime, timezone
 from typing import Any
@@ -16,6 +17,7 @@ from shoir_ieom_competition import (
     calculate_reorder_policy, optimize_multi_period_inventory,
 )
 from shoir_tool_registry import require_tool_access, tier_allows_tool
+from shoir_research_data import safe_csv_bytes
 from shoir_supply_chain_advanced import (
     analyze_abc_xyz,
     analyze_inventory_ageing,
