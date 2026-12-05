@@ -11,7 +11,7 @@ This ledger records evidence from GitHub Actions, pull requests, Supabase read-o
 | Workstream | Branch / environment | Exact commit or identifier | State |
 |---|---|---|---|
 | Agent profiles / CI queue safety | `feat/shoir-ie-agent-swarm-20261205` | `92225eea97044733974273a6a164c8a00b2a7270` at last inspected run snapshot | CI partially passed; PR #239 draft/open |
-| Research and platform modules | `feat/ieom-2027-research-intake-20261204` | `456d954d` merge/update commit; push to PR #238 required to obtain exact 40-character head | Reviewable source fixes complete; hosted acceptance blocked |
+| Research and platform modules | `feat/ieom-2027-research-intake-20261204` | `b0e40596eabf0ef971fd7e29c75dd16803714507` | Reviewable source fixes complete; hosted acceptance blocked |
 | Staging authentication / recovery implementation | `fix/staging-workspace-auth-token-20261122` | `75e21935affe1231e88608af0954a614ea10fb86` | Eight CI contexts passed; PR #236 open against staging |
 | Production Supabase | project `gcsamrdaeraxieaagsta` | PostgreSQL 17.6; Edge `shoir-persistence` v11 | Read-only inspected |
 | Staging Supabase | project `hfhrosthswcybccepmak` | PostgreSQL 17.11; Edge `shoir-persistence` v15 | Read-only inspected |
