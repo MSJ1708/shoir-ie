@@ -390,7 +390,15 @@ def analyze_supplier_price_variance(
             records=(price_column, "count"),
         )
     )
-    supplier = supplier.join(reference, on=group_columns)
+    supplier_count = (
+        d.groupby(group_columns)[supplier_column]
+        .nunique()
+        .rename("observed_supplier_count")
+    )
+    supplier = supplier.join(reference, on=group_columns).join(supplier_count, on=group_columns)
+    # A single observed supplier is not a benchmark. Do not report a zero
+    # variance against its own price when no peer supplier exists.
+    supplier.loc[supplier["observed_supplier_count"] < 2, "observed_group_median"] = np.nan
     supplier["variance_from_observed_median"] = (
         supplier["observed_price_mean"] - supplier["observed_group_median"]
     )
@@ -428,7 +436,7 @@ def optimize_multi_sku_multi_location(
     _required(
         demand,
         [
-            "sku", "location", "scenario_id", "demand_qty", "initial_inventory",
+            "sku", "location", "scenario_id", "cost_currency", "demand_qty", "initial_inventory",
             "holding_cost_per_unit", "shortage_penalty_per_unit",
             "service_level", "delivery_window_periods",
         ],
@@ -449,6 +457,13 @@ def optimize_multi_sku_multi_location(
     d = demand.loc[demand["scenario_id"].astype(str) == str(scenario_id)].copy()
     if d.empty:
         raise ValueError(f"Demand scenario {scenario_id!r} has no rows.")
+    d["cost_currency"] = d["cost_currency"].astype(str).str.strip().str.upper()
+    if d["cost_currency"].eq("").any() or d["cost_currency"].eq("NAN").any():
+        raise ValueError("Demand cost_currency must be supplied on every selected scenario row.")
+    demand_currencies = sorted(d["cost_currency"].unique().tolist())
+    if len(demand_currencies) != 1:
+        raise ValueError("All holding and shortage costs in a scenario must use one common currency.")
+    scenario_currency = demand_currencies[0]
     keys = ["sku", "location"]
     for column in ("sku", "location"):
         d[column] = d[column].astype(str).str.strip()
@@ -934,6 +949,15 @@ def optimize_multi_period_network(
         lanes[column] = lanes[column].astype(str).str.strip()
         if lanes[column].eq("").any():
             raise ValueError(f"Supplier lane {column} contains blanks.")
+    lanes["currency"] = lanes["currency"].astype(str).str.strip().str.upper()
+    if lanes["currency"].eq("").any() or lanes["currency"].eq("NAN").any():
+        raise ValueError("Supplier lane currency must be supplied for every lane.")
+    lane_currencies = sorted(lanes["currency"].unique().tolist())
+    if len(lane_currencies) != 1 or lane_currencies[0] != scenario_currency:
+        raise ValueError(
+            "Supplier unit costs, holding/shortage costs and the scenario must use the same single currency. "
+            f"Demand currency={scenario_currency}; supplier lane currencies={lane_currencies}."
+        )
     if lanes.duplicated(["sku", "location", "supplier_id"]).any():
         raise ValueError("Each SKU/location/supplier lane must be unique.")
     for column in ("unit_cost", "lead_time_periods", "supplier_capacity_per_period", "minimum_order_quantity", "order_multiple"):
