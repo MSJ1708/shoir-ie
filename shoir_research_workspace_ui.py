@@ -1284,29 +1284,48 @@ def render_research_project_workspace(username: str) -> None:
                                 how=how, relationship=relationship,
                                 confirm_many_to_many=confirm_many,
                             )
+                            prepared_fingerprint = _frame_fingerprint(joined)
                             prepared_id = hashlib.sha256(
-                                (project_id + left_id + right_id + left_key + right_key + how + _frame_fingerprint(joined)).encode()
+                                (
+                                    project_id + left_id + right_id + left_key + right_key
+                                    + how + relationship + prepared_fingerprint
+                                ).encode()
                             ).hexdigest()[:24]
                             prepared_map = _state_dict(PREPARED_KEY)
                             prepared_map[prepared_id] = joined
                             st.session_state[PREPARED_KEY] = prepared_map
                             current = _get_project(_state_dict(PROJECTS_KEY), project_id, username)
                             current_content = copy.deepcopy(dict(current.get("content") or {}))
-                            current_content.setdefault("prepared_datasets", []).append({
-                                "prepared_id": prepared_id,
-                                "left_dataset_id": left_id,
-                                "right_dataset_id": right_id,
-                                "left_key": left_key,
-                                "right_key": right_key,
-                                "join_type": how,
-                                "relationship": relationship,
-                                "confirm_many_to_many": bool(confirm_many),
-                                "rows": int(len(joined)),
-                                "columns": int(len(joined.columns)),
-                                "data_sha256": _frame_fingerprint(joined),
-                                "join_report": report,
-                                "created_at_utc": _now(),
-                            })
+                            prepared_records = current_content.setdefault("prepared_datasets", [])
+                            existing_recipe = next(
+                                (
+                                    item for item in prepared_records
+                                    if isinstance(item, dict)
+                                    and str(item.get("prepared_id")) == prepared_id
+                                ),
+                                None,
+                            )
+                            if existing_recipe is None:
+                                prepared_records.append({
+                                    "prepared_id": prepared_id,
+                                    "left_dataset_id": left_id,
+                                    "right_dataset_id": right_id,
+                                    "left_key": left_key,
+                                    "right_key": right_key,
+                                    "join_type": how,
+                                    "relationship": relationship,
+                                    "confirm_many_to_many": bool(confirm_many),
+                                    "rows": int(len(joined)),
+                                    "columns": int(len(joined.columns)),
+                                    "data_sha256": prepared_fingerprint,
+                                    "join_report": report,
+                                    "created_at_utc": _now(),
+                                })
+                            elif str(existing_recipe.get("data_sha256") or "") != prepared_fingerprint:
+                                raise ValueError(
+                                    "An existing prepared-dataset ID has a different fingerprint; "
+                                    "the saved recipe was not overwritten."
+                                )
                             current_content.setdefault("transformations", []).append({
                                 "type": "DATASET_JOIN",
                                 "prepared_id": prepared_id,
