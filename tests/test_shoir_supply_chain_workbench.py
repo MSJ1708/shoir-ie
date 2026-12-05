@@ -202,5 +202,5 @@ def test_procurement_reports_no_metrics_when_all_receipt_quantities_are_unknown(
     result = analyze_purchase_orders(frame)
     assert result["status"] == "NO_KNOWN_DELIVERY_OR_RECEIPT_METRICS"
     assert result["summary"]["receipt_quantity_unknown_orders"] == 1
-    assert result["summary"]["received_quantity_recorded"] == 0
+    assert result["summary"]["received_quantity_recorded"] is None
     assert result["summary"]["outstanding_quantity_known"] is None
