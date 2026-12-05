@@ -140,7 +140,10 @@ Choose the dependent variable and one or more independent variables. The linear 
 
 Temporal or grouped data generally need a time-aware or group-aware validation design; a random row split may leak information when repeated observations from the same entity or later time periods are present. The current tool refuses the target as its own predictor and reports its limitations.
 
-Analysis records are linked to the project and carry a dataset fingerprint. They are evidence of a software calculation, not an independently verified research finding.
+### Reproducibility validation
+The Validation & Analysis tab can re-run a saved supported calculation on the currently selected source or prepared dataset. It first checks the dataset fingerprint, then repeats the same method with the same selected inputs/seed and compares key statistics, intervals, effect sizes and fingerprints. The report distinguishes a changed source, a mismatched calculation and a matching calculation. A result that reproduces is still marked as requiring review because the validator uses the same method implementation; it is not an independent mathematical audit or proof of valid assumptions, sampling, permission or authorship.
+
+Analysis records are linked to the project and carry a dataset fingerprint and a separate derived evidence CSV. They are evidence of a software calculation, not an independently verified research finding.
 
 ## 7. Supply Chain & Logistics Workbench
 
@@ -157,6 +160,15 @@ Required fields: event_id, item_id, location, event_start, requested_quantity, f
 
 ### Reorder policy
 The normal-approximation safety-stock/reorder-point tool documents its demand/lead-time assumptions. It does not validate the assumptions against the real demand process.
+
+### Procurement receipt quantities and spend
+The purchase-order analyzer accepts one aggregate row per PO. When an explicit `received_quantity` is supplied, it reports complete, partial, zero-receipt and unknown-receipt orders, outstanding quantities, PO fill rates and supplier/item aggregate fill rates. Blank receipt quantities remain unknown and are never treated as zero. When actual delivery dates are absent, the PO is not counted as delivered for lead-time or on-time metrics. `unit_price` and `currency` must be supplied together; spend is separated by item, supplier, unit and currency.
+
+### Inventory turnover
+The turnover workflow requires `period_id`, `item_id`, `location`, `currency`, beginning inventory value, ending inventory value, COGS value and period days. Turnover is calculated as supplied COGS divided by the arithmetic mean of beginning and ending inventory value. Days on hand is period days divided by turnover. The arithmetic mean is not a time-weighted average. Values must use the same currency; zero/undefined average inventory remains explicitly undefined.
+
+### Economic order quantity
+The EOQ scenario requires user-entered annual demand, cost per order, annual holding cost per unit, working days, supplier lead time, safety stock, MOQ and order multiple. It displays the classical deterministic EOQ, then the smallest MOQ/order-multiple quantity not below that EOQ. It estimates lead-time demand and a reorder point using the separately supplied safety stock. Assumptions include known stable demand, constant costs and no quantity discounts or stochastic supply/demand. This is a planning scenario, not a purchase order or a validated recommendation.
 
 ### Network analytics and validation
 The additional tab provides:
@@ -200,7 +212,7 @@ The UI displays solver status and independent post-solver checks. If solver stat
 
 The current model is a finite-horizon deterministic MILP. It does not yet model transfers between locations, transportation-routing costs, stochastic demand, expiry-aware replenishment, supplier disruption or fixed order/setup costs. Each demand scenario is solved separately and is not probabilistically weighted. Use observed and permissioned inputs; compare results with operational records before decisions.
 
-When a Supply Chain result is attached to a research project, the original input (or original input bundle) and derived table are stored separately with their own hashes and evidence types.
+When a Supply Chain result is attached to a research project, the original input (or original input bundle) and derived table are stored separately with their own hashes and evidence types. Project attachment additionally requires the same authenticated user to hold the Research Pack (T090) entitlement; Supply Chain T055 alone does not grant access to Research Pack project records. Simulation experiment/output attachments use the same project access requirement.
 
 ## 8. Simulation Experiment Companion
 
