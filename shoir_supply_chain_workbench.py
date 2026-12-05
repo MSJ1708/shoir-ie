@@ -16,6 +16,15 @@ from shoir_ieom_competition import (
     calculate_reorder_policy, optimize_multi_period_inventory,
 )
 from shoir_tool_registry import require_tool_access, tier_allows_tool
+from shoir_supply_chain_advanced import (
+    analyze_abc_xyz,
+    analyze_inventory_ageing,
+    analyze_supplier_price_variance,
+    identify_slow_moving_inventory,
+    match_inventory_transfers,
+    optimize_multi_sku_multi_location,
+    reconcile_physical_counts,
+)
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 SENSITIVE_HEADER_TOKENS = (
@@ -115,7 +124,7 @@ def render_supply_chain_workbench() -> None:
     if existing:
         st.caption(f"{len(existing)} saved analysis result(s) in this session can be reused in Research Poster Studio.")
 
-    tabs = st.tabs(["Inventory movements", "Procurement & suppliers", "Stockouts & fulfilment", "Reorder policy", "Advanced replenishment"])
+    tabs = st.tabs(["Inventory movements", "Procurement & suppliers", "Stockouts & fulfilment", "Reorder policy", "Advanced replenishment", "Network analytics & validation"])
 
     with tabs[0]:
         st.subheader("Inventory movement reconstruction")
@@ -253,4 +262,314 @@ def render_supply_chain_workbench() -> None:
             st.json({k:v for k,v in result.items() if not isinstance(v,(pd.DataFrame,list))})
             for name in ("period_plan","feasibility_checks"):
                 if isinstance(result.get(name),pd.DataFrame): st.dataframe(result[name],use_container_width=True,hide_index=True)
+
+    with tabs[5]:
+        st.subheader("Inventory control, supplier diagnostics and network planning")
+        st.caption(
+            "Every result is calculated from uploaded source tables. The tools do not auto-adjust inventory, "
+            "guess transfer matches, fill missing periods, convert currencies or invent supplier capacities."
+        )
+        analytics_tabs = st.tabs([
+            "Ageing & slow-moving",
+            "Physical counts & transfers",
+            "ABC/XYZ & supplier prices",
+            "Multi-SKU network optimizer",
+        ])
+
+        with analytics_tabs[0]:
+            st.markdown("#### Batch ageing and expiry")
+            ageing_upload = st.file_uploader(
+                "Upload batch inventory (CSV/XLSX)",
+                type=["csv", "xlsx"],
+                key="sc_advanced_ageing_upload",
+            )
+            ageing_as_of = st.date_input("Ageing as-of date", key="sc_advanced_ageing_date")
+            ageing_days = st.number_input("Aged-stock review threshold (days)", min_value=1, value=180, key="sc_advanced_age_days")
+            expiry_days = st.number_input("Expiry warning window (days)", min_value=1, value=30, key="sc_advanced_expiry_days")
+            if st.button("Classify batch ageing and expiry", key="sc_advanced_age_run", disabled=ageing_upload is None):
+                try:
+                    frame, raw = read_supply_chain_upload(ageing_upload)
+                    result = analyze_inventory_ageing(
+                        frame, as_of_date=ageing_as_of.isoformat(),
+                        ageing_warning_days=int(ageing_days),
+                        expiry_warning_days=int(expiry_days),
+                    )
+                    table = result["batches"]
+                    summary = {
+                        "status": result["status"],
+                        "as_of_date": result["as_of_date"],
+                        "batch_count": len(table),
+                        "aged_batches": int(table["ageing_status"].eq("AGED_REVIEW").sum()),
+                        "expired_batches": int(table["expiry_status"].eq("EXPIRED").sum()),
+                        "expiring_soon_batches": int(table["expiry_status"].eq("EXPIRING_SOON").sum()),
+                        "warnings": result["warnings"],
+                    }
+                    save_supply_chain_result(
+                        "advanced_inventory_ageing", "Batch ageing and expiry",
+                        table, summary, ageing_upload, raw, "IMPORTED",
+                        "User-supplied batch inventory", ageing_as_of.isoformat(), "source units",
+                    )
+                    st.success("Ageing and expiry results recorded. No stock write-off or adjustment was applied.")
+                except Exception as exc:
+                    st.error(f"Ageing analysis refused or failed: {type(exc).__name__}: {exc}")
+            saved = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_inventory_ageing")
+            if saved:
+                st.json(saved["summary"])
+                st.dataframe(_load_table(saved), use_container_width=True, hide_index=True)
+
+            st.divider()
+            st.markdown("#### Slow-moving / obsolete review screen")
+            slow_upload = st.file_uploader(
+                "Upload item/location on-hand and last-movement dates",
+                type=["csv", "xlsx"],
+                key="sc_advanced_slow_upload",
+            )
+            slow_as_of = st.date_input("Movement screen as-of date", key="sc_advanced_slow_date")
+            slow_days = st.number_input("Slow-moving threshold (days)", min_value=1, value=90, key="sc_advanced_slow_days")
+            obsolete_days = st.number_input("Obsolete-review threshold (days)", min_value=2, value=180, key="sc_advanced_obsolete_days")
+            if st.button(
+                "Screen slow-moving inventory",
+                key="sc_advanced_slow_run",
+                disabled=slow_upload is None or obsolete_days <= slow_days,
+            ):
+                try:
+                    frame, raw = read_supply_chain_upload(slow_upload)
+                    result = identify_slow_moving_inventory(
+                        frame, as_of_date=slow_as_of.isoformat(),
+                        slow_days=int(slow_days), obsolete_days=int(obsolete_days),
+                    )
+                    summary = {
+                        "status": result["status"],
+                        "slow_moving_rows": result["slow_moving_rows"],
+                        "obsolete_review_rows": result["obsolete_review_rows"],
+                        "warning": result["warning"],
+                    }
+                    save_supply_chain_result(
+                        "advanced_slow_moving", "Slow-moving inventory review",
+                        result["records"], summary, slow_upload, raw, "IMPORTED",
+                        "User-supplied last-movement data", slow_as_of.isoformat(), "source units",
+                    )
+                    st.success("Slow-moving review completed. Classification is a review flag, not a disposal instruction.")
+                except Exception as exc:
+                    st.error(f"Slow-moving review failed safely: {type(exc).__name__}: {exc}")
+            saved = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_slow_moving")
+            if saved:
+                st.json(saved["summary"])
+                st.dataframe(_load_table(saved), use_container_width=True, hide_index=True)
+
+        with analytics_tabs[1]:
+            st.markdown("#### Physical count reconciliation")
+            left, right = st.columns(2)
+            ledger_upload = left.file_uploader(
+                "Ledger balances (item_id, location, unit, ending_on_hand)",
+                type=["csv", "xlsx"],
+                key="sc_advanced_ledger_upload",
+            )
+            count_upload = right.file_uploader(
+                "Physical counts (item_id, location, unit, counted_quantity)",
+                type=["csv", "xlsx"],
+                key="sc_advanced_count_upload",
+            )
+            if st.button(
+                "Reconcile physical counts",
+                key="sc_advanced_reconcile_run",
+                disabled=ledger_upload is None or count_upload is None,
+            ):
+                try:
+                    ledger, ledger_raw = read_supply_chain_upload(ledger_upload)
+                    counts, counts_raw = read_supply_chain_upload(count_upload)
+                    result = reconcile_physical_counts(ledger, counts)
+                    table = result["records"]
+                    summary = {k: v for k, v in result.items() if k != "records"}
+                    save_supply_chain_result(
+                        "advanced_physical_count", "Physical count reconciliation",
+                        table, summary, ledger_upload, ledger_raw, "IMPORTED",
+                        "Ledger source: " + str(ledger_upload.name) + "; count source: " + str(count_upload.name)
+                        + "; count SHA-256 " + hashlib.sha256(counts_raw).hexdigest(),
+                        "User-supplied count date", "source unit",
+                    )
+                    st.json(summary)
+                    st.dataframe(table, use_container_width=True, hide_index=True)
+                    st.warning("Variance rows are not automatically posted back to inventory.")
+                except Exception as exc:
+                    st.error(f"Reconciliation failed safely: {type(exc).__name__}: {exc}")
+
+            st.divider()
+            st.markdown("#### Transfer matching by explicit transfer reference")
+            transfer_upload = st.file_uploader(
+                "Upload transfers with movement_id, transfer_id, item_id, location, event_date, event_type, quantity and unit",
+                type=["csv", "xlsx"],
+                key="sc_advanced_transfer_upload",
+            )
+            if st.button(
+                "Match transfer movements",
+                key="sc_advanced_transfer_run",
+                disabled=transfer_upload is None,
+            ):
+                try:
+                    frame, raw = read_supply_chain_upload(transfer_upload)
+                    result = match_inventory_transfers(frame)
+                    table = result.get("records", pd.DataFrame())
+                    summary = {k: v for k, v in result.items() if k != "records"}
+                    save_supply_chain_result(
+                        "advanced_transfers", "Transfer movement matching",
+                        table, summary, transfer_upload, raw, "IMPORTED",
+                        "Explicit transfer_id from uploaded source", "As supplied", "source unit",
+                    )
+                    st.json(summary)
+                    if not table.empty:
+                        st.dataframe(table, use_container_width=True, hide_index=True)
+                    st.caption("No transfer was paired by inference; unmatched and ambiguous references remain visible.")
+                except Exception as exc:
+                    st.error(f"Transfer matching failed safely: {type(exc).__name__}: {exc}")
+            saved = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_transfers")
+            if saved:
+                st.dataframe(_load_table(saved), use_container_width=True, hide_index=True)
+
+        with analytics_tabs[2]:
+            st.markdown("#### ABC/XYZ segmentation")
+            abc_upload = st.file_uploader(
+                "Upload periodic item demand and comparable unit costs",
+                type=["csv", "xlsx"],
+                key="sc_advanced_abc_upload",
+            )
+            if abc_upload:
+                try:
+                    abc_frame, _ = read_supply_chain_upload(abc_upload)
+                    abc_columns = list(map(str, abc_frame.columns))
+                    c1, c2, c3, c4 = st.columns(4)
+                    item_col = c1.selectbox("SKU/item column", abc_columns, key="sc_advanced_abc_item")
+                    period_col = c2.selectbox("Period column", [c for c in abc_columns if c != item_col], key="sc_advanced_abc_period")
+                    qty_col = c3.selectbox("Demand quantity column", abc_columns, key="sc_advanced_abc_qty")
+                    cost_col = c4.selectbox("Unit cost column", abc_columns, key="sc_advanced_abc_cost")
+                    fill_zeros = st.checkbox(
+                        "Confirm absent item/period cells represent zero demand",
+                        key="sc_advanced_abc_fill_zeros",
+                    )
+                    if st.button("Classify ABC/XYZ", key="sc_advanced_abc_run"):
+                        result = analyze_abc_xyz(
+                            abc_frame, item_column=item_col, period_column=period_col,
+                            quantity_column=qty_col, unit_cost_column=cost_col,
+                            missing_periods_as_zero=fill_zeros,
+                        )
+                        raw = abc_upload.getvalue()
+                        summary = {k: v for k, v in result.items() if k != "classification"}
+                        save_supply_chain_result(
+                            "advanced_abc_xyz", "ABC/XYZ inventory segmentation",
+                            result["classification"], summary, abc_upload, raw, "IMPORTED",
+                            "User-supplied item-period demand and unit cost", "As supplied", "source units/currency",
+                        )
+                        st.json(summary)
+                        st.dataframe(result["classification"], use_container_width=True, hide_index=True)
+                except Exception as exc:
+                    st.error(f"ABC/XYZ analysis failed safely: {type(exc).__name__}: {exc}")
+
+            st.divider()
+            st.markdown("#### Supplier price variance")
+            price_upload = st.file_uploader(
+                "Upload item_id, supplier_id, unit, currency and unit_price",
+                type=["csv", "xlsx"],
+                key="sc_advanced_price_upload",
+            )
+            if st.button("Compare supplier prices", key="sc_advanced_price_run", disabled=price_upload is None):
+                try:
+                    frame, raw = read_supply_chain_upload(price_upload)
+                    result = analyze_supplier_price_variance(frame)
+                    summary = {k: v for k, v in result.items() if k != "supplier_summary"}
+                    save_supply_chain_result(
+                        "advanced_supplier_price", "Supplier price variance",
+                        result["supplier_summary"], summary, price_upload, raw, "IMPORTED",
+                        "Compared only within same item, unit and currency", "As supplied", "source currency",
+                    )
+                    st.json(summary)
+                    st.dataframe(result["supplier_summary"], use_container_width=True, hide_index=True)
+                except Exception as exc:
+                    st.error(f"Supplier price comparison failed safely: {type(exc).__name__}: {exc}")
+
+        with analytics_tabs[3]:
+            st.markdown("#### Multi-SKU / multi-location / multi-supplier replenishment MILP")
+            st.warning("This is a single replenishment-cycle model, not a time-phased multi-period network model. Demand, prices, capacities, lead times and service targets must come from your data or explicitly declared scenario inputs.")
+            try:
+                require_tool_access(tier, "T060")
+                optimizer_allowed = True
+            except PermissionError as exc:
+                optimizer_allowed = False
+                st.info("This advanced optimizer requires the existing T060 Enterprise entitlement.")
+                st.caption(str(exc))
+            demand_upload = st.file_uploader(
+                "Demand table: sku, location, scenario_id, demand_qty, initial_inventory, holding_cost_per_unit, shortage_penalty_per_unit, service_level, delivery_window_periods; optional storage_capacity_units",
+                type=["csv", "xlsx"],
+                key="sc_network_demand_upload",
+                disabled=not optimizer_allowed,
+            )
+            lane_upload = st.file_uploader(
+                "Supplier lanes: sku, location, supplier_id, unit_cost, lead_time_periods, supplier_capacity_per_period, minimum_order_quantity, order_multiple",
+                type=["csv", "xlsx"],
+                key="sc_network_lanes_upload",
+                disabled=not optimizer_allowed,
+            )
+            if demand_upload is not None and lane_upload is not None:
+                demand_frame, _ = read_supply_chain_upload(demand_upload)
+                lane_frame, _ = read_supply_chain_upload(lane_upload)
+                scenarios = sorted(demand_frame["scenario_id"].dropna().astype(str).unique().tolist()) if "scenario_id" in demand_frame else []
+                selected_scenario = st.selectbox(
+                    "Demand scenario to optimize",
+                    scenarios,
+                    key="sc_network_scenario",
+                ) if scenarios else ""
+                budget_text = st.text_input(
+                    "Optional total purchase budget (blank = no budget constraint)",
+                    key="sc_network_budget",
+                )
+                if st.button(
+                    "Solve network replenishment",
+                    key="sc_network_run",
+                    type="primary",
+                    disabled=not optimizer_allowed or not selected_scenario,
+                ):
+                    try:
+                        budget_value = None if not budget_text.strip() else float(budget_text)
+                        result = optimize_multi_sku_multi_location(
+                            demand_frame, lane_frame,
+                            scenario_id=selected_scenario,
+                            budget=budget_value,
+                        )
+                        st.session_state["shoir_supply_chain_network_milp"] = result
+                        st.session_state["shoir_supply_chain_network_sources"] = {
+                            "demand_filename": str(demand_upload.name),
+                            "demand_sha256": hashlib.sha256(demand_upload.getvalue()).hexdigest(),
+                            "lanes_filename": str(lane_upload.name),
+                            "lanes_sha256": hashlib.sha256(lane_upload.getvalue()).hexdigest(),
+                            "scenario_id": selected_scenario,
+                        }
+                    except Exception as exc:
+                        st.error(f"Network optimization refused or failed safely: {type(exc).__name__}: {exc}")
+            result = st.session_state.get("shoir_supply_chain_network_milp")
+            if isinstance(result, dict):
+                st.json({k: v for k, v in result.items() if not isinstance(v, pd.DataFrame)})
+                if not result.get("recommended_decisions"):
+                    st.error("No feasible verified recommendation is available. Review solver status and constraints.")
+                if isinstance(result.get("orders"), pd.DataFrame):
+                    st.subheader("Supplier order decisions")
+                    st.dataframe(result["orders"], use_container_width=True, hide_index=True)
+                    st.download_button(
+                        "Export supplier order plan",
+                        result["orders"].to_csv(index=False).encode("utf-8-sig"),
+                        "network_supplier_order_plan.csv",
+                        "text/csv",
+                        key="sc_network_orders_export",
+                    )
+                if isinstance(result.get("inventory_plan"), pd.DataFrame):
+                    st.subheader("Inventory / service-level results")
+                    st.dataframe(result["inventory_plan"], use_container_width=True, hide_index=True)
+                    st.download_button(
+                        "Export inventory and service plan",
+                        result["inventory_plan"].to_csv(index=False).encode("utf-8-sig"),
+                        "network_inventory_service_plan.csv",
+                        "text/csv",
+                        key="sc_network_inventory_export",
+                    )
+                st.subheader("Independent feasibility checks")
+                st.dataframe(pd.DataFrame(result.get("feasibility_checks") or []), use_container_width=True, hide_index=True)
+
     st.caption("The existing native T071/T072 simulation tools and existing customer plan entitlements remain unchanged.")
