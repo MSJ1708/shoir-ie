@@ -1,0 +1,143 @@
+name: Required context scopes
+
+on:
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: detect-required-check-scope
+    runs-on: ubuntu-latest
+    outputs:
+      migrations: ${{ steps.scope.outputs.migrations }}
+      excel: ${{ steps.scope.outputs.excel }}
+      production_v9: ${{ steps.scope.outputs.production_v9 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Detect affected release surfaces
+        id: scope
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed_files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          printf '%s\n' "$changed_files"
+          migrations=false
+          excel=false
+          production_v9=false
+          if grep -Eq '^(supabase/migrations/|tests/test_full_migration_history_postgres\.py$|\.github/workflows/migration-history-integration\.yml$)' <<< "$changed_files"; then
+            migrations=true
+          fi
+          if grep -Eq '^(shoir_research_data\.py$|shoir_supply_chain_workbench\.py$|shoir_supply_chain_advanced\.py$|tests/test_shoir_research_data\.py$|tests/test_shoir_supply_chain_uploads\.py$|tests/test_module_catalog_categories\.py$|requirements\.txt$)' <<< "$changed_files"; then
+            excel=true
+          fi
+          if grep -Eq '^(supabase/production-backports/shoir-persistence-v9/|\.github/workflows/production-v9-security-backport\.yml$)' <<< "$changed_files"; then
+            production_v9=true
+          fi
+          {
+            echo "migrations=$migrations"
+            echo "excel=$excel"
+            echo "production_v9=$production_v9"
+          } >> "$GITHUB_OUTPUT"
+
+  clean-postgres-migration-replay:
+    name: clean-postgres-migration-replay
+    needs: changes
+    if: needs.changes.outputs.migrations == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: shoir_test
+          POSTGRES_INITDB_ARGS: "--auth-local=scram-sha-256 --auth-host=scram-sha-256"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d shoir_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      SHOIR_TEST_POSTGRES_URL: postgresql://postgres:postgres@127.0.0.1:5432/shoir_test
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install isolated PostgreSQL test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest psycopg2-binary
+      - name: Replay the complete migration history
+        run: |
+          mkdir -p artifacts/migration-history
+          python -W error::DeprecationWarning -W error::FutureWarning -m pytest -q -ra --junitxml=artifacts/migration-history/junit.xml tests/test_full_migration_history_postgres.py
+      - name: Upload replay evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: shoir-ie-clean-migration-history-scope
+          path: artifacts/migration-history/junit.xml
+          if-no-files-found: warn
+          retention-days: 14
+
+  excel-intelligence:
+    name: excel-intelligence
+    needs: changes
+    if: needs.changes.outputs.excel == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
+      - name: Compile spreadsheet and research intake modules
+        run: |
+          python -m py_compile shoir_research_data.py shoir_supply_chain_workbench.py shoir_supply_chain_advanced.py
+      - name: Verify workbook intake, formula safety, identifiers and lineage
+        run: |
+          python -m pytest -q \
+            tests/test_shoir_research_data.py \
+            tests/test_shoir_supply_chain_uploads.py \
+            tests/test_module_catalog_categories.py
+
+  production-v9-security-backport:
+    name: production-v9-security-backport
+    needs: changes
+    if: needs.changes.outputs.production_v9 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Format-check production v9 backport
+        run: deno fmt --check supabase/production-backports/shoir-persistence-v9/index.ts supabase/production-backports/shoir-persistence-v9/security.ts supabase/production-backports/shoir-persistence-v9/security_test.ts
+      - name: Type-check production v9 Edge Function
+        run: deno check supabase/production-backports/shoir-persistence-v9/index.ts supabase/production-backports/shoir-persistence-v9/security_test.ts
+      - name: Run protected-admin regression tests
+        run: deno test supabase/production-backports/shoir-persistence-v9/security_test.ts
