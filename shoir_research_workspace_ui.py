@@ -1153,16 +1153,19 @@ def render_research_project_workspace(username: str) -> None:
                         if not sheets:
                             errors.append(f"{uploaded.name}: no worksheet was selected; no source bytes were retained.")
                             continue
-                        file_id = _store_source_file(vault_map, username, uploaded.name, raw)
                         for sheet in sheets:
                             frame, manifest = read_research_source(
                                 raw,
                                 uploaded.name,
                                 sheet_name=sheet if sheet != "CSV" else None,
                             )
-                            dataset_id = file_id + ":" + hashlib.sha256(str(sheet).encode()).hexdigest()[:8]
+                            candidate_file_id = _file_id(uploaded.name, raw)
+                            dataset_id = candidate_file_id + ":" + hashlib.sha256(str(sheet).encode()).hexdigest()[:8]
                             if any(str(item.get("dataset_id")) == dataset_id for item in content.get("datasets", [])):
                                 continue
+                            # Retain immutable source bytes only after the selected
+                            # sheet has parsed successfully.
+                            file_id = _store_source_file(vault_map, username, uploaded.name, raw)
                             content.setdefault("source_files", {})[file_id] = {
                                 "file_id": file_id,
                                 "filename": manifest["filename"],
@@ -2047,7 +2050,7 @@ def render_research_project_workspace(username: str) -> None:
                 if merged_raw > MAX_PROJECT_RAW_BYTES:
                     raise ValueError("Import would exceed the 50 MiB aggregate source-file limit.")
                 if merged_compressed > MAX_PROJECT_COMPRESSED_BYTES:
-                    raise ValueError("Import would exceed the 10 MiB aggregate compressed source limit.")
+                    raise ValueError("Import would exceed the 2 MiB aggregate compressed source limit.")
                 merged_prepared = dict(current_prepared)
                 merged_prepared.update(imported_prepared)
                 # Commit the imported objects only after all ownership and
