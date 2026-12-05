@@ -7,6 +7,7 @@ or invent supplier costs/capacities.
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Mapping, Sequence
 
 import numpy as np
