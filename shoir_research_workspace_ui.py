@@ -562,17 +562,27 @@ def _record_project_output(
     project = _get_project(projects, project_id, username)
     content = copy.deepcopy(dict(project.get("content") or {}))
     dataset_reference = str(record.get("dataset") or "")
-    source_file_ids = (
-        sorted(_source_file_ids_for_dataset_option(project, dataset_reference))
-        if dataset_reference.startswith(("source:", "prepared:"))
-        else []
+    normalized_reference = (
+        _normalise_dataset_reference(project, dataset_reference)
+        if dataset_reference else ""
     )
+    source_file_ids = (
+        sorted(_source_file_ids_for_dataset_option(project, normalized_reference))
+        if normalized_reference else []
+    )
+    record["dataset"] = normalized_reference or dataset_reference
     record["source_file_ids"] = sorted(set(source_file_ids))
     source_metadata = content.get("source_files") or {}
     source_names = [
         str(source_metadata.get(file_id, {}).get("filename") or file_id)
         for file_id in record["source_file_ids"]
     ]
+    source_file_hashes = {
+        file_id: str(source_metadata.get(file_id, {}).get("source_sha256") or "")
+        for file_id in record["source_file_ids"]
+    }
+    if any(not digest for digest in source_file_hashes.values()):
+        raise ValueError("A linked source file is missing its original SHA-256 metadata; analysis evidence was not saved.")
     if collection == "analysis_records":
         result = record.get("result")
         if isinstance(result, list):
@@ -605,10 +615,16 @@ def _record_project_output(
         record["output_sha256"] = output_sha256
         record["output_rows"] = int(len(table))
         record["output_columns"] = [str(column) for column in table.columns]
-        record["source_sha256"] = str(record.get("data_sha256") or "")
+        record["source_dataset_sha256"] = str(record.get("data_sha256") or "")
+        record["source_file_sha256s"] = source_file_hashes
+        record["source_sha256"] = (
+            next(iter(source_file_hashes.values()))
+            if len(source_file_hashes) == 1
+            else ""
+        )
         record["source_reference"] = (
-            "Prepared dataset fingerprint " + str(record.get("data_sha256") or "")
-            + (" · original file(s): " + ", ".join(source_names) if source_names else " · source file reference not available")
+            "Dataset fingerprint " + str(record.get("data_sha256") or "")
+            + (" · original file(s): " + ", ".join(source_names) if source_names else "")
         )
         record["provenance"] = "PROJECT_LINKED_DATASET_COMPUTATION"
         evidence = {
@@ -616,7 +632,8 @@ def _record_project_output(
             "file_id": output_file_id,
             "source_file_ids": sorted(set(source_file_ids)),
             "method": str(record.get("method") or "Research analysis"),
-            "source_sha256": str(record.get("data_sha256") or ""),
+            "source_dataset_sha256": str(record.get("data_sha256") or ""),
+            "source_file_sha256s": source_file_hashes,
             "derived_sha256": output_sha256,
             "created_at_utc": str(record.get("created_at_utc") or _now()),
         }
