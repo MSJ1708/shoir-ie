@@ -1022,10 +1022,58 @@ def render_research_project_workspace(username: str) -> None:
                 with st.expander("Independent structural validation", expanded=True):
                     key_columns = st.multiselect("Key columns to check", columns, key=f"rp_validate_keys_{project_id}")
                     required_columns = st.multiselect("Required columns", columns, key=f"rp_validate_required_{project_id}")
-                    if st.button("Run validation checks", key=f"rp_validate_run_{project_id}", disabled=archived):
+                    date_candidates = [
+                        column for column in columns
+                        if "date" in column.casefold() or "time" in column.casefold()
+                    ]
+                    selected_dates = st.multiselect(
+                        "Date/time columns to parse",
+                        columns,
+                        default=date_candidates,
+                        key=f"rp_validate_dates_{project_id}",
+                    )
+                    numeric_candidates = [
+                        column for column in columns
+                        if pd.api.types.is_numeric_dtype(frame[column])
+                        or pd.to_numeric(frame[column], errors="coerce").notna().any()
+                    ]
+                    selected_validation_numeric = st.multiselect(
+                        "Numeric fields to validate",
+                        numeric_candidates,
+                        key=f"rp_validate_numeric_{project_id}",
+                    )
+                    nonnegative_columns = st.multiselect(
+                        "Fields that must be non-negative",
+                        selected_validation_numeric,
+                        key=f"rp_validate_nonnegative_{project_id}",
+                    )
+                    unit_columns = st.multiselect(
+                        "Unit/currency fields to check for consistency",
+                        columns,
+                        key=f"rp_validate_units_{project_id}",
+                    )
+                    expected_units_text = st.text_area(
+                        "Expected unit per column (optional; one column=unit per line)",
+                        placeholder="quantity_unit=each\ncurrency=SAR",
+                        key=f"rp_validate_expected_units_{project_id}",
+                    )
+                    expected_units = {}
+                    for line in expected_units_text.splitlines():
+                        if "=" in line:
+                            field, unit = line.split("=", 1)
+                            if field.strip() and unit.strip():
+                                expected_units[field.strip()] = unit.strip()
+                    if st.button("Run independent validation checks", key=f"rp_validate_run_{project_id}", disabled=archived):
                         try:
                             report = validate_research_dataset(
-                                frame, key_columns=key_columns, required_columns=required_columns
+                                frame,
+                                key_columns=key_columns,
+                                required_columns=required_columns,
+                                date_columns=selected_dates,
+                                numeric_columns=selected_validation_numeric,
+                                nonnegative_columns=nonnegative_columns,
+                                unit_columns=unit_columns,
+                                expected_units=expected_units,
                             )
                             record = {
                                 "record_id": hashlib.sha256((_frame_fingerprint(frame) + _now()).encode()).hexdigest()[:24],
