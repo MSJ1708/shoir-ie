@@ -7,13 +7,15 @@ version, and exact active-module evidence before it can report acceptance.
 from __future__ import annotations
 
 import csv
+import sys
 from pathlib import Path
 
 import pytest
 
-from staging_e2e_guard import validate_app_url, validate_edge_url, validate_publishable_key
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from staging_e2e_guard import validate_app_url, validate_edge_url, validate_publishable_key
 
 
 def test_staging_matrix_requires_candidate_build_and_explicit_active_route():
