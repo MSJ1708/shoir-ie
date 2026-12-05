@@ -59,6 +59,8 @@ def measure_recovery_point(
         str(manifest.get("recovery_point_completed_at_utc") or "")
     )
     manifest_created_at = parse_utc(str(manifest.get("created_at_utc") or ""))
+    if restore_started_at.tzinfo is None:
+        raise ValueError("Restore start timestamp must include a timezone.")
     restore_started_at = restore_started_at.astimezone(timezone.utc)
 
     if recovery_point_completed_at < export_started_at:
