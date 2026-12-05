@@ -569,3 +569,246 @@ def build_research_evidence_bundle(
             "Check manifest.json for hashes, validation, transformation history, and limitations.\n"
         ))
     return archive_buffer.getvalue()
+
+
+
+def summarize_numeric_columns(
+    frame: pd.DataFrame,
+    columns: Sequence[str],
+) -> pd.DataFrame:
+    """Return descriptive statistics without silently coercing invalid cells."""
+    rows = []
+    for column in columns:
+        if column not in frame.columns:
+            raise ValueError(f"Selected measurement column does not exist: {column}")
+        raw = frame[column]
+        numeric = pd.to_numeric(raw, errors="coerce")
+        finite_mask = numeric.notna() & np.isfinite(numeric.astype(float))
+        valid = numeric[finite_mask].astype(float)
+        invalid = int((raw.notna() & numeric.isna()).sum())
+        nonfinite = int((numeric.notna() & ~np.isfinite(numeric.astype(float))).sum())
+        rows.append({
+            "variable": str(column),
+            "n_valid": int(len(valid)),
+            "n_missing": int(raw.isna().sum()),
+            "n_non_numeric": invalid,
+            "n_non_finite": nonfinite,
+            "mean": float(valid.mean()) if len(valid) else None,
+            "standard_deviation": float(valid.std(ddof=1)) if len(valid) > 1 else None,
+            "median": float(valid.median()) if len(valid) else None,
+            "q1": float(valid.quantile(0.25)) if len(valid) else None,
+            "q3": float(valid.quantile(0.75)) if len(valid) else None,
+            "minimum": float(valid.min()) if len(valid) else None,
+            "maximum": float(valid.max()) if len(valid) else None,
+        })
+    return pd.DataFrame(rows)
+
+
+def run_two_group_analysis(
+    frame: pd.DataFrame,
+    *,
+    value_column: str,
+    group_column: str,
+    group_a: Any,
+    group_b: Any,
+    method: str = "welch_t",
+    alpha: float = 0.05,
+    confidence: float = 0.95,
+) -> dict[str, Any]:
+    """Run a declared two-group method with assumptions, effect and CI diagnostics."""
+    from scipy import stats
+
+    if method not in {"welch_t", "mann_whitney"}:
+        raise ValueError("Choose Welch independent-samples t-test or Mann-Whitney U.")
+    if value_column not in frame.columns or group_column not in frame.columns:
+        raise ValueError("Choose existing measurement and group columns.")
+    if group_a == group_b:
+        raise ValueError("Select two different groups.")
+    if not (0.001 <= alpha <= 0.2):
+        raise ValueError("Alpha must be between 0.001 and 0.2.")
+    if not (0.8 <= confidence <= 0.999):
+        raise ValueError("Confidence level must be between 0.80 and 0.999.")
+
+    selected = frame.loc[frame[group_column].isin([group_a, group_b]), [group_column, value_column]].copy()
+    numeric = pd.to_numeric(selected[value_column], errors="coerce")
+    finite_mask = numeric.notna() & np.isfinite(numeric.astype(float))
+    valid = selected.loc[finite_mask].copy()
+    valid[value_column] = numeric.loc[finite_mask].astype(float)
+    excluded = int(len(selected) - len(valid))
+    x = valid.loc[valid[group_column] == group_a, value_column].to_numpy(dtype=float)
+    y = valid.loc[valid[group_column] == group_b, value_column].to_numpy(dtype=float)
+    if len(x) < 2 or len(y) < 2:
+        raise ValueError("Each selected group must contain at least two finite numeric observations.")
+    if not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+        raise ValueError("Non-finite group values are not suitable for analysis.")
+
+    diff = float(np.mean(x) - np.mean(y))
+    assumptions: dict[str, Any] = {
+        "independence": "Requires researcher confirmation from the study design; it cannot be verified from column values.",
+        "missing_or_invalid_observations_excluded": excluded,
+        "group_a_n": int(len(x)),
+        "group_b_n": int(len(y)),
+    }
+    if 3 <= len(x) <= 5000:
+        assumptions["group_a_shapiro_p"] = float(stats.shapiro(x).pvalue)
+    else:
+        assumptions["group_a_normality_check"] = "NOT_RUN_OUTSIDE_SHAPIRO_SAMPLE_RANGE"
+    if 3 <= len(y) <= 5000:
+        assumptions["group_b_shapiro_p"] = float(stats.shapiro(y).pvalue)
+    else:
+        assumptions["group_b_normality_check"] = "NOT_RUN_OUTSIDE_SHAPIRO_SAMPLE_RANGE"
+
+    if method == "welch_t":
+        test = stats.ttest_ind(x, y, equal_var=False, alternative="two-sided")
+        vx, vy = float(np.var(x, ddof=1)), float(np.var(y, ddof=1))
+        se2 = vx / len(x) + vy / len(y)
+        if se2 <= 0:
+            raise ValueError("Both groups have zero within-group variance; a t statistic is undefined.")
+        degrees = (se2 ** 2) / (
+            ((vx / len(x)) ** 2 / (len(x) - 1))
+            + ((vy / len(y)) ** 2 / (len(y) - 1))
+        )
+        critical = float(stats.t.ppf(1 - (1 - confidence) / 2, degrees))
+        standard_error = math.sqrt(se2)
+        ci = [diff - critical * standard_error, diff + critical * standard_error]
+        pooled_sd = math.sqrt(
+            (((len(x) - 1) * vx) + ((len(y) - 1) * vy))
+            / (len(x) + len(y) - 2)
+        )
+        cohen_d = diff / pooled_sd if pooled_sd > 0 else None
+        correction = 1 - (3 / (4 * (len(x) + len(y)) - 9))
+        effect = correction * cohen_d if cohen_d is not None else None
+        statistic = float(test.statistic)
+        p_value = float(test.pvalue)
+        assumptions.update({
+            "variance_equality": "NOT_REQUIRED_WELCH",
+            "group_a_variance": vx,
+            "group_b_variance": vy,
+            "welch_degrees_of_freedom": float(degrees),
+        })
+        effect_name = "Hedges g (small-sample corrected Cohen d)"
+    else:
+        test = stats.mannwhitneyu(x, y, alternative="two-sided", method="auto")
+        statistic = float(test.statistic)
+        p_value = float(test.pvalue)
+        rank_biserial = float((2 * test.statistic) / (len(x) * len(y)) - 1)
+        rng = np.random.default_rng(2026)
+        resamples = 3000
+        sampled_differences = np.empty(resamples, dtype=float)
+        for index in range(resamples):
+            sampled_x = rng.choice(x, size=len(x), replace=True)
+            sampled_y = rng.choice(y, size=len(y), replace=True)
+            sampled_differences[index] = np.median(sampled_x) - np.median(sampled_y)
+        tail = (1 - confidence) / 2
+        ci = [
+            float(np.quantile(sampled_differences, tail)),
+            float(np.quantile(sampled_differences, 1 - tail)),
+        ]
+        diff = float(np.median(x) - np.median(y))
+        effect = rank_biserial
+        effect_name = "Rank-biserial correlation"
+        assumptions["bootstrap"] = {"resamples": resamples, "seed": 2026, "interval": "percentile CI for median difference"}
+    return {
+        "method": "Welch independent-samples t-test" if method == "welch_t" else "Mann-Whitney U",
+        "group_column": group_column,
+        "value_column": value_column,
+        "group_a": str(group_a),
+        "group_b": str(group_b),
+        "sample_sizes": {"a": int(len(x)), "b": int(len(y))},
+        "excluded_rows": excluded,
+        "estimate_a_minus_b": diff,
+        "confidence_level": confidence,
+        "confidence_interval": ci,
+        "test_statistic": statistic,
+        "p_value": p_value,
+        "alpha": alpha,
+        "significant_at_alpha": bool(p_value < alpha),
+        "effect_size_name": effect_name,
+        "effect_size": float(effect) if effect is not None else None,
+        "assumptions_and_checks": assumptions,
+        "data_fingerprint": hashlib.sha256(
+            pd.util.hash_pandas_object(valid, index=True).to_numpy().tobytes()
+        ).hexdigest(),
+        "interpretation": (
+            "Association/difference in the supplied sample only. Statistical significance does not establish causation, "
+            "measurement validity, sampling representativeness or practical importance."
+        ),
+    }
+
+
+def run_holdout_regression(
+    frame: pd.DataFrame,
+    *,
+    feature_columns: Sequence[str],
+    target_column: str,
+    test_fraction: float = 0.2,
+    random_seed: int = 2026,
+    allow_complete_case_exclusion: bool = False,
+) -> dict[str, Any]:
+    """Fit a linear model using training rows only and evaluate once on holdout rows."""
+    from sklearn.linear_model import LinearRegression
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+    from sklearn.model_selection import train_test_split
+
+    features = [str(column) for column in feature_columns]
+    if not features or len(features) != len(set(features)):
+        raise ValueError("Select one or more unique predictor columns.")
+    if target_column not in frame.columns or any(column not in frame.columns for column in features):
+        raise ValueError("Selected target and predictor columns must exist.")
+    if target_column in features:
+        raise ValueError("The dependent variable cannot also be a predictor.")
+    if not (0.1 <= test_fraction <= 0.4):
+        raise ValueError("Holdout fraction must be between 10% and 40%.")
+    columns = features + [target_column]
+    numeric = frame[columns].apply(pd.to_numeric, errors="coerce")
+    finite_mask = np.isfinite(numeric.to_numpy(dtype=float)).all(axis=1)
+    excluded = int((~finite_mask).sum())
+    if excluded and not allow_complete_case_exclusion:
+        raise ValueError(
+            f"{excluded} row(s) contain missing, non-numeric or non-finite model inputs. "
+            "Review them and explicitly confirm complete-case exclusion before fitting."
+        )
+    prepared = numeric.loc[finite_mask]
+    if len(prepared) < 10:
+        raise ValueError("At least 10 complete observations are required for a holdout regression.")
+    train_idx, test_idx = train_test_split(
+        prepared.index.to_numpy(),
+        test_size=test_fraction,
+        random_state=int(random_seed),
+        shuffle=True,
+    )
+    if set(train_idx) & set(test_idx):
+        raise RuntimeError("Train and holdout partitions overlap.")
+    model = LinearRegression()
+    model.fit(prepared.loc[train_idx, features], prepared.loc[train_idx, target_column])
+    predicted = model.predict(prepared.loc[test_idx, features])
+    observed = prepared.loc[test_idx, target_column].to_numpy(dtype=float)
+    train_predicted = model.predict(prepared.loc[train_idx, features])
+    train_observed = prepared.loc[train_idx, target_column].to_numpy(dtype=float)
+    return {
+        "method": "Ordinary least squares linear regression with random holdout",
+        "predictors": features,
+        "dependent_variable": target_column,
+        "sample_size": int(len(prepared)),
+        "excluded_rows": excluded,
+        "train_rows": int(len(train_idx)),
+        "holdout_rows": int(len(test_idx)),
+        "train_r_squared": float(r2_score(train_observed, train_predicted)),
+        "holdout_r_squared": float(r2_score(observed, predicted)),
+        "holdout_mae": float(mean_absolute_error(observed, predicted)),
+        "holdout_rmse": float(math.sqrt(mean_squared_error(observed, predicted))),
+        "intercept": float(model.intercept_),
+        "coefficients": {name: float(value) for name, value in zip(features, model.coef_)},
+        "random_seed": int(random_seed),
+        "holdout_fraction": float(test_fraction),
+        "partition_overlap": False,
+        "fit_scope": "TRAINING_ROWS_ONLY",
+        "assumptions_and_limitations": [
+            "Linearity and residual assumptions require separate diagnostics and researcher review.",
+            "Random row splitting is unsuitable for temporal, grouped or repeated-measures data unless the design is changed.",
+            "Holdout metrics estimate performance only for the sampled partition and do not prove generalisation to a new institution or period.",
+        ],
+        "data_fingerprint": hashlib.sha256(
+            pd.util.hash_pandas_object(prepared, index=True).to_numpy().tobytes()
+        ).hexdigest(),
+    }
