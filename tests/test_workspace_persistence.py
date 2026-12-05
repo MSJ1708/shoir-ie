@@ -214,3 +214,83 @@ def test_legacy_workspace_hydration_cannot_restore_revoked_session_tokens(tmp_pa
         "study": "approved synthetic study",
         "details": {"method": "paired t-test"},
     }
+
+
+def test_managed_workspace_round_trip_uses_cloud_backend_and_preserves_fresh_session(monkeypatch):
+    import json
+    import workspace_persistence as persistence
+
+    calls = {}
+    source = {
+        "current_user": "Alice",
+        "remote_session_token": "fresh-login-token",
+        "research_title": "Managed research project",
+        "research_protocol": {
+            "question": "Does the intervention change cycle time?",
+            "analysis": {"method": "Welch t-test", "api_secret": "must-not-persist"},
+        },
+    }
+
+    monkeypatch.setattr(persistence, "durable_backend_configured", lambda: True)
+
+    def save_remote(username, payload):
+        calls["username"] = username
+        calls["payload"] = payload
+        return True
+
+    monkeypatch.setattr(persistence, "save_remote_workspace", save_remote)
+    assert persistence.save_user_workspace("Alice", source) is True
+    saved = json.loads(calls["payload"])
+    assert "remote_session_token" not in saved
+    assert saved["research_title"] == "Managed research project"
+
+    remote_payload = calls["payload"]
+    monkeypatch.setattr(
+        persistence,
+        "load_remote_workspace",
+        lambda username: remote_payload if username == "Alice" else None,
+    )
+    restored = {"remote_session_token": "newer-session-issued-after-relogin"}
+    assert persistence.load_user_workspace("Alice", restored) is True
+    assert restored["remote_session_token"] == "newer-session-issued-after-relogin"
+    assert restored["research_protocol"] == {
+        "question": "Does the intervention change cycle time?",
+        "analysis": {"method": "Welch t-test"},
+    }
+
+
+def test_managed_workspace_save_failure_does_not_fall_back_to_local_sqlite(monkeypatch):
+    import workspace_persistence as persistence
+
+    local_fallback_called = False
+
+    monkeypatch.setattr(persistence, "durable_backend_configured", lambda: True)
+    monkeypatch.setattr(persistence, "save_remote_workspace", lambda username, payload: False)
+
+    def reject_local_fallback(*args, **kwargs):
+        nonlocal local_fallback_called
+        local_fallback_called = True
+        raise AssertionError("Managed workspace failure must not fall back to local SQLite.")
+
+    monkeypatch.setattr(persistence, "ensure_workspace_state_db", reject_local_fallback)
+    assert persistence.save_user_workspace("Alice", {"research_title": "Do not lose this"}) is False
+    assert local_fallback_called is False
+
+
+def test_missing_managed_workspace_load_does_not_resurrect_local_state(monkeypatch):
+    import workspace_persistence as persistence
+
+    local_fallback_called = False
+    monkeypatch.setattr(persistence, "durable_backend_configured", lambda: True)
+    monkeypatch.setattr(persistence, "load_remote_workspace", lambda username: None)
+
+    def reject_local_fallback(*args, **kwargs):
+        nonlocal local_fallback_called
+        local_fallback_called = True
+        raise AssertionError("Missing managed state must not load stale local SQLite state.")
+
+    monkeypatch.setattr(persistence, "ensure_workspace_state_db", reject_local_fallback)
+    restored = {"remote_session_token": "fresh-login-token"}
+    assert persistence.load_user_workspace("Alice", restored) is False
+    assert restored == {"remote_session_token": "fresh-login-token"}
+    assert local_fallback_called is False
