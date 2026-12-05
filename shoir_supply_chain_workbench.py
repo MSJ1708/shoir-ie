@@ -23,6 +23,7 @@ from shoir_supply_chain_advanced import (
     identify_slow_moving_inventory,
     match_inventory_transfers,
     optimize_multi_sku_multi_location,
+    optimize_multi_period_network,
     reconcile_physical_counts,
 )
 
@@ -612,8 +613,8 @@ def render_supply_chain_workbench() -> None:
                 _render_project_attachment("advanced_supplier_price", saved_price, price_table, price_upload.getvalue())
 
         with analytics_tabs[3]:
-            st.markdown("#### Multi-SKU / multi-location / multi-supplier replenishment MILP")
-            st.warning("This is a single replenishment-cycle model, not a time-phased multi-period network model. Demand, prices, capacities, lead times and service targets must come from your data or explicitly declared scenario inputs.")
+            st.markdown("#### Time-phased multi-SKU / multi-location / multi-supplier replenishment MILP")
+            st.warning("This model plans multiple demand periods. Supplier orders arrive only after their declared lead time. Use a complete SKU/location/period panel and do not silently omit periods with zero demand.")
             try:
                 require_tool_access(tier, "T060")
                 optimizer_allowed = True
@@ -622,7 +623,7 @@ def render_supply_chain_workbench() -> None:
                 st.info("This advanced optimizer requires the existing T060 Enterprise entitlement.")
                 st.caption(str(exc))
             demand_upload = st.file_uploader(
-                "Demand table: sku, location, scenario_id, demand_qty, initial_inventory, holding_cost_per_unit, shortage_penalty_per_unit, service_level, delivery_window_periods; optional storage_capacity_units",
+                "Demand table: sku, location, period, scenario_id, demand_qty, initial_inventory (constant per SKU/location), holding_cost_per_unit, shortage_penalty_per_unit, service_level (constant per SKU/location); optional storage_capacity_units",
                 type=["csv", "xlsx"],
                 key="sc_network_demand_upload",
                 disabled=not optimizer_allowed,
@@ -654,10 +655,10 @@ def render_supply_chain_workbench() -> None:
                 ):
                     try:
                         budget_value = None if not budget_text.strip() else float(budget_text)
-                        result = optimize_multi_sku_multi_location(
+                        result = optimize_multi_period_network(
                             demand_frame, lane_frame,
                             scenario_id=selected_scenario,
-                            budget=budget_value,
+                            total_budget=budget_value,
                         )
                         st.session_state["shoir_supply_chain_network_milp"] = result
                         network_bundle = io.BytesIO()
@@ -688,7 +689,7 @@ def render_supply_chain_workbench() -> None:
                             output_table = result["orders"]
                             artifacts = dict(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {})
                             artifacts["network_multi_sku_milp"] = {
-                                "label": "Multi-SKU multi-location replenishment optimization",
+                                "label": "Time-phased multi-SKU multi-location replenishment optimization",
                                 "table_json": output_table.to_json(orient="split"),
                                 "summary": summary,
                                 "source_file_name": "multi_sku_network_optimizer_inputs.zip",
@@ -714,7 +715,7 @@ def render_supply_chain_workbench() -> None:
                     st.download_button(
                         "Export supplier order plan",
                         result["orders"].to_csv(index=False).encode("utf-8-sig"),
-                        "network_supplier_order_plan.csv",
+                        "time_phased_supplier_order_plan.csv",
                         "text/csv",
                         key="sc_network_orders_export",
                     )
@@ -724,7 +725,7 @@ def render_supply_chain_workbench() -> None:
                     st.download_button(
                         "Export inventory and service plan",
                         result["inventory_plan"].to_csv(index=False).encode("utf-8-sig"),
-                        "network_inventory_service_plan.csv",
+                        "time_phased_inventory_service_plan.csv",
                         "text/csv",
                         key="sc_network_inventory_export",
                     )
