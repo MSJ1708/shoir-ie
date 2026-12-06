@@ -165,6 +165,7 @@ def save_supply_chain_result(
     artifact = {
         "label": label,
         "table_json": table.to_json(orient="split", date_format="iso"),
+        "table_dtypes": [str(dtype) for dtype in table.dtypes],
         "summary": summary,
         "source_file_name": str(uploaded.name),
         "source_sha256": hashlib.sha256(raw).hexdigest(),
@@ -224,7 +225,24 @@ def build_supply_chain_analysis_export_bundle(
 
 
 def _load_table(record: dict[str, Any]) -> pd.DataFrame:
-    return pd.read_json(io.StringIO(str(record["table_json"])), orient="split")
+    table = pd.read_json(
+        io.StringIO(str(record["table_json"])),
+        orient="split",
+        dtype=False,
+    )
+    saved_dtypes = record.get("table_dtypes")
+    if isinstance(saved_dtypes, list) and len(saved_dtypes) == len(table.columns):
+        for column, dtype in zip(table.columns, saved_dtypes):
+            try:
+                table[column] = table[column].astype(dtype)
+            except (TypeError, ValueError, OverflowError) as exc:
+                import warnings
+                warnings.warn(
+                    f"Could not restore saved dtype {dtype!r} for supply-chain column {column!r}: {exc}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+    return table
 
 
 def safe_xlsx_bytes(frame: pd.DataFrame, sheet_name: str = "Analysis") -> bytes:
@@ -258,12 +276,44 @@ def _combine_procurement_outputs(result: dict[str, Any]) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True, sort=False)
 
 
+def build_network_scenario_comparison(
+    results: dict[str, dict[str, Any]],
+) -> pd.DataFrame:
+    rows = []
+    for scenario_id, result in sorted(results.items()):
+        optimized = result.get("optimized") or {}
+        costs = result.get("cost_components") or {}
+        orders = result.get("orders")
+        rows.append({
+            "scenario_id": scenario_id,
+            "status": result.get("status"),
+            "recommended_decisions": bool(result.get("recommended_decisions")),
+            "cost_currency": result.get("cost_currency"),
+            "quantity_unit": result.get("quantity_unit"),
+            "objective_value": result.get("objective_value"),
+            "purchase_cost": costs.get("purchase_cost"),
+            "holding_cost": costs.get("holding_cost"),
+            "shortage_penalty": costs.get("shortage_penalty"),
+            "total_cost": optimized.get("total_cost"),
+            "service_level": optimized.get("service_level"),
+            "order_line_count": len(orders) if isinstance(orders, pd.DataFrame) else None,
+        })
+    return pd.DataFrame(rows, dtype=object)
+
+
 def _build_input_evidence_zip(files: list[tuple[str, bytes]], manifest: dict[str, Any]) -> bytes:
     """Build a deterministic ZIP so an identical source pair has an identical hash."""
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for filename, raw in files:
-            safe_path = str(filename).replace("\\", "/").lstrip("/")
+            parts = [
+                re.sub(r"[^A-Za-z0-9._ -]+", "_", part).strip(" .")
+                for part in str(filename).replace("\\", "/").split("/")
+                if part not in {"", ".", ".."}
+            ]
+            if not parts or any(not part for part in parts):
+                raise ValueError("Evidence archive contains an unsafe filename.")
+            safe_path = "/".join(parts)
             info = zipfile.ZipInfo(safe_path, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o600 << 16
@@ -332,6 +382,25 @@ def _render_project_attachment(
                 st.error(f"Project evidence attachment failed safely: {type(exc).__name__}: {exc}")
 
 
+def _render_source_evidence_download(
+    artifact_key: str,
+    record: dict[str, Any],
+    table: pd.DataFrame,
+    uploaded: Any,
+) -> None:
+    raw = uploaded.getvalue()
+    if hashlib.sha256(raw).hexdigest() != str(record.get("source_sha256") or ""):
+        st.warning("The current upload differs from the source used for this result; source-backed evidence is unavailable.")
+        return
+    st.download_button(
+        "Download original source + results + manifest",
+        build_supply_chain_evidence_bundle(record, table, raw),
+        f"{artifact_key}_evidence.zip",
+        "application/zip",
+        key=f"sc_source_evidence_{artifact_key}",
+    )
+
+
 def render_supply_chain_workbench() -> None:
     user = str(st.session_state.get("current_user") or "")
     tier = str(st.session_state.get("user_tier") or "Starter")
@@ -363,10 +432,10 @@ def render_supply_chain_workbench() -> None:
 
     with tabs[0]:
         st.subheader("Inventory movement reconstruction")
-        st.caption("Required: movement_id, item_id, event_date, event_type, quantity, unit, location. Quantity is a positive magnitude; event type determines direction.")
+        st.caption("Required: movement_id, item_id, event_date, event_type, quantity, unit, location. Quantity is a positive magnitude; use RETURN for customer returns. Transfer movements also require a shared transfer_id for the outbound and inbound rows.")
         st.download_button(
             "Download CSV template",
-            safe_csv_bytes(pd.DataFrame(columns=["movement_id","item_id","event_date","event_type","quantity","unit","location"])),
+            safe_csv_bytes(pd.DataFrame(columns=["movement_id","transfer_id","item_id","event_date","event_type","quantity","unit","location"])),
             "inventory_movements_template.csv", "text/csv", key="sc_inventory_template",
         )
         upload = st.file_uploader("Upload movements (CSV / Excel)", type=["csv","xlsx"], key="sc_inventory_upload")
@@ -379,16 +448,31 @@ def render_supply_chain_workbench() -> None:
             st.caption(f"{len(frame):,} rows · SHA-256 {hashlib.sha256(raw).hexdigest()}")
             if st.button("Reconstruct balances", type="primary", key="sc_inventory_run", disabled=(provenance=="REAL" and not source.strip())):
                 result = analyze_inventory_movements(frame)
+                transfer_validation = result["transfer_validation"]
                 summary = {
                     "status": result["status"], "warnings": result["warning"],
                     "method": result["method"],
                     "item_location_groups": int(len(result["item_location_summary"])),
                     "negative_balance_events": int(result["item_location_summary"]["negative_balance_events"].sum()),
+                    "transfer_validation_status": transfer_validation["status"],
+                    "matched_transfer_count": transfer_validation["matched_count"],
+                    "unmatched_transfer_count": transfer_validation["unmatched_count"],
+                    "transfer_validation_records": transfer_validation["records"].to_dict(orient="records"),
                 }
                 save_supply_chain_result("inventory_movements","Inventory movement reconstruction",result["item_location_summary"],summary,upload,raw,provenance,source,period,unit)
             record=(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("inventory_movements")
             if record:
-                table=_load_table(record); st.json(record["summary"]); st.dataframe(table,use_container_width=True,hide_index=True)
+                table=_load_table(record)
+                summary = record["summary"]
+                st.json({
+                    key: value for key, value in summary.items()
+                    if key != "transfer_validation_records"
+                })
+                transfer_records = summary.get("transfer_validation_records") or []
+                if transfer_records:
+                    st.markdown("**Transfer matching validation**")
+                    st.dataframe(pd.DataFrame(transfer_records),use_container_width=True,hide_index=True)
+                st.dataframe(table,use_container_width=True,hide_index=True)
                 _render_project_attachment("inventory_movements", record, table, raw)
                 if hashlib.sha256(raw).hexdigest()==record["source_sha256"]:
                     st.download_button("Download original source + results + manifest",build_supply_chain_evidence_bundle(record,table,raw),"inventory_reconstruction_evidence.zip","application/zip",key="sc_inventory_evidence")
@@ -400,7 +484,7 @@ def render_supply_chain_workbench() -> None:
         st.caption("Required: po_id, item_id, supplier_id, order_date, order_quantity, unit, requested_delivery_date. Optional: actual_delivery_date and aggregate received_quantity per PO for partial-delivery/fill-rate analysis; unit_purchase_price (or legacy unit_price) and currency together for procurement-spend analysis. Blank receipt quantities remain unknown, not zero.")
         st.download_button(
             "Download CSV template",
-            safe_csv_bytes(pd.DataFrame(columns=["po_id","item_id","supplier_id","order_date","order_quantity","unit","requested_delivery_date","actual_delivery_date","received_quantity","unit_price","currency"])),
+            safe_csv_bytes(pd.DataFrame(columns=["po_id","item_id","supplier_id","order_date","order_quantity","unit","requested_delivery_date","actual_delivery_date","received_quantity","unit_purchase_price","currency"])),
             "purchase_orders_template.csv", "text/csv", key="sc_po_template",
         )
         upload=st.file_uploader("Upload purchase orders (CSV / Excel)",type=["csv","xlsx"],key="sc_po_upload")
@@ -485,11 +569,15 @@ def render_supply_chain_workbench() -> None:
         sdlead=d.number_input("Lead-time standard deviation",min_value=0.0,value=1.0,key="sc_rop_sdlead")
         review=e.number_input("Review period (days)",min_value=0.0,value=0.0,key="sc_rop_review")
         service=f.selectbox("Cycle service level",[0.90,0.95,0.975,0.99],index=1,key="sc_rop_service")
+        quantity_unit=st.text_input("Demand and stock unit","units",key="sc_rop_unit")
         if st.button("Calculate reorder policy",type="primary",key="sc_rop_run"):
-            result=calculate_reorder_policy(mean_daily_demand=mu,std_daily_demand=sd,mean_lead_time_days=lead,std_lead_time_days=sdlead,review_period_days=review,service_level=service)
-            table=pd.DataFrame([{"Measure":"Expected demand in protection period","Value":result["expected_protection_period_demand"]},{"Measure":"Safety stock","Value":result["safety_stock_units"]},{"Measure":"Reorder point","Value":result["reorder_point_units"]}])
-            record={"label":"Reorder policy estimate","table_json":table.to_json(orient="split"),"summary":result,"source_file_name":"User-entered parameters","source_sha256":hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest(),"provenance":"ESTIMATED","source_reference":"User-entered assumptions","observation_period":"Not supplied","unit":"units","calculated_at_utc":datetime.now(timezone.utc).isoformat(),"status":result["status"]}
-            artifacts=dict(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}); artifacts["reorder_policy"]=record; st.session_state["shoir_supply_chain_analysis_artifacts"]=artifacts
+            try:
+                result=calculate_reorder_policy(mean_daily_demand=mu,std_daily_demand=sd,mean_lead_time_days=lead,quantity_unit=quantity_unit,std_lead_time_days=sdlead,review_period_days=review,service_level=service)
+                table=pd.DataFrame([{"Measure":"Expected demand in protection period","Value":result["expected_protection_period_demand"],"Unit":quantity_unit},{"Measure":"Safety stock","Value":result["safety_stock_units"],"Unit":quantity_unit},{"Measure":"Reorder point","Value":result["reorder_point_units"],"Unit":quantity_unit}])
+                record={"label":"Reorder policy estimate","table_json":table.to_json(orient="split"),"summary":result,"source_file_name":"User-entered parameters","source_sha256":hashlib.sha256(json.dumps(result,sort_keys=True).encode()).hexdigest(),"provenance":"ESTIMATED","source_reference":"User-entered assumptions","observation_period":"Not supplied","unit":quantity_unit,"calculated_at_utc":datetime.now(timezone.utc).isoformat(),"status":result["status"]}
+                artifacts=dict(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}); artifacts["reorder_policy"]=record; st.session_state["shoir_supply_chain_analysis_artifacts"]=artifacts
+            except Exception as exc:
+                st.error(f"Reorder policy refused or failed safely: {type(exc).__name__}: {exc}")
         record=(st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("reorder_policy")
         if record: st.json(record["summary"]); st.dataframe(_load_table(record),use_container_width=True,hide_index=True)
 
@@ -513,6 +601,7 @@ def render_supply_chain_workbench() -> None:
         budget=c9.number_input("Total budget (0 = none)",min_value=0.0,value=0.0,key="sc_milp_budget")
         if st.button("Optimise replenishment plan",type="primary",disabled=not allowed,key="sc_milp_run"):
             try:
+                require_tool_access(tier, "T060")
                 demand=[float(x.strip()) for x in demand_text.split(",") if x.strip()]
                 result=optimize_multi_period_inventory(demand,initial_inventory=initial,purchase_cost_per_unit=purchase,holding_cost_per_unit_period=holding,shortage_cost_per_unit_period=shortage,supplier_capacity_per_period=capacity,lead_time_periods=int(lead),minimum_order_quantity=moq,order_multiple=multiple,total_budget=budget if budget>0 else None,allow_backorders=True)
                 st.session_state["shoir_supply_chain_latest_milp"]=result
@@ -580,6 +669,9 @@ def render_supply_chain_workbench() -> None:
                 age_table = _load_table(saved)
                 st.dataframe(age_table, use_container_width=True, hide_index=True)
                 if ageing_upload is not None:
+                    _render_source_evidence_download(
+                        "advanced_inventory_ageing", saved, age_table, ageing_upload
+                    )
                     ageing_raw_current = ageing_upload.getvalue()
                     _render_project_attachment("advanced_inventory_ageing", saved, age_table, ageing_raw_current)
 
@@ -624,6 +716,9 @@ def render_supply_chain_workbench() -> None:
                 slow_table = _load_table(saved)
                 st.dataframe(slow_table, use_container_width=True, hide_index=True)
                 if slow_upload is not None:
+                    _render_source_evidence_download(
+                        "advanced_slow_moving", saved, slow_table, slow_upload
+                    )
                     _render_project_attachment("advanced_slow_moving", saved, slow_table, slow_upload.getvalue())
 
         with analytics_tabs[1]:
@@ -693,6 +788,9 @@ def render_supply_chain_workbench() -> None:
                 _render_project_attachment(
                     "advanced_physical_count", saved_count, _load_table(saved_count), combined_raw
                 )
+                _render_source_evidence_download(
+                    "advanced_physical_count", saved_count, _load_table(saved_count), combined_upload
+                )
 
             st.divider()
             st.markdown("#### Transfer matching by explicit transfer reference")
@@ -727,6 +825,9 @@ def render_supply_chain_workbench() -> None:
                 transfer_table = _load_table(saved)
                 st.dataframe(transfer_table, use_container_width=True, hide_index=True)
                 if transfer_upload is not None:
+                    _render_source_evidence_download(
+                        "advanced_transfers", saved, transfer_table, transfer_upload
+                    )
                     _render_project_attachment("advanced_transfers", saved, transfer_table, transfer_upload.getvalue())
 
         with analytics_tabs[2]:
@@ -740,11 +841,13 @@ def render_supply_chain_workbench() -> None:
                 try:
                     abc_frame, abc_raw = read_supply_chain_upload(abc_upload)
                     abc_columns = list(map(str, abc_frame.columns))
-                    c1, c2, c3, c4 = st.columns(4)
+                    c1, c2, c3, c4, c5, c6 = st.columns(6)
                     item_col = c1.selectbox("SKU/item column", abc_columns, key="sc_advanced_abc_item")
                     period_col = c2.selectbox("Period column", [c for c in abc_columns if c != item_col], key="sc_advanced_abc_period")
                     qty_col = c3.selectbox("Demand quantity column", abc_columns, key="sc_advanced_abc_qty")
                     cost_col = c4.selectbox("Unit cost column", abc_columns, key="sc_advanced_abc_cost")
+                    unit_col = c5.selectbox("Measurement unit column", abc_columns, key="sc_advanced_abc_unit")
+                    currency_col = c6.selectbox("Currency column", abc_columns, key="sc_advanced_abc_currency")
                     fill_zeros = st.checkbox(
                         "Confirm absent item/period cells represent zero demand",
                         key="sc_advanced_abc_fill_zeros",
@@ -753,6 +856,7 @@ def render_supply_chain_workbench() -> None:
                         result = analyze_abc_xyz(
                             abc_frame, item_column=item_col, period_column=period_col,
                             quantity_column=qty_col, unit_cost_column=cost_col,
+                            unit_column=unit_col, currency_column=currency_col,
                             missing_periods_as_zero=fill_zeros,
                         )
                         raw = abc_upload.getvalue()
@@ -771,6 +875,9 @@ def render_supply_chain_workbench() -> None:
                 abc_table = _load_table(saved_abc)
                 if abc_upload is not None:
                     st.dataframe(abc_table, use_container_width=True, hide_index=True)
+                    _render_source_evidence_download(
+                        "advanced_abc_xyz", saved_abc, abc_table, abc_upload
+                    )
                     _render_project_attachment("advanced_abc_xyz", saved_abc, abc_table, abc_upload.getvalue())
 
             st.divider()
@@ -798,6 +905,9 @@ def render_supply_chain_workbench() -> None:
             if saved_price and price_upload is not None:
                 price_table = _load_table(saved_price)
                 st.dataframe(price_table, use_container_width=True, hide_index=True)
+                _render_source_evidence_download(
+                    "advanced_supplier_price", saved_price, price_table, price_upload
+                )
                 _render_project_attachment("advanced_supplier_price", saved_price, price_table, price_upload.getvalue())
 
         with analytics_tabs[3]:
@@ -811,13 +921,13 @@ def render_supply_chain_workbench() -> None:
                 st.info("This advanced optimizer requires the existing T060 Enterprise entitlement.")
                 st.caption(str(exc))
             demand_upload = st.file_uploader(
-                "Demand table: sku, location, period, scenario_id, cost_currency, demand_qty, initial_inventory (constant per SKU/location), holding_cost_per_unit, shortage_penalty_per_unit, service_level (constant per SKU/location); optional storage_capacity_units",
+                "Demand table: sku, location, period, scenario_id, cost_currency, unit, demand_qty, initial_inventory (constant per SKU/location), holding_cost_per_unit, shortage_penalty_per_unit, service_level (constant per SKU/location); optional storage_capacity_units. One explicit common quantity unit is required across the selected network because supplier and storage capacities are shared.",
                 type=["csv", "xlsx"],
                 key="sc_network_demand_upload",
                 disabled=not optimizer_allowed,
             )
             lane_upload = st.file_uploader(
-                "Supplier lanes: sku, location, supplier_id, currency, unit_cost, lead_time_periods, supplier_capacity_per_period, minimum_order_quantity, order_multiple",
+                "Supplier lanes: sku, location, supplier_id, unit, currency, unit_cost, lead_time_periods, supplier_capacity_per_period, minimum_order_quantity, order_multiple",
                 type=["csv", "xlsx"],
                 key="sc_network_lanes_upload",
                 disabled=not optimizer_allowed,
@@ -884,6 +994,18 @@ def render_supply_chain_workbench() -> None:
                             result["recommended_decisions"] = False
                             result["status"] = "INDEPENDENT_VALIDATION_FAILED"
                         st.session_state["shoir_supply_chain_network_milp"] = result
+                        scenario_runs = dict(
+                            st.session_state.get("shoir_supply_chain_network_scenarios") or {}
+                        )
+                        scenario_runs[str(selected_scenario)] = {
+                            key: result.get(key)
+                            for key in (
+                                "status", "recommended_decisions", "cost_currency",
+                                "quantity_unit", "objective_value", "cost_components",
+                                "optimized", "orders", "solver_status",
+                            )
+                        }
+                        st.session_state["shoir_supply_chain_network_scenarios"] = scenario_runs
                         network_bundle = io.BytesIO()
                         demand_raw = demand_upload.getvalue()
                         lanes_raw = lane_upload.getvalue()
@@ -897,8 +1019,10 @@ def render_supply_chain_workbench() -> None:
                             "status": result.get("status"),
                         }
                         with zipfile.ZipFile(network_bundle, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
-                            bundle.writestr("demand/" + str(demand_upload.name).replace("\\", "/").split("/")[-1], demand_raw)
-                            bundle.writestr("supplier_lanes/" + str(lane_upload.name).replace("\\", "/").split("/")[-1], lanes_raw)
+                            demand_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", str(demand_upload.name).replace("\\", "/").split("/")[-1]).strip(" .") or "demand.csv"
+                            lane_name = re.sub(r"[^A-Za-z0-9._ -]+", "_", str(lane_upload.name).replace("\\", "/").split("/")[-1]).strip(" .") or "supplier_lanes.csv"
+                            bundle.writestr("demand/" + demand_name[:180], demand_raw)
+                            bundle.writestr("supplier_lanes/" + lane_name[:180], lanes_raw)
                             bundle.writestr("manifest.json", json.dumps(network_manifest, sort_keys=True, indent=2))
                         network_raw = network_bundle.getvalue()
                         network_sources = {
@@ -923,6 +1047,7 @@ def render_supply_chain_workbench() -> None:
                                 "label": "Time-phased multi-SKU multi-location replenishment optimization"
                                 + ("" if has_orders else " (no purchase required under supplied assumptions)"),
                                 "table_json": output_table.to_json(orient="split"),
+                                "table_dtypes": [str(dtype) for dtype in output_table.dtypes],
                                 "summary": summary,
                                 "source_file_name": "multi_sku_network_optimizer_inputs.zip",
                                 "source_sha256": hashlib.sha256(network_raw).hexdigest(),
@@ -938,6 +1063,18 @@ def render_supply_chain_workbench() -> None:
                     except Exception as exc:
                         st.error(f"Network optimization refused or failed safely: {type(exc).__name__}: {exc}")
             result = st.session_state.get("shoir_supply_chain_network_milp")
+            scenario_runs = st.session_state.get("shoir_supply_chain_network_scenarios") or {}
+            if scenario_runs:
+                comparison = build_network_scenario_comparison(scenario_runs)
+                st.subheader("Saved scenario comparison")
+                st.dataframe(comparison, use_container_width=True, hide_index=True)
+                st.download_button(
+                    "Export scenario comparison",
+                    safe_csv_bytes(comparison),
+                    "network_scenario_comparison.csv",
+                    "text/csv",
+                    key="sc_network_scenario_comparison_export",
+                )
             if isinstance(result, dict):
                 st.json({k: v for k, v in result.items() if not isinstance(v, pd.DataFrame)})
                 if not result.get("recommended_decisions"):
@@ -1004,6 +1141,15 @@ def render_supply_chain_workbench() -> None:
                         if not result["orders"].empty
                         else result["inventory_plan"]
                     )
+                    st.download_button(
+                        "Download demand + supplier inputs + result + manifest",
+                        build_supply_chain_evidence_bundle(
+                            network_artifact, evidence_table, network_raw
+                        ),
+                        "time_phased_network_evidence.zip",
+                        "application/zip",
+                        key="sc_network_evidence_export",
+                    )
                     _render_project_attachment(
                         "network_multi_sku_milp", network_artifact, evidence_table, network_raw
                     )
@@ -1051,6 +1197,9 @@ def render_supply_chain_workbench() -> None:
             saved_turnover = (st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}).get("advanced_inventory_turnover")
             if saved_turnover and turnover_upload is not None:
                 turnover_table = _load_table(saved_turnover)
+                _render_source_evidence_download(
+                    "advanced_inventory_turnover", saved_turnover, turnover_table, turnover_upload
+                )
                 _render_project_attachment(
                     "advanced_inventory_turnover",
                     saved_turnover,
@@ -1088,6 +1237,11 @@ def render_supply_chain_workbench() -> None:
                 placeholder="e.g. SAR",
                 key="sc_eoq_cost_currency",
             ).strip().upper()
+            quantity_unit = st.text_input(
+                "Demand and stock unit (required)",
+                placeholder="e.g. each",
+                key="sc_eoq_quantity_unit",
+            )
             eoq_cols2 = st.columns(3)
             working_days = eoq_cols2[0].number_input(
                 "Working days per year",
@@ -1127,6 +1281,7 @@ def render_supply_chain_workbench() -> None:
                         order_cost_per_order=order_cost,
                         annual_holding_cost_per_unit=holding_cost,
                         cost_currency=cost_currency,
+                        quantity_unit=quantity_unit,
                         working_days_per_year=working_days,
                         supplier_lead_time_days=lead_days,
                         safety_stock_units=safety_stock,
@@ -1138,6 +1293,7 @@ def render_supply_chain_workbench() -> None:
                         "order_cost_per_order": order_cost,
                         "annual_holding_cost_per_unit": holding_cost,
                         "cost_currency": cost_currency,
+                        "quantity_unit": quantity_unit,
                         "working_days_per_year": working_days,
                         "supplier_lead_time_days": lead_days,
                         "safety_stock_units": safety_stock,
@@ -1162,7 +1318,7 @@ def render_supply_chain_workbench() -> None:
                         "provenance": "USER_DECLARED_ASSUMPTIONS",
                         "source_reference": "User-entered EOQ assumptions; not observed operational data",
                         "observation_period": "Annual planning scenario",
-                        "unit": f"Units; costs in {cost_currency}",
+                        "unit": f"{quantity_unit}; costs in {cost_currency}",
                         "calculated_at_utc": datetime.now(timezone.utc).isoformat(),
                         "status": "PLANNING_SCENARIO_NOT_OPERATIONAL_RECOMMENDATION",
                     }

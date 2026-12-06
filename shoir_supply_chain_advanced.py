@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 import re
-import re
 from typing import Any, Mapping, Sequence
 
 import numpy as np
@@ -92,9 +91,15 @@ def analyze_inventory_ageing(
         d["unit_cost"] = _number(d["unit_cost"], "unit_cost")
         if "currency" not in d.columns or d["currency"].isna().any() or d["currency"].astype(str).str.strip().eq("").any():
             raise ValueError("Currency must be supplied when unit_cost is supplied.")
+        d["currency"] = d["currency"].astype(str).str.strip().str.upper()
+        if d.groupby(["item_id", "location", "unit"])["currency"].nunique().gt(1).any():
+            raise ValueError("Inventory ageing cannot combine different currencies for the same item/location/unit.")
         d["extended_value"] = d["quantity"] * d["unit_cost"]
+        summary_groups = ["location", "item_id", "unit", "currency"]
+    else:
+        summary_groups = ["location", "item_id", "unit"]
     summary = (
-        d.groupby(["location", "item_id", "unit"], as_index=False)
+        d.groupby(summary_groups, as_index=False)
         .agg(
             batch_count=("batch_id", "count"),
             on_hand_quantity=("quantity", "sum"),
@@ -259,7 +264,7 @@ def match_inventory_transfers(frame: pd.DataFrame, *, tolerance_quantity: float 
             "transfer_lag_hours": lag_hours,
             "status": status,
         })
-    result = pd.DataFrame(rows)
+    result = pd.DataFrame(rows, dtype=object)
     return {
         "status": "TRANSFERS_MATCHED" if result["status"].eq("MATCHED").all() else "TRANSFER_REVIEW_REQUIRED",
         "records": result,
@@ -276,6 +281,8 @@ def analyze_abc_xyz(
     period_column: str,
     quantity_column: str,
     unit_cost_column: str,
+    unit_column: str = "unit",
+    currency_column: str = "currency",
     a_threshold: float = 0.80,
     b_threshold: float = 0.95,
     x_cv_max: float = 0.50,
@@ -283,14 +290,26 @@ def analyze_abc_xyz(
     missing_periods_as_zero: bool = False,
 ) -> dict[str, Any]:
     """Classify ABC by usage value and XYZ by variability over aligned periods."""
-    _required(frame, [item_column, period_column, quantity_column, unit_cost_column], "ABC/XYZ input")
+    _required(
+        frame,
+        [item_column, period_column, quantity_column, unit_cost_column, unit_column, currency_column],
+        "ABC/XYZ input",
+    )
     if not (0 < a_threshold < b_threshold < 1):
         raise ValueError("ABC thresholds must satisfy 0 < A threshold < B threshold < 1.")
     if not (0 < x_cv_max < y_cv_max):
         raise ValueError("XYZ CV thresholds must be positive and increasing.")
-    d = frame[[item_column, period_column, quantity_column, unit_cost_column]].copy()
+    d = frame[[item_column, period_column, quantity_column, unit_cost_column, unit_column, currency_column]].copy()
     if d[[item_column, period_column]].isna().any().any():
         raise ValueError("Item and period fields cannot be missing.")
+    for column in (unit_column, currency_column):
+        d[column] = d[column].astype(str).str.strip().str.upper()
+        if d[column].eq("").any() or d[column].eq("NAN").any():
+            raise ValueError(f"{column} must be supplied for every ABC/XYZ record.")
+    if d[currency_column].nunique() != 1:
+        raise ValueError("ABC/XYZ usage values must use one common currency; currency conversion is not performed.")
+    if d.groupby(item_column)[unit_column].nunique().gt(1).any():
+        raise ValueError("Each item must use one consistent measurement unit across selected periods.")
     d[quantity_column] = _number(d[quantity_column], quantity_column)
     d[unit_cost_column] = _number(d[unit_cost_column], unit_cost_column)
     d["_usage_value"] = d[quantity_column] * d[unit_cost_column]
@@ -338,9 +357,15 @@ def analyze_abc_xyz(
         ["X", "Y"],
         default="Z",
     )
-    result = abc.join(pd.Series(cv, name="demand_cv")).join(pd.Series(xyz, index=cv.index, name="XYZ"))
+    item_units = d.groupby(item_column)[unit_column].first().rename("unit")
+    result = (
+        abc.join(pd.Series(cv, name="demand_cv"))
+        .join(pd.Series(xyz, index=cv.index, name="XYZ"))
+        .join(item_units)
+    )
     result["XYZ"] = result["XYZ"].where(result["demand_cv"].notna(), "UNCLASSIFIED_ZERO_MEAN")
     result["ABC_XYZ"] = result["ABC"] + "-" + result["XYZ"]
+    result["currency"] = d[currency_column].iloc[0]
     result = result.reset_index().rename(columns={item_column: "item_id"})
     result.attrs["duplicate_item_period_rows_aggregated"] = bool(duplicate_item_periods)
     return {
@@ -348,10 +373,12 @@ def analyze_abc_xyz(
         "classification": result,
         "period_count": len(periods),
         "periods": periods,
+        "currency": str(d[currency_column].iloc[0]),
         "missing_periods_filled_as_zero": bool(missing_periods_as_zero),
         "duplicate_item_period_rows_aggregated": bool(duplicate_item_periods),
         "assumptions": [
             "Usage value is quantity multiplied by the user-supplied unit cost in one consistent currency.",
+            "Each item has one declared measurement unit across periods; unit costs must be expressed per that item's unit.",
             "XYZ CV uses sample standard deviation divided by mean across the selected aligned periods.",
             "Missing item/period cells are not treated as zero unless the user explicitly confirms that assumption.",
             "Thresholds are user-configured segmentation rules, not universal standards.",
@@ -436,7 +463,7 @@ def optimize_multi_sku_multi_location(
     _required(
         demand,
         [
-            "sku", "location", "scenario_id", "cost_currency", "demand_qty", "initial_inventory",
+            "sku", "location", "scenario_id", "cost_currency", "unit", "demand_qty", "initial_inventory",
             "holding_cost_per_unit", "shortage_penalty_per_unit",
             "service_level", "delivery_window_periods",
         ],
@@ -445,7 +472,7 @@ def optimize_multi_sku_multi_location(
     _required(
         supplier_lanes,
         [
-            "sku", "location", "supplier_id", "unit_cost", "lead_time_periods",
+            "sku", "location", "supplier_id", "unit", "currency", "unit_cost", "lead_time_periods",
             "supplier_capacity_per_period", "minimum_order_quantity", "order_multiple",
         ],
         "Supplier lanes",
@@ -464,6 +491,10 @@ def optimize_multi_sku_multi_location(
     if len(demand_currencies) != 1:
         raise ValueError("All holding and shortage costs in a scenario must use one common currency.")
     scenario_currency = demand_currencies[0]
+    d["unit"] = d["unit"].astype(str).str.strip()
+    if d["unit"].eq("").any() or d["unit"].eq("NAN").any() or d["unit"].nunique() != 1:
+        raise ValueError("All selected SKUs must use one explicit quantity unit for shared network capacity.")
+    quantity_unit = str(d["unit"].iloc[0])
     keys = ["sku", "location"]
     for column in ("sku", "location"):
         d[column] = d[column].astype(str).str.strip()
@@ -491,6 +522,9 @@ def optimize_multi_sku_multi_location(
         lanes[column] = lanes[column].astype(str).str.strip()
         if lanes[column].eq("").any():
             raise ValueError(f"Supplier lane {column} contains blanks.")
+    lanes["unit"] = lanes["unit"].astype(str).str.strip()
+    if lanes["unit"].eq("").any() or lanes["unit"].eq("NAN").any() or set(lanes["unit"]) != {quantity_unit}:
+        raise ValueError("Supplier lanes and selected demand must use the same explicit quantity unit.")
     lanes["currency"] = lanes["currency"].astype(str).str.strip().str.upper()
     if lanes["currency"].eq("").any() or lanes["currency"].eq("NAN").any():
         raise ValueError("Supplier lane currency must be supplied for every lane.")
@@ -670,6 +704,7 @@ def optimize_multi_sku_multi_location(
             "sku": lane["sku"],
             "location": lane["location"],
             "supplier_id": lane["supplier_id"],
+            "unit": lane["unit"],
             "order_packs": packs,
             "order_multiple": float(lane["order_multiple"]),
             "order_quantity": units,
@@ -704,6 +739,16 @@ def optimize_multi_sku_multi_location(
         })
     order_plan = pd.DataFrame(order_rows)
     inventory_plan = pd.DataFrame(inventory_rows)
+    for column in ("sku", "location"):
+        if not inventory_plan.empty:
+            inventory_plan[column] = pd.Series(
+                [str(row[column]) for row in inventory_rows], dtype=object
+            )
+    for column in ("sku", "location", "supplier_id", "unit"):
+        if not order_plan.empty:
+            order_plan[column] = pd.Series(
+                [str(row[column]) for row in order_rows], dtype=object
+            )
     purchase_cost = float(order_plan["purchase_cost"].sum()) if not order_plan.empty else 0.0
     holding_cost = float(sum(
         inventory_plan.loc[index, "ending_inventory"] * float(demand_records[pair]["holding_cost_per_unit"])
@@ -797,6 +842,8 @@ def optimize_multi_sku_multi_location(
         "solver_status": int(result.status),
         "solver_message": str(result.message),
         "scenario_id": str(scenario_id),
+        "cost_currency": scenario_currency,
+        "quantity_unit": quantity_unit,
         "recommended_decisions": bool(feasible),
         "objective_value": float(result.fun),
         "cost_components": {
@@ -864,12 +911,12 @@ def optimize_multi_period_network(
     from scipy.sparse import coo_matrix
 
     demand_required = [
-        "sku", "location", "period", "scenario_id", "cost_currency", "demand_qty",
+        "sku", "location", "period", "scenario_id", "cost_currency", "unit", "demand_qty",
         "initial_inventory", "holding_cost_per_unit",
         "shortage_penalty_per_unit", "service_level",
     ]
     lane_required = [
-        "sku", "location", "supplier_id", "currency", "unit_cost",
+        "sku", "location", "supplier_id", "unit", "currency", "unit_cost",
         "lead_time_periods", "supplier_capacity_per_period",
         "minimum_order_quantity", "order_multiple",
     ]
@@ -892,6 +939,10 @@ def optimize_multi_period_network(
     if len(demand_currencies) != 1:
         raise ValueError("All holding and shortage costs in a scenario must use one common currency.")
     scenario_currency = demand_currencies[0]
+    d["unit"] = d["unit"].astype(str).str.strip()
+    if d["unit"].eq("").any() or d["unit"].eq("NAN").any() or d["unit"].nunique() != 1:
+        raise ValueError("All selected SKUs must use one explicit quantity unit for shared network capacity.")
+    quantity_unit = str(d["unit"].iloc[0])
     for column in ("sku", "location"):
         d[column] = d[column].astype(str).str.strip()
         if d[column].eq("").any():
@@ -958,6 +1009,9 @@ def optimize_multi_period_network(
             "Supplier unit costs, holding/shortage costs and the scenario must use the same single currency. "
             f"Demand currency={scenario_currency}; supplier lane currencies={lane_currencies}."
         )
+    lanes["unit"] = lanes["unit"].astype(str).str.strip()
+    if lanes["unit"].eq("").any() or lanes["unit"].eq("NAN").any() or set(lanes["unit"]) != {quantity_unit}:
+        raise ValueError("Supplier lanes and selected demand must use the same explicit quantity unit.")
     if lanes.duplicated(["sku", "location", "supplier_id"]).any():
         raise ValueError("Each SKU/location/supplier lane must be unique.")
     for column in ("unit_cost", "lead_time_periods", "supplier_capacity_per_period", "minimum_order_quantity", "order_multiple"):
@@ -1170,6 +1224,7 @@ def optimize_multi_period_network(
             "sku": lane["sku"],
             "location": lane["location"],
             "supplier_id": lane["supplier_id"],
+            "unit": lane["unit"],
             "currency": lane["currency"],
             "order_period": int(lane["order_period"]),
             "arrival_period": int(lane["arrival_period"]),
@@ -1185,12 +1240,16 @@ def optimize_multi_period_network(
     order_frame = pd.DataFrame(
         orders,
         columns=[
-            "sku", "location", "supplier_id", "currency", "order_period", "arrival_period",
+            "sku", "location", "supplier_id", "unit", "currency", "order_period", "arrival_period",
             "lead_time_periods", "order_packs", "order_multiple",
             "order_quantity", "minimum_order_quantity", "unit_cost",
             "purchase_cost", "supplier_capacity_per_period",
         ],
     )
+    for column in ("sku", "location", "supplier_id", "unit", "currency"):
+        order_frame[column] = pd.Series(
+            [str(row[column]) for row in orders], dtype=object
+        )
     inventory_rows = []
     for pair in pair_list:
         opening = float(demand_index[(pair[0], pair[1], periods[0])]["initial_inventory"])
@@ -1226,6 +1285,10 @@ def optimize_multi_period_network(
             total_demand_pair += demand_qty
             total_fulfilled_pair += fulfilled
     inventory_frame = pd.DataFrame(inventory_rows)
+    for column in ("sku", "location"):
+        inventory_frame[column] = pd.Series(
+            [str(row[column]) for row in inventory_rows], dtype=object
+        )
 
     purchase_cost = float(order_frame["purchase_cost"].sum()) if not order_frame.empty else 0.0
     holding_cost = float(sum(
@@ -1362,6 +1425,7 @@ def optimize_multi_period_network(
         "solver_message": str(solver.message),
         "scenario_id": str(scenario_id),
         "cost_currency": scenario_currency,
+        "quantity_unit": quantity_unit,
         "periods": periods,
         "recommended_decisions": bool(feasible),
         "objective_value": float(solver.fun),
@@ -1494,6 +1558,7 @@ def calculate_economic_order_quantity(
     order_cost_per_order: float,
     annual_holding_cost_per_unit: float,
     cost_currency: str,
+    quantity_unit: str,
     working_days_per_year: float,
     supplier_lead_time_days: float,
     safety_stock_units: float = 0.0,
@@ -1512,6 +1577,9 @@ def calculate_economic_order_quantity(
     currency = str(cost_currency or "").strip().upper()
     if not currency or len(currency) > 12 or not re.fullmatch(r"[A-Z0-9_-]+", currency):
         raise ValueError("cost_currency must be an explicit short currency code.")
+    unit = str(quantity_unit)
+    if not unit or unit != unit.strip():
+        raise ValueError("quantity_unit must be explicitly supplied without surrounding whitespace.")
     
     raw_eoq = math.sqrt((2.0 * demand * order_cost) / holding)
     rounded_base = max(raw_eoq, moq)
@@ -1530,6 +1598,7 @@ def calculate_economic_order_quantity(
     return {
         "status": "CALCULATED_DETERMINISTIC_EOQ_ESTIMATE",
         "cost_currency": currency,
+        "quantity_unit": unit,
         "annual_demand_units": float(demand),
         "order_cost_per_order": float(order_cost),
         "annual_holding_cost_per_unit": float(holding),

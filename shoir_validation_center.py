@@ -212,10 +212,10 @@ def validate_time_phased_network_solution(
     inventory = result["inventory_plan"].copy()
     required_demand = {
         "sku", "location", "period", "scenario_id", "cost_currency",
-        "demand_qty", "initial_inventory", "service_level",
+        "unit", "demand_qty", "initial_inventory", "service_level",
     }
     required_lanes = {
-        "sku", "location", "supplier_id", "currency", "unit_cost",
+        "sku", "location", "supplier_id", "unit", "currency", "unit_cost",
         "lead_time_periods", "supplier_capacity_per_period",
         "minimum_order_quantity", "order_multiple",
     }
@@ -251,10 +251,25 @@ def validate_time_phased_network_solution(
         "supplier_lane_currencies": lane_currencies,
         "detail": "Demand carrying/shortage costs and supplier costs share one declared currency." if currency_ok else "Selected scenario and supplier costs do not use one common declared currency.",
     })
+    demand_units = sorted(d["unit"].astype(str).str.strip().unique().tolist())
+    lane_units = sorted(supplier_lanes["unit"].astype(str).str.strip().unique().tolist())
+    unit_ok = (
+        len(demand_units) == 1
+        and demand_units == lane_units
+        and bool(demand_units[0])
+        and "NAN" not in demand_units
+    )
+    checks.append({
+        "check": "quantity_unit_consistency",
+        "status": "PASSED" if unit_ok else "FAILED",
+        "demand_unit": demand_units,
+        "supplier_lane_units": lane_units,
+        "detail": "Selected demand and shared capacity use one explicit quantity unit." if unit_ok else "Demand and supplier capacity do not use one common declared quantity unit.",
+    })
     required_order_cols = {
         "sku", "location", "supplier_id", "order_period", "arrival_period",
         "lead_time_periods", "order_quantity", "order_multiple",
-        "minimum_order_quantity", "supplier_capacity_per_period", "unit_cost", "currency",
+        "minimum_order_quantity", "supplier_capacity_per_period", "unit_cost", "currency", "unit",
     }
     if not required_order_cols.issubset(orders.columns):
         return _report(checks + [{
@@ -299,6 +314,7 @@ def validate_time_phased_network_solution(
             lane_errors.append({"order": key, "reason": "UNKNOWN_SUPPLIER_LANE"})
             continue
         for output_key, source_key in (
+            ("unit", "unit"),
             ("currency", "currency"),
             ("unit_cost", "unit_cost"),
             ("lead_time_periods", "lead_time_periods"),
@@ -307,7 +323,7 @@ def validate_time_phased_network_solution(
             ("supplier_capacity_per_period", "supplier_capacity_per_period"),
         ):
             try:
-                if source_key == "currency":
+                if source_key in {"currency", "unit"}:
                     matches = (
                         str(row[output_key]).strip().upper()
                         == str(lane[source_key]).strip().upper()
@@ -480,6 +496,49 @@ def validate_time_phased_network_solution(
         "status": "PASSED" if abs(reported_purchase - purchase_cost) <= 1e-6 else "FAILED",
         "recomputed": purchase_cost,
         "reported": reported_purchase,
+    })
+    inventory_lookup = {
+        (str(row["sku"]), str(row["location"]), int(row["period"])): row
+        for row in d.to_dict("records")
+    }
+    holding_cost_recomputed = 0.0
+    shortage_cost_recomputed = 0.0
+    for row in inventory.to_dict("records"):
+        input_row = inventory_lookup.get(
+            (str(row["sku"]), str(row["location"]), int(row["period"]))
+        )
+        if input_row is None:
+            continue
+        holding_cost_recomputed += (
+            float(row["ending_inventory"]) * float(input_row["holding_cost_per_unit"])
+        )
+        shortage_cost_recomputed += (
+            float(row["unmet_qty"]) * float(input_row["shortage_penalty_per_unit"])
+        )
+    recomputed_objective = purchase_cost + holding_cost_recomputed + shortage_cost_recomputed
+    cost_components = result.get("cost_components") or {}
+    reported_total = float(cost_components.get("total_cost") or 0.0)
+    reported_holding = float(cost_components.get("holding_cost") or 0.0)
+    reported_shortage = float(cost_components.get("shortage_penalty") or 0.0)
+    reported_objective = float(result.get("objective_value") or 0.0)
+    objective_ok = all(
+        abs(left - right) <= 1e-6
+        for left, right in (
+            (holding_cost_recomputed, reported_holding),
+            (shortage_cost_recomputed, reported_shortage),
+            (recomputed_objective, reported_total),
+            (recomputed_objective, reported_objective),
+        )
+    )
+    checks.append({
+        "check": "objective_and_cost_component_reconciliation",
+        "status": "PASSED" if objective_ok else "FAILED",
+        "purchase_cost": purchase_cost,
+        "holding_cost_recomputed": holding_cost_recomputed,
+        "shortage_cost_recomputed": shortage_cost_recomputed,
+        "total_cost_recomputed": recomputed_objective,
+        "objective_value_reported": reported_objective,
+        "detail": "Purchase, holding and shortage costs reconcile independently with the reported MILP objective." if objective_ok else "Reported cost components or solver objective do not reconcile with the output tables.",
     })
 
     return _report(

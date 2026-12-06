@@ -30,6 +30,7 @@ from shoir_ieom_research import (
 _MOVEMENT_EFFECT = {
     "OPENING_BALANCE": 1.0,
     "RECEIPT": 1.0,
+    "RETURN": 1.0,
     "TRANSFER_IN": 1.0,
     "ADJUSTMENT_IN": 1.0,
     "ISSUE": -1.0,
@@ -74,6 +75,18 @@ def _numeric_column(frame: pd.DataFrame, column: str, *, allow_zero: bool = True
     return values.astype(float)
 
 
+def _validate_text_column(frame: pd.DataFrame, column: str) -> None:
+    if frame[column].isna().any():
+        raise ValueError(f"{column} contains missing values.")
+    original = frame[column].astype(str)
+    normalized = original.str.strip()
+    if normalized.eq("").any():
+        raise ValueError(f"{column} contains blank values.")
+    if original.ne(normalized).any():
+        raise ValueError(f"{column} contains leading or trailing whitespace; correct the source value.")
+    frame[column] = normalized
+
+
 def analyze_inventory_movements(frame: pd.DataFrame) -> dict[str, Any]:
     """Reconstruct item/location on-hand balances from signed movement events.
 
@@ -87,9 +100,7 @@ def analyze_inventory_movements(frame: pd.DataFrame) -> dict[str, Any]:
     )
     d = frame.copy()
     for col in ("movement_id", "item_id", "unit", "location", "event_type"):
-        d[col] = d[col].astype(str).str.strip()
-        if d[col].eq("").any():
-            raise ValueError(f"{col} contains blank values.")
+        _validate_text_column(d, col)
     if d["movement_id"].duplicated().any():
         raise ValueError("movement_id values must be unique.")
     d["event_date"] = pd.to_datetime(d["event_date"], errors="coerce", utc=True)
@@ -101,11 +112,35 @@ def analyze_inventory_movements(frame: pd.DataFrame) -> dict[str, Any]:
     if unknown:
         raise ValueError(
             "Unsupported event_type(s): " + ", ".join(unknown)
-            + ". Use OPENING_BALANCE, RECEIPT, TRANSFER_IN, ADJUSTMENT_IN, ISSUE, TRANSFER_OUT or ADJUSTMENT_OUT."
+            + ". Use OPENING_BALANCE, RECEIPT, RETURN, TRANSFER_IN, ADJUSTMENT_IN, ISSUE, TRANSFER_OUT or ADJUSTMENT_OUT."
         )
+
+    transfer_validation: dict[str, Any] = {
+        "status": "NO_TRANSFERS",
+        "records": pd.DataFrame(),
+        "matched_count": 0,
+        "unmatched_count": 0,
+    }
+    transfer_mask = d["event_type"].isin(["TRANSFER_OUT", "TRANSFER_IN"])
+    if transfer_mask.any():
+        if "transfer_id" not in d.columns:
+            raise ValueError("Transfer movements require an explicit transfer_id for matching.")
+        raw_transfer_ids = d.loc[transfer_mask, "transfer_id"]
+        if raw_transfer_ids.isna().any() or raw_transfer_ids.astype(str).str.strip().eq("").any():
+            raise ValueError("Every transfer movement must carry an explicit transfer_id.")
+        transfer_ids = set(raw_transfer_ids.astype(str).str.strip())
+        other_event_ids = d.loc[~transfer_mask, "transfer_id"].dropna().astype(str).str.strip()
+        if other_event_ids.isin(transfer_ids).any():
+            raise ValueError("A transfer_id cannot also identify a non-transfer receipt or movement.")
+        from shoir_supply_chain_advanced import match_inventory_transfers
+        transfer_validation = match_inventory_transfers(d)
 
     key_columns = ["item_id", "location", "unit"]
     warnings: list[str] = []
+    if transfer_validation["unmatched_count"]:
+        warnings.append(
+            f"{transfer_validation['unmatched_count']} transfer reference(s) are unmatched or require review."
+        )
     balance_rows: list[dict[str, Any]] = []
     summary_rows: list[dict[str, Any]] = []
     d["_priority"] = d["event_type"].map({"OPENING_BALANCE": 0}).fillna(1)
@@ -124,7 +159,7 @@ def analyze_inventory_movements(frame: pd.DataFrame) -> dict[str, Any]:
             amount = float(row["quantity"])
             effect = _MOVEMENT_EFFECT[movement_type] * amount
             balance += effect
-            if movement_type in {"RECEIPT", "TRANSFER_IN", "ADJUSTMENT_IN", "OPENING_BALANCE"}:
+            if movement_type in {"RECEIPT", "RETURN", "TRANSFER_IN", "ADJUSTMENT_IN", "OPENING_BALANCE"}:
                 receipts += amount
             else:
                 issues += amount
@@ -160,8 +195,8 @@ def analyze_inventory_movements(frame: pd.DataFrame) -> dict[str, Any]:
             "opening_balance_present": opening_count == 1,
         })
 
-    movements = pd.DataFrame(balance_rows)
-    summary = pd.DataFrame(summary_rows)
+    movements = pd.DataFrame(balance_rows, dtype=object)
+    summary = pd.DataFrame(summary_rows, dtype=object)
     if summary["negative_balance_events"].sum():
         warnings.append("One or more reconstructed balances are negative; review missing movements, opening balances and timing.")
     return {
@@ -169,6 +204,7 @@ def analyze_inventory_movements(frame: pd.DataFrame) -> dict[str, Any]:
         "movements_with_balances": movements,
         "item_location_summary": summary,
         "warning": warnings,
+        "transfer_validation": transfer_validation,
         "method": "Signed event ledger by item, location and unit; opening balance, inbound and outbound movements are ordered by UTC event time. This is only as complete as the supplied movement history.",
         "data_provenance": "INHERITED_FROM_UPLOADED_DATASET",
     }
@@ -191,9 +227,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
     )
     d = frame.copy()
     for col in ("po_id", "item_id", "supplier_id", "unit"):
-        d[col] = d[col].astype(str).str.strip()
-        if d[col].eq("").any():
-            raise ValueError(f"{col} contains blank values.")
+        _validate_text_column(d, col)
     if d["po_id"].duplicated().any():
         raise ValueError("po_id values must be unique; aggregate all receipts to one PO row before analysis.")
     d["order_quantity"] = _numeric_column(d, "order_quantity", allow_zero=False)
@@ -381,6 +415,22 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         )
 
     completed = d.loc[delivered].copy()
+    quantity_by_unit = []
+    for quantity_unit, group in d.groupby("unit", sort=True):
+        known_group = group.loc[group["receipt_quantity_recorded"]]
+        quantity_by_unit.append({
+            "unit": str(quantity_unit),
+            "purchase_orders": int(len(group)),
+            "ordered_quantity": float(group["order_quantity"].sum()),
+            "receipt_quantity_known_orders": int(len(known_group)),
+            "received_quantity_recorded": (
+                float(known_group["received_quantity"].sum()) if len(known_group) else None
+            ),
+            "outstanding_quantity_known": (
+                float(known_group["outstanding_quantity"].sum()) if len(known_group) else None
+            ),
+        })
+    single_quantity_unit = d["unit"].nunique() == 1
     summary = {
         "orders": int(len(d)),
         "delivered_orders": int(len(completed)),
@@ -395,15 +445,18 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
         "receipt_metrics_status": fill_status,
         "receipt_quantity_known_orders": int(d["receipt_quantity_recorded"].sum()),
         "receipt_quantity_unknown_orders": int((~d["receipt_quantity_recorded"]).sum()),
-        "ordered_quantity": float(d["order_quantity"].sum()),
+        "ordered_quantity": float(d["order_quantity"].sum()) if single_quantity_unit else None,
         "received_quantity_recorded": (
-            float(d["received_quantity"].fillna(0.0).sum())
-            if receipt_available and d["receipt_quantity_recorded"].any()
+            float(d.loc[d["receipt_quantity_recorded"], "received_quantity"].sum())
+            if single_quantity_unit and receipt_available and d["receipt_quantity_recorded"].any()
             else None
         ),
         "outstanding_quantity_known": (
-            float(d["outstanding_quantity"].sum(min_count=1)) if receipt_available and d["receipt_quantity_recorded"].any() else None
+            float(d["outstanding_quantity"].sum(min_count=1))
+            if single_quantity_unit and receipt_available and d["receipt_quantity_recorded"].any()
+            else None
         ),
+        "quantity_by_unit": quantity_by_unit,
         "mean_po_fill_rate_pct_of_orders_with_recorded_receipts": (
             float(d.loc[d["receipt_quantity_recorded"], "po_fill_rate_pct"].mean())
             if receipt_available and d["receipt_quantity_recorded"].any() else None
@@ -429,7 +482,7 @@ def analyze_purchase_orders(frame: pd.DataFrame) -> dict[str, Any]:
     return {
         "status": overall_status,
         "purchase_orders": d,
-        "supplier_summary": pd.DataFrame(supplier_rows),
+        "supplier_summary": pd.DataFrame(supplier_rows, dtype=object),
         "supplier_item_fill_summary": fill_summary,
         "supplier_item_spend_summary": spend_summary,
         "summary": summary,
@@ -446,9 +499,7 @@ def analyze_stockout_events(frame: pd.DataFrame) -> dict[str, Any]:
     )
     d = frame.copy()
     for col in ("event_id", "item_id", "location", "unit"):
-        d[col] = d[col].astype(str).str.strip()
-        if d[col].eq("").any():
-            raise ValueError(f"{col} contains blank values.")
+        _validate_text_column(d, col)
     if d["event_id"].duplicated().any():
         raise ValueError("event_id values must be unique.")
     for col in ("requested_quantity", "fulfilled_quantity"):
@@ -477,18 +528,46 @@ def analyze_stockout_events(frame: pd.DataFrame) -> dict[str, Any]:
         d["backorder_quantity"] = _numeric_column(d, "backorder_quantity")
     if "lost_demand_quantity" in d.columns:
         d["lost_demand_quantity"] = _numeric_column(d, "lost_demand_quantity")
+    recorded_unfulfilled = pd.Series(0.0, index=d.index)
+    if "backorder_quantity" in d.columns:
+        recorded_unfulfilled = recorded_unfulfilled + d["backorder_quantity"]
+    if "lost_demand_quantity" in d.columns:
+        recorded_unfulfilled = recorded_unfulfilled + d["lost_demand_quantity"]
+    if (recorded_unfulfilled > missing + 1e-9).any():
+        raise ValueError(
+            "Recorded backorder and lost-demand quantities cannot exceed unfulfilled_quantity."
+        )
     requested = float(d["requested_quantity"].sum())
     fulfilled = float(d["fulfilled_quantity"].sum())
+    quantity_by_unit = []
+    for quantity_unit, group in d.groupby("unit", sort=True):
+        unit_requested = float(group["requested_quantity"].sum())
+        unit_fulfilled = float(group["fulfilled_quantity"].sum())
+        quantity_by_unit.append({
+            "unit": str(quantity_unit),
+            "requested_quantity": unit_requested,
+            "fulfilled_quantity": unit_fulfilled,
+            "unfulfilled_quantity": float(group["unfulfilled_quantity"].sum()),
+            "fill_rate_pct": 100.0 * unit_fulfilled / unit_requested if unit_requested else 100.0,
+            "backorder_quantity_recorded": (
+                float(group["backorder_quantity"].sum()) if "backorder_quantity" in group else None
+            ),
+            "lost_demand_quantity_recorded": (
+                float(group["lost_demand_quantity"].sum()) if "lost_demand_quantity" in group else None
+            ),
+        })
+    single_quantity_unit = d["unit"].nunique() == 1
     summary = {
         "events": int(len(d)),
-        "requested_quantity": requested,
-        "fulfilled_quantity": fulfilled,
-        "unfulfilled_quantity": float(missing.sum()),
-        "fill_rate_pct": 100.0 * fulfilled / requested if requested else 100.0,
-        "backorder_quantity_recorded": float(d["backorder_quantity"].sum()) if "backorder_quantity" in d.columns else None,
-        "lost_demand_quantity_recorded": float(d["lost_demand_quantity"].sum()) if "lost_demand_quantity" in d.columns else None,
+        "requested_quantity": requested if single_quantity_unit else None,
+        "fulfilled_quantity": fulfilled if single_quantity_unit else None,
+        "unfulfilled_quantity": float(missing.sum()) if single_quantity_unit else None,
+        "fill_rate_pct": 100.0 * fulfilled / requested if single_quantity_unit and requested else (100.0 if single_quantity_unit else None),
+        "backorder_quantity_recorded": float(d["backorder_quantity"].sum()) if "backorder_quantity" in d.columns and single_quantity_unit else None,
+        "lost_demand_quantity_recorded": float(d["lost_demand_quantity"].sum()) if "lost_demand_quantity" in d.columns and single_quantity_unit else None,
+        "quantity_by_unit": quantity_by_unit,
         "mean_event_duration_hours": float(d["duration_hours"].mean()) if d["duration_hours"].notna().any() else None,
-        "method": "Line-level fulfilled/requested quantity and event duration where event_end is supplied. Recorded backorders and lost demand are reported separately, not added to unfulfilled quantity.",
+        "method": "Line-level fulfilled/requested quantity and event duration where event_end is supplied. Quantity metrics are reported by unit; recorded backorders and lost demand are separate parts of unfulfilled quantity and are not added to it.",
     }
     return {"status": "STOCKOUT_METRICS_COMPUTED", "events": d, "summary": summary, "data_provenance": "INHERITED_FROM_UPLOADED_DATASET"}
 
@@ -498,6 +577,7 @@ def calculate_reorder_policy(
     mean_daily_demand: float,
     std_daily_demand: float,
     mean_lead_time_days: float,
+    quantity_unit: str,
     std_lead_time_days: float = 0.0,
     review_period_days: float = 0.0,
     service_level: float = 0.95,
@@ -513,6 +593,9 @@ def calculate_reorder_policy(
     sd_l = _finite_nonnegative(std_lead_time_days, "std_lead_time_days")
     review = _finite_nonnegative(review_period_days, "review_period_days")
     level = float(service_level)
+    unit = str(quantity_unit)
+    if not unit or unit != unit.strip():
+        raise ValueError("quantity_unit must be explicitly supplied without surrounding whitespace.")
     if not 0.50 < level < 1.0:
         raise ValueError("service_level must be strictly between 0.50 and 1.00.")
     protection = mu_l + review
@@ -523,6 +606,7 @@ def calculate_reorder_policy(
     return {
         "status": "CALCULATED_NORMAL_APPROXIMATION",
         "service_level": level,
+        "quantity_unit": unit,
         "z_value": z,
         "protection_period_days": protection,
         "expected_protection_period_demand": expected_demand,

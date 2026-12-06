@@ -84,6 +84,7 @@ def test_stockout_analysis_reports_fill_and_does_not_double_count_backorder_or_l
 def test_reorder_policy_uses_stated_lead_time_and_review_period_uncertainty():
     result = calculate_reorder_policy(
         mean_daily_demand=5, std_daily_demand=2, mean_lead_time_days=4,
+        quantity_unit="each",
         std_lead_time_days=1, review_period_days=1, service_level=0.95,
     )
     assert result["status"] == "CALCULATED_NORMAL_APPROXIMATION"
@@ -91,7 +92,7 @@ def test_reorder_policy_uses_stated_lead_time_and_review_period_uncertainty():
     assert result["demand_during_protection_period_std"] == pytest.approx((45) ** 0.5)
     assert result["reorder_point_units"] == pytest.approx(25 + 1.6448536269514722 * (45 ** 0.5))
     with pytest.raises(ValueError, match="service_level"):
-        calculate_reorder_policy(mean_daily_demand=5, std_daily_demand=2, mean_lead_time_days=4, service_level=1.0)
+        calculate_reorder_policy(mean_daily_demand=5, std_daily_demand=2, mean_lead_time_days=4, quantity_unit="each", service_level=1.0)
 
 
 def test_multi_period_inventory_milp_reconciles_orders_receipts_and_backlog():

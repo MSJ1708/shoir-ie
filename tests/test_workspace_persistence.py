@@ -68,6 +68,41 @@ def test_workspace_round_trips_simulation_plan_zip_bytes(tmp_path: Path):
     assert restored["shoir_simulation_experiment_spec"] == source["shoir_simulation_experiment_spec"]
 
 
+def test_supply_chain_analysis_artifacts_survive_owner_scoped_workspace_reload(tmp_path: Path):
+    from shoir_supply_chain_workbench import _load_table
+
+    db = str(tmp_path / "workspace.db")
+    table = pd.DataFrame({"item_id": ["0010", "0007"], "ending_on_hand": [12.0, 4.0]})
+    artifact = {
+        "label": "Synthetic inventory reconstruction",
+        "table_json": table.to_json(orient="split"),
+        "summary": {"status": "RECONSTRUCTED", "quantity_unit": "each"},
+        "source_sha256": "synthetic-source-fingerprint",
+    }
+    source = {
+        "shoir_supply_chain_analysis_artifacts": {"inventory_movements": artifact},
+        "shoir_supply_chain_network_scenarios": {
+            "base": {"status": "OPTIMAL", "objective_value": 25.0},
+            "stress": {"status": "NOT_OPTIMAL", "recommended_decisions": False},
+        },
+    }
+    assert save_user_workspace("Alice", source, db)
+
+    restored = {}
+    assert load_user_workspace("Alice", restored, db)
+    restored_table = _load_table(
+        restored["shoir_supply_chain_analysis_artifacts"]["inventory_movements"]
+    )
+    pd.testing.assert_frame_equal(restored_table, table)
+    assert restored["shoir_supply_chain_analysis_artifacts"]["inventory_movements"]["summary"]["quantity_unit"] == "each"
+    assert restored["shoir_supply_chain_network_scenarios"]["base"]["objective_value"] == 25.0
+    assert restored["shoir_supply_chain_network_scenarios"]["stress"]["status"] == "NOT_OPTIMAL"
+
+    other_owner = {}
+    assert not load_user_workspace("Bob", other_owner, db)
+    assert "shoir_supply_chain_analysis_artifacts" not in other_owner
+
+
 def test_workspace_does_not_restore_streamlit_action_widget_keys(tmp_path: Path):
     db = str(tmp_path / "workspace.db")
     source = {

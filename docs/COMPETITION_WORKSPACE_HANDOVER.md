@@ -108,9 +108,13 @@ provides one. Do not fill missing results with synthetic values.
 
 ## 5. Priority 4 — Supply Chain & Logistics
 
-Open **Supply Chain & Logistics Workbench**. Remove personal identifiers and
-use CSV or XLSX uploads. Templates in each tab document required fields.
-Select the data provenance and provide source/permission context for real data.
+Open **Supply Chain & Logistics Workbench**. T055 Mid-Tier Pro is required;
+advanced replenishment and network planning require T060 Enterprise. Remove
+personal identifiers and use CSV or XLSX uploads. Templates in each tab
+document required fields. Select the data provenance and provide
+source/permission context for real data. See the focused
+[`SUPPLY_CHAIN_COMPETITION_ACCEPTANCE.md`](SUPPLY_CHAIN_COMPETITION_ACCEPTANCE.md)
+guide for exact schemas, formulas, units, currencies and optimizer assumptions.
 
 Typical workflow:
 
@@ -126,9 +130,12 @@ Typical workflow:
    Optimization order and service plans also have direct CSV and XLSX
    downloads.
 6. For durable project evidence, attach source and results to a Research Pack
-   project. Standalone workbench artifacts are also held in the application
-   workspace; confirm the save state and download the evidence archive before
-   leaving. In hosted use, verify that managed persistence is configured.
+   project. Analysis tables and metadata are saved in the signed-in user's
+   application workspace, but source uploads are not retained there. Keep the
+   original input files and download the source-backed evidence ZIP before
+   leaving the active upload screen. Confirm the save state. In hosted use,
+   verify that managed persistence is configured; a local SQLite fallback is
+   not cloud persistence or backup.
 
 Excel exports contain values rather than executable formulas; formula-like
 source text is preserved as text. Use

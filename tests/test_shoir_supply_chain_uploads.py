@@ -9,6 +9,7 @@ import pytest
 from openpyxl import Workbook
 
 from shoir_supply_chain_workbench import (
+    _build_input_evidence_zip,
     build_supply_chain_analysis_export_bundle,
     build_supply_chain_evidence_bundle,
     read_supply_chain_upload,
@@ -108,6 +109,14 @@ def test_supply_chain_xlsx_export_is_readable_and_does_not_execute_formula_text(
     assert sheet["B3"].value == 4
 
 
+def test_supply_chain_csv_export_neutralizes_formula_like_source_text():
+    from shoir_research_data import safe_csv_bytes
+
+    frame = pd.DataFrame({"sku": ["=1+1", "  @SUM(A1:A2)"], "quantity": [2, 4]})
+    exported = pd.read_csv(io.BytesIO(safe_csv_bytes(frame)), dtype=str, keep_default_na=False)
+    assert exported["sku"].tolist() == ["'=1+1", "'  @SUM(A1:A2)"]
+
+
 def test_supply_chain_analysis_export_bundle_includes_result_formats_and_source_boundary():
     import json
 
@@ -151,3 +160,20 @@ def test_xlsx_upload_rejects_duplicate_original_headers_before_pandas_mangling()
     book.save(buffer)
     with pytest.raises(ValueError, match="Duplicate source Excel headers"):
         read_supply_chain_upload(Upload("duplicate_headers.xlsx", buffer.getvalue()))
+
+
+def test_upload_rejects_blank_headers_and_unsupported_excel_formats():
+    with pytest.raises(ValueError, match="headers must be non-empty"):
+        read_supply_chain_upload(Upload("blank_header.csv", b"item_id,,quantity\nA,x,1\n"))
+    with pytest.raises(ValueError, match="UTF-8 CSV or XLSX"):
+        read_supply_chain_upload(Upload("legacy.xls", b"not an Excel file"))
+
+
+def test_multi_source_input_archive_sanitizes_unsafe_source_names():
+    payload = _build_input_evidence_zip(
+        [("ledger/../../unsafe.csv", b"synthetic"), ("counts\\..\\count.csv", b"synthetic")],
+        {"source": "synthetic"},
+    )
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        names = archive.namelist()
+        assert all(".." not in name and not name.startswith("/") for name in names)
