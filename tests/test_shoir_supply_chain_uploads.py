@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import io
+import zipfile
 
 import pandas as pd
 import pytest
 from openpyxl import Workbook
 
 from shoir_supply_chain_workbench import (
+    build_supply_chain_analysis_export_bundle,
     build_supply_chain_evidence_bundle,
     read_supply_chain_upload,
+    safe_xlsx_bytes,
 )
 
 
@@ -76,7 +79,6 @@ def test_supply_chain_upload_blocks_sensitive_headers_and_oversized_files():
 
 
 def test_supply_chain_evidence_bundle_sanitizes_source_filename():
-    import zipfile
     artifact = {
         "source_file_name": "../../unsafe.csv",
         "source_sha256": "abc",
@@ -90,6 +92,47 @@ def test_supply_chain_evidence_bundle_sanitizes_source_filename():
     with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
         assert "source/unsafe.csv" in archive.namelist()
         assert not any("../" in name or name.startswith("/") for name in archive.namelist())
+        assert "analysis/result.xlsx" in archive.namelist()
+
+
+def test_supply_chain_xlsx_export_is_readable_and_does_not_execute_formula_text():
+    frame = pd.DataFrame({"sku": ["=1+1", "00123"], "quantity": [2, 4]})
+    payload = safe_xlsx_bytes(frame)
+    from openpyxl import load_workbook
+
+    workbook = load_workbook(io.BytesIO(payload), data_only=False)
+    sheet = workbook["Analysis"]
+    assert sheet["A2"].value == "=1+1"
+    assert sheet["A2"].data_type == "s"
+    assert sheet["A3"].value == "00123"
+    assert sheet["B3"].value == 4
+
+
+def test_supply_chain_analysis_export_bundle_includes_result_formats_and_source_boundary():
+    import json
+
+    artifact = {
+        "label": "Synthetic analysis",
+        "source_file_name": "observations.csv",
+        "source_sha256": "expected-source-hash",
+        "provenance": "SYNTHETIC",
+        "table_json": "excluded from manifest",
+    }
+    bundle = build_supply_chain_analysis_export_bundle(
+        artifact,
+        pd.DataFrame({"sku": ["A"], "quantity": [12]}),
+    )
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        names = set(archive.namelist())
+        assert names == {
+            "analysis/result.csv",
+            "analysis/result.xlsx",
+            "manifest.json",
+        }
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["source_file_included"] is False
+        assert manifest["source_sha256"] == "expected-source-hash"
+        assert "not the original source bytes" in manifest["integrity_note"]
 
 
 

@@ -184,6 +184,8 @@ streamlit run app.py
 
 The deployed app uses managed persistence. For local development, review `DURABLE_ACCOUNTS_SETUP.md` and configure only the backend settings intended for your environment. **Never commit database passwords, service-role credentials, user passwords, payment receipts or production data.**
 
+For Windows competition-work startup and the research, paper, poster, supply-chain and Simul8-companion workflows, see [`docs/COMPETITION_WORKSPACE_HANDOVER.md`](docs/COMPETITION_WORKSPACE_HANDOVER.md).
+
 ### Run automated tests
 
 ```bash

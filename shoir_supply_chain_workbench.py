@@ -197,12 +197,47 @@ def build_supply_chain_evidence_bundle(artifact: dict[str, Any], table: pd.DataF
             source_name = "source.csv"
         archive.writestr("source/" + source_name[:180], raw)
         archive.writestr("analysis/result.csv", safe_csv_bytes(table))
+        archive.writestr("analysis/result.xlsx", safe_xlsx_bytes(table))
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
     return result.getvalue()
 
 
+def build_supply_chain_analysis_export_bundle(
+    artifact: dict[str, Any],
+    table: pd.DataFrame,
+) -> bytes:
+    manifest = {key: value for key, value in artifact.items() if key != "table_json"}
+    manifest["source_file_included"] = False
+    manifest["integrity_note"] = (
+        "The source SHA-256 is a reference only; this bundle contains derived results and metadata, "
+        "not the original source bytes. Retain the original source separately."
+    )
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("analysis/result.csv", safe_csv_bytes(table))
+        archive.writestr("analysis/result.xlsx", safe_xlsx_bytes(table))
+        archive.writestr(
+            "manifest.json",
+            json.dumps(manifest, indent=2, ensure_ascii=False, default=str),
+        )
+    return output.getvalue()
+
+
 def _load_table(record: dict[str, Any]) -> pd.DataFrame:
     return pd.read_json(io.StringIO(str(record["table_json"])), orient="split")
+
+
+def safe_xlsx_bytes(frame: pd.DataFrame, sheet_name: str = "Analysis") -> bytes:
+    if not isinstance(frame, pd.DataFrame):
+        raise TypeError("An analysis table is required for Excel export.")
+    output = io.BytesIO()
+    with pd.ExcelWriter(
+        output,
+        engine="xlsxwriter",
+        engine_kwargs={"options": {"strings_to_formulas": False, "strings_to_urls": False}},
+    ) as writer:
+        frame.to_excel(writer, sheet_name=sheet_name[:31] or "Analysis", index=False)
+    return output.getvalue()
 
 
 def _combine_procurement_outputs(result: dict[str, Any]) -> pd.DataFrame:
@@ -320,7 +355,11 @@ def render_supply_chain_workbench() -> None:
     if existing:
         st.caption(f"{len(existing)} saved analysis result(s) in this session can be reused in Research Poster Studio.")
 
-    tabs = st.tabs(["Inventory movements", "Procurement & suppliers", "Stockouts & fulfilment", "Reorder policy", "Advanced replenishment", "Network analytics & validation"])
+    tabs = st.tabs([
+        "Inventory movements", "Procurement & suppliers", "Stockouts & fulfilment",
+        "Reorder policy", "Advanced replenishment", "Network analytics & validation",
+        "Saved analyses & exports",
+    ])
 
     with tabs[0]:
         st.subheader("Inventory movement reconstruction")
@@ -915,6 +954,13 @@ def render_supply_chain_workbench() -> None:
                         "text/csv",
                         key="sc_network_orders_export",
                     )
+                    st.download_button(
+                        "Export supplier order plan (Excel)",
+                        safe_xlsx_bytes(result["orders"], "Supplier Orders"),
+                        "time_phased_supplier_order_plan.xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="sc_network_orders_excel_export",
+                    )
                 if isinstance(result.get("inventory_plan"), pd.DataFrame):
                     st.subheader("Inventory / service-level results")
                     st.dataframe(result["inventory_plan"], use_container_width=True, hide_index=True)
@@ -924,6 +970,13 @@ def render_supply_chain_workbench() -> None:
                         "time_phased_inventory_service_plan.csv",
                         "text/csv",
                         key="sc_network_inventory_export",
+                    )
+                    st.download_button(
+                        "Export inventory and service plan (Excel)",
+                        safe_xlsx_bytes(result["inventory_plan"], "Inventory Service"),
+                        "time_phased_inventory_service_plan.xlsx",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="sc_network_inventory_excel_export",
                     )
                 st.subheader("Solver feasibility checks")
                 st.dataframe(pd.DataFrame(result.get("feasibility_checks") or []), use_container_width=True, hide_index=True)
@@ -1149,6 +1202,54 @@ def render_supply_chain_workbench() -> None:
                     )
                 st.caption(
                     "This scenario record is based on user-entered assumptions. It is not an observed operational result."
+                )
+
+    with tabs[6]:
+        st.subheader("Saved analysis results and exports")
+        artifacts = st.session_state.get("shoir_supply_chain_analysis_artifacts") or {}
+        if not isinstance(artifacts, dict) or not artifacts:
+            st.info("Run a calculation first; its current-workspace result will appear here.")
+        else:
+            valid_artifacts = {
+                str(key): value for key, value in artifacts.items()
+                if isinstance(value, dict) and value.get("table_json")
+            }
+            if not valid_artifacts:
+                st.info("There are no tabular analysis results available to export.")
+            else:
+                selected_key = st.selectbox(
+                    "Analysis result",
+                    sorted(valid_artifacts),
+                    format_func=lambda key: str(valid_artifacts[key].get("label") or key),
+                    key="sc_saved_analysis_export_selection",
+                )
+                artifact = valid_artifacts[selected_key]
+                table = _load_table(artifact)
+                st.json({
+                    key: value for key, value in artifact.items()
+                    if key != "table_json"
+                })
+                st.dataframe(table, use_container_width=True, hide_index=True)
+                st.download_button(
+                    "Download result CSV",
+                    safe_csv_bytes(table),
+                    f"{selected_key}_result.csv",
+                    "text/csv",
+                    key="sc_saved_analysis_csv_export",
+                )
+                st.download_button(
+                    "Download result workbook",
+                    safe_xlsx_bytes(table),
+                    f"{selected_key}_result.xlsx",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="sc_saved_analysis_xlsx_export",
+                )
+                st.download_button(
+                    "Download results and metadata bundle (source file not included)",
+                    build_supply_chain_analysis_export_bundle(artifact, table),
+                    f"{selected_key}_analysis_evidence.zip",
+                    "application/zip",
+                    key="sc_saved_analysis_bundle_export",
                 )
 
     st.caption("The existing native T071/T072 simulation tools and existing customer plan entitlements remain unchanged.")

@@ -29,7 +29,6 @@ module_name,minimum_tier,declared_in,catalog_sources,authenticated_browser_statu
 "Slotting & Gantt","Mid-Tier Pro","app.py:tier2_features","app.py MODULE_CATALOG","UNVERIFIED"
 "Supplier Risk Matrix","Mid-Tier Pro","app.py:tier2_features","app.py MODULE_CATALOG","UNVERIFIED"
 "Supply Chain & Logistics Workbench","Mid-Tier Pro","app.py:tier2_features","app.py MODULE_CATALOG","UNVERIFIED"
-"Research Quality Center","Research Pack","pages/Research_Quality_Center.py","dedicated research workspace page","UNVERIFIED"
 "Warehouse Heatmap","Mid-Tier Pro","app.py:tier2_features","app.py MODULE_CATALOG","UNVERIFIED"
 "Advanced Planning & Scheduling","Professional","app.py:professional_features","industrial_platform.PLATFORM_CATALOG","UNVERIFIED"
 "Benchmarking & Engineering Standards","Professional","app.py:professional_features","industrial_platform.PLATFORM_CATALOG","UNVERIFIED"

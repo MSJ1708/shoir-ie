@@ -222,6 +222,8 @@ The current model is a finite-horizon deterministic MILP. It does not yet model 
 
 When a Supply Chain result is attached to a research project, the original input (or original input bundle) and derived table are stored separately with their own hashes and evidence types. Project attachment additionally requires the same authenticated user to hold the Research Pack (T090) entitlement; Supply Chain T055 alone does not grant access to Research Pack project records. Simulation experiment/output attachments use the same project access requirement.
 
+The **Saved analyses & exports** tab provides CSV, formula-safe XLSX and a results/metadata ZIP for session workspace calculations. This ZIP intentionally does not contain original source bytes; retain original inputs separately or attach the source and derived result to an authorized Research Pack project. The movement, procurement and stockout tabs also provide source-and-result evidence ZIPs.
+
 ## 8. Simulation Experiment Companion
 
 The general-purpose Simulation Experiment Companion requires Enterprise (T071).

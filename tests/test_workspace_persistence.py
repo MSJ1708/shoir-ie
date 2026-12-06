@@ -50,6 +50,24 @@ def test_workspace_isolated_per_user(tmp_path: Path):
     assert bob["selection"] == "B"
 
 
+def test_workspace_round_trips_simulation_plan_zip_bytes(tmp_path: Path):
+    db = str(tmp_path / "workspace.db")
+    package = b"PK\x03\x04synthetic-plan-zip-payload"
+    source = {
+        "shoir_simulation_experiment_spec": {
+            "software_name": "Simul8",
+            "software_version": "user declared",
+        },
+        "shoir_simulation_experiment_package": package,
+    }
+
+    assert save_user_workspace("Alice", source, db)
+    restored = {}
+    assert load_user_workspace("Alice", restored, db)
+    assert restored["shoir_simulation_experiment_package"] == package
+    assert restored["shoir_simulation_experiment_spec"] == source["shoir_simulation_experiment_spec"]
+
+
 def test_workspace_does_not_restore_streamlit_action_widget_keys(tmp_path: Path):
     db = str(tmp_path / "workspace.db")
     source = {
