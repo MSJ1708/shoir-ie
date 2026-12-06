@@ -29,6 +29,7 @@ INVENTORY = ROOT / "docs" / "MODULE_TIER_INVENTORY.csv"
 REPORT = Path(os.environ.get("SHOIR_E2E_MODULE_REPORT", "artifacts/authenticated-release-gate/module-matrix-report.json"))
 URL = os.environ.get("SHOIR_E2E_APP_URL", "").strip()
 PREFIX = "shoir-e2e-"
+CANDIDATE_BUILD_MARKER = "SHOIR-IE SHELL VERSION: 3.3"
 EXPECTED_TIERS = {
     "Starter", "Mid-Tier Pro", "Professional", "Enterprise",
     "Enterprise Plus", "Research Pack",
@@ -51,6 +52,7 @@ APP_MARKERS = (
     "Welcome to Shoir-IE Workspace",
 )
 MODULE_SEARCH = re.compile(r"Search modules, datasets, runs, decisions", re.I)
+ACTIVE_MODULE_SELECTOR = '[data-testid="shoir-active-module"]'
 
 
 def read_inventory() -> list[dict[str, str]]:
@@ -96,6 +98,100 @@ def find_app_frame(page):
     return None
 
 
+def read_active_module_label(frame) -> str:
+    """Read the visible active-route label without depending on custom HTML attributes."""
+    candidates = (
+        frame.locator(ACTIVE_MODULE_SELECTOR),
+        frame.get_by_text(re.compile(r"^\s*Active module:\s*.+$", re.I)),
+    )
+    for candidate in candidates:
+        try:
+            if candidate.count() and candidate.first.is_visible():
+                label = candidate.first.inner_text(timeout=1_000).strip()
+                if label:
+                    return label
+        except Exception:
+            continue
+    return ""
+
+
+def visible_logout_button(frame):
+    """Expand Streamlit's real sidebar control before attempting workspace logout."""
+    sidebar = frame.locator('section[data-testid="stSidebar"]')
+    try:
+        if sidebar.is_visible() and sidebar.get_attribute("aria-expanded") != "false":
+            button = frame.get_by_role("button", name="Lock / Logout Workspace").first
+            button.wait_for(state="visible", timeout=2_000)
+            button.scroll_into_view_if_needed(timeout=5_000)
+            return button
+    except Exception:
+        pass
+
+    for selector in (
+        '[data-testid="stSidebarCollapsedControl"]',
+        'button[data-testid="stSidebarCollapseButton"]',
+    ):
+        toggle = frame.locator(selector)
+        try:
+            if toggle.count() and toggle.first.is_visible():
+                toggle.first.click(timeout=5_000)
+                break
+        except Exception:
+            continue
+
+    sidebar.wait_for(state="visible", timeout=10_000)
+    button = frame.get_by_role("button", name="Lock / Logout Workspace").first
+    button.wait_for(state="visible", timeout=10_000)
+    button.scroll_into_view_if_needed(timeout=5_000)
+    return button
+
+
+def active_module_confirmed(main_text: str, module_name: str) -> bool:
+    """Only accept an explicit active-module label, not a mention in search results."""
+    marker = re.compile(
+        r"Active module:\s*" + re.escape(module_name) + r"(?=\s|·|$)",
+        re.IGNORECASE,
+    )
+    return bool(marker.search(main_text))
+
+
+def fill_signin_credentials(frame, username: str, password: str) -> None:
+    """Fill visible Streamlit sign-in inputs without relying on label association.
+
+    Streamlit's generated labels are not consistently connected to native inputs
+    via accessible-name metadata. Select only visible text/password inputs, fail
+    closed unless each is unique, and never guess at hidden registration controls.
+    """
+    # Streamlit reruns after switching tabs. Wait for the selected tab's
+    # controls to finish rendering before counting them; an immediate count()
+    # can observe zero inputs during the rerun even though the controls appear
+    # moments later.
+    frame.get_by_role("button", name=re.compile(r"^Sign In$", re.I)).wait_for(
+        state="visible", timeout=10_000
+    )
+    username_inputs = frame.locator("input[type='text']:visible")
+    password_inputs = frame.locator("input[type='password']:visible")
+    try:
+        username_inputs.first.wait_for(state="visible", timeout=10_000)
+        password_inputs.first.wait_for(state="visible", timeout=10_000)
+    except PlaywrightError as exc:
+        raise RuntimeError(
+            "Sign-in inputs did not finish rendering after selecting the Sign In tab."
+        ) from exc
+    username_count = username_inputs.count()
+    password_count = password_inputs.count()
+    if username_count != 1:
+        raise RuntimeError(
+            f"Expected exactly one visible text input on Sign In tab; found {username_count}."
+        )
+    if password_count != 1:
+        raise RuntimeError(
+            f"Expected exactly one visible password input on Sign In tab; found {password_count}."
+        )
+    username_inputs.first.fill(username)
+    password_inputs.first.fill(password)
+
+
 def login_test_account(page, account_class: str, username: str, password: str) -> Any:
     response = page.goto(URL, wait_until="domcontentloaded", timeout=90_000)
     if response is None or response.status != 200:
@@ -106,11 +202,32 @@ def login_test_account(page, account_class: str, username: str, password: str) -
     initial_body = frame.locator("body").inner_text(timeout=8_000)
     if "STAGING TEST ENVIRONMENT" not in initial_body:
         raise RuntimeError(f"{account_class}: staging marker is missing; refusing to submit credentials to a possibly production-backed app.")
+
+    if CANDIDATE_BUILD_MARKER not in initial_body:
+        version_match = re.search(r"SHOIR-IE SHELL VERSION:\s*([^\s—·]+)", initial_body)
+        observed_version = version_match.group(1) if version_match else "not reported"
+        raise RuntimeError(
+            f"{account_class}: candidate build preflight should have confirmed "
+            f"{CANDIDATE_BUILD_MARKER!r}, but this page serves shell version "
+            f"{observed_version}; refusing to test a stale deployment."
+        )
+
     frame.get_by_role("tab", name=re.compile("Sign In", re.I)).click(timeout=10_000)
-    frame.get_by_label("Username").fill(username)
-    frame.get_by_label("Password").fill(password)
+    fill_signin_credentials(frame, username, password)
     frame.get_by_role("button", name=re.compile("^Sign In$", re.I)).click(timeout=10_000)
-    frame.get_by_role("button", name=re.compile("Lock / Logout Workspace", re.I)).first.wait_for(timeout=60_000)
+    frame.get_by_role("button", name="Lock / Logout Workspace").first.wait_for(timeout=60_000)
+    marker_deadline = time.monotonic() + 10
+    active_label = ""
+    while time.monotonic() < marker_deadline:
+        active_label = read_active_module_label(frame)
+        if re.match(r"^\s*Active module:\s*.+$", active_label, re.I):
+            break
+        page.wait_for_timeout(250)
+    if not re.match(r"^\s*Active module:\s*.+$", active_label, re.I):
+        raise RuntimeError(
+            "Staging app is missing the candidate shell active-module marker; deploy the updated "
+            "staging-e2e-20261019 branch before running the authenticated release gate."
+        )
     return frame
 
 
@@ -128,31 +245,98 @@ def route_module(page, frame, module_name: str, account_class: str) -> dict[str,
     }
     try:
         search = frame.get_by_placeholder(MODULE_SEARCH)
-        search.fill(module_name, timeout=10_000)
-        open_button = frame.get_by_role(
-            "button",
-            name=re.compile(r"^Open\s*[·•]\s*" + re.escape(module_name) + r"$", re.I),
-        )
-        open_button.wait_for(state="visible", timeout=12_000)
-        open_button.click(timeout=10_000)
-
         main = frame.get_by_role("main")
-        deadline = time.monotonic() + 45
+        active_text = ""
         main_text = ""
-        while time.monotonic() < deadline:
+        navigation_attempts = 0
+        last_click_error: str | None = None
+
+        # A successful Playwright click is not proof that Streamlit applied the
+        # rerun. Verify the active-module contract after each click and retry once
+        # if the shell stayed on its previous module.
+        for navigation_attempt in range(2):
+            if active_module_confirmed(read_active_module_label(frame), module_name):
+                break
+            navigation_attempts += 1
+            search.fill(module_name, timeout=10_000)
+            search.press("Enter", timeout=10_000)
+            open_button = frame.get_by_role(
+                "button",
+                name=re.compile(r"^Open\s*[·•]\s*" + re.escape(module_name) + r"$", re.I),
+            )
+            open_button.wait_for(state="visible", timeout=12_000)
+            open_button.scroll_into_view_if_needed(timeout=5_000)
+            try:
+                open_button.click(timeout=15_000)
+                last_click_error = None
+            except PlaywrightError as exc:
+                # A Streamlit rerun can detach the clicked node after the click
+                # has already been sent. Trust only the active-module marker.
+                last_click_error = f"{type(exc).__name__}: {str(exc)[:180]}"
+
+            active_deadline = time.monotonic() + 22
+            while time.monotonic() < active_deadline:
+                try:
+                    active_text = read_active_module_label(frame)
+                except Exception:
+                    active_text = ""
+                if active_module_confirmed(active_text, module_name):
+                    break
+                page.wait_for_timeout(350)
+            if active_module_confirmed(active_text, module_name):
+                break
+            # Clear stale rendered results and allow the Streamlit rerun to finish
+            # before attempting the same explicit route request one more time.
+            page.wait_for_timeout(750)
+
+        case["navigation_attempts"] = navigation_attempts
+        if last_click_error:
+            case["last_click_error"] = last_click_error
+        try:
+            active_text = read_active_module_label(frame)
+        except Exception:
+            active_text = ""
+        if not active_module_confirmed(active_text, module_name):
+            raise AssertionError(
+                "The explicit shell active-module marker did not confirm the requested module "
+                f"after {navigation_attempts} click attempt(s); active marker was {active_text[:160]!r}."
+            )
+
+        # Wait for the module body to settle before starting the next route, so
+        # long Streamlit reruns do not race with the following click or logout.
+        settle_deadline = time.monotonic() + 10
+        previous_text = None
+        stable_samples = 0
+        while time.monotonic() < settle_deadline:
             try:
                 main_text = main.inner_text(timeout=1_500)
             except Exception:
                 main_text = ""
-            if module_name.casefold() in main_text.casefold():
-                break
-            page.wait_for_timeout(350)
+            try:
+                active_text = read_active_module_label(frame)
+            except Exception:
+                active_text = ""
+            if active_module_confirmed(active_text, module_name) and len(main_text.strip()) >= 40:
+                if main_text == previous_text:
+                    stable_samples += 1
+                else:
+                    stable_samples = 0
+                if stable_samples >= 1:
+                    break
+            previous_text = main_text
+            page.wait_for_timeout(500)
+        page.wait_for_timeout(300)
 
         case["main_text_length"] = len(main_text)
+        case["active_module_label"] = active_text[:160]
         folded = main_text.casefold()
         case["fatal_markers"] = [marker for marker in FATAL_MARKERS if marker in folded]
-        if module_name.casefold() not in folded:
-            raise AssertionError("Requested module name did not appear in the main content after navigation.")
+        case["active_module_confirmed"] = active_module_confirmed(active_text, module_name)
+        if not case["active_module_confirmed"]:
+            raise AssertionError(
+                "The explicit shell active-module marker did not confirm the requested module; "
+                "a search result or unrelated module is not sufficient."
+            )
         if len(main_text.strip()) < 40:
             raise AssertionError("Main content is effectively blank after module navigation.")
         if case["fatal_markers"]:
@@ -229,15 +413,66 @@ def run_account(browser, account_class: str, username: str, password: str, rows:
     finally:
         if frame is not None:
             try:
-                frame.get_by_role("button", name=re.compile("Lock / Logout Workspace", re.I)).first.click(timeout=5_000)
-                frame.get_by_role("tab", name=re.compile("Sign In", re.I)).wait_for(timeout=15_000)
-            except Exception:
+                # Let the last module rerun finish before dispatching logout.
+                page.wait_for_timeout(1_000)
+                visible_logout_button(frame).click(timeout=15_000)
+                try:
+                    frame.get_by_text(
+                        re.compile(r"Sign In to Your Workspace", re.I)
+                    ).wait_for(state="visible", timeout=25_000)
+                except Exception as exc:
+                    current_body = frame.locator("body").inner_text(timeout=5_000).casefold()
+                    if "server logout could not revoke this session" in current_body:
+                        raise RuntimeError(
+                            "Application refused logout because server-side session revocation failed."
+                        ) from exc
+                    if "lock / logout workspace" in current_body:
+                        raise RuntimeError(
+                            "Logout click left the authenticated workspace visible; the app did not clear its session."
+                        ) from exc
+                    raise RuntimeError(
+                        "Logout did not return to the sign-in surface; inspect the saved evidence for the deployed app state."
+                    ) from exc
+                # Streamlit updates iframe elements incrementally during reruns. The
+                # sign-in heading can become visible before the previous authenticated
+                # shell's active-module marker has disappeared from the rendered DOM.
+                # Wait for the complete signed-out surface to settle, not just the first
+                # sign-in heading, and require that state in consecutive samples.
+                signed_out_deadline = time.monotonic() + 12
+                signed_out_body = ""
+                sign_in_visible = False
+                logout_control_visible = False
+                active_module_visible = False
+                stable_signed_out_samples = 0
+                while time.monotonic() < signed_out_deadline:
+                    signed_out_body = frame.locator("body").inner_text(timeout=8_000)
+                    sign_in_visible = "Sign In to Your Workspace" in signed_out_body
+                    logout_control_visible = "Lock / Logout Workspace" in signed_out_body
+                    active_module_visible = bool(
+                        re.search(r"Active module:\s*\S", signed_out_body, re.I)
+                    )
+                    if sign_in_visible and not logout_control_visible and not active_module_visible:
+                        stable_signed_out_samples += 1
+                        if stable_signed_out_samples >= 2:
+                            break
+                    else:
+                        stable_signed_out_samples = 0
+                    page.wait_for_timeout(350)
+
+                if not sign_in_visible or logout_control_visible or active_module_visible:
+                    raise AssertionError(
+                        "Logout did not settle into a fully unauthenticated sign-in surface "
+                        f"(sign_in_visible={sign_in_visible}, "
+                        f"logout_control_visible={logout_control_visible}, "
+                        f"active_module_visible={active_module_visible})."
+                    )
+            except Exception as exc:
                 cases.append({
                     "case_id": f"MODULE-LOGOUT-{account_class.upper()}",
                     "module_name": None,
                     "account_class": account_class,
                     "status": "FAIL",
-                    "failure_reason": "Dedicated module-matrix account did not return to the sign-in surface on logout.",
+                    "failure_reason": f"{type(exc).__name__}: {str(exc)[:240]}",
                 })
         context.close()
 
@@ -254,6 +489,7 @@ def main() -> int:
     report: dict[str, Any] = {
         "started_at_utc": datetime.now(timezone.utc).isoformat(),
         "target": URL,
+        "candidate_build_marker": CANDIDATE_BUILD_MARKER,
         "scope": "authenticated module route/default-state rendering; not calculation or full data I/O acceptance",
         "overall": "FAIL",
         "module_inventory_count": 0,
@@ -308,6 +544,25 @@ def main() -> int:
     passed_routes = sum(case.get("status") == "PASS" and case.get("module_name") is not None for case in report["cases"])
     report["passed_module_routes"] = passed_routes
     report["failed_module_routes"] = sum(case.get("status") == "FAIL" and case.get("module_name") is not None for case in report["cases"])
+    report["failed_non_route_cases"] = [
+        {
+            "case_id": case.get("case_id"),
+            "account_class": case.get("account_class"),
+            "failure_reason": case.get("failure_reason", ""),
+        }
+        for case in report["cases"]
+        if case.get("status") == "FAIL" and case.get("module_name") is None
+    ]
+    report["failed_route_cases"] = [
+        {
+            "module_name": case.get("module_name"),
+            "account_class": case.get("account_class"),
+            "failure_reason": case.get("failure_reason", ""),
+            "active_module_label": case.get("active_module_label", ""),
+        }
+        for case in report["cases"]
+        if case.get("status") == "FAIL" and case.get("module_name") is not None
+    ]
     report["overall"] = (
         "PASS"
         if expected > 0
@@ -328,6 +583,8 @@ def main() -> int:
         "failed_module_routes": report["failed_module_routes"],
         "preflight_error": report.get("preflight_error"),
         "missing_modules": report.get("missing_modules"),
+        "failed_non_route_cases": report.get("failed_non_route_cases"),
+        "failed_route_cases": report.get("failed_route_cases"),
     }, indent=2))
     return 0 if report["overall"] == "PASS" else 1
 

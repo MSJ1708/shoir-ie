@@ -2,7 +2,7 @@ name: Shoir-IE Edge Function verification
 
 on:
   push:
-    branches: ["main", "feature/**"]
+    branches: ["main", "staging-e2e-20261019"]
     paths:
       - "supabase/functions/**"
       - ".github/workflows/edge-function-check.yml"
@@ -12,7 +12,7 @@ on:
       - "scripts/cleanup_superseded_ci_runs.py"
       - "tests/test_agent_ci_trigger_contract.py"
   pull_request:
-    branches: ["main", "feat/shoir-100-tools-integration-20261025"]
+    branches: ["main", "staging-e2e-20261019"]
     paths:
       - "supabase/functions/**"
       - ".github/workflows/edge-function-check.yml"
@@ -21,6 +21,10 @@ on:
       - ".github/workflows/required-context-scopes.yml"
       - "scripts/cleanup_superseded_ci_runs.py"
       - "tests/test_agent_ci_trigger_contract.py"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

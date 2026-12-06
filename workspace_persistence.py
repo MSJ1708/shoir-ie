@@ -11,6 +11,7 @@ import datetime as _dt
 import hashlib
 import json
 import sqlite3
+import base64
 from io import StringIO
 from typing import Any, MutableMapping
 
@@ -32,6 +33,17 @@ CREATE TABLE IF NOT EXISTS workspace_states (
 _EXACT_EXCLUDE = {
     "authenticated",
     "current_user",
+    # Authentication/session material must never enter durable workspace JSON.
+    # A later login creates a fresh server token; hydrating an old/revoked token
+    # here would overwrite it and make every subsequent workspace call return 401.
+    "remote_session_token",
+    "renewal_session_token",
+    "access_token",
+    "refresh_token",
+    "session_token",
+    "api_secret",
+    "password",
+    "password_hash",
     "user_role",
     "user_tier",
     "user_email",
@@ -51,6 +63,9 @@ _EXACT_EXCLUDE = {
 
 _PREFIX_EXCLUDE = (
     "signin_",
+    "token_",
+    "secret_",
+    "password_",
     "reg_",
     "payment_",
     "uploaded_",
@@ -126,18 +141,46 @@ _ACTION_KEYS = {
 }
 
 def _excluded(key: str) -> bool:
-    lowered = str(key).lower()
+    # Normalize names before exact/prefix comparisons so differently-cased
+    # credential keys cannot bypass the top-level snapshot filter.
+    lowered = str(key).casefold()
+    exact_exclusions = {item.casefold() for item in _EXACT_EXCLUDE | _ACTION_KEYS}
     return (
-        key in _EXACT_EXCLUDE
-        or key in _ACTION_KEYS
-        or any(key.startswith(p) for p in _PREFIX_EXCLUDE)
+        lowered in exact_exclusions
+        or _excluded_nested(lowered)
+        or any(lowered.startswith(prefix.casefold()) for prefix in _PREFIX_EXCLUDE)
         or lowered.startswith(("download_", "upload_"))
         or lowered.endswith(("_button", "_btn", "_submit"))
+    )
+
+
+def _excluded_nested(key: str) -> bool:
+    """Remove credential-like nested keys without dropping workspace metadata."""
+    lowered = str(key).casefold()
+    exact_credentials = {
+        "remote_session_token", "renewal_session_token", "access_token",
+        "refresh_token", "session_token", "id_token", "api_secret",
+        "client_secret", "password", "password_hash", "secret",
+        "service_role_key", "supabase_service_role_key",
+        "authorization", "cookie", "private_key", "private_key_pem",
+    }
+    return (
+        lowered in exact_credentials
+        or lowered.startswith((
+            "token_", "secret_", "password_", "credential_",
+            "authorization_", "cookie_", "private_key_",
+        ))
+        or lowered.endswith((
+            "_token", "_secret", "_password", "_credential",
+            "_client_secret", "_service_role_key",
+        ))
     )
 
 def _pack(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, str)):
         return value
+    if isinstance(value, bytes):
+        return {"__type__": "bytes", "value": base64.b64encode(value).decode("ascii")}
     if isinstance(value, float):
         return None if np.isnan(value) else value
     if isinstance(value, np.generic):
@@ -159,7 +202,11 @@ def _pack(value: Any) -> Any:
     if isinstance(value, dict):
         return {
             "__type__": "dict",
-            "value": {str(k): _pack(v) for k, v in value.items()},
+            "value": {
+                str(k): _pack(v)
+                for k, v in value.items()
+                if not _excluded_nested(str(k))
+            },
         }
     if isinstance(value, list):
         return {"__type__": "list", "value": [_pack(v) for v in value]}
@@ -174,10 +221,19 @@ def _pack(value: Any) -> Any:
         return None
 
 def _unpack(value: Any) -> Any:
-    if not isinstance(value, dict) or "__type__" not in value:
+    if not isinstance(value, dict):
         return value
+    if "__type__" not in value:
+        # Also sanitize legacy/raw dictionaries that were not wrapped by _pack.
+        return {
+            key: _unpack(item)
+            for key, item in value.items()
+            if not _excluded_nested(str(key))
+        }
     kind = value["__type__"]
     payload = value.get("value")
+    if kind == "bytes":
+        return base64.b64decode(payload)
     if kind == "dataframe":
         frame = pd.read_json(StringIO(payload), orient="split")
         saved_dtypes = value.get("dtypes")
@@ -204,7 +260,12 @@ def _unpack(value: Any) -> Any:
         except ValueError:
             return payload
     if kind == "dict":
-        return {k: _unpack(v) for k, v in payload.items()}
+        # Older snapshots may already contain credentials. Filter on hydration too.
+        return {
+            key: _unpack(item)
+            for key, item in payload.items()
+            if not _excluded_nested(str(key))
+        }
     if kind == "list":
         return [_unpack(v) for v in payload]
     if kind == "tuple":
@@ -324,6 +385,7 @@ def _nested_value_signature(value: Any) -> str:
                 "items": [
                     [str(k), normalize(v, depth + 1)]
                     for k, v in sorted(item.items(), key=lambda pair: str(pair[0]))
+                    if not _excluded_nested(str(k))
                 ],
             }
         if isinstance(item, (list, tuple)):

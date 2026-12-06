@@ -11,6 +11,8 @@ def test_authenticated_gate_is_manual_only_and_uses_dedicated_test_accounts():
     script = (ROOT / "scripts/authenticated_release_gate.py").read_text(encoding="utf-8")
 
     assert "workflow_dispatch:" in workflow
+    assert "name: staging-e2e" in workflow
+    assert "environment:" in workflow
     assert "pull_request:" not in workflow
     assert "push:" not in workflow
     assert "shoir-e2e-*" in workflow
@@ -60,7 +62,9 @@ def test_authenticated_gate_requires_explicit_staging_targets_and_guard():
     assert "shoir-ie-app.streamlit.app" in guard
     assert "https://shoir-ie-app.streamlit.app/" not in browser
     assert "https://shoir-ie-app.streamlit.app/" not in module_matrix
-    assert "There is intentionally no default application URL" in docs
+    assert "candidate_branch" in docs
+    assert "candidate_sha" in docs
+    assert "does not submit any test-account credentials unless the hosted SHA matches exactly" in docs
 
 
 def test_staging_app_must_declare_staging_and_refuses_production_backend_fallback():

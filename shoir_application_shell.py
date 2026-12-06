@@ -19,7 +19,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-SHELL_VERSION = "3.2"
+SHELL_VERSION = "3.3"
 
 NAV_GROUPS = {
     "HOME": "⌂ Home",
@@ -105,6 +105,10 @@ MODULE_GROUP_OVERRIDES = {
     "MILP Solvers": "Optimization",
     "Research AI": "Research",
     "Venture Studio": "Platform & Governance",
+    "Supply Chain & Logistics Workbench": "Supply Chain",
+    "Simulation Experiment Companion": "Simulation",
+    "Research Poster Studio": "Research",
+    "IEOM Competition Workspace": "Platform & Governance",
 }
 
 MODULE_GROUP_RULES = (

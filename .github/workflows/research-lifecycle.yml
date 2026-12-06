@@ -1,0 +1,59 @@
+name: SHOIR-IE research lifecycle acceptance
+
+on:
+  pull_request:
+    branches: ["main", "staging-e2e-20261019"]
+  push:
+    branches: ["main", "staging-e2e-20261019"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shoir-research-lifecycle-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  research-lifecycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install application and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pytest
+      - name: Compile research modules
+        run: |
+          python -m py_compile \
+            shoir_ieom_project_store.py \
+            shoir_research_data.py \
+            shoir_research_workspace_ui.py \
+            shoir_research_writing.py \
+            shoir_research_poster_studio.py \
+            shoir_validation_center.py \
+            workspace_persistence.py
+      - name: Verify project lifecycle, data lineage, statistics, reproducibility and recovery
+        run: |
+          python -m pytest -q \
+            tests/test_shoir_ieom_project_store.py \
+            tests/test_shoir_research_data.py \
+            tests/test_shoir_research_statistics.py \
+            tests/test_shoir_analysis_reproducibility.py \
+            tests/test_shoir_research_workspace_isolation.py \
+            tests/test_workspace_persistence.py \
+            tests/test_shoir_research_writing.py \
+            tests/test_shoir_research_poster_studio.py \
+            tests/test_shoir_simulation_companion.py \
+            tests/test_shoir_supply_chain_advanced.py \
+            tests/test_shoir_supply_chain_uploads.py \
+            tests/test_shoir_supply_chain_workbench.py \
+            tests/test_staging_release_contract.py
