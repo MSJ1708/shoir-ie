@@ -68,9 +68,6 @@ def build_pitch_evidence_bundle(
         "avoided_exposure",
         "net_value",
         "roi",
-        "manual_hours",
-        "shoir_minutes",
-        "time_saved_hours",
     )
     selected_impact = {
         key: float(impact[key])
@@ -89,6 +86,7 @@ def build_pitch_evidence_bundle(
             "live_plant_connection": False,
         },
         "claim_boundaries": {
+            "workflow_time_comparison": "NOT_A_PAIRED_BENCHMARK",
             "customer_result": False,
             "real_factory_measurement": False,
             "independent_calculation_signoff": "NOT_PERFORMED_BY_THIS_DEMO",
