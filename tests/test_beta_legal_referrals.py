@@ -75,6 +75,9 @@ def test_admin_queue_fails_closed_and_reauthenticates_expired_edge_sessions():
     assert 'if "unauthorized session" in str(_queue_exc).casefold():' in admin
     assert 'Cached requests are hidden and no approval action is available.' in admin
     assert 'if "unauthorized session" in str(_approval_exc).casefold():' in admin
+    assert 'if "unauthorized session" in str(_decline_exc).casefold():' in admin
+    assert 'remote_request_id IN ({_remote_queue_placeholders})' in admin
+    assert "The Edge queue is authoritative." in admin
     assert "Pending requests have not been changed." in APP
 
 
