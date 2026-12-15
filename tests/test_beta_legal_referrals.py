@@ -67,6 +67,17 @@ def test_local_admin_approval_requires_current_consent_and_remote_confirmation()
     assert "No local status was changed." in APP
 
 
+def test_admin_queue_fails_closed_and_reauthenticates_expired_edge_sessions():
+    admin = APP.split('if mod == "Admin Panel":', 1)[1]
+    assert 'def _shoir_force_admin_relogin()' in admin
+    assert 'st.session_state["_shoir_admin_session_expired_notice"] = True' in admin
+    assert 'st.session_state.pop(_auth_key, None)' in admin
+    assert 'if "unauthorized session" in str(_queue_exc).casefold():' in admin
+    assert 'Cached requests are hidden and no approval action is available.' in admin
+    assert 'if "unauthorized session" in str(_approval_exc).casefold():' in admin
+    assert "Pending requests have not been changed." in APP
+
+
 def test_referral_codes_are_server_checked_attributed_and_qualified_manually():
     assert 'action === "referral_summary_session"' in EDGE
     assert "referrerUsernameLc" in EDGE
