@@ -854,7 +854,7 @@ def _render_header() -> None:
           </div>
           <div style="font-size:15px;opacity:.82;margin-top:8px;max-width:900px;">
             Give Shoir-IE an industrial situation. It finds the risk, connects the evidence,
-            tests the future, selects the intervention, quantifies impact and verifies the outcome.
+            tests illustrative scenarios, records a proposed intervention, models impact and reviews a synthetic outcome.
           </div>
           <div style="font-size:12px;opacity:.6;margin-top:9px;">
             DEMO SCENARIO · Al Noor Advanced Manufacturing · Synthetic data · Seed 2026-10-04
@@ -925,8 +925,8 @@ def _render_thread() -> None:
         return
     st.markdown("### 🧬 02 · Digital Thread")
     c1, c2, c3 = st.columns(3)
-    c1.metric("Entities connected", "12", "facility → outcome")
-    c2.metric("Relationships", "11", "explicit links")
+    c1.metric("Synthetic entities", "12", "facility → outcome")
+    c2.metric("Illustrative links", "11", "demo relationships")
     c3.metric("Twin snapshot", "Save attempted", "re-login recovery not proven")
     a, b = st.columns([1, 1.2])
     with a:
@@ -1057,10 +1057,10 @@ def _render_decision() -> None:
     )
     evidence = pd.DataFrame(
         [
-            ["Plant risk", f"{len(_state('risk', pd.DataFrame()))} cross-domain risk signals", "Traceable"],
+            ["Plant risk", f"{len(_state('risk', pd.DataFrame()))} synthetic risk signals", "Demo inputs"],
             ["Digital Thread", "12 synthetic entities / 11 illustrative links", "Demo map"],
-            ["Simulation", f"{_state('simulation')['reps']:,} replications", "Reproducible"],
-            ["Optimization", d["recommendation"], "Governed"],
+            ["Simulation", f"{_state('simulation')['reps']:,} replications", "Seeded demo"],
+            ["Optimization", d["recommendation"], "Modelled option"],
         ],
         columns=["Evidence", "Result", "State"],
     )
