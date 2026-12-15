@@ -325,6 +325,12 @@ st.set_page_config(
 )
 
 if not st.session_state.get("authenticated"):
+    if st.session_state.pop("_shoir_admin_session_expired_notice", False):
+        st.warning(
+            "Your administrator session expired or this tab was using an older login. "
+            "Sign in again in this tab before reviewing or approving requests. "
+            "Pending requests have not been changed."
+        )
     st.markdown("""
     <div class="hero-card shoir-live-pulse">
       <div class="kicker">Industrial Decision Platform • Engineering Intelligence</div>
@@ -12248,7 +12254,23 @@ if mod == "Admin Panel":
         st.error("Access Denied: The Admin Panel is exclusively restricted to administrator 'sho'.")
     else:
         st.success("Welcome, Administrator sho! Full administrative controls unlocked.")
-        
+
+        def _shoir_force_admin_relogin() -> None:
+            # A stale server token must never be retried from a cached admin panel.
+            # Preserve the in-memory workspace, but remove only authentication identity.
+            st.session_state["_shoir_admin_session_expired_notice"] = True
+            for _auth_key in (
+                "authenticated",
+                "current_user",
+                "user_role",
+                "user_tier",
+                "user_email",
+                "subscription_expires_at",
+                "remote_session_token",
+            ):
+                st.session_state.pop(_auth_key, None)
+            st.rerun()
+
         st.subheader("📥 Pending Payment & Ticket Requests")
         
         # Connect to database and load pending payments
@@ -12317,6 +12339,26 @@ if mod == "Admin Panel":
                     st.session_state.get("current_user",""),
                     st.session_state.get("remote_session_token",""),
                 )
+                _remote_queue_request_ids = []
+                for _remote_queue_item in remote_pending:
+                    try:
+                        _remote_queue_id = int(_remote_queue_item.get("id"))
+                    except (TypeError, ValueError):
+                        continue
+                    if _remote_queue_id > 0:
+                        _remote_queue_request_ids.append(_remote_queue_id)
+            except Exception as _queue_exc:
+                if "unauthorized session" in str(_queue_exc).casefold():
+                    _shoir_force_admin_relogin()
+                st.error(
+                    "The live administrator queue could not be verified. "
+                    "Cached requests are hidden and no approval action is available."
+                )
+                st.caption(f"Queue service diagnostic: {str(_queue_exc)[:180]}")
+                conn.close()
+                st.stop()
+
+            try:
                 for rp in remote_pending:
                     _remote_id = int(rp.get("id")) if rp.get("id") is not None else None
                     _existing_pending = cursor.execute(
@@ -12380,10 +12422,26 @@ if mod == "Admin Panel":
                             ),
                         )
                 conn.commit()
-            except Exception as exc:
-                st.warning(f"Durable subscription queue could not be refreshed: {exc}")
+            except Exception as _queue_sync_exc:
+                st.error("The live request list was received but could not be synchronized locally. No approval actions are available until the queue refresh succeeds.")
+                st.caption(f"Queue synchronization diagnostic: {str(_queue_sync_exc)[:180]}")
+                conn.close()
+                st.stop()
 
-        pending_df = pd.read_sql("SELECT * FROM pending_payments WHERE status = 'Pending'", conn)
+        if _durable_accounts_ready and st.session_state.get("current_user", "").strip().lower() == "sho":
+            # The Edge queue is authoritative. Never show an old SQLite mirror
+            # unless its exact server request ID is still Pending right now.
+            if _remote_queue_request_ids:
+                _remote_queue_placeholders = ",".join("?" for _ in _remote_queue_request_ids)
+                pending_df = pd.read_sql(
+                    f"SELECT * FROM pending_payments WHERE status='Pending' AND remote_request_id IN ({_remote_queue_placeholders})",
+                    conn,
+                    params=_remote_queue_request_ids,
+                )
+            else:
+                pending_df = pd.DataFrame()
+        else:
+            pending_df = pd.read_sql("SELECT * FROM pending_payments WHERE status = 'Pending'", conn)
         conn.close()
         
         if pending_df.empty:
@@ -12487,8 +12545,10 @@ if mod == "Admin Panel":
                                         st.error("The account service did not confirm approval. No local activation or ticket email was completed.")
                                         st.stop()
                                 except Exception as _approval_exc:
+                                    if "unauthorized session" in str(_approval_exc).casefold():
+                                        _shoir_force_admin_relogin()
                                     st.error("The account service rejected or could not confirm approval. No local activation or ticket email was completed.")
-                                    st.caption(f"Approval diagnostic: {type(_approval_exc).__name__}")
+                                    st.caption(f"Approval diagnostic: {str(_approval_exc)[:180]}")
                                     st.stop()
                             elif request_type == "New":
                                 # Local-only fallback must obey the same current
@@ -12621,8 +12681,10 @@ if mod == "Admin Panel":
                                         st.error("The account service did not confirm the decline. No local status was changed.")
                                         st.stop()
                                 except Exception as _decline_exc:
+                                    if "unauthorized session" in str(_decline_exc).casefold():
+                                        _shoir_force_admin_relogin()
                                     st.error("The account service rejected or could not confirm the decline. No local status was changed.")
-                                    st.caption(f"Decline diagnostic: {type(_decline_exc).__name__}")
+                                    st.caption(f"Decline diagnostic: {str(_decline_exc)[:180]}")
                                     st.stop()
                             conn = sqlite3.connect("enterprise_full_workspace.db")
                             cursor = conn.cursor()

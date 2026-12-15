@@ -10,6 +10,22 @@ def read_workflow(name: str) -> str:
     return (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 
 
+def test_edge_function_workflow_runs_for_account_registration_and_approval_changes() -> None:
+    workflow = read_workflow("edge-function-check.yml")
+    push_paths = workflow.split("  push:", 1)[1].split("  pull_request:", 1)[0]
+    pull_paths = workflow.split("  pull_request:", 1)[1].split("\n\npermissions:", 1)[0]
+    required_paths = (
+        '"app.py"',
+        '"durable_account_store.py"',
+        '"supabase/migrations/**"',
+        '"tests/test_beta_legal_referrals.py"',
+        '"tests/test_durable_accounts.py"',
+    )
+    for path in required_paths:
+        assert path in push_paths, f"Edge Function push verification is missing {path}"
+        assert path in pull_paths, f"Edge Function PR verification is missing {path}"
+
+
 def test_validation_workflow_limits_pushes_to_protected_branches() -> None:
     workflow = read_workflow("shoir-validation.yml")
     assert (
