@@ -12339,6 +12339,14 @@ if mod == "Admin Panel":
                     st.session_state.get("current_user",""),
                     st.session_state.get("remote_session_token",""),
                 )
+                _remote_queue_request_ids = []
+                for _remote_queue_item in remote_pending:
+                    try:
+                        _remote_queue_id = int(_remote_queue_item.get("id"))
+                    except (TypeError, ValueError):
+                        continue
+                    if _remote_queue_id > 0:
+                        _remote_queue_request_ids.append(_remote_queue_id)
             except Exception as _queue_exc:
                 if "unauthorized session" in str(_queue_exc).casefold():
                     _shoir_force_admin_relogin()
@@ -12420,7 +12428,20 @@ if mod == "Admin Panel":
                 conn.close()
                 st.stop()
 
-        pending_df = pd.read_sql("SELECT * FROM pending_payments WHERE status = 'Pending'", conn)
+        if _durable_accounts_ready and st.session_state.get("current_user", "").strip().lower() == "sho":
+            # The Edge queue is authoritative. Never show an old SQLite mirror
+            # unless its exact server request ID is still Pending right now.
+            if _remote_queue_request_ids:
+                _remote_queue_placeholders = ",".join("?" for _ in _remote_queue_request_ids)
+                pending_df = pd.read_sql(
+                    f"SELECT * FROM pending_payments WHERE status='Pending' AND remote_request_id IN ({_remote_queue_placeholders})",
+                    conn,
+                    params=_remote_queue_request_ids,
+                )
+            else:
+                pending_df = pd.DataFrame()
+        else:
+            pending_df = pd.read_sql("SELECT * FROM pending_payments WHERE status = 'Pending'", conn)
         conn.close()
         
         if pending_df.empty:
@@ -12660,8 +12681,10 @@ if mod == "Admin Panel":
                                         st.error("The account service did not confirm the decline. No local status was changed.")
                                         st.stop()
                                 except Exception as _decline_exc:
+                                    if "unauthorized session" in str(_decline_exc).casefold():
+                                        _shoir_force_admin_relogin()
                                     st.error("The account service rejected or could not confirm the decline. No local status was changed.")
-                                    st.caption(f"Decline diagnostic: {type(_decline_exc).__name__}")
+                                    st.caption(f"Decline diagnostic: {str(_decline_exc)[:180]}")
                                     st.stop()
                             conn = sqlite3.connect("enterprise_full_workspace.db")
                             cursor = conn.cursor()
