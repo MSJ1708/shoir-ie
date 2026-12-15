@@ -26,6 +26,11 @@ on:
       - ".github/workflows/required-context-scopes.yml"
       - "scripts/cleanup_superseded_ci_runs.py"
       - "tests/test_agent_ci_trigger_contract.py"
+      - "app.py"
+      - "durable_account_store.py"
+      - "supabase/migrations/**"
+      - "tests/test_beta_legal_referrals.py"
+      - "tests/test_durable_accounts.py"
 
 permissions:
   contents: read
