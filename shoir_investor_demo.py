@@ -29,6 +29,7 @@ from shoir_enterprise_layer import (
 )
 from shoir_optimization import pareto_weight_sweep
 from shoir_enterprise_services import record_workspace_artifact
+from shoir_pitch_evidence import build_pitch_evidence_bundle, render_pitch_evidence_panel
 
 
 DEMO_KEY = "investor_control_center"
@@ -40,7 +41,7 @@ STAGES = [
     ("optimization", "⚖️", "Optimization"),
     ("decision", "🎯", "Decision"),
     ("impact", "💰", "ROI / Impact"),
-    ("verification", "✅", "Verified Result"),
+    ("verification", "🔎", "Illustrative Outcome Review"),
 ]
 
 
@@ -260,7 +261,7 @@ def _thread_figure() -> go.Figure:
     labels = [
         "Facility", "Line 2", "Compressor C-204", "Bearing Material",
         "72h Order", "Quality Signal", "Supplier", "Workforce",
-        "Energy", "Production Plan", "Decision", "Verified Outcome"
+        "Energy", "Production Plan", "Decision", "Outcome Review"
     ]
     source = [0, 1, 2, 3, 4, 5, 6, 7, 2, 1, 9]
     target = [1, 2, 10, 2, 10, 10, 4, 10, 8, 9, 11]
@@ -510,15 +511,15 @@ def _impact(decision: Dict[str, Any]) -> Dict[str, float]:
 
 
 def _verify(decision: Dict[str, Any]) -> pd.DataFrame:
-    # A deterministic post-decision verification realization, not a claim of
-    # real plant performance.
+    # Deterministic synthetic illustration only. This is not a measured,
+    # independently checked, customer, or post-implementation outcome.
     expected = {
         "Throughput": decision["expected_throughput"],
         "OTIF %": decision["expected_otif"],
         "Downtime h": decision["expected_downtime"],
         "Maintenance risk": decision["risk_after"],
     }
-    actual = {
+    illustrative = {
         "Throughput": expected["Throughput"] * 0.998,
         "OTIF %": expected["OTIF %"] - 0.25,
         "Downtime h": expected["Downtime h"] + 0.18,
@@ -531,9 +532,9 @@ def _verify(decision: Dict[str, Any]) -> pd.DataFrame:
         "Maintenance risk": (15.0, "≤", 2.0),
     }
     rows = []
-    for metric, value in actual.items():
+    for metric, value in illustrative.items():
         target, direction, tolerance = targets[metric]
-        passed = value >= target - tolerance if direction == "≥" else value <= target + tolerance
+        within_demo_target = value >= target - tolerance if direction == "≥" else value <= target + tolerance
         rows.append(
             [
                 metric,
@@ -541,12 +542,12 @@ def _verify(decision: Dict[str, Any]) -> pd.DataFrame:
                 value,
                 target,
                 direction,
-                "PASS" if passed else "REVIEW",
+                "DEMO PASS" if within_demo_target else "DEMO REVIEW",
             ]
         )
     return pd.DataFrame(
         rows,
-        columns=["KPI", "Expected", "Verified", "Target", "Rule", "Status"],
+        columns=["KPI", "Expected", "Illustrative outcome", "Demo target", "Rule", "Demo status"],
     )
 
 
@@ -588,6 +589,8 @@ def _persist_decision(username: str, decision: Dict[str, Any]) -> None:
             "risk_before": decision["risk_before"],
             "risk_after": decision["risk_after"],
             "source": "investor-demo",
+            "data_provenance": "SYNTHETIC_DEMO_ONLY",
+            "human_approval": "NOT_RECORDED_BY_THIS_DEMO",
         }
         record_workspace_artifact(
             "investor_decision",
@@ -597,10 +600,10 @@ def _persist_decision(username: str, decision: Dict[str, Any]) -> None:
         )
         save_twin_scenario(
             username,
-            "72-Hour Factory Rescue · Approved",
+            "72-Hour Factory Rescue · Proposed",
             payload,
             parent_name="72-Hour Factory Rescue",
-            notes="Decision record created by the investor demonstration flow.",
+            notes="Synthetic demo proposal; no human approval is recorded by this flow.",
         )
         _set("decision_persisted", True)
     except Exception as exc:
@@ -924,7 +927,7 @@ def _render_thread() -> None:
     c1, c2, c3 = st.columns(3)
     c1.metric("Entities connected", "12", "facility → outcome")
     c2.metric("Relationships", "11", "explicit links")
-    c3.metric("Twin snapshot", "Saved", "replayable")
+    c3.metric("Twin snapshot", "Save attempted", "re-login recovery not proven")
     a, b = st.columns([1, 1.2])
     with a:
         st.dataframe(_state("thread"), use_container_width=True, hide_index=True)
@@ -1041,7 +1044,7 @@ def _render_decision() -> None:
     st.markdown("### 🎯 06 · Engineering Decision Center")
     d = _state("decision")
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Decision", "Ready")
+    c1.metric("Decision", "Proposed")
     c2.metric("Expected OTIF", f"{d['expected_otif']:.1f}%")
     c3.metric("Expected throughput", _pretty_number(d["expected_throughput"]))
     c4.metric("Risk reduction", f"{d['risk_before']-d['risk_after']:.0f} pts")
@@ -1055,7 +1058,7 @@ def _render_decision() -> None:
     evidence = pd.DataFrame(
         [
             ["Plant risk", f"{len(_state('risk', pd.DataFrame()))} cross-domain risk signals", "Traceable"],
-            ["Digital Thread", "12 entities / 11 links", "Persisted"],
+            ["Digital Thread", "12 synthetic entities / 11 illustrative links", "Demo map"],
             ["Simulation", f"{_state('simulation')['reps']:,} replications", "Reproducible"],
             ["Optimization", d["recommendation"], "Governed"],
         ],
@@ -1076,29 +1079,29 @@ def _render_decision() -> None:
 def _render_impact() -> None:
     if not _is_done("impact"):
         return
-    st.markdown("### 💰 07 · ROI / Impact")
+    st.markdown("### 💰 07 · Modelled Impact (Synthetic Scenario)")
     impact = _state("impact")
     rescue = _state("rescue_case", _rescue_case())
     baseline = rescue["baseline"]
     intervention = rescue["intervention"]
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Avoided exposure", _format_sar(rescue["avoided_exposure"]))
-    c2.metric("Intervention cost", _format_sar(rescue["intervention_cost"]))
-    c3.metric("Net modelled value", _format_sar(impact["net_value"]))
-    c4.metric("Modelled ROI", f"{impact['roi']:.0f}%")
-    st.markdown("#### 🆚 Business result")
+    c1.metric("Modelled avoided exposure", _format_sar(rescue["avoided_exposure"]))
+    c2.metric("Assumed intervention cost", _format_sar(rescue["intervention_cost"]))
+    c3.metric("Modelled net value", _format_sar(impact["net_value"]))
+    c4.metric("Illustrative ROI", f"{impact['roi']:.0f}%")
+    st.markdown("#### 🆚 Illustrative scenario comparison")
     result_df = pd.DataFrame({
         "Metric": [
             "Customer delivery", "Production shortfall", "Unplanned downtime",
             "Scrap change", "Overtime", "Energy change", "Financial exposure",
         ],
-        "Do Nothing": [
+        "Synthetic baseline": [
             baseline["Customer delivery"], f"{baseline['Production shortfall %']:.1f}%",
             f"{baseline['Unplanned downtime h']:.1f} h", f"+{baseline['Scrap change %']:.1f}%",
             _format_sar(baseline["Overtime SAR"]), f"+{baseline['Energy change %']:.1f}%",
             _format_sar(baseline["Financial exposure SAR"]),
         ],
-        "Shoir-IE Decision": [
+        "Modelled intervention": [
             intervention["Customer delivery"], f"{intervention['Production shortfall %']:.1f}%",
             f"{intervention['Unplanned downtime h']:.1f} h", f"+{intervention['Scrap change %']:.1f}%",
             _format_sar(intervention["Overtime SAR"]), f"+{intervention['Energy change %']:.1f}%",
@@ -1106,49 +1109,66 @@ def _render_impact() -> None:
         ],
     })
     st.dataframe(result_df, use_container_width=True, hide_index=True)
-    st.markdown("#### ⏱️ Workflow time compression")
+    st.markdown("#### Workflow timing: two different kinds of time")
     t1, t2 = st.columns(2)
     with t1:
-        st.metric("Manual analyst estimate", "7.0 h")
-        st.progress(1.0)
+        st.metric("Illustrative manual-process assumption", "7.0 h")
     with t2:
-        st.metric("Shoir-IE demo workflow", "8 min")
-        st.progress(8 / 420)
-    st.success(
-        f"**Estimated time saved:** {impact['time_saved_hours']:.1f} hours "
-        f"({impact['time_saved_hours']/impact['manual_hours']*100:.0f}%). "
-        "These are demonstration assumptions, not customer claims."
+        st.metric("Demo calculation runtime", "8 min")
+    st.info(
+        "These figures are not a paired workflow benchmark. The 7-hour manual-process value is an "
+        "illustrative planning assumption; the 8-minute value describes this demo execution only. "
+        "No customer time saving or productivity improvement has been measured."
     )
 
 
 def _render_verification() -> None:
     if not _is_done("verification"):
         return
-    st.markdown("### ✅ 08 · Verified Result")
+    st.markdown("### 🔎 08 · Illustrative Outcome Review")
     ver = _state("verification")
-    pass_count = int(ver["Status"].eq("PASS").sum())
+    pass_count = int(ver["Demo status"].eq("DEMO PASS").sum())
     c1, c2, c3 = st.columns(3)
-    c1.metric("Verification", "PASS" if pass_count == len(ver) else "REVIEW")
-    c2.metric("KPIs checked", f"{len(ver)}")
-    c3.metric("Passed", f"{pass_count}/{len(ver)}")
+    c1.metric("Demo review", "WITHIN DEMO TARGET" if pass_count == len(ver) else "REVIEW")
+    c2.metric("Illustrative KPIs", f"{len(ver)}")
+    c3.metric("Within demo target", f"{pass_count}/{len(ver)}")
     st.dataframe(ver.round(2), use_container_width=True, hide_index=True)
-    st.success(
-        "The demonstration closes the loop: the chosen intervention has explicit targets, "
-        "a verification record and a traceable outcome."
+    st.info(
+        "This is a deterministic synthetic outcome review generated from demonstration assumptions. "
+        "It is not a real post-implementation measurement, customer result, independent validation "
+        "or production verification."
     )
     try:
         username = str(st.session_state.get("current_user") or "demo_user")
         digest = hashlib.sha256(ver.to_csv(index=False).encode("utf-8")).hexdigest()
         save_twin_scenario(
             username,
-            "72-Hour Factory Rescue · Verified",
-            {"verification_sha256": digest, "status": "PASS" if pass_count == len(ver) else "REVIEW"},
-            parent_name="72-Hour Factory Rescue · Approved",
-            notes="Verification record generated by investor demo.",
+            "72-Hour Factory Rescue · Illustrative Outcome",
+            {
+                "illustrative_review_sha256": digest,
+                "status": "ILLUSTRATIVE_ONLY_NOT_CUSTOMER_EVIDENCE",
+                "data_provenance": "SYNTHETIC_DEMO_ONLY",
+            },
+            parent_name="72-Hour Factory Rescue · Proposed",
+            notes="Synthetic demonstration output; not a verified customer outcome.",
         )
-        st.caption(f"Verification evidence hash: {digest[:16]}…")
+        st.caption(f"Illustrative review file hash (SHA-256): {digest[:16]}…")
     except Exception as exc:
-        st.caption(f"Verification persistence note: {type(exc).__name__}")
+        st.caption(f"Outcome-review persistence note: {type(exc).__name__}")
+
+
+def _render_pitch_evidence() -> None:
+    bundle = None
+    if _state("started"):
+        bundle = build_pitch_evidence_bundle(
+            inputs=_state("inputs", _default_inputs()),
+            risk=_state("risk"),
+            decision=_state("decision"),
+            impact=_state("impact"),
+            illustrative_outcome=_state("verification"),
+            completed_stages=_state("completed", []),
+        )
+    render_pitch_evidence_panel(bundle)
 
 
 def render_investor_control_center(tier: str, username: str) -> None:
@@ -1175,6 +1195,7 @@ def render_investor_control_center(tier: str, username: str) -> None:
 
     if not _state("started"):
         _render_landing()
+        _render_pitch_evidence()
         return
 
     _render_risk()
@@ -1185,6 +1206,7 @@ def render_investor_control_center(tier: str, username: str) -> None:
     _render_decision()
     _render_impact()
     _render_verification()
+    _render_pitch_evidence()
 
     if not _is_done("verification"):
         current = next((x for x, _, _ in STAGES if not _is_done(x)), "risk")
@@ -1198,7 +1220,7 @@ def render_investor_control_center(tier: str, username: str) -> None:
             "optimization": "⚖️ Optimize intervention",
             "decision": "🎯 Create decision",
             "impact": "💰 Quantify ROI",
-            "verification": "✅ Verify outcome",
+            "verification": "🔎 Review illustrative outcome",
         }
         if st.button(labels[current], type="primary", use_container_width=True, key=f"{DEMO_KEY}_next"):
             _run_single(current)
