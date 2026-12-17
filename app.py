@@ -10428,7 +10428,7 @@ else:
                     ).strip().casefold()
                     _chat_show_locked = st.checkbox(
                         "Also show tools and modules from other packages as locked",
-                        value=False,
+                        value=True,
                         key="copilot_chat_include_locked",
                     )
                     _chat_allowed_modules = {str(value).strip() for value in allowed_modules if str(value).strip()}
@@ -10491,11 +10491,23 @@ else:
 
                     _available_modules_count = sum(1 for row in _chat_module_rows if row["included"])
                     _available_tools_count = sum(1 for row in _chat_tool_rows if row["target_allowed"] and row["module_allowed"])
-                    _catalog_only_count = sum(1 for row in _chat_tool_rows if row["target_allowed"] and not row["execution_wired"])
+                    _locked_tools_count = sum(1 for row in _chat_tool_rows if not row["target_allowed"] or not row["module_allowed"])
+                    _mapped_module_count = sum(
+                        1 for row in _chat_tool_rows
+                        if row["target_allowed"] and row["module_allowed"] and not row["execution_wired"]
+                        and (row["module_requirement"] or row["tool"]["existing_module_or_route"] in _chat_allowed_modules)
+                    )
+                    _catalog_only_count = sum(
+                        1 for row in _chat_tool_rows
+                        if row["target_allowed"] and row["module_allowed"] and not row["execution_wired"]
+                        and not row["module_requirement"]
+                        and row["tool"]["existing_module_or_route"] not in _chat_allowed_modules
+                    )
                     st.caption(
-                        f"{_available_modules_count} included module(s) · "
-                        f"{_available_tools_count} target(s) pass target + mapped-module access · "
-                        f"{_catalog_only_count} included target(s) are catalogue/navigation-only, not direct T-code runners."
+                        f"{_available_modules_count}/{len(_chat_module_rows)} module(s) included in this package · "
+                        f"{_available_tools_count}/{len(_chat_tool_rows)} target(s) available · "
+                        f"{_locked_tools_count} locked · {_mapped_module_count} mapped-module entries · "
+                        f"{_catalog_only_count} catalogue-only entries."
                     )
 
                     _module_tab, _tool_tab = st.tabs(["Modules", "100 specialist tool targets"])
@@ -10553,7 +10565,7 @@ else:
                                         "Access": "Included" if row["target_allowed"] and row["module_allowed"] else "Locked / route blocked",
                                         "Mapped module access": "Allowed" if row["module_allowed"] else "Blocked",
                                         "Minimum package": row["tool"]["target_minimum_tier"],
-                                        "Entry type": "Direct action" if row["execution_wired"] else "Mapped/catalogue",
+                                        "Entry type": "Direct action" if row["execution_wired"] else "Mapped module" if (row["module_requirement"] or row["tool"]["existing_module_or_route"] in _chat_allowed_modules) else "Catalogue only",
                                         "Readiness": row["tool"]["implementation_status"],
                                         "External setup": row["tool"]["external_dependency"],
                                     }
@@ -10567,7 +10579,7 @@ else:
                             for _row in sorted(_chat_tool_rows, key=lambda x: (x["tool"]["workbench"], x["tool"]["tool_id"])):
                                 _tool = _row["tool"]
                                 _state = "Included" if _row["target_allowed"] and _row["module_allowed"] else "Locked / route blocked"
-                                _mode = "Direct Workbench action" if _row["execution_wired"] else "Mapped route / catalogue"
+                                _mode = "Direct Workbench action" if _row["execution_wired"] else "Mapped module" if (_row["module_requirement"] or _row["tool"]["existing_module_or_route"] in _chat_allowed_modules) else "Catalogue only"
                                 _tool_options[
                                     f'{_tool["tool_id"]} · {_tool["canonical_name"]} — {_state} · {_tool["implementation_status"]} · {_mode}'
                                 ] = _row
