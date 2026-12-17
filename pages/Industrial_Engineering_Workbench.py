@@ -22,7 +22,7 @@ import streamlit as st
 import html
 
 from industrial_platform import render_module, PLATFORM_CATALOG, init_platform_db
-from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access
+from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access, find_tool
 from shoir_tool_trust_center import (classify_diagnostic, summarize_capability_registry, search_tool_help, build_redacted_support_bundle, redact_diagnostic_text)
 from shoir_ergonomics import calculate_rnle_lifting_index
 from shoir_remaining_tool_engines import get_tool_example_json, run_additional_tool
@@ -350,14 +350,10 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
         )
 
     directory_rows = []
-    q = tool_query.strip().casefold()
+    q = tool_query.strip()
+    matching_tool_ids = {item["tool_id"] for item in find_tool(q)} if q else None
     for item in TOOL_TARGETS:
-        searchable = " ".join((
-            item["tool_id"], item["canonical_name"], item["workbench"],
-            item["existing_module_or_route"], item["calculation_or_action"],
-            item["input_contract"], item["output_contract"],
-        )).casefold()
-        if q and q not in searchable:
+        if matching_tool_ids is not None and item["tool_id"] not in matching_tool_ids:
             continue
         if tool_workbench_filter != "All workbenches" and item["workbench"] != tool_workbench_filter:
             continue
