@@ -15,6 +15,8 @@ from shoir_copilot_orchestrator import (
     recommend_module,
     run_analysis,
     stage_copilot_decision,
+    resolve_chat_tool_route,
+    resolve_chat_module_route,
 )
 
 
@@ -201,3 +203,98 @@ def test_stage_copilot_decision_surfaces_canonical_audit_failure(monkeypatch):
     monkeypatch.setattr(enterprise_layer, "record_canonical_event", fail_audit)
     with pytest.raises(RuntimeError, match="Decision DECISION-TEST was created.*canonical audit/linkage completion failed"):
         stage_copilot_decision({"result": pd.DataFrame()}, actor="test-actor", workspace="test-workspace")
+
+
+
+from shoir_tool_registry import TOOL_TARGETS
+
+
+@pytest.mark.parametrize("tool", TOOL_TARGETS, ids=lambda tool: tool["tool_id"])
+def test_chat_can_discover_every_canonical_tool_by_stable_id(tool):
+    route = resolve_chat_tool_route(
+        f'Open {tool["tool_id"]}',
+        tool["target_minimum_tier"],
+        [],
+    )
+    assert route is not None
+    assert route["tool_id"] == tool["tool_id"]
+    assert route["target_required_tier"] == tool["target_minimum_tier"]
+    assert isinstance(route["execution_wired"], bool)
+
+
+@pytest.mark.parametrize("tool", TOOL_TARGETS, ids=lambda tool: tool["tool_id"])
+def test_chat_can_discover_every_canonical_tool_by_full_name(tool):
+    route = resolve_chat_tool_route(
+        f'Please open {tool["canonical_name"]}',
+        tool["target_minimum_tier"],
+        [],
+    )
+    assert route is not None
+    assert route["tool_id"] == tool["tool_id"]
+
+
+def test_chat_routes_research_poster_studio_for_research_pack_and_locks_other_tiers():
+    allowed = ["Research Poster Studio", "Research AI"]
+    route = resolve_chat_module_route("Please open the research poster studio", "Research Pack", allowed)
+    assert route is not None
+    assert route["module_name"] == "Research Poster Studio"
+    assert route["status"] == "available"
+    locked = resolve_chat_module_route("open poster studio", "Enterprise", [])
+    assert locked is not None
+    assert locked["module_name"] == "Research Poster Studio"
+    assert locked["status"] == "locked"
+    assert locked["required_tier"] == "Research Pack"
+
+
+def test_chat_discovers_supply_chain_and_simulation_companion_at_their_packages():
+    supply = resolve_chat_module_route(
+        "open supply chain workbench",
+        "Mid-Tier Pro",
+        ["Supply Chain & Logistics Workbench"],
+    )
+    simulation = resolve_chat_module_route(
+        "open simulation experiment companion",
+        "Enterprise",
+        ["Simulation Experiment Companion"],
+    )
+    assert supply and supply["status"] == "available"
+    assert supply["module_name"] == "Supply Chain & Logistics Workbench"
+    assert simulation and simulation["status"] == "available"
+    assert simulation["module_name"] == "Simulation Experiment Companion"
+
+
+def test_chat_research_quality_alias_resolves_only_to_research_ai():
+    route = resolve_chat_module_route(
+        "open research quality center",
+        "Research Pack",
+        ["Research AI"],
+    )
+    assert route is not None
+    assert route["module_name"] == "Research AI"
+    assert route["status"] == "available"
+
+
+def test_chat_respects_native_module_requirement_when_target_tier_is_lower():
+    route = resolve_chat_tool_route("Open T004", "Starter", [])
+    assert route is not None
+    assert route["tool_id"] == "T004"
+    assert route["target_required_tier"] == "Starter"
+    assert route["module_required_tier"] == "Enterprise"
+    assert route["status"] == "locked"
+
+
+def test_chat_does_not_route_generic_or_ambiguous_requests_to_a_random_target():
+    assert resolve_chat_tool_route("hello can you help me", "Enterprise", []) is None
+    assert resolve_chat_module_route("please help with my work", "Enterprise", []) is None
+
+
+def test_chat_surface_exposes_expanded_searchable_module_and_full_target_catalog():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    assert 'Browse all modules and engineering tools in your package", expanded=True' in source
+    assert "for _tool in TOOL_TARGETS:" in source
+    assert "MODULE_REQUIREMENTS" in source
+    assert "include_locked" in source or "copilot_chat_include_locked" in source
+    assert "not wired to a direct T-code execution action" in source
+
