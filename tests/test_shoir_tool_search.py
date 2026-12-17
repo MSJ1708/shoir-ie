@@ -35,5 +35,6 @@ def test_primary_shell_exposes_workbench_and_name_based_tool_launch():
 def test_production_csv_upload_triggers_first_capacity_analysis():
     source = (ROOT / "shoir_capacity_recovery.py").read_text(encoding="utf-8")
     assert 'st.session_state["capacity_recovery_auto_analyze"] = True' in source
+    assert 'st.session_state.pop("capacity_recovery_events_editor", None)' in source
     assert 'auto_analyze = bool(st.session_state.pop("capacity_recovery_auto_analyze", False))' in source
     assert "if run_clicked or auto_analyze:" in source
