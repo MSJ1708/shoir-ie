@@ -10642,12 +10642,19 @@ else:
                         st.markdown(prompt)
                     with st.chat_message("assistant"):
                         with st.spinner("Copilot is checking your package and the full module/tool catalogue..."):
-                            _chat_route = resolve_chat_tool_route(
+                            # Explicit module names/aliases resolve before tool keywords so
+                            # "Supply Chain Workbench" opens that module rather than a related
+                            # target such as the Enterprise network planner.
+                            _chat_module_route = resolve_chat_module_route(
                                 prompt,
                                 str(st.session_state.get("user_tier", tier_val)),
-                                [str(item) for item in allowed_modules],
+                                [str(item) for item in allowed_modules] + (
+                                    ["Research Quality Center"]
+                                    if tier_allows(str(st.session_state.get("user_tier", tier_val)), "Research Pack")
+                                    else []
+                                ),
                             )
-                            _chat_module_route = None if _chat_route else resolve_chat_module_route(
+                            _chat_route = None if _chat_module_route else resolve_chat_tool_route(
                                 prompt,
                                 str(st.session_state.get("user_tier", tier_val)),
                                 [str(item) for item in allowed_modules],
