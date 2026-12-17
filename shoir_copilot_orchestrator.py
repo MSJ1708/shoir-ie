@@ -264,7 +264,7 @@ def resolve_chat_tool_route(
 
 CHAT_MODULE_ALIASES: dict[str, tuple[str, ...]] = {
     "Research Poster Studio": ("poster", "research poster", "poster studio", "30 x 40 poster", "30x40 poster"),
-    "Supply Chain & Logistics Workbench": ("supply chain workbench", "inventory movement", "purchase order fill rate", "po fill rate", "stock ageing", "stock aging", "supplier spend"),
+    "Supply Chain & Logistics Workbench": ("supply chain", "supply chain workbench", "logistics workbench", "inventory movement", "purchase order fill rate", "po fill rate", "stock ageing", "stock aging", "supplier spend"),
     "Simulation Experiment Companion": ("simulation experiment companion", "simulation replication", "replication output", "simul8 companion"),
     "Research AI": ("research project analysis", "linked research data"),
     "Research Quality Center": ("research quality center", "research quality", "projects and linked data"),
