@@ -47,12 +47,19 @@ _EXACT_EXCLUDE = {
     "show_qr",
     "signup_otp_sent",
     "trial_otp_sent",
+    "copilot_recommendation_prompt",
+    "copilot_recommend",
 }
 
 _PREFIX_EXCLUDE = (
     "signin_",
     "reg_",
     "payment_",
+    # Renewal form widgets are Streamlit-owned state, not durable workspace data.
+    "active_renewal_",
+    # Chat discovery selectors/text inputs are transient widget state.
+    "copilot_chat_module_",
+    "copilot_chat_tool_",
     "uploaded_",
     "_workspace_",
     # Home/data-hub controls are transient Streamlit widgets, not durable values.
