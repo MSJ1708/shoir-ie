@@ -59,6 +59,8 @@ _EXACT_EXCLUDE = {
     "show_qr",
     "signup_otp_sent",
     "trial_otp_sent",
+    "copilot_recommendation_prompt",
+    "copilot_recommend",
 }
 
 _PREFIX_EXCLUDE = (
@@ -68,6 +70,10 @@ _PREFIX_EXCLUDE = (
     "password_",
     "reg_",
     "payment_",
+    # Renewal proof/reference controls are transient Streamlit widget state.
+    "active_renewal_",
+    # Copilot dynamic catalogue/search controls are recreated by Streamlit.
+    "copilot_chat_",
     "uploaded_",
     "_workspace_",
     # Home/data-hub controls are transient Streamlit widgets, not durable values.
