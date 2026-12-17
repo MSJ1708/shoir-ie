@@ -10503,11 +10503,14 @@ else:
                         and not row["module_requirement"]
                         and row["tool"]["existing_module_or_route"] not in _chat_allowed_modules
                     )
-                    _entry_count = _entitled_tools_count - _catalog_only_count
+                    _direct_action_count = sum(
+                        1 for row in _chat_tool_rows
+                        if row["target_allowed"] and row["module_allowed"] and row["execution_wired"]
+                    )
                     st.caption(
                         f"{_available_modules_count}/{len(_chat_module_rows)} module(s) included in this package · "
                         f"{_entitled_tools_count}/{len(_chat_tool_rows)} target(s) package-entitled · "
-                        f"{_entry_count} have a direct or mapped module entry · "
+                        f"{_direct_action_count} direct actions · {_mapped_module_count} mapped modules · "
                         f"{_catalog_only_count} catalogue-only · {_locked_tools_count} locked."
                     )
 
