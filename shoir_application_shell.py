@@ -445,7 +445,7 @@ def render_global_search(
         st.session_state["shoir_shell_global_search"] = ""
     query = st.text_input(
         "⌘ Search Shoir-IE",
-        placeholder="Search modules, datasets, runs, decisions…",
+        placeholder="Search modules, engineering tools, datasets, runs, decisions…",
         key="shoir_shell_global_search",
     )
     if not query.strip():
