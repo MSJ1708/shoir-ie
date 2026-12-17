@@ -10373,21 +10373,39 @@ else:
                 # Chat is also a module-navigation entry point. The resolver is
                 # deterministic and uses the canonical tool registry + tier gate;
                 # it never executes a calculation merely because a user typed it.
-                with st.expander("🧭 Browse modules available on your current package", expanded=False):
+                with st.expander("🧭 Browse modules and engineering tools in your package", expanded=False):
+                    from shoir_tool_registry import TOOL_TARGETS, tier_allows_tool
+
+                    _chat_current_tier = str(st.session_state.get("user_tier", tier_val))
                     _chat_module_query = st.text_input(
-                        "Filter available modules",
+                        "Search modules and tools",
                         key="copilot_chat_module_search",
-                        placeholder="Try bottleneck, simulation, inventory, quality...",
+                        placeholder="Try bottleneck, T025, OEE, simulation, inventory, quality...",
                     )
+                    _chat_query = _chat_module_query.strip().casefold()
+
                     _chat_modules = sorted(
                         str(item) for item in allowed_modules
-                        if str(item).strip()
-                        and _chat_module_query.strip().casefold() in str(item).casefold()
+                        if str(item).strip() and _chat_query in str(item).casefold()
                     )
-                    st.caption(f"{len(_chat_modules)} matching module(s) available on your current package.")
+                    _chat_tools = [
+                        item for item in TOOL_TARGETS
+                        if tier_allows_tool(_chat_current_tier, item["tool_id"])
+                        and _chat_query in " ".join((
+                            item["tool_id"], item["canonical_name"], item["workbench"],
+                            item["existing_module_or_route"], item["calculation_or_action"],
+                        )).casefold()
+                    ]
+                    _chat_tools.sort(key=lambda item: (item["workbench"], item["tool_id"]))
+
+                    st.caption(
+                        f"{len(_chat_modules)} package-available module(s) · "
+                        f"{len(_chat_tools)} entitled specialist tool target(s)."
+                    )
+
                     if _chat_modules:
                         _chat_selected_module = st.selectbox(
-                            "Select a module to open",
+                            "Open a module",
                             _chat_modules,
                             key="copilot_chat_module_choice",
                         )
@@ -10400,7 +10418,35 @@ else:
                                 st.session_state["_shoir_requested_module"] = _chat_selected_module
                                 st.rerun()
                     else:
-                        st.info("No available module matches this filter. Package-gated modules are not shown here.")
+                        st.info("No package-available module matches this search.")
+
+                    if _chat_tools:
+                        _chat_tool_options = {
+                            f'{item["tool_id"]} · {item["canonical_name"]} — {item["implementation_status"]}': item
+                            for item in _chat_tools
+                        }
+                        _chat_selected_tool_label = st.selectbox(
+                            "Open a specialist tool target",
+                            list(_chat_tool_options),
+                            key="copilot_chat_tool_choice",
+                        )
+                        _chat_selected_tool = _chat_tool_options[_chat_selected_tool_label]
+                        st.caption(
+                            f"Workbench: {_chat_selected_tool['workbench']} · "
+                            f"Mapped route: {_chat_selected_tool['existing_module_or_route']}"
+                        )
+                        if st.button(
+                            "Open selected tool in Industrial Engineering Workbench",
+                            use_container_width=True,
+                            key="copilot_chat_open_selected_tool",
+                        ):
+                            st.session_state["shoir_100_tool_query"] = _chat_selected_tool["canonical_name"]
+                            st.session_state["shoir_100_tool_inspector"] = (
+                                f'{_chat_selected_tool["tool_id"]} · {_chat_selected_tool["canonical_name"]}'
+                            )
+                            st.switch_page("pages/Industrial_Engineering_Workbench.py")
+                    else:
+                        st.info("No entitled specialist tool matches this search. Restricted targets are hidden.")
 
                 for msg in st.session_state.copilot_messages:
                     with st.chat_message(msg["role"]):
