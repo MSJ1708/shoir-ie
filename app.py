@@ -10490,7 +10490,7 @@ else:
                         })
 
                     _available_modules_count = sum(1 for row in _chat_module_rows if row["included"])
-                    _available_tools_count = sum(1 for row in _chat_tool_rows if row["target_allowed"] and row["module_allowed"])
+                    _entitled_tools_count = sum(1 for row in _chat_tool_rows if row["target_allowed"] and row["module_allowed"])
                     _locked_tools_count = sum(1 for row in _chat_tool_rows if not row["target_allowed"] or not row["module_allowed"])
                     _mapped_module_count = sum(
                         1 for row in _chat_tool_rows
@@ -10503,11 +10503,12 @@ else:
                         and not row["module_requirement"]
                         and row["tool"]["existing_module_or_route"] not in _chat_allowed_modules
                     )
+                    _entry_count = _entitled_tools_count - _catalog_only_count
                     st.caption(
                         f"{_available_modules_count}/{len(_chat_module_rows)} module(s) included in this package · "
-                        f"{_available_tools_count}/{len(_chat_tool_rows)} target(s) available · "
-                        f"{_locked_tools_count} locked · {_mapped_module_count} mapped-module entries · "
-                        f"{_catalog_only_count} catalogue-only entries."
+                        f"{_entitled_tools_count}/{len(_chat_tool_rows)} target(s) package-entitled · "
+                        f"{_entry_count} have a direct or mapped module entry · "
+                        f"{_catalog_only_count} catalogue-only · {_locked_tools_count} locked."
                     )
 
                     _module_tab, _tool_tab = st.tabs(["Modules", "100 specialist tool targets"])
