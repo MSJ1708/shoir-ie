@@ -10550,11 +10550,12 @@ else:
                                     {
                                         "ID": row["tool"]["tool_id"],
                                         "Tool": row["tool"]["canonical_name"],
-                                        "Access": "Included" if row["target_allowed"] else "Locked",
+                                        "Access": "Included" if row["target_allowed"] and row["module_allowed"] else "Locked / route blocked",
                                         "Mapped module access": "Allowed" if row["module_allowed"] else "Blocked",
                                         "Minimum package": row["tool"]["target_minimum_tier"],
                                         "Entry type": "Direct action" if row["execution_wired"] else "Mapped/catalogue",
                                         "Readiness": row["tool"]["implementation_status"],
+                                        "External setup": row["tool"]["external_dependency"],
                                     }
                                     for row in sorted(_chat_tool_rows, key=lambda x: x["tool"]["tool_id"])
                                 ]),
@@ -10565,7 +10566,7 @@ else:
                             _tool_options = {}
                             for _row in sorted(_chat_tool_rows, key=lambda x: (x["tool"]["workbench"], x["tool"]["tool_id"])):
                                 _tool = _row["tool"]
-                                _state = "Included" if _row["target_allowed"] else "Locked"
+                                _state = "Included" if _row["target_allowed"] and _row["module_allowed"] else "Locked / route blocked"
                                 _mode = "Direct Workbench action" if _row["execution_wired"] else "Mapped route / catalogue"
                                 _tool_options[
                                     f'{_tool["tool_id"]} · {_tool["canonical_name"]} — {_state} · {_tool["implementation_status"]} · {_mode}'
@@ -10583,6 +10584,7 @@ else:
                                 f'Minimum target package: {_selected_tool["target_minimum_tier"]} · '
                                 f'Readiness: {_selected_tool["implementation_status"]}'
                             )
+                            st.caption(f'External setup: {_selected_tool["external_dependency"]}')
                             if not _selected_tool_row["target_allowed"]:
                                 st.warning(
                                     f'This target requires {_selected_tool["target_minimum_tier"]}; '
