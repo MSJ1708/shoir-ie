@@ -10432,6 +10432,10 @@ else:
                         key="copilot_chat_include_locked",
                     )
                     _chat_allowed_modules = {str(value).strip() for value in allowed_modules if str(value).strip()}
+                    # Research Quality Center is a guarded multipage Research Pack page,
+                    # not a legacy shell MODULE_CATALOG entry.
+                    if tier_allows(_chat_current_tier, "Research Pack"):
+                        _chat_allowed_modules.add("Research Quality Center")
                     _chat_all_modules = set(_chat_allowed_modules)
                     if _chat_show_locked:
                         _chat_all_modules.update(MODULE_REQUIREMENTS)
@@ -10509,8 +10513,11 @@ else:
                             _selected_module_row = _module_options[_selected_module_label]
                             if _selected_module_row["included"]:
                                 if st.button("Open selected module", type="primary", use_container_width=True, key="copilot_chat_open_module"):
-                                    st.session_state["_shoir_requested_module"] = _selected_module_row["name"]
-                                    st.rerun()
+                                    if _selected_module_row["name"] == "Research Quality Center":
+                                        st.switch_page("pages/Research_Quality_Center.py")
+                                    else:
+                                        st.session_state["_shoir_requested_module"] = _selected_module_row["name"]
+                                        st.rerun()
                             else:
                                 st.warning(
                                     f'{_selected_module_row["name"]} requires {_selected_module_row["required"]}. '
@@ -10688,8 +10695,11 @@ else:
                             use_container_width=True,
                             key="copilot_chat_route_open_module_" + re.sub(r"[^a-z0-9]+", "_", _active_chat_module["module_name"].casefold()).strip("_"),
                         ):
-                            st.session_state["_shoir_requested_module"] = _active_chat_module["module_name"]
-                            st.rerun()
+                            if _active_chat_module["module_name"] == "Research Quality Center":
+                                st.switch_page("pages/Research_Quality_Center.py")
+                            else:
+                                st.session_state["_shoir_requested_module"] = _active_chat_module["module_name"]
+                                st.rerun()
 
 
     # Shared enterprise capability surfaces are integrated after native module rendering.
