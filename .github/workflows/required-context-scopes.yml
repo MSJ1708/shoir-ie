@@ -36,7 +36,7 @@ jobs:
           if grep -Eq '^(supabase/migrations/|tests/test_full_migration_history_postgres\.py$|\.github/workflows/migration-history-integration\.yml$)' <<< "$changed_files"; then
             migrations=true
           fi
-          if grep -Eq '^(shoir_research_data\.py$|shoir_supply_chain_workbench\.py$|shoir_supply_chain_advanced\.py$|tests/test_shoir_research_data\.py$|tests/test_shoir_supply_chain_uploads\.py$|tests/test_module_catalog_categories\.py$|requirements\.txt$)' <<< "$changed_files"; then
+          if grep -Eq '^(shoir_excel_foundation\.py|shoir_excel_runtime\.py|shoir_excel_studio\.py|shoir_industrial_workbook\.py|tests/test_excel_runtime\.py|tests/test_excel_studio(_enterprise|_foundation)?\.py|tests/test_industrial_workbook\.py|tests/test_workbook_import_failure_visibility\.py|requirements\.txt|\.github/workflows/required-context-scopes\.yml)$' <<< "$changed_files"; then
             excel=true
           fi
           if grep -Eq '^(supabase/production-backports/shoir-persistence-v9/|\.github/workflows/production-v9-security-backport\.yml$)' <<< "$changed_files"; then
@@ -113,15 +113,18 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip install pytest
-      - name: Compile spreadsheet and research intake modules
+      - name: Compile spreadsheet and workbook modules
         run: |
-          python -m py_compile shoir_research_data.py shoir_supply_chain_workbench.py shoir_supply_chain_advanced.py
+          python -m py_compile shoir_excel_foundation.py shoir_excel_runtime.py shoir_excel_studio.py shoir_industrial_workbook.py
       - name: Verify workbook intake, formula safety, identifiers and lineage
         run: |
           python -m pytest -q \
-            tests/test_shoir_research_data.py \
-            tests/test_shoir_supply_chain_uploads.py \
-            tests/test_module_catalog_categories.py
+            tests/test_excel_runtime.py \
+            tests/test_excel_studio.py \
+            tests/test_excel_studio_enterprise.py \
+            tests/test_excel_studio_foundation.py \
+            tests/test_industrial_workbook.py \
+            tests/test_workbook_import_failure_visibility.py
 
   production-v9-security-backport:
     name: production-v9-security-backport

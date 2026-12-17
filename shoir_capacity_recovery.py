@@ -354,6 +354,10 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
                 raise ValueError("CSV files must be 10 MiB or smaller.")
             upload_sha = hashlib.sha256(upload_bytes).hexdigest()
             if st.session_state.get("capacity_recovery_uploaded_sha") != upload_sha:
+                # Reset the prior editor widget state before this run creates
+                # the editor for the new source file. Otherwise Streamlit can
+                # retain the previous table and calculate against stale rows.
+                st.session_state.pop("capacity_recovery_events_editor", None)
                 imported = pd.read_csv(io.BytesIO(upload_bytes))
                 if len(imported) > MAX_CSV_ROWS or len(imported.columns) > MAX_CSV_COLUMNS:
                     raise ValueError(f"CSV exceeds the supported limit of {MAX_CSV_ROWS:,} rows and {MAX_CSV_COLUMNS} columns.")
@@ -361,6 +365,10 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
                 st.session_state["capacity_recovery_source_name"] = uploaded.name
                 st.session_state["capacity_recovery_source_type"] = "imported CSV"
                 st.session_state["capacity_recovery_uploaded_sha"] = upload_sha
+                # The first analysis runs automatically after the uploaded table
+                # is mounted in the editor; users should not need to discover a
+                # second hidden action before any result appears.
+                st.session_state["capacity_recovery_auto_analyze"] = True
                 st.session_state.pop("capacity_recovery_result", None)
                 st.session_state["capacity_recovery_line_metrics"] = pd.DataFrame()
                 st.session_state["capacity_recovery_scenario"] = pd.DataFrame()
@@ -389,17 +397,31 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
         help="A what-if assumption only. It does not assert that this reduction is achievable.",
         key="capacity_recovery_reduction_pct",
     )
-    if st.button("Validate and analyze capacity", type="primary", use_container_width=True,
-                 key="capacity_recovery_analyze"):
-        result = analyze_capacity_recovery(
-            edited,
-            downtime_reduction_fraction=reduction_pct / 100.0,
-            source_name=st.session_state.get("capacity_recovery_source_name", "user-provided production data"),
-            source_type=st.session_state.get("capacity_recovery_source_type", "user-entered data"),
-        )
-        st.session_state["capacity_recovery_result"] = result
-        st.session_state["capacity_recovery_line_metrics"] = result["line_metrics"]
-        st.session_state["capacity_recovery_scenario"] = result["recovery_scenario"]
+    auto_analyze = bool(st.session_state.pop("capacity_recovery_auto_analyze", False))
+    run_clicked = st.button(
+        "Run / refresh capacity analysis",
+        type="primary",
+        use_container_width=True,
+        key="capacity_recovery_analyze",
+        help="Upload runs the first analysis automatically. Use this button after editing the table or scenario assumptions.",
+    )
+    if run_clicked or auto_analyze:
+        try:
+            result = analyze_capacity_recovery(
+                edited,
+                downtime_reduction_fraction=reduction_pct / 100.0,
+                source_name=st.session_state.get("capacity_recovery_source_name", "user-provided production data"),
+                source_type=st.session_state.get("capacity_recovery_source_type", "user-entered data"),
+            )
+            st.session_state["capacity_recovery_result"] = result
+            st.session_state["capacity_recovery_line_metrics"] = result["line_metrics"]
+            st.session_state["capacity_recovery_scenario"] = result["recovery_scenario"]
+        except Exception as exc:
+            st.session_state.pop("capacity_recovery_result", None)
+            st.error(
+                "Capacity analysis could not be completed. Review the input validation messages and try again. "
+                f"Details: {type(exc).__name__}: {exc}"
+            )
 
     result = st.session_state.get("capacity_recovery_result")
     if result and result.get("evidence"):

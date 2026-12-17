@@ -832,3 +832,33 @@ def test_workbench_runs_rnle_ergonomics_screen():
         "SAVED_LOCAL_FALLBACK", "SAVED_MANAGED_WORKSPACE", "SESSION_ONLY",
         "SAVE_FAILED", "SAVE_PENDING", "SAVE_STATUS_NOT_CONFIRMED",
     }
+
+
+
+def test_workbench_searches_oee_by_friendly_name_not_internal_id():
+    from streamlit.testing.v1 import AppTest
+
+    page = ROOT / "pages" / "Industrial_Engineering_Workbench.py"
+    at = AppTest.from_file(page, default_timeout=90)
+    at.session_state["current_user"] = "friendly-name-checker"
+    at.session_state["authenticated"] = True
+    at.session_state["user_tier"] = "Research Pack"
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+
+    at.text_input(key="shoir_100_tool_query").set_value("OEE and Loss Analysis")
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+
+    options = at.selectbox(key="shoir_100_tool_inspector").options
+    assert any("OEE and Loss Analysis" in str(option) for option in options)
+    assert len(options) == 1, f"Friendly-name search should narrow to OEE, found: {options}"
+
+    at.selectbox(key="shoir_100_tool_inspector").select(options[0])
+    at.run(timeout=90)
+    at.button(key="tool026_run").click()
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+    result = at.session_state.get("shoir_tool_result_T026")
+    assert result is not None
+    assert result["oee_pct"] == pytest.approx(79.1666666667)

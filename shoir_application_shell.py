@@ -376,6 +376,39 @@ def _global_module_button_key(module_name: str) -> str:
     return f"shoir_global_module_{digest}"
 
 
+def _global_tool_button_key(tool_id: str) -> str:
+    """Return a stable, tool-specific key for a global engineering-tool result."""
+    digest = hashlib.sha256(str(tool_id).strip().upper().encode("utf-8")).hexdigest()[:16]
+    return f"shoir_global_tool_{digest}"
+
+
+def _open_workbench_tool(tool: Mapping[str, Any], tier: str) -> bool:
+    """Open a named specialist tool in Workbench after checking its real entitlement."""
+    from shoir_tool_registry import tier_allows_tool
+
+    tool_id = str(tool.get("tool_id") or "").strip().upper()
+    name = str(tool.get("canonical_name") or "").strip()
+    if not tool_id or not name:
+        st.error("This engineering-tool result is missing its registry identity.")
+        return False
+    if not tier_allows_tool(tier, tool_id):
+        st.warning(
+            f"{name} requires the {tool.get('target_minimum_tier', 'configured')} package. "
+            "The tool is visible for discovery but cannot be launched on this account."
+        )
+        return False
+
+    # Set every widget value before changing pages. The Workbench reads this
+    # exact friendly-name selection and opens the directory automatically.
+    st.session_state["shoir_100_tool_query"] = name
+    st.session_state["shoir_100_tool_workbench"] = "All workbenches"
+    st.session_state["shoir_100_tool_status"] = "All statuses"
+    st.session_state["shoir_100_tool_inspector"] = f"{tool_id} · {name}"
+    st.session_state["shoir_expand_target_directory"] = True
+    st.switch_page("pages/Industrial_Engineering_Workbench.py")
+    return True
+
+
 def _ensure_requested_module_choice(
     choices: Sequence[str],
     requested_module: str,
@@ -404,6 +437,7 @@ def _resolve_requested_module_selection(
 def render_global_search(
     allowed_modules: Sequence[str],
     module_metadata: Mapping[str, Any] | None = None,
+    tier: str = "Starter",
 ) -> None:
     """Search modules and durable engineering objects from the same shell."""
     # Apply pending widget resets before constructing their Streamlit widgets.
@@ -411,7 +445,7 @@ def render_global_search(
         st.session_state["shoir_shell_global_search"] = ""
     query = st.text_input(
         "⌘ Search Shoir-IE",
-        placeholder="Search modules, datasets, runs, decisions…",
+        placeholder="Search modules, engineering tools, datasets, runs, decisions…",
         key="shoir_shell_global_search",
     )
     if not query.strip():
@@ -421,6 +455,11 @@ def render_global_search(
         m for m in allowed_modules
         if term in str(m).lower() or term in module_group(str(m), module_metadata).lower()
     ]
+    try:
+        from shoir_tool_registry import find_tool
+        tool_hits = list(find_tool(query))
+    except Exception:
+        tool_hits = []
     dataset_hits = _query_df(
         """SELECT dataset_id,name,source,owner,updated_at
            FROM os160_datasets ORDER BY updated_at DESC LIMIT 500"""
@@ -460,6 +499,23 @@ def render_global_search(
                     # instantiated; changing it after rendering causes Streamlit errors.
                     st.session_state["_shoir_clear_global_search_before_render"] = True
                     st.rerun()
+        if tool_hits:
+            st.markdown("**Engineering tools — search by name**")
+            for tool in tool_hits[:12]:
+                tool_id = str(tool.get("tool_id") or "")
+                tool_name = str(tool.get("canonical_name") or tool_id)
+                required_tier = str(tool.get("target_minimum_tier") or "Configured")
+                from shoir_tool_registry import tier_allows_tool
+                can_open = tier_allows_tool(tier, tool_id)
+                if can_open:
+                    if st.button(
+                        f"Open · {tool_name}",
+                        key=_global_tool_button_key(tool_id),
+                        use_container_width=True,
+                    ):
+                        _open_workbench_tool(tool, tier)
+                else:
+                    st.caption(f"🔒 {tool_name} · Requires {required_tier}")
         if not dataset_hits.empty:
             st.markdown("**Datasets**")
             st.dataframe(dataset_hits.head(20), use_container_width=True, hide_index=True)
@@ -469,7 +525,7 @@ def render_global_search(
         if not decision_hits.empty:
             st.markdown("**Decisions**")
             st.dataframe(decision_hits.head(20), use_container_width=True, hide_index=True)
-        if not module_hits and dataset_hits.empty and run_hits.empty and decision_hits.empty:
+        if not module_hits and not tool_hits and dataset_hits.empty and run_hits.empty and decision_hits.empty:
             st.info("No matching engineering objects were found.")
 
 
@@ -1041,12 +1097,37 @@ def render_application_shell(
 
         st.markdown("#### Module Launcher")
         search = st.text_input(
-            "⌕ Search modules",
+            "⌕ Search modules and tools",
             value="",
-            placeholder="Excel, forecasting, quality, MILP…",
+            placeholder="OEE, bottleneck, inventory policy, simulation…",
             key="shoir_shell_module_search",
             label_visibility="collapsed",
         )
+
+        # Registry tools are searchable here by their actual names and use cases.
+        # They are routed into the established specialist Workbench, not guessed
+        # from a marketing label or executed inside the navigation control.
+        if search.strip():
+            try:
+                from shoir_tool_registry import find_tool, tier_allows_tool
+                sidebar_tool_hits = list(find_tool(search))
+            except Exception:
+                sidebar_tool_hits = []
+            if sidebar_tool_hits:
+                st.caption("Engineering tool matches")
+                for tool in sidebar_tool_hits[:5]:
+                    tool_id = str(tool.get("tool_id") or "")
+                    tool_name = str(tool.get("canonical_name") or tool_id)
+                    required_tier = str(tool.get("target_minimum_tier") or "Configured")
+                    if tier_allows_tool(tier, tool_id):
+                        if st.button(
+                            f"Open · {tool_name}",
+                            key="shoir_sidebar_tool_" + tool_id,
+                            use_container_width=True,
+                        ):
+                            _open_workbench_tool(tool, tier)
+                    else:
+                        st.caption(f"🔒 {tool_name} · Requires {required_tier}")
 
         recent = _recent_modules(allowed_modules)
         recent_choice = "—"
@@ -1096,6 +1177,17 @@ def render_application_shell(
             st.caption(f"No modules match this section and search for the {tier} plan. Clear the search or switch sections.")
 
         st.markdown("---")
+        if st.button(
+            "🧰 Open Engineering Workbench",
+            use_container_width=True,
+            key="shoir_shell_open_engineering_workbench",
+        ):
+            st.session_state["shoir_100_tool_query"] = ""
+            st.session_state["shoir_100_tool_workbench"] = "All workbenches"
+            st.session_state["shoir_100_tool_status"] = "All statuses"
+            st.session_state["shoir_expand_target_directory"] = True
+            st.switch_page("pages/Industrial_Engineering_Workbench.py")
+
         action_cols = st.columns(2)
         with action_cols[0]:
             if st.button("＋ New study", use_container_width=True, key="shoir_shell_new_study"):
@@ -1186,7 +1278,7 @@ def render_application_shell(
         )
 
     render_application_header(username, tier, selected_module)
-    render_global_search(allowed_modules, module_metadata)
+    render_global_search(allowed_modules, module_metadata, tier=tier)
     return selected_module, surface
 
 

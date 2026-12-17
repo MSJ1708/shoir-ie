@@ -22,7 +22,7 @@ import streamlit as st
 import html
 
 from industrial_platform import render_module, PLATFORM_CATALOG, init_platform_db
-from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access
+from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access, find_tool
 from shoir_tool_trust_center import (classify_diagnostic, summarize_capability_registry, search_tool_help, build_redacted_support_bundle, redact_diagnostic_text)
 from shoir_ergonomics import calculate_rnle_lifting_index
 from shoir_remaining_tool_engines import get_tool_example_json, run_additional_tool
@@ -320,12 +320,13 @@ with top4:
 
 # Progressive-disclosure directory: keep the established shell and module routes intact.
 # This is a truthful capability directory, not permission to run a foundation-only tool.
-_expand_target_directory = bool(st.session_state.pop("shoir_expand_target_directory", False))
-with st.expander("🧭 100-tool directory & readiness", expanded=_expand_target_directory):
+_expand_target_directory = bool(st.session_state.pop("shoir_expand_target_directory", True))
+with st.expander("🧭 Engineering tools — searchable by name", expanded=_expand_target_directory):
     st.caption(
-        "Browse the target tool set within the existing Workbench. Readiness reflects the source audit, "
-        "not a promise of authenticated end-to-end verification. Tools marked Foundation or Missing are "
-        "not represented as operational; use the mapped existing module only for the behavior it actually supports."
+        "Search by the tool's normal name or the industrial problem you need to solve (for example, "
+        "'OEE and Loss Analysis', 'Bottleneck and Constraint Analyzer', or 'Inventory Policy Optimizer'). "
+        "Internal IDs are references only. Readiness is shown honestly; a listed target is not automatically "
+        "a fully verified hosted capability."
     )
     status_counts = tool_status_counts()
     s1, s2, s3, s4 = st.columns(4)
@@ -335,7 +336,11 @@ with st.expander("🧭 100-tool directory & readiness", expanded=_expand_target_
     s4.metric("Verified end-to-end", status_counts.get("VERIFIED_WORKING", 0))
     d1, d2, d3 = st.columns([2, 1, 1])
     with d1:
-        tool_query = st.text_input("Find a tool or use case", key="shoir_100_tool_query")
+        tool_query = st.text_input(
+            "Search by tool name or problem",
+            placeholder="OEE and Loss Analysis, bottleneck, spare parts, discrete-event simulation…",
+            key="shoir_100_tool_query",
+        )
     with d2:
         tool_workbenches = ["All workbenches"] + sorted({str(item["workbench"]) for item in TOOL_TARGETS})
         tool_workbench_filter = st.selectbox("Workbench", tool_workbenches, key="shoir_100_tool_workbench")
@@ -345,14 +350,10 @@ with st.expander("🧭 100-tool directory & readiness", expanded=_expand_target_
         )
 
     directory_rows = []
-    q = tool_query.strip().casefold()
+    q = tool_query.strip()
+    matching_tool_ids = {item["tool_id"] for item in find_tool(q)} if q else None
     for item in TOOL_TARGETS:
-        searchable = " ".join((
-            item["tool_id"], item["canonical_name"], item["workbench"],
-            item["existing_module_or_route"], item["calculation_or_action"],
-            item["input_contract"], item["output_contract"],
-        )).casefold()
-        if q and q not in searchable:
+        if matching_tool_ids is not None and item["tool_id"] not in matching_tool_ids:
             continue
         if tool_workbench_filter != "All workbenches" and item["workbench"] != tool_workbench_filter:
             continue

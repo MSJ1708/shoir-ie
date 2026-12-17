@@ -1,0 +1,87 @@
+"""Regression coverage for user-facing specialist tool discovery and launch."""
+from pathlib import Path
+
+from shoir_tool_registry import TOOL_TARGETS, find_tool
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_factory_rescue_tools_are_searchable_by_their_human_names():
+    expected = {
+        "OEE and Loss Analysis": "T026",
+        "Bottleneck and Constraint Analyzer": "T025",
+        "Spare Parts and Criticality Planner": "T045",
+        "Inventory Policy Optimizer": "T055",
+        "Warehouse Slotting and Picking Optimizer": "T059",
+        "Discrete-Event Simulation": "T071",
+        "Discrete Event Simulation": "T071",
+        "discrete events emulation": "T071",
+        "Engineering Economics Calculator": "T081",
+    }
+    for query, tool_id in expected.items():
+        matches = find_tool(query)
+        assert any(item["tool_id"] == tool_id for item in matches), (
+            f"{query!r} did not find its specialist tool by its friendly name."
+        )
+
+
+def test_primary_shell_exposes_workbench_and_name_based_tool_launch():
+    shell_source = (ROOT / "shoir_application_shell.py").read_text(encoding="utf-8")
+    assert "Search modules and tools" in shell_source
+    assert "Search modules, engineering tools, datasets, runs, decisions" in shell_source
+    assert "Engineering tool matches" in shell_source
+    assert "Engineering Workbench" in shell_source
+    assert "def _open_workbench_tool(" in shell_source
+    assert 'st.switch_page("pages/Industrial_Engineering_Workbench.py")' in shell_source
+
+
+def test_production_csv_upload_triggers_first_capacity_analysis():
+    source = (ROOT / "shoir_capacity_recovery.py").read_text(encoding="utf-8")
+    assert 'st.session_state["capacity_recovery_auto_analyze"] = True' in source
+    assert 'st.session_state.pop("capacity_recovery_events_editor", None)' in source
+    assert 'auto_analyze = bool(st.session_state.pop("capacity_recovery_auto_analyze", False))' in source
+    assert "if run_clicked or auto_analyze:" in source
+
+
+
+def test_all_100_tools_are_searchable_by_their_canonical_human_names():
+    assert len(TOOL_TARGETS) == 100
+    for tool in TOOL_TARGETS:
+        matches = find_tool(tool["canonical_name"])
+        assert any(match["tool_id"] == tool["tool_id"] for match in matches), (
+            f"{tool['tool_id']} — {tool['canonical_name']} is not findable by its full name."
+        )
+
+
+def test_workbench_shows_all_100_tools_in_the_open_directory_by_default():
+    from streamlit.testing.v1 import AppTest
+
+    page = ROOT / "pages" / "Industrial_Engineering_Workbench.py"
+    at = AppTest.from_file(page, default_timeout=90)
+    at.session_state["current_user"] = "all-tools-directory-checker"
+    at.session_state["authenticated"] = True
+    at.session_state["user_tier"] = "Enterprise Plus Tier"
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+
+    inspector = at.selectbox(key="shoir_100_tool_inspector")
+    options = list(inspector.options)
+    assert len(options) == 100, f"Expected 100 visible directory entries, got {len(options)}."
+    assert any("Discrete-Event Simulation" in str(option) for option in options)
+    assert any("Bottleneck and Constraint Analyzer" in str(option) for option in options)
+    assert any("OEE and Loss Analysis" in str(option) for option in options)
+
+    # People often omit punctuation or search by a spoken description.
+    at.text_input(key="shoir_100_tool_query").set_value("Discrete Event Simulation")
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+    filtered_options = list(at.selectbox(key="shoir_100_tool_inspector").options)
+    assert len(filtered_options) == 1
+    assert "Discrete-Event Simulation" in str(filtered_options[0])
+
+    at.text_input(key="shoir_100_tool_query").set_value("discrete events emulation")
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+    alias_options = list(at.selectbox(key="shoir_100_tool_inspector").options)
+    assert len(alias_options) == 1
+    assert "Discrete-Event Simulation" in str(alias_options[0])

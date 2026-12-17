@@ -4,6 +4,11 @@ on:
   pull_request:
     paths:
       - "app.py"
+      - "shoir_application_shell.py"
+      - "shoir_tool_registry.py"
+      - "pages/Industrial_Engineering_Workbench.py"
+      - "shoir_capacity_recovery.py"
+      - "tests/test_shoir_tool_search.py"
       - "supabase/migrations/**"
       - "tests/test_atomic_subscription_migration_postgres.py"
       - "tests/test_full_migration_history_postgres.py"
@@ -18,6 +23,11 @@ on:
     branches: [main]
     paths:
       - "app.py"
+      - "shoir_application_shell.py"
+      - "shoir_tool_registry.py"
+      - "pages/Industrial_Engineering_Workbench.py"
+      - "shoir_capacity_recovery.py"
+      - "tests/test_shoir_tool_search.py"
       - "supabase/migrations/**"
       - "tests/test_atomic_subscription_migration_postgres.py"
       - "tests/test_full_migration_history_postgres.py"
