@@ -354,6 +354,10 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
                 raise ValueError("CSV files must be 10 MiB or smaller.")
             upload_sha = hashlib.sha256(upload_bytes).hexdigest()
             if st.session_state.get("capacity_recovery_uploaded_sha") != upload_sha:
+                # Reset the prior editor widget state before this run creates
+                # the editor for the new source file. Otherwise Streamlit can
+                # retain the previous table and calculate against stale rows.
+                st.session_state.pop("capacity_recovery_events_editor", None)
                 imported = pd.read_csv(io.BytesIO(upload_bytes))
                 if len(imported) > MAX_CSV_ROWS or len(imported.columns) > MAX_CSV_COLUMNS:
                     raise ValueError(f"CSV exceeds the supported limit of {MAX_CSV_ROWS:,} rows and {MAX_CSV_COLUMNS} columns.")
