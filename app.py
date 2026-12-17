@@ -10457,9 +10457,12 @@ else:
                             continue
                         _route = str(_tool.get("existing_module_or_route") or "").strip()
                         _module_requirement = module_required_tier(_route) if _route else None
+                        # A native module tier applies only when the mapped route
+                        # exactly identifies a governed module. Workbench routes are
+                        # governed by the tool's own stable-ID entitlement.
                         _module_allowed = (
                             tier_allows(_chat_current_tier, _module_requirement)
-                            if _module_requirement else (_route in _chat_allowed_modules)
+                            if _module_requirement else True
                         )
                         _execution_wired = "require_tool_access" in str(_tool.get("entitlement_enforcement_points") or "")
                         _searchable = " ".join((
