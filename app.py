@@ -10721,8 +10721,11 @@ else:
                                 use_container_width=True,
                                 key="copilot_chat_route_open_module_" + _active_chat_route["tool_id"],
                             ):
-                                st.session_state["_shoir_requested_module"] = _active_chat_route["module_name"]
-                                st.rerun()
+                                if _active_chat_route["module_name"] == "Research Quality Center":
+                                    st.switch_page("pages/Research_Quality_Center.py")
+                                else:
+                                    st.session_state["_shoir_requested_module"] = _active_chat_route["module_name"]
+                                    st.rerun()
 
                 _active_chat_module = st.session_state.get("copilot_chat_module_route")
                 if isinstance(_active_chat_module, dict) and _active_chat_module.get("status") == "available":
