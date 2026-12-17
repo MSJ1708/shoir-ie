@@ -51,6 +51,8 @@ MODULE_REQUIREMENTS = {
     "Excel Data Cleaning & Import": "Starter",
     "Industrial Workbook": "Starter",
     "Research AI": "Research Pack",
+    # Streamlit multipage research workspace; it is not a shell MODULE_CATALOG item.
+    "Research Quality Center": "Research Pack",
     "Statistical Hypothesis Testing": "Research Pack",
     "Literature & Citation Matrix": "Research Pack",
     "Advanced Regression Analysis": "Research Pack",
