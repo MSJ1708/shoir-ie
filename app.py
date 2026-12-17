@@ -72,7 +72,7 @@ except ImportError:
                 seen.add(label)
                 result.append(label)
         return result
-from shoir_copilot_orchestrator import build_workflow_plan, recommend_module, run_orchestration, stage_copilot_decision
+from shoir_copilot_orchestrator import build_workflow_plan, recommend_module, run_orchestration, stage_copilot_decision, resolve_chat_tool_route
 from shoir_digital_thread import render_global_project_digital_thread
 from shoir_enterprise_services import render_enterprise_bridge
 # Load the persistence module first, then validate its complete public contract.
@@ -10370,18 +10370,113 @@ else:
                         if not platform_tier_allows(current_tier, required_tier):
                             st.warning(f"🔒 This module requires **{required_tier}**. Your current tier is **{current_tier}**. Upgrade in Subscriptions to unlock it.")
                 st.markdown("### 💬 Copilot")
+                # Chat is also a module-navigation entry point. The resolver is
+                # deterministic and uses the canonical tool registry + tier gate;
+                # it never executes a calculation merely because a user typed it.
+                with st.expander("🧭 Browse modules available on your current package", expanded=False):
+                    _chat_module_query = st.text_input(
+                        "Filter available modules",
+                        key="copilot_chat_module_search",
+                        placeholder="Try bottleneck, simulation, inventory, quality...",
+                    )
+                    _chat_modules = sorted(
+                        str(item) for item in allowed_modules
+                        if str(item).strip()
+                        and _chat_module_query.strip().casefold() in str(item).casefold()
+                    )
+                    st.caption(f"{len(_chat_modules)} matching module(s) available on your current package.")
+                    if _chat_modules:
+                        _chat_selected_module = st.selectbox(
+                            "Select a module to open",
+                            _chat_modules,
+                            key="copilot_chat_module_choice",
+                        )
+                        if st.button(
+                            "Open selected module",
+                            use_container_width=True,
+                            key="copilot_chat_open_selected_module",
+                        ):
+                            if _chat_selected_module in allowed_modules:
+                                st.session_state["_shoir_requested_module"] = _chat_selected_module
+                                st.rerun()
+                    else:
+                        st.info("No available module matches this filter. Package-gated modules are not shown here.")
+
                 for msg in st.session_state.copilot_messages:
                     with st.chat_message(msg["role"]):
                         st.markdown(msg["content"])
-                if prompt := st.chat_input("Ask Copilot to clean, analyze, recommend a module, or run an available command"):
+                if prompt := st.chat_input("Ask about a module or engineering task — e.g. bottleneck, OEE, value stream mapping, supplier scorecard"):
+                    st.session_state["copilot_chat_route"] = None
                     st.session_state.copilot_messages.append({"role":"user","content":prompt})
                     with st.chat_message("user"):
                         st.markdown(prompt)
                     with st.chat_message("assistant"):
-                        with st.spinner("Copilot is working..."):
-                            reply=get_copilot_response(prompt,st.session_state.copilot_messages)
+                        with st.spinner("Copilot is checking the module catalogue and your package access..."):
+                            try:
+                                _chat_route = resolve_chat_tool_route(
+                                    prompt,
+                                    str(st.session_state.get("user_tier", tier_val)),
+                                    [str(item) for item in allowed_modules],
+                                )
+                            except Exception:
+                                _chat_route = None
+
+                            if _chat_route and _chat_route.get("status") == "locked":
+                                reply = (
+                                    f"🔒 **{_chat_route['tool_label']}** requires the **{_chat_route['required_tier']}** package. "
+                                    f"Your current package is **{st.session_state.get('user_tier', tier_val)}**. "
+                                    "I have not opened or executed this tool. You can still browse modules included in your current package."
+                                )
+                            elif _chat_route and _chat_route.get("status") == "available":
+                                st.session_state["copilot_chat_route"] = _chat_route
+                                reply = (
+                                    f"**I found the matching engineering tool: {_chat_route['tool_label']}**\n\n"
+                                    f"**Minimum package:** {_chat_route['required_tier']}\n\n"
+                                    f"**Current readiness:** {_chat_route['implementation_status']}\n\n"
+                                    f"**Mapped route:** {_chat_route['mapped_route']}\n\n"
+                                    "Use the navigation button below to open the real module or focused Workbench form. "
+                                    "Chat has only found the route; it has **not** run the calculation."
+                                )
+                            else:
+                                reply=get_copilot_response(prompt,st.session_state.copilot_messages)
                         st.markdown(reply)
                     st.session_state.copilot_messages.append({"role":"assistant","content":reply})
+
+                _active_chat_route = st.session_state.get("copilot_chat_route")
+                if isinstance(_active_chat_route, dict) and _active_chat_route.get("status") == "available":
+                    with st.container(border=True):
+                        st.markdown(f"**Open {_active_chat_route['tool_label']}**")
+                        st.caption(_active_chat_route.get("readiness_note", "Check the target readiness and assumptions before relying on it."))
+                        _route_left, _route_right = st.columns(2 if _active_chat_route.get("route_kind") == "module" else 1)
+                        if _active_chat_route.get("route_kind") == "module":
+                            with _route_left:
+                                if st.button(
+                                    f"Open {_active_chat_route['module_name']}",
+                                    type="primary",
+                                    use_container_width=True,
+                                    key="copilot_chat_open_module_" + _active_chat_route["tool_id"],
+                                ):
+                                    st.session_state["_shoir_requested_module"] = _active_chat_route["module_name"]
+                                    st.rerun()
+                            with _route_right:
+                                if st.button(
+                                    f"Open {_active_chat_route['tool_id']} in Workbench",
+                                    use_container_width=True,
+                                    key="copilot_chat_open_tool_" + _active_chat_route["tool_id"],
+                                ):
+                                    st.session_state["shoir_100_tool_query"] = _active_chat_route["canonical_name"]
+                                    st.session_state["shoir_100_tool_inspector"] = _active_chat_route["tool_label"]
+                                    st.switch_page("pages/Industrial_Engineering_Workbench.py")
+                        else:
+                            if st.button(
+                                f"Open {_active_chat_route['tool_id']} in Industrial Engineering Workbench",
+                                type="primary",
+                                use_container_width=True,
+                                key="copilot_chat_open_tool_" + _active_chat_route["tool_id"],
+                            ):
+                                st.session_state["shoir_100_tool_query"] = _active_chat_route["canonical_name"]
+                                st.session_state["shoir_100_tool_inspector"] = _active_chat_route["tool_label"]
+                                st.switch_page("pages/Industrial_Engineering_Workbench.py")
 
 
     # Shared enterprise capability surfaces are integrated after native module rendering.
