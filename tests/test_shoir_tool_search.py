@@ -1,0 +1,39 @@
+"""Regression coverage for user-facing specialist tool discovery and launch."""
+from pathlib import Path
+
+from shoir_tool_registry import find_tool
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_factory_rescue_tools_are_searchable_by_their_human_names():
+    expected = {
+        "OEE and Loss Analysis": "T026",
+        "Bottleneck and Constraint Analyzer": "T025",
+        "Spare Parts and Criticality Planner": "T045",
+        "Inventory Policy Optimizer": "T055",
+        "Warehouse Slotting and Picking Optimizer": "T059",
+        "Discrete-Event Simulation": "T071",
+        "Engineering Economics Calculator": "T081",
+    }
+    for query, tool_id in expected.items():
+        matches = find_tool(query)
+        assert any(item["tool_id"] == tool_id for item in matches), (
+            f"{query!r} did not find its specialist tool by its friendly name."
+        )
+
+
+def test_primary_shell_exposes_workbench_and_name_based_tool_launch():
+    shell_source = (ROOT / "shoir_application_shell.py").read_text(encoding="utf-8")
+    assert "Search modules and tools" in shell_source
+    assert "Engineering tool matches" in shell_source
+    assert "Engineering Workbench" in shell_source
+    assert "def _open_workbench_tool(" in shell_source
+    assert 'st.switch_page("pages/Industrial_Engineering_Workbench.py")' in shell_source
+
+
+def test_production_csv_upload_triggers_first_capacity_analysis():
+    source = (ROOT / "shoir_capacity_recovery.py").read_text(encoding="utf-8")
+    assert 'st.session_state["capacity_recovery_auto_analyze"] = True' in source
+    assert 'auto_analyze = bool(st.session_state.pop("capacity_recovery_auto_analyze", False))' in source
+    assert "if run_clicked or auto_analyze:" in source
