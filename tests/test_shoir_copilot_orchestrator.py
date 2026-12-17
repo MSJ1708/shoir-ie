@@ -296,8 +296,11 @@ def test_chat_surface_exposes_expanded_searchable_module_and_full_target_catalog
     assert 'Browse all modules and engineering tools in your package", expanded=True' in source
     assert "for _tool in TOOL_TARGETS:" in source
     assert "MODULE_REQUIREMENTS" in source
-    assert "include_locked" in source or "copilot_chat_include_locked" in source
+    assert "copilot_chat_include_locked" in source
+    assert 'value=True,\n                        key="copilot_chat_include_locked"' in source
     assert "not wired to a direct T-code execution action" in source
+    assert 'st.switch_page("pages/Research_Quality_Center.py")' in source
+    assert '"Catalogue only"' in source
 
 
 
