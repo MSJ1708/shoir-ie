@@ -299,3 +299,11 @@ def test_chat_surface_exposes_expanded_searchable_module_and_full_target_catalog
     assert "include_locked" in source or "copilot_chat_include_locked" in source
     assert "not wired to a direct T-code execution action" in source
 
+
+
+
+def test_chat_does_not_guess_on_single_generic_module_or_tool_word():
+    assert resolve_chat_module_route("simulation", "Enterprise", ["Simulation Experiment Companion"]) is None
+    assert resolve_chat_tool_route("inventory", "Mid-Tier Pro", []) is None
+    assert resolve_chat_tool_route("bottleneck", "Mid-Tier Pro", [])["tool_id"] == "T025"
+    assert resolve_chat_module_route("poster", "Research Pack", ["Research Poster Studio"])["module_name"] == "Research Poster Studio"
