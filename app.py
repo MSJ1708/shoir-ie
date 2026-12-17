@@ -10501,6 +10501,19 @@ else:
                     _module_tab, _tool_tab = st.tabs(["Modules", "100 specialist tool targets"])
                     with _module_tab:
                         if _chat_module_rows:
+                            st.dataframe(
+                                pd.DataFrame([
+                                    {
+                                        "Module": row["name"],
+                                        "Access": "Included" if row["included"] else "Locked",
+                                        "Minimum package": row["required"],
+                                    }
+                                    for row in _chat_module_rows
+                                ]),
+                                use_container_width=True,
+                                hide_index=True,
+                                height=280,
+                            )
                             _module_options = {
                                 f'{"✓ Included" if row["included"] else "🔒 Locked"} · {row["name"]} — {row["required"]}': row
                                 for row in _chat_module_rows
@@ -10532,6 +10545,23 @@ else:
                             f"and {_catalog_only_count} target(s) that are listed but do not have a direct T-code runner."
                         )
                         if _chat_tool_rows:
+                            st.dataframe(
+                                pd.DataFrame([
+                                    {
+                                        "ID": row["tool"]["tool_id"],
+                                        "Tool": row["tool"]["canonical_name"],
+                                        "Access": "Included" if row["target_allowed"] else "Locked",
+                                        "Mapped module access": "Allowed" if row["module_allowed"] else "Blocked",
+                                        "Minimum package": row["tool"]["target_minimum_tier"],
+                                        "Entry type": "Direct action" if row["execution_wired"] else "Mapped/catalogue",
+                                        "Readiness": row["tool"]["implementation_status"],
+                                    }
+                                    for row in sorted(_chat_tool_rows, key=lambda x: x["tool"]["tool_id"])
+                                ]),
+                                use_container_width=True,
+                                hide_index=True,
+                                height=360,
+                            )
                             _tool_options = {}
                             for _row in sorted(_chat_tool_rows, key=lambda x: (x["tool"]["workbench"], x["tool"]["tool_id"])):
                                 _tool = _row["tool"]
