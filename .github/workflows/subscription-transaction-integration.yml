@@ -3,6 +3,7 @@ name: Subscription transaction integration
 on:
   pull_request:
     paths:
+      - "app.py"
       - "supabase/migrations/**"
       - "tests/test_atomic_subscription_migration_postgres.py"
       - "tests/test_full_migration_history_postgres.py"
@@ -16,6 +17,7 @@ on:
   push:
     branches: [main]
     paths:
+      - "app.py"
       - "supabase/migrations/**"
       - "tests/test_atomic_subscription_migration_postgres.py"
       - "tests/test_full_migration_history_postgres.py"
