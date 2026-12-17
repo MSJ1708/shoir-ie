@@ -340,7 +340,7 @@ def test_every_app_module_follows_the_shared_allow_deny_matrix_for_all_tiers():
             if tier_allows(current_tier, required_tier)
         }
         assert actual == expected, f"Tier policy mismatch for {current_tier}"
-\n
+
 
 def test_research_quality_center_multipage_access_is_research_pack_only():
     assert module_required_tier("Research Quality Center") == "Research Pack"
