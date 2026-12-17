@@ -153,7 +153,7 @@ def resolve_chat_tool_route(
     if not normalized:
         return None
 
-    from shoir_tool_registry import TOOL_TARGETS, get_tool, tier_allows_tool
+    from shoir_tool_registry import TOOL_TARGETS, tier_allows_tool
     from shoir_tier_capabilities import module_required_tier, tier_allows
 
     matches: list[tuple[int, str, dict[str, Any]]] = []
@@ -189,11 +189,14 @@ def resolve_chat_tool_route(
     required_tier = str(tool.get("target_minimum_tier") or "Unknown")
     route_name = str(tool.get("existing_module_or_route") or "").strip()
     available = {str(name).strip().casefold() for name in (allowed_modules or []) if str(name).strip()}
-    route_is_module = bool(route_name) and not route_name.casefold().startswith(("workbench", "pages/")) and route_name.casefold() in available
+    native_required_tier = module_required_tier(route_name) if route_name else None
+    route_is_module = bool(route_name) and not route_name.casefold().startswith(("workbench", "pages/")) and (
+        route_name.casefold() in available or native_required_tier is not None
+    )
 
     # Enforce both the target tool's package and the mapped legacy module's
     # native package. Missing module policy is a fail-closed state, not free access.
-    native_required_tier = module_required_tier(route_name) if route_is_module else None
+    native_required_tier = native_required_tier if route_is_module else None
     target_allowed = tier_allows_tool(tier, tool_id)
     native_allowed = (
         bool(native_required_tier) and tier_allows(tier, native_required_tier)
