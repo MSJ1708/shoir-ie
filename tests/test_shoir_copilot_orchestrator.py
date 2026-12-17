@@ -263,14 +263,15 @@ def test_chat_discovers_supply_chain_and_simulation_companion_at_their_packages(
     assert simulation["module_name"] == "Simulation Experiment Companion"
 
 
-def test_chat_research_quality_alias_resolves_only_to_research_ai():
+def test_chat_research_quality_alias_resolves_to_guarded_quality_center_page():
     route = resolve_chat_module_route(
         "open research quality center",
         "Research Pack",
-        ["Research AI"],
+        ["Research AI", "Research Quality Center"],
     )
     assert route is not None
-    assert route["module_name"] == "Research AI"
+    assert route["module_name"] == "Research Quality Center"
+    assert route["status"] == "available"
     assert route["status"] == "available"
 
 
