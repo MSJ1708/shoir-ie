@@ -307,3 +307,25 @@ def test_chat_does_not_guess_on_single_generic_module_or_tool_word():
     assert resolve_chat_tool_route("inventory", "Mid-Tier Pro", []) is None
     assert resolve_chat_tool_route("bottleneck", "Mid-Tier Pro", [])["tool_id"] == "T025"
     assert resolve_chat_module_route("poster", "Research Pack", ["Research Poster Studio"])["module_name"] == "Research Poster Studio"
+
+
+
+def test_chat_t071_and_t090_open_their_guarded_existing_module_routes():
+    simulation = resolve_chat_tool_route(
+        "open T071",
+        "Enterprise",
+        ["Simulation Experiment Companion"],
+    )
+    research = resolve_chat_tool_route(
+        "open T090",
+        "Research Pack",
+        ["Research Poster Studio", "Research AI", "Research Quality Center"],
+    )
+    assert simulation is not None
+    assert simulation["route_kind"] == "module"
+    assert simulation["module_name"] == "Simulation Experiment Companion"
+    assert simulation["status"] == "available"
+    assert research is not None
+    assert research["route_kind"] == "module"
+    assert research["module_name"] == "Research Quality Center"
+    assert research["status"] == "available"
