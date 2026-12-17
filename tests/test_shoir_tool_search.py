@@ -14,6 +14,8 @@ def test_factory_rescue_tools_are_searchable_by_their_human_names():
         "Inventory Policy Optimizer": "T055",
         "Warehouse Slotting and Picking Optimizer": "T059",
         "Discrete-Event Simulation": "T071",
+        "Discrete Event Simulation": "T071",
+        "discrete events emulation": "T071",
         "Engineering Economics Calculator": "T081",
     }
     for query, tool_id in expected.items():
@@ -68,3 +70,18 @@ def test_workbench_shows_all_100_tools_in_the_open_directory_by_default():
     assert any("Discrete-Event Simulation" in str(option) for option in options)
     assert any("Bottleneck and Constraint Analyzer" in str(option) for option in options)
     assert any("OEE and Loss Analysis" in str(option) for option in options)
+
+    # People often omit punctuation or search by a spoken description.
+    at.text_input(key="shoir_100_tool_query").set_value("Discrete Event Simulation")
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+    filtered_options = list(at.selectbox(key="shoir_100_tool_inspector").options)
+    assert len(filtered_options) == 1
+    assert "Discrete-Event Simulation" in str(filtered_options[0])
+
+    at.text_input(key="shoir_100_tool_query").set_value("discrete events emulation")
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+    alias_options = list(at.selectbox(key="shoir_100_tool_inspector").options)
+    assert len(alias_options) == 1
+    assert "Discrete-Event Simulation" in str(alias_options[0])
