@@ -26,6 +26,7 @@ def test_factory_rescue_tools_are_searchable_by_their_human_names():
 def test_primary_shell_exposes_workbench_and_name_based_tool_launch():
     shell_source = (ROOT / "shoir_application_shell.py").read_text(encoding="utf-8")
     assert "Search modules and tools" in shell_source
+    assert "Search modules, engineering tools, datasets, runs, decisions" in shell_source
     assert "Engineering tool matches" in shell_source
     assert "Engineering Workbench" in shell_source
     assert "def _open_workbench_tool(" in shell_source
