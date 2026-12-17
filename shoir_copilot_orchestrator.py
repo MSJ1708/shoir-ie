@@ -153,13 +153,18 @@ def resolve_chat_tool_route(
     if not normalized:
         return None
 
-    from shoir_tool_registry import get_tool, tier_allows_tool
+    from shoir_tool_registry import TOOL_TARGETS, get_tool, tier_allows_tool
+    from shoir_tier_capabilities import module_required_tier, tier_allows
 
     matches: list[tuple[int, str, dict[str, Any]]] = []
-    for tool_id, aliases in CHAT_TOOL_ALIASES.items():
-        tool = get_tool(tool_id)
-        if not tool:
+    # Discover every canonical registry target by its exact ID, tool name or
+    # mapped route, then use curated aliases for natural-language shorthand.
+    # The registry, rather than a second hard-coded inventory, is authoritative.
+    for tool in TOOL_TARGETS:
+        tool_id = str(tool.get("tool_id") or "").strip().upper()
+        if not tool_id:
             continue
+        aliases = CHAT_TOOL_ALIASES.get(tool_id, ())
         canonical = _normalise_text(tool.get("canonical_name", ""))
         mapped = _normalise_text(tool.get("existing_module_or_route", ""))
         score = 0
@@ -167,7 +172,7 @@ def resolve_chat_tool_route(
             score = 1000
         elif canonical and canonical in normalized:
             score = 900
-        elif mapped and mapped in normalized:
+        elif mapped and len(mapped) >= 8 and mapped in normalized:
             score = 850
         else:
             hits = [term for term in aliases if term in normalized]
@@ -186,16 +191,32 @@ def resolve_chat_tool_route(
     available = {str(name).strip().casefold() for name in (allowed_modules or []) if str(name).strip()}
     route_is_module = bool(route_name) and not route_name.casefold().startswith(("workbench", "pages/")) and route_name.casefold() in available
 
+    # Enforce both the target tool's package and the mapped legacy module's
+    # native package. Missing module policy is a fail-closed state, not free access.
+    native_required_tier = module_required_tier(route_name) if route_is_module else None
+    target_allowed = tier_allows_tool(tier, tool_id)
+    native_allowed = (
+        bool(native_required_tier) and tier_allows(tier, native_required_tier)
+        if route_is_module else True
+    )
+    effective_required_tier = required_tier
+    if route_is_module and native_required_tier and not native_allowed:
+        effective_required_tier = native_required_tier
+    elif route_is_module and not native_required_tier:
+        effective_required_tier = "an explicitly mapped module entitlement"
+
     result = {
         "tool_id": tool_id,
         "tool_label": f"{tool_id} · {tool['canonical_name']}",
         "canonical_name": str(tool["canonical_name"]),
-        "required_tier": required_tier,
+        "required_tier": effective_required_tier,
+        "target_required_tier": required_tier,
+        "module_required_tier": native_required_tier,
         "implementation_status": str(tool.get("implementation_status") or "UNKNOWN"),
         "mapped_route": route_name,
         "route_kind": "module" if route_is_module else "workbench",
         "module_name": route_name if route_is_module else None,
-        "status": "available" if tier_allows_tool(tier, tool_id) else "locked",
+        "status": "available" if target_allowed and native_allowed else "locked",
     }
     result["readiness_note"] = (
         "Source implementation is marked for validation; opening the route does not establish hosted end-to-end verification."
