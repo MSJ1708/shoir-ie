@@ -15,6 +15,7 @@ from shoir_copilot_orchestrator import (
     recommend_module,
     run_analysis,
     stage_copilot_decision,
+    resolve_chat_tool_route,
 )
 
 
@@ -34,6 +35,41 @@ def test_module_router_uses_live_module_names():
     assert module == "Advanced ML Demand Forecasting"
     assert reason
 
+
+
+def test_chat_routes_bottleneck_to_existing_module_and_workbench_tool():
+    route = resolve_chat_tool_route(
+        "Please open the production bottleneck study",
+        "Mid-Tier Pro",
+        ["Production Bottleneck & Capacity Recovery Study"],
+    )
+    assert route is not None
+    assert route["status"] == "available"
+    assert route["tool_id"] == "T025"
+    assert route["route_kind"] == "module"
+    assert route["module_name"] == "Production Bottleneck & Capacity Recovery Study"
+    assert route["tool_label"] == "T025 · Bottleneck and Constraint Analyzer"
+
+
+def test_chat_bottleneck_route_fails_closed_for_starter_tier():
+    route = resolve_chat_tool_route("bottleneck", "Starter", [])
+    assert route is not None
+    assert route["tool_id"] == "T025"
+    assert route["status"] == "locked"
+    assert route["required_tier"] == "Mid-Tier Pro"
+
+
+def test_chat_routes_oee_to_focused_workbench_form():
+    route = resolve_chat_tool_route("show OEE and equipment losses", "Mid-Tier Pro", [])
+    assert route is not None
+    assert route["tool_id"] == "T026"
+    assert route["status"] == "available"
+    assert route["route_kind"] == "workbench"
+    assert route["tool_label"] == "T026 · OEE and Loss Analysis"
+
+
+def test_chat_does_not_guess_a_tool_for_ambiguous_prompt():
+    assert resolve_chat_tool_route("hello, can you help me?", "Enterprise", []) is None
 
 def test_plan_is_reviewable_before_execution():
     df = pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=8), "Demand": range(10, 18)})
