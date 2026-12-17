@@ -114,3 +114,51 @@ def test_workspace_change_signature_is_stable_for_unchanged_large_frame():
     state["large"] = df.copy()
     third = _workspace_change_signature(state)
     assert third != first
+
+
+
+def test_transient_renewal_and_chat_discovery_widgets_are_not_saved(tmp_path: Path):
+    db = str(tmp_path / "workspace.db")
+    source = {
+        "durable_project_name": "Pump line study",
+        "active_renewal_reference": "TX-123",
+        "active_renewal_receipt": None,
+        "active_renewal_extra_field": "temporary",
+        "copilot_chat_module_search": "bottleneck",
+        "copilot_chat_module_choice": "Production Bottleneck & Capacity Recovery Study",
+        "copilot_chat_tool_choice": "T025 · Bottleneck and Constraint Analyzer",
+        "copilot_recommendation_prompt": "forecast demand",
+        "copilot_recommend": False,
+    }
+
+    assert save_user_workspace("Alice", source, db)
+
+    restored = {}
+    assert load_user_workspace("Alice", restored, db)
+    assert restored == {"durable_project_name": "Pump line study"}
+
+
+def test_legacy_renewal_widget_keys_are_not_hydrated_from_existing_snapshot(tmp_path: Path):
+    import json
+    import sqlite3
+
+    from workspace_persistence import ensure_workspace_state_db
+
+    db = str(tmp_path / "workspace.db")
+    ensure_workspace_state_db(db)
+    old_payload = {
+        "durable_project_name": "Pump line study",
+        "active_renewal_receipt": None,
+        "active_renewal_reference": "OLD-TRANSACTION",
+        "active_renewal_payment_upload": "stale-widget-state",
+    }
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO workspace_states (username, state_json, updated_at) VALUES (?, ?, ?)",
+            ("alice", json.dumps(old_payload), "2026-12-17T00:00:00+00:00"),
+        )
+        conn.commit()
+
+    restored = {}
+    assert load_user_workspace("Alice", restored, db)
+    assert restored == {"durable_project_name": "Pump line study"}
