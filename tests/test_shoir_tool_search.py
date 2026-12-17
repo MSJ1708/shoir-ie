@@ -1,7 +1,7 @@
 """Regression coverage for user-facing specialist tool discovery and launch."""
 from pathlib import Path
 
-from shoir_tool_registry import find_tool
+from shoir_tool_registry import TOOL_TARGETS, find_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,3 +38,32 @@ def test_production_csv_upload_triggers_first_capacity_analysis():
     assert 'st.session_state.pop("capacity_recovery_events_editor", None)' in source
     assert 'auto_analyze = bool(st.session_state.pop("capacity_recovery_auto_analyze", False))' in source
     assert "if run_clicked or auto_analyze:" in source
+
+
+
+def test_all_100_tools_are_searchable_by_their_canonical_human_names():
+    assert len(TOOL_TARGETS) == 100
+    for tool in TOOL_TARGETS:
+        matches = find_tool(tool["canonical_name"])
+        assert any(match["tool_id"] == tool["tool_id"] for match in matches), (
+            f"{tool['tool_id']} — {tool['canonical_name']} is not findable by its full name."
+        )
+
+
+def test_workbench_shows_all_100_tools_in_the_open_directory_by_default():
+    from streamlit.testing.v1 import AppTest
+
+    page = ROOT / "pages" / "Industrial_Engineering_Workbench.py"
+    at = AppTest.from_file(page, default_timeout=90)
+    at.session_state["current_user"] = "all-tools-directory-checker"
+    at.session_state["authenticated"] = True
+    at.session_state["user_tier"] = "Enterprise Plus Tier"
+    at.run(timeout=90)
+    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
+
+    inspector = at.selectbox(key="shoir_100_tool_inspector")
+    options = list(inspector.options)
+    assert len(options) == 100, f"Expected 100 visible directory entries, got {len(options)}."
+    assert any("Discrete-Event Simulation" in str(option) for option in options)
+    assert any("Bottleneck and Constraint Analyzer" in str(option) for option in options)
+    assert any("OEE and Loss Analysis" in str(option) for option in options)
