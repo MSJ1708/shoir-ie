@@ -200,13 +200,11 @@ def resolve_chat_tool_route(
                 )
                 tokens = _chat_tokens(searchable)
                 overlap = prompt_tokens & tokens
-                # Don't route on generic one-word requests. A single distinctive
-                # word is accepted only when it is present in the canonical name.
-                canonical_tokens = _chat_tokens(canonical)
+                # Require multiple matching tokens for broad registry search.
+                # One-word requests remain in Chat so the user can choose from the
+                # searchable directory instead of being routed to an arbitrary tool.
                 if len(overlap) >= 2:
                     score = 1000 + len(overlap) * 20 + round(100 * len(overlap) / max(1, len(prompt_tokens)))
-                elif len(overlap) == 1 and len(prompt_tokens) == 1 and next(iter(overlap)) in canonical_tokens:
-                    score = 1050
         if score:
             matches.append((score, tool_id, tool))
 
@@ -301,8 +299,6 @@ def resolve_chat_module_route(
                 overlap = prompt_tokens & tokens
                 if len(overlap) >= 2:
                     score = 1000 + len(overlap) * 20 + round(100 * len(overlap) / max(1, len(prompt_tokens)))
-                elif len(overlap) == 1 and len(prompt_tokens) == 1 and next(iter(overlap)) in tokens:
-                    score = 1050
         if score:
             matches.append((score, name))
     if not matches:
