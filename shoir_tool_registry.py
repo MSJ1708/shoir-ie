@@ -8,6 +8,7 @@ working method or an authorized runtime route.
 from __future__ import annotations
 
 from collections import Counter
+import re
 from typing import Any
 
 from shoir_tier_capabilities import TIER_ORDER, tier_allows
@@ -271,19 +272,49 @@ def get_tool(tool_id: str) -> dict[str, Any] | None:
     return TOOL_BY_ID.get(str(tool_id or "").strip().upper())
 
 
+def _normalize_tool_search_text(value: str) -> str:
+    """Normalize punctuation and spacing so names search naturally."""
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+
+
+_TOOL_SEARCH_ALIASES = {
+    "T025": ("bottleneck analysis", "capacity bottleneck", "constraint analysis"),
+    "T026": ("overall equipment effectiveness", "equipment effectiveness", "equipment loss analysis"),
+    "T055": ("inventory optimization", "inventory optimisation", "reorder point", "economic order quantity"),
+    "T071": (
+        "discrete event emulation",
+        "discrete events emulation",
+        "discrete events simulation",
+        "factory process simulation",
+    ),
+}
+
+
 def find_tool(query: str) -> tuple[dict[str, Any], ...]:
-    """Find targets by ID/name, workbench, route, or description without authorizing them."""
-    needle = str(query or "").strip().casefold()
+    """Find targets by human name, stable ID, route, description, or common alias.
+
+    Matching is punctuation-insensitive, so "Discrete Event Simulation" finds
+    the canonical "Discrete-Event Simulation" entry. Discovery never grants
+    execution permission; every launch still applies the canonical tier gate.
+    """
+    needle = _normalize_tool_search_text(query)
     if not needle:
         return TOOL_TARGETS
-    return tuple(
-        tool for tool in TOOL_TARGETS
-        if needle in tool["tool_id"].casefold()
-        or needle in tool["canonical_name"].casefold()
-        or needle in tool["workbench"].casefold()
-        or needle in tool["existing_module_or_route"].casefold()
-        or needle in tool["calculation_or_action"].casefold()
-    )
+    matches = []
+    for tool in TOOL_TARGETS:
+        candidates = (
+            tool["tool_id"],
+            tool["canonical_name"],
+            tool["workbench"],
+            tool["existing_module_or_route"],
+            tool["calculation_or_action"],
+            tool["input_contract"],
+            tool["output_contract"],
+            *_TOOL_SEARCH_ALIASES.get(tool["tool_id"], ()),
+        )
+        if any(needle in _normalize_tool_search_text(candidate) for candidate in candidates):
+            matches.append(tool)
+    return tuple(matches)
 
 
 def tier_allows_tool(tier: str, tool_id: str) -> bool:
