@@ -99,6 +99,227 @@ def recommend_module(prompt: str, modules: list[str], current_module: str | None
     return current_module or modules[0], "No specific module intent was detected; using the current workflow context."
 
 
+
+# Curated natural-language routes for the conversational Copilot. These routes
+# only discover/open existing tools; they never execute calculations from chat.
+CHAT_TOOL_ALIASES: dict[str, tuple[str, ...]] = {
+    "T025": (
+        "bottleneck", "production bottleneck", "capacity recovery",
+        "capacity shortfall", "capacity constraint", "constraint analysis",
+        "bottleneck analyzer", "production constraint",
+    ),
+    "T026": ("oee", "overall equipment effectiveness", "equipment loss analysis", "downtime loss"),
+    "T027": ("value stream mapping", "value stream", "vsm", "wip lead time"),
+    "T024": ("line balancing", "line balance", "balance the production line"),
+    "T028": ("pareto", "five why", "5 why", "root cause analysis"),
+    "T031": ("spc", "statistical process control", "control chart", "i mr chart", "imr chart"),
+    "T032": ("process capability", "cpk", "cp and cpk", "capability analysis"),
+    "T039": ("capa", "8d", "corrective action", "preventive action"),
+    "T049": ("maintenance backlog", "maintenance prioritization"),
+    "T052": ("s and op", "s&op", "sales and operations planning"),
+    "T054": ("material requirements planning", "mrp", "bill of materials"),
+    "T055": ("inventory policy", "eoq", "economic order quantity", "reorder point", "safety stock"),
+    "T056": ("abc xyz", "abc/xyz", "inventory classification"),
+    "T058": ("supplier scorecard", "supplier performance score", "supplier performance evaluation"),
+    "T059": ("warehouse slotting", "slotting optimizer", "picking optimization"),
+    "T060": ("supply chain network", "supplier to customer allocation", "shipment allocation"),
+    "T070": ("m/m/1", "queueing analysis", "queuing analysis", "service system analyzer"),
+    "T071": ("discrete event simulation", "discrete-event simulation", "serial process simulation"),
+    "T072": ("monte carlo risk", "monte carlo simulation", "probabilistic risk simulation"),
+    "T074": ("digital twin calibration", "simulation calibration"),
+    "T075": ("forecast drift", "model drift", "forecast accuracy monitor"),
+    "T077": ("energy performance", "energy intensity optimization"),
+    "T078": ("carbon emissions", "emissions calculation", "carbon footprint calculator"),
+    "T079": ("water and waste", "water efficiency", "waste efficiency"),
+    "T080": ("industrial disruption", "disruption simulation", "production disruption scenario"),
+    "T081": ("engineering economics", "npv irr", "investment payback"),
+    "T082": ("cost variance", "material price variance", "material usage variance"),
+    "T083": ("roi evidence", "evidence based roi", "measured roi"),
+}
+
+
+def _chat_tokens(value: str) -> set[str]:
+    stop = {
+        "a", "an", "and", "are", "as", "at", "be", "can", "could", "do",
+        "for", "from", "help", "i", "in", "is", "it", "me", "my", "of",
+        "on", "please", "show", "the", "this", "to", "use", "want", "with",
+        "would", "make", "open", "find", "run", "perform", "calculate",
+        "analyze", "analyse", "tool", "module", "work", "working",
+    }
+    return {
+        token for token in re.findall(r"[a-z0-9]+", _normalise_text(value))
+        if token not in stop and len(token) > 1
+    }
+
+
+def resolve_chat_tool_route(
+    prompt: str,
+    tier: str,
+    allowed_modules: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any] | None:
+    """Find a canonical tool from all 100 targets, while enforcing tier/route access.
+
+    Exact IDs and names have priority. Curated language aliases are followed by
+    conservative full-registry token matching. Ambiguous requests return None
+    and remain searchable in the visible Chat directory.
+    """
+    normalized = _normalise_text(prompt)
+    if not normalized:
+        return None
+
+    from shoir_tool_registry import TOOL_TARGETS, tier_allows_tool
+    from shoir_tier_capabilities import module_required_tier, tier_allows
+
+    matches: list[tuple[int, str, dict[str, Any]]] = []
+    prompt_tokens = _chat_tokens(normalized)
+    for tool in TOOL_TARGETS:
+        tool_id = str(tool.get("tool_id") or "").strip().upper()
+        if not tool_id:
+            continue
+        canonical = _normalise_text(tool.get("canonical_name", ""))
+        route = _normalise_text(tool.get("existing_module_or_route", ""))
+        aliases = CHAT_TOOL_ALIASES.get(tool_id, ())
+        score = 0
+        if re.search(rf"(?<![a-z0-9]){re.escape(tool_id.casefold())}(?![a-z0-9])", normalized):
+            score = 2000
+        elif canonical and canonical in normalized:
+            score = 1800
+        elif route and len(route) >= 10 and route in normalized:
+            score = 1600
+        else:
+            alias_hits = [term for term in aliases if term in normalized]
+            if alias_hits:
+                score = 1400 + max(len(term) for term in alias_hits)
+            else:
+                searchable = " ".join(
+                    str(tool.get(key) or "")
+                    for key in (
+                        "canonical_name", "workbench", "existing_module_or_route",
+                        "calculation_or_action", "input_contract", "output_contract",
+                    )
+                )
+                tokens = _chat_tokens(searchable)
+                overlap = prompt_tokens & tokens
+                # Don't route on generic one-word requests. A single distinctive
+                # word is accepted only when it is present in the canonical name.
+                canonical_tokens = _chat_tokens(canonical)
+                if len(overlap) >= 2:
+                    score = 1000 + len(overlap) * 20 + round(100 * len(overlap) / max(1, len(prompt_tokens)))
+                elif len(overlap) == 1 and len(prompt_tokens) == 1 and next(iter(overlap)) in canonical_tokens:
+                    score = 1050
+        if score:
+            matches.append((score, tool_id, tool))
+
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (-item[0], item[1]))
+    best_score = matches[0][0]
+    # An almost-equal top match is ambiguous; show the user the full searchable
+    # directory rather than silently routing to the wrong engineering method.
+    if len(matches) > 1 and best_score < 1400 and best_score - matches[1][0] < 15:
+        return None
+
+    _, tool_id, tool = matches[0]
+    required_tier = str(tool.get("target_minimum_tier") or "Unknown")
+    route_name = str(tool.get("existing_module_or_route") or "").strip()
+    available = {str(name).strip().casefold() for name in (allowed_modules or []) if str(name).strip()}
+    native_required_tier = module_required_tier(route_name) if route_name else None
+    route_is_module = bool(route_name) and (
+        route_name.casefold() in available or native_required_tier is not None
+    )
+    native_allowed = (
+        bool(native_required_tier) and tier_allows(tier, native_required_tier)
+        if route_is_module else True
+    )
+    target_allowed = tier_allows_tool(tier, tool_id)
+    execution_wired = "require_tool_access" in str(tool.get("entitlement_enforcement_points") or "")
+    effective_required_tier = required_tier
+    if route_is_module and native_required_tier and not native_allowed:
+        effective_required_tier = native_required_tier
+    elif route_is_module and not native_required_tier:
+        effective_required_tier = "an explicitly mapped module entitlement"
+
+    return {
+        "tool_id": tool_id,
+        "tool_label": f"{tool_id} · {tool['canonical_name']}",
+        "canonical_name": str(tool["canonical_name"]),
+        "required_tier": effective_required_tier,
+        "target_required_tier": required_tier,
+        "module_required_tier": native_required_tier,
+        "implementation_status": str(tool.get("implementation_status") or "UNKNOWN"),
+        "mapped_route": route_name,
+        "route_kind": "module" if route_is_module else "workbench",
+        "module_name": route_name if route_is_module else None,
+        "execution_wired": execution_wired,
+        "status": "available" if target_allowed and native_allowed else "locked",
+        "readiness_note": (
+            "Target action has a guarded Workbench entry; hosted end-to-end validation is still required."
+            if execution_wired and tool.get("implementation_status") == "IMPLEMENTED_NEEDS_VALIDATION"
+            else "This catalogue target is not wired to a direct T-code execution action. Open its mapped module only when that module is included."
+            if not execution_wired
+            else "Review external configuration requirements before relying on this target."
+        ),
+    }
+
+
+CHAT_MODULE_ALIASES: dict[str, tuple[str, ...]] = {
+    "Research Poster Studio": ("poster", "research poster", "poster studio", "30 x 40 poster", "30x40 poster"),
+    "Supply Chain & Logistics Workbench": ("supply chain workbench", "inventory movement", "purchase order fill rate", "po fill rate", "stock ageing", "stock aging", "supplier spend"),
+    "Simulation Experiment Companion": ("simulation experiment companion", "simulation replication", "replication output", "simul8 companion"),
+    "Research AI": ("research quality center", "research quality", "research project analysis", "linked research data"),
+}
+
+
+def resolve_chat_module_route(
+    prompt: str,
+    tier: str,
+    allowed_modules: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve a module request using only package-authorized or explicitly gated names."""
+    normalized = _normalise_text(prompt)
+    if not normalized:
+        return None
+    from shoir_tier_capabilities import MODULE_REQUIREMENTS, module_required_tier, tier_allows
+
+    allowed = {str(name).strip() for name in (allowed_modules or []) if str(name).strip()}
+    candidates = set(allowed) | set(MODULE_REQUIREMENTS)
+    matches: list[tuple[int, str]] = []
+    prompt_tokens = _chat_tokens(normalized)
+    for name in candidates:
+        canonical = _normalise_text(name)
+        aliases = CHAT_MODULE_ALIASES.get(name, ())
+        score = 0
+        if canonical and canonical in normalized:
+            score = 1800
+        else:
+            alias_hits = [term for term in aliases if term in normalized]
+            if alias_hits:
+                score = 1500 + max(len(term) for term in alias_hits)
+            else:
+                tokens = _chat_tokens(canonical)
+                overlap = prompt_tokens & tokens
+                if len(overlap) >= 2:
+                    score = 1000 + len(overlap) * 20 + round(100 * len(overlap) / max(1, len(prompt_tokens)))
+                elif len(overlap) == 1 and len(prompt_tokens) == 1 and next(iter(overlap)) in tokens:
+                    score = 1050
+        if score:
+            matches.append((score, name))
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (-item[0], item[1]))
+    if len(matches) > 1 and matches[0][0] < 1500 and matches[0][0] - matches[1][0] < 15:
+        return None
+    _, name = matches[0]
+    required = module_required_tier(name)
+    allowed_by_menu = name in allowed
+    authorized = bool(required) and tier_allows(tier, required) and allowed_by_menu
+    return {
+        "module_name": name,
+        "required_tier": required or "explicit administrator authorization",
+        "status": "available" if authorized or name in allowed else "locked",
+    }
+
+
 def inspect_data(df: pd.DataFrame) -> dict[str, Any]:
     if not isinstance(df, pd.DataFrame):
         df = pd.DataFrame(df)
