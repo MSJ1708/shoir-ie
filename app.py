@@ -10616,8 +10616,11 @@ else:
                                     use_container_width=True,
                                     key="copilot_chat_open_mapped_module",
                                 ):
-                                    st.session_state["_shoir_requested_module"] = _selected_tool["existing_module_or_route"]
-                                    st.rerun()
+                                    if _selected_tool["existing_module_or_route"] == "Research Quality Center":
+                                        st.switch_page("pages/Research_Quality_Center.py")
+                                    else:
+                                        st.session_state["_shoir_requested_module"] = _selected_tool["existing_module_or_route"]
+                                        st.rerun()
                             else:
                                 st.info("This registry row is discoverable, but no direct execution handler or package-authorized mapped module is wired to it.")
                                 if st.button(
