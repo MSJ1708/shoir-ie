@@ -267,3 +267,51 @@ def test_legacy_workspace_hydration_cannot_restore_revoked_session_tokens(tmp_pa
         "study": "approved synthetic study",
         "details": {"method": "paired t-test"},
     }
+
+
+
+def test_renewal_receipt_and_chat_widget_keys_are_never_restored(tmp_path: Path):
+    db = str(tmp_path / "workspace.db")
+    source = {
+        "project_name": "Research project",
+        "active_renewal_reference": "PAYMENT-REF",
+        "active_renewal_receipt": None,
+        "active_renewal_extra_state": "temporary",
+        "copilot_chat_catalog_search": "poster",
+        "copilot_chat_module_choice": "Research Poster Studio",
+        "copilot_chat_tool_choice": "T090 · Research Report and Methods Builder",
+        "copilot_recommendation_prompt": "research methods",
+        "copilot_recommend": False,
+    }
+
+    assert save_user_workspace("Alice", source, db)
+    restored = {}
+    assert load_user_workspace("Alice", restored, db)
+    assert restored == {"project_name": "Research project"}
+
+
+def test_old_workspace_snapshot_with_uploader_none_does_not_break_restore(tmp_path: Path):
+    import json
+    import sqlite3
+
+    from workspace_persistence import ensure_workspace_state_db
+
+    db = str(tmp_path / "workspace.db")
+    ensure_workspace_state_db(db)
+    legacy_snapshot = {
+        "project_name": "Research project",
+        "active_renewal_receipt": None,
+        "active_renewal_reference": "LEGACY-REF",
+        "active_renewal_file_upload": "legacy-upload-state",
+    }
+    with sqlite3.connect(db) as conn:
+        conn.execute(
+            "INSERT INTO workspace_states (username, state_json, updated_at) VALUES (?, ?, ?)",
+            ("alice", json.dumps(legacy_snapshot), "2026-12-17T00:00:00+00:00"),
+        )
+        conn.commit()
+
+    restored = {}
+    assert load_user_workspace("Alice", restored, db)
+    assert restored == {"project_name": "Research project"}
+
