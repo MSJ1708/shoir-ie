@@ -71,6 +71,36 @@ def test_chat_routes_oee_to_focused_workbench_form():
 def test_chat_does_not_guess_a_tool_for_ambiguous_prompt():
     assert resolve_chat_tool_route("hello, can you help me?", "Enterprise", []) is None
 
+
+def test_chat_discovers_canonical_tools_from_the_full_registry():
+    route = resolve_chat_tool_route(
+        "Open T003 Universal Search and Command Center",
+        "Starter",
+        [],
+    )
+    assert route is not None
+    assert route["tool_id"] == "T003"
+    assert route["status"] == "available"
+
+
+def test_chat_requires_the_mapped_legacy_module_entitlement_too(monkeypatch):
+    import shoir_tier_capabilities
+
+    monkeypatch.setattr(
+        shoir_tier_capabilities,
+        "module_required_tier",
+        lambda module: "Enterprise Plus" if module == "Production Bottleneck & Capacity Recovery Study" else None,
+    )
+    route = resolve_chat_tool_route(
+        "open production bottleneck study",
+        "Mid-Tier Pro",
+        ["Production Bottleneck & Capacity Recovery Study"],
+    )
+    assert route is not None
+    assert route["tool_id"] == "T025"
+    assert route["status"] == "locked"
+    assert route["required_tier"] == "Enterprise Plus"
+
 def test_plan_is_reviewable_before_execution():
     df = pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=8), "Demand": range(10, 18)})
     plan = build_workflow_plan("forecast demand", "Advanced ML Demand Forecasting", df)
