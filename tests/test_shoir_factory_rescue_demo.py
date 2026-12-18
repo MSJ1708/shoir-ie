@@ -114,3 +114,14 @@ def test_factory_rescue_page_renders_for_enterprise_plus_account():
     assert at.session_state.get("factory_rescue_result") is not None
     assert any(x.label == "▶ Run full scenario" for x in at.button)
     assert any(x.key == "factory_rescue_bundle" for x in at.get("download_button"))
+
+
+def test_zero_recovery_case_has_no_division_by_zero_in_brief():
+    result = run_factory_rescue_demo(
+        downtime_reduction_fraction=0.0,
+        job_count=80,
+        replications=5,
+    )
+    assert result["summary"]["estimated_additional_good_units"] == pytest.approx(0.0)
+    assert result["summary"]["breakeven_contribution_margin_sar_per_unit"] is None
+    assert "not defined because the selected case estimates zero additional units" in result["presenter_brief"]
