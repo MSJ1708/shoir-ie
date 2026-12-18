@@ -94,6 +94,8 @@ def test_live_tool_search_reports_index_health_in_both_navigation_surfaces():
     assert "sidebar_registry_size = len(TOOL_TARGETS)" in shell_source
     assert "Search diagnostic:" in shell_source
     assert "No specialist tool matched that wording" in shell_source
+    assert "specialist tools indexed" in shell_source
+    assert "plan-authorized app modules" in shell_source
     assert "No legacy module matched this search" in shell_source
     assert "Specialist tool index:" in workbench_source
 
