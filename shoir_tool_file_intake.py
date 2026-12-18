@@ -466,7 +466,7 @@ def map_uploaded_table(
     frame: pd.DataFrame,
     target: Mapping[str, Any],
     column_mapping: Mapping[str, str | None] | None = None,
-) -> str:
+) -> str | dict[str, float | int]:
     """Convert uploaded rows into the exact widget payload selected by the user."""
     if frame is None or frame.empty:
         raise ValueError("There are no rows to import.")
