@@ -139,7 +139,8 @@ def test_app_module_search_matches_multiword_terms_and_catalog_metadata():
     metadata = {
         "Supplier Operations Workspace": {
             "category": "Supply Chain",
-            "description": "Supplier performance, risk scorecards and inventory visibility",
+            "when": "Monitor supplier performance and logistics risk",
+            "example": "Use a supplier scorecard and inventory visibility report",
             "aliases": ["supplier scorecard", "vendor performance"],
         }
     }
@@ -147,4 +148,32 @@ def test_app_module_search_matches_multiword_terms_and_catalog_metadata():
     assert _module_search_matches("supplier scorecard", name, metadata)
     assert _module_search_matches("inventory visibility", name, metadata)
     assert _module_search_matches("supply chain supplier", name, metadata)
+    assert _module_search_matches("logistics risk", name, metadata)
     assert not _module_search_matches("unrelated chemistry lab", name, metadata)
+
+
+def test_tool_only_module_launcher_search_routes_to_specialist_workbench():
+    from shoir_application_shell import _resolve_empty_module_search_surface
+
+    hits = [{"tool_id": "T025", "canonical_name": "Bottleneck and Constraint Analyzer"}]
+    assert _resolve_empty_module_search_surface(
+        choices=[],
+        explicit_module_request=False,
+        current_surface=None,
+        query="Bottleneck and Constraint Analyzer",
+        specialist_tool_hits=hits,
+    ) == "workbench"
+    assert _resolve_empty_module_search_surface(
+        choices=[],
+        explicit_module_request=False,
+        current_surface=None,
+        query="unknown phrase",
+        specialist_tool_hits=[],
+    ) == "search_empty"
+    assert _resolve_empty_module_search_surface(
+        choices=["Supplier Operations Workspace"],
+        explicit_module_request=False,
+        current_surface=None,
+        query="Bottleneck",
+        specialist_tool_hits=hits,
+    ) is None
