@@ -272,6 +272,11 @@ if search.strip():
 # module matrix. Tool results link to the existing inspector and retain native
 # execution-time entitlement checks.
 _sidebar_tool_matches = find_tool(search)[:8] if search.strip() else ()
+if search.strip():
+    st.sidebar.caption(
+        f"Specialist tool index: {len(TOOL_TARGETS)} tools · "
+        f"{len(_sidebar_tool_matches)} matches for this search"
+    )
 if _sidebar_tool_matches:
     st.sidebar.markdown("---")
     st.sidebar.markdown("**Matching specialist tools**")
