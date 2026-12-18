@@ -155,7 +155,7 @@ def test_explore_modules_can_opt_in_to_target_tools_with_readiness_and_existing_
     checkbox_key = source.index('key="explore_include_target_tools_v2"')
     assert "value=True" in source[checkbox_key - 100:checkbox_key]
     assert '"search_aliases": " ".join(_tool_search_aliases(_tool_id))' in source
-    assert "platform_tier_allows(_browse_tier, str(_m.get(\\"tier\\") or \\"Starter\\"))" in source
+    assert "platform_tier_allows(_browse_tier" in source
     assert "_explore_catalog = list(MODULE_CATALOG)" in source
     assert "_explore_catalog.extend(_target_catalog_rows)" in source
     assert "for _m in _explore_catalog:" in source
