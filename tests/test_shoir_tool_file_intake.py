@@ -11,6 +11,7 @@ from shoir_tool_file_intake import (
     get_tool_file_targets,
     load_uploaded_table,
     map_uploaded_table,
+    load_uploaded_json_object,
 )
 
 
@@ -134,3 +135,33 @@ def test_blank_required_t025_values_are_rejected():
     target = _target("T025", "processes")
     with pytest.raises(ValueError, match="required field 'process' is blank"):
         map_uploaded_table(frame, target, {"process": "process", "capacity": "capacity"})
+
+
+
+def test_additional_json_payload_tools_accept_json_object_uploads():
+    targets = get_tool_file_targets("T096")
+    assert len(targets) == 1
+    assert targets[0]["widget_key"] == "additional_tool_payload_T096"
+    payload = load_uploaded_json_object(
+        "connector_config.json",
+        b'{"action":"inspect_config","timeout_seconds":5}',
+    )
+    assert payload == {"action": "inspect_config", "timeout_seconds": 5}
+
+
+def test_additional_json_payload_rejects_list_root_and_non_json_files():
+    with pytest.raises(ValueError, match="object at its root"):
+        load_uploaded_json_object("payload.json", b'[{"action":"inspect"}]')
+    with pytest.raises(ValueError, match="JSON object file"):
+        load_uploaded_json_object("payload.csv", b'{"action":"inspect"}')
+
+
+def test_workbench_exposes_file_intake_and_improved_result_presentation():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "pages" / "Industrial_Engineering_Workbench.py").read_text(encoding="utf-8")
+    assert "render_tool_file_intake(selected_tool[\"tool_id\"])" in source
+    assert "Import data into this tool" in (Path(__file__).resolve().parents[1] / "shoir_tool_file_intake.py").read_text(encoding="utf-8")
+    assert "Customize visualization" in source
+    assert "Tool specification, input contract and implementation notes" in source
+    assert 'current_tool_inputs["_file_import"]' in source
