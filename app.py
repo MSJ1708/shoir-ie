@@ -46,6 +46,7 @@ from workspace_persistence import ensure_workspace_state_db, load_user_workspace
 from shoir_visual_system import apply_shoir_design_system, render_workspace_status
 from shoir_live_visuals import discover_visual_tables
 from shoir_module_parity import render_universal_module_parity
+from shoir_tool_trust_center import tool_search_aliases
 # Startup compatibility guard: if Streamlit Cloud is pinned to a stale commit where the
 # tier-helper module or one of its public names is absent, the app still boots. The
 # canonical tier policy remains in industrial_platform.py and the shared helper when present.
@@ -2259,6 +2260,7 @@ if not st.session_state.get("current_user"):
                         f"Expected output: {_target.get('output_contract', '')}"
                     ),
                     "tool_id": _tool_id,
+                    "search_aliases": " ".join(tool_search_aliases(_tool_id)),
                     "readiness_status": str(_target.get("implementation_status") or "BLOCKED"),
                     "mapped_route": str(_target.get("existing_module_or_route") or ""),
                     "required_inputs": str(_target.get("input_contract") or ""),
@@ -2270,9 +2272,9 @@ if not st.session_state.get("current_user"):
             _target_catalog_error = type(_registry_exc).__name__
 
         _include_target_tools = st.checkbox(
-            "Include the 100 target engineering tools (shows readiness and mapped routes)",
-            value=False,
-            key="explore_include_target_tools_v1",
+            "Include specialist tool directory (shows readiness and mapped routes)",
+            value=True,
+            key="explore_include_target_tools_v2",
             help="Optional expanded view. Foundation-only methods and unconfigured integrations are labelled, not presented as verified tools.",
         )
         _explore_catalog = list(MODULE_CATALOG)
@@ -2302,10 +2304,14 @@ if not st.session_state.get("current_user"):
             key="explore_category_filter_v2"
         )
 
-        _query = _search.strip().lower()
+        _query = _search.strip().casefold()
+        _query_terms = [
+            term for term in re.findall(r"[a-z0-9]+", _query)
+            if term not in {"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"}
+        ]
         _filtered_modules = []
         for _m in _explore_catalog:
-            if _browse_tier != "All capabilities" and _m.get("tier") != _browse_tier:
+            if _browse_tier != "All capabilities" and not platform_tier_allows(_browse_tier, str(_m.get("tier") or "Starter")):
                 continue
             if _browse_category != "All categories" and _m.get("category") != _browse_category:
                 continue
@@ -2315,19 +2321,22 @@ if not st.session_state.get("current_user"):
                 str(_m.get("when","")),
                 str(_m.get("example","")),
                 str(_m.get("tool_id","")),
+                str(_m.get("search_aliases","")),
                 str(_m.get("readiness_status","")),
                 str(_m.get("mapped_route","")),
                 str(_m.get("required_inputs","")),
                 str(_m.get("expected_outputs","")),
                 str(_m.get("remaining_gap","")),
-            ]).lower()
-            if _query and _query not in _haystack:
+            ]).casefold()
+            _haystack_terms = " ".join(re.findall(r"[a-z0-9]+", _haystack))
+            if _query_terms and not all(term in _haystack_terms for term in _query_terms):
                 continue
             _filtered_modules.append(_m)
 
         st.markdown(
-            f"**{len(_filtered_modules)} capabilities shown** · "
-            f"{len(MODULE_CATALOG)} capabilities in the complete catalog"
+            f"**{len(_filtered_modules)} results shown** · "
+            f"{len(MODULE_CATALOG)} established modules + "
+            f"{len(_target_catalog_rows) if _include_target_tools else 0} specialist tool entries indexed"
         )
 
         if _browse_tier != "All capabilities":
