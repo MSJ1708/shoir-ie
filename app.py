@@ -2230,8 +2230,8 @@ if not st.session_state.get("current_user"):
 
         st.markdown("### Find the capability for the problem you have")
 
-        # Optional target-registry view keeps the existing public showcase compact.
-        # Readiness and route metadata are shown only when the visitor opts in.
+        # Keep the full engineering-tool registry searchable beside the established
+        # module catalogue. Readiness and mapped-route details remain explicit.
         _target_catalog_rows = []
         _target_catalog_error = ""
         try:
@@ -2267,7 +2267,7 @@ if not st.session_state.get("current_user"):
             "Include specialist tool directory (shows readiness and mapped routes)",
             value=True,
             key="explore_include_target_tools_v2",
-            help="Optional expanded view. Foundation-only methods and unconfigured integrations are labelled, not presented as verified tools.",
+            help="The complete specialist registry is included by default. Foundation-only methods and unconfigured integrations are labelled, not presented as verified tools.",
         )
         _explore_catalog = list(MODULE_CATALOG)
         if _include_target_tools:
