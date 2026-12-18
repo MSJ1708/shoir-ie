@@ -291,11 +291,6 @@ if _shell_allowed_modules:
         f"Plan-authorized app modules: {len(_shell_allowed_modules)} indexed"
         + (f" · {len(_shell_module_hits)} search matches" if search.strip() else "")
     )
-if _shell_allowed_modules:
-    st.sidebar.caption(
-        f"Plan-authorized app modules: {len(_shell_allowed_modules)} indexed"
-        + (f" · {len(_shell_module_hits)} search matches" if search.strip() else "")
-    )
     _all_plan_choices = ["Choose a module"] + _shell_allowed_modules
     if st.session_state.get("workbench_all_plan_modules") not in _all_plan_choices:
         st.session_state.pop("workbench_all_plan_modules", None)
