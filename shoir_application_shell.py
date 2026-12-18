@@ -1048,6 +1048,9 @@ def render_application_shell(
         if is_admin or str(x).strip().casefold() not in {"admin panel", "admin"}
     )
     allowed_modules = safe_allowed_modules
+    # Share the current, tier-filtered main-app module inventory with the
+    # multipage Workbench. The main app rechecks authorization on every launch.
+    st.session_state["shoir_shell_allowed_modules"] = list(allowed_modules)
     # This metadata is built by the application from its full Explorer catalog
     # (legacy and specialist platform modules), so the launcher and search share
     # one category assignment instead of independently guessing from names.
