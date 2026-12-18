@@ -201,6 +201,62 @@ def summarize_capability_registry(
     }
 
 
+# Search aliases cover common shop-floor wording, spelling/transcription variants,
+# and common names for the same engineering method. They affect discovery only;
+# canonical tool IDs, tier gates, implementation status and execution routes stay unchanged.
+_TOOL_SEARCH_ALIASES = {
+    "T025": (
+        "production bottleneck", "bottleneck analysis", "constraint analyzer",
+        "capacity constraint", "line constraint", "capacity bottleneck",
+    ),
+    "T026": (
+        "oee", "overall equipment effectiveness", "equipment effectiveness",
+        "loss analysis", "six big losses", "availability performance quality",
+        "downtime loss",
+    ),
+    "T045": (
+        "spare parts", "spares planner", "spare parts critical planner",
+        "parts criticality", "criticality planner", "maintenance spares",
+    ),
+    "T055": (
+        "inventory policy", "inventory optimizer", "economic order quantity",
+        "eoq", "safety stock", "reorder point", "inventory control",
+    ),
+    "T059": (
+        "warehouse slotting", "workhouse slotting", "warehouse picking",
+        "picking optimizer", "slotting optimizer", "pick path",
+    ),
+    "T071": (
+        "discrete event simulation", "discrete-event simulation",
+        "discrete event simulator", "event simulation", "queue simulation",
+        "des engine",
+    ),
+    "T081": (
+        "engineering cost calculator", "engineer cost calculator",
+        "cost calculator", "capital budgeting", "npv calculator",
+        "irr calculator", "payback calculator", "engineering economics",
+    ),
+}
+
+_SEARCH_STOP_WORDS = {
+    "and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by",
+}
+
+
+def tool_search_aliases(tool_id: str) -> tuple[str, ...]:
+    """Return search-only aliases for one canonical tool ID."""
+    return _TOOL_SEARCH_ALIASES.get(str(tool_id or "").strip().upper(), ())
+
+
+def _tool_search_terms(value: Any) -> list[str]:
+    """Normalize user-entered search text without changing canonical tool names."""
+    return [
+        token
+        for token in re.findall(r"[a-z0-9]+", str(value or "").casefold())
+        if token not in _SEARCH_STOP_WORDS
+    ]
+
+
 def search_tool_help(
     targets: Iterable[Mapping[str, Any]],
     query: str = "",
@@ -208,27 +264,52 @@ def search_tool_help(
     workbench_filter: str = "All workbenches",
     limit: int = 20,
 ) -> dict[str, Any]:
-    """Search canonical tool metadata and give safe, action-oriented onboarding guidance."""
+    """Search canonical tool metadata, aliases and method contracts.
+
+    Matching is token-aware rather than whole-string-only, so users can find
+    a tool with partial names, common synonyms or speech-to-text variants.
+    Results remain registry metadata, not proof of runtime verification.
+    """
     target_list = list(targets)
     areas = sorted({str(row.get("workbench", "")) for row in target_list if row.get("workbench")})
     requested_area = workbench_filter if workbench_filter in areas else "All workbenches"
-    terms = [term for term in re.findall(r"[a-zA-Z0-9_-]+", str(query).casefold()) if len(term) > 1]
+    terms = list(dict.fromkeys(_tool_search_terms(query)))
     ranked: list[tuple[int, Mapping[str, Any]]] = []
     for row in target_list:
         if requested_area != "All workbenches" and row.get("workbench") != requested_area:
             continue
-        haystack = " ".join(
+        aliases = tool_search_aliases(str(row.get("tool_id", "")))
+        searchable_parts = [
             str(row.get(key, "")) for key in (
-                "tool_id", "canonical_name", "workbench", "calculation_or_action",
-                "input_contract", "output_contract", "remaining_gap",
+                "tool_id", "canonical_name", "workbench", "existing_module_or_route",
+                "calculation_or_action", "input_contract", "output_contract",
+                "remaining_gap",
             )
-        ).casefold()
-        score = sum(2 if term in str(row.get("canonical_name", "")).casefold() else 1 for term in terms if term in haystack)
-        if not terms or score:
-            ranked.append((score, row))
+        ]
+        searchable_parts.extend(aliases)
+        searchable = " ".join(searchable_parts).casefold()
+        canonical = str(row.get("canonical_name", "")).casefold()
+        alias_text = " ".join(aliases).casefold()
+
+        score = 0
+        for term in terms:
+            if term in canonical:
+                score += 4
+            elif term in alias_text:
+                score += 3
+            elif term in searchable:
+                score += 1
+        normalized_query = " ".join(terms)
+        normalized_searchable = " ".join(_tool_search_terms(searchable))
+        if normalized_query and normalized_query in normalized_searchable:
+            score += 5
+        if terms and score == 0:
+            continue
+        ranked.append((score, row))
+
     ranked.sort(key=lambda pair: (-pair[0], str(pair[1].get("tool_id", ""))))
     results = []
-    for score, row in ranked[: max(1, min(int(limit), 50))]:
+    for score, row in ranked[: max(1, min(int(limit), 100))]:
         results.append({
             "tool_id": str(row.get("tool_id", "")),
             "name": str(row.get("canonical_name", "")),
@@ -255,7 +336,6 @@ def search_tool_help(
         ],
         "interpretation": "Help is derived from the current tool registry. It does not certify the calculation method or replace tool-specific validation.",
     }
-
 
 def build_redacted_support_bundle(
     targets: Iterable[Mapping[str, Any]],
