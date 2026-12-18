@@ -219,3 +219,10 @@ def test_search_aliases_do_not_change_canonical_names_tiers_or_statuses():
         assert tool["target_minimum_tier"] == tier
         assert tool["implementation_status"] == "IMPLEMENTED_NEEDS_VALIDATION"
         assert tool_search_aliases(tool_id)
+
+
+
+def test_all_one_hundred_canonical_tool_names_are_searchable():
+    for tool in TOOL_TARGETS:
+        matches = find_tool(tool["canonical_name"])
+        assert tool["tool_id"] in {item["tool_id"] for item in matches}, tool["tool_id"]
