@@ -837,3 +837,30 @@ def test_workbench_runs_rnle_ergonomics_screen():
         "SAVED_LOCAL_FALLBACK", "SAVED_MANAGED_WORKSPACE", "SESSION_ONLY",
         "SAVE_FAILED", "SAVE_PENDING", "SAVE_STATUS_NOT_CONFIRMED",
     }
+
+
+
+def test_primary_sidebar_search_finds_and_opens_a_registry_only_tool():
+    from streamlit.testing.v1 import AppTest
+
+    page = ROOT / "pages" / "Industrial_Engineering_Workbench.py"
+    at = AppTest.from_file(page, default_timeout=60)
+    at.session_state["current_user"] = "sidebar-search-checker"
+    at.session_state["authenticated"] = True
+    at.session_state["user_tier"] = "Enterprise Plus Tier"
+    at.run(timeout=60)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+
+    at.text_input(key="workbench_module_search").set_value("workhouse slotting and picking optimizer")
+    at.run(timeout=60)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+
+    # "Workhouse" is a common transcription variant for "warehouse"; the
+    # search result still resolves to canonical T059 without renaming the tool.
+    at.button(key="workbench_search_open_T059").click()
+    at.run(timeout=60)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+    assert at.session_state["shoir_100_tool_inspector"] == (
+        "T059 · Warehouse Slotting and Picking Optimizer"
+    )
+    assert at.button(key="tool059_run") is not None
