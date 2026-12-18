@@ -278,28 +278,66 @@ def _normalize_tool_search_text(value: str) -> str:
 
 
 _TOOL_SEARCH_ALIASES = {
-    "T025": ("bottleneck analysis", "capacity bottleneck", "constraint analysis"),
-    "T026": ("overall equipment effectiveness", "equipment effectiveness", "equipment loss analysis"),
-    "T055": ("inventory optimization", "inventory optimisation", "reorder point", "economic order quantity"),
+    "T025": (
+        "bottleneck analysis", "capacity bottleneck", "constraint analysis",
+        "constraint analyzer", "production bottleneck", "line bottleneck",
+        "process bottleneck", "bottleneck and constraint analyzer",
+    ),
+    "T026": (
+        "oee", "overall equipment effectiveness", "equipment effectiveness",
+        "equipment loss analysis", "oee and loss analysis", "loss analysis",
+        "downtime loss analysis", "six big losses",
+    ),
+    "T045": (
+        "spare parts", "spares planner", "spare parts critical planner",
+        "spare parts and criticality planner", "parts criticality",
+        "criticality planner", "maintenance spares",
+    ),
+    "T055": (
+        "inventory optimization", "inventory optimisation", "inventory policy",
+        "inventory policy optimizer", "inventory policy optimisation",
+        "reorder point", "economic order quantity", "eoq", "safety stock",
+    ),
+    "T059": (
+        "warehouse slotting", "warehouse picking", "picking optimizer",
+        "slotting optimizer", "pick path", "warehouse slotting and picking optimizer",
+        "workhouse slotting and picking optimizer",
+    ),
     "T071": (
-        "discrete event emulation",
-        "discrete events emulation",
-        "discrete events simulation",
-        "factory process simulation",
+        "discrete event emulation", "discrete events emulation",
+        "discrete events simulation", "discrete event simulation",
+        "discrete event simulator", "factory process simulation",
+        "queue simulation", "des engine",
+    ),
+    "T081": (
+        "engineering economics", "engineering cost calculator",
+        "engineer cost calculator", "cost calculator", "npv calculator",
+        "irr calculator", "payback calculator", "capital budgeting",
     ),
 }
 
 
-def find_tool(query: str) -> tuple[dict[str, Any], ...]:
-    """Find targets by human name, stable ID, route, description, or common alias.
+def tool_search_aliases(tool_id: str) -> tuple[str, ...]:
+    """Return discovery-only synonyms for a canonical target tool ID."""
+    return _TOOL_SEARCH_ALIASES.get(str(tool_id or "").strip().upper(), ())
 
-    Matching is punctuation-insensitive, so "Discrete Event Simulation" finds
-    the canonical "Discrete-Event Simulation" entry. Discovery never grants
-    execution permission; every launch still applies the canonical tier gate.
+
+_SEARCH_STOP_WORDS = {
+    "and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by",
+}
+
+
+def find_tool(query: str) -> tuple[dict[str, Any], ...]:
+    """Find tools by name, stable ID, description, route or common search wording.
+
+    Matching ignores punctuation and can match terms across canonical metadata
+    and search aliases. Discovery never grants execution permission: all launch
+    and execution routes still apply the canonical tier gate.
     """
     needle = _normalize_tool_search_text(query)
     if not needle:
         return TOOL_TARGETS
+    terms = [term for term in needle.split() if term not in _SEARCH_STOP_WORDS]
     matches = []
     for tool in TOOL_TARGETS:
         candidates = (
@@ -310,12 +348,17 @@ def find_tool(query: str) -> tuple[dict[str, Any], ...]:
             tool["calculation_or_action"],
             tool["input_contract"],
             tool["output_contract"],
-            *_TOOL_SEARCH_ALIASES.get(tool["tool_id"], ()),
+            *tool_search_aliases(tool["tool_id"]),
         )
-        if any(needle in _normalize_tool_search_text(candidate) for candidate in candidates):
+        normalized_candidates = tuple(
+            _normalize_tool_search_text(candidate) for candidate in candidates
+        )
+        searchable = " ".join(normalized_candidates)
+        if needle in searchable or (
+            terms and all(any(term in candidate for candidate in normalized_candidates) for term in terms)
+        ):
             matches.append(tool)
     return tuple(matches)
-
 
 def tier_allows_tool(tier: str, tool_id: str) -> bool:
     """Fail closed for unknown target IDs; use the stable ID for entitlement decisions."""
