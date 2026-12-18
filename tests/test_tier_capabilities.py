@@ -346,3 +346,60 @@ def test_research_quality_center_multipage_access_is_research_pack_only():
     assert module_required_tier("Research Quality Center") == "Research Pack"
     assert tier_allows("Research Pack", module_required_tier("Research Quality Center"))
     assert not tier_allows("Enterprise", module_required_tier("Research Quality Center"))
+
+def test_platform_feature_catalog_is_cumulative_across_the_five_paid_tiers():
+    tiers = (
+        "Starter",
+        "Mid-Tier Pro",
+        "Professional",
+        "Enterprise",
+        "Enterprise Plus",
+    )
+
+    previous = set()
+    for tier in tiers:
+        features = TIER_FEATURES[tier]
+        current = set(features)
+        assert len(features) == len(current), f"{tier} contains duplicate tool entries"
+        assert previous <= current, f"{tier} dropped one or more lower-tier tools"
+        previous = current
+
+    # Pin representative capabilities at every introduction level so a future
+    # refactor cannot accidentally replace a tier's own tools while inheriting.
+    expected_by_tier = {
+        "Starter": {"Engineering Validation Center", "Excel Data Cleaning & Import", "AI Copilot"},
+        "Mid-Tier Pro": {"Carbon Accounting", "MEIO Matrix", "Fleet Routing", "Production Planning & Control (PPC)"},
+        "Professional": {"Advanced Planning & Scheduling", "Quality Engineering & Reliability", "Workforce Engineering"},
+        "Enterprise": {"Industrial Operating System", "Manufacturing Execution System", "Industrial Simulation Lab"},
+        "Enterprise Plus": {
+            "Autonomous Kinetic-Digital Twin (AKDT) for Industrial Logistics Resilience",
+            "Advanced Engineering Copilot",
+            "Live Industrial Digital Twin",
+            "Enterprise Security & Governance",
+        },
+    }
+    for tier, expected in expected_by_tier.items():
+        assert expected <= set(TIER_FEATURES[tier]), f"{tier} lost its own declared tools"
+
+
+def test_app_subscription_menus_are_cumulative_and_research_pack_stays_separate():
+    lists = _app_subscription_feature_lists()
+    progression = (
+        ("tier1_features", "tier2_features"),
+        ("tier2_features", "professional_features"),
+        ("professional_features", "tier3_features"),
+        ("tier3_features", "tier4_features"),
+    )
+    for lower_name, higher_name in progression:
+        assert set(lists[lower_name]) <= set(lists[higher_name]), (
+            f"{higher_name} must contain every tool from {lower_name}"
+        )
+
+    # Research Pack inherits the Enterprise base plus its own research tools,
+    # not Enterprise Plus-only tools.
+    assert set(lists["tier3_features"]) <= set(lists["research_pack_features"])
+    assert "Research AI" in lists["research_pack_features"]
+    assert (
+        "Autonomous Kinetic-Digital Twin (AKDT) for Industrial Logistics Resilience"
+        not in lists["research_pack_features"]
+    )
