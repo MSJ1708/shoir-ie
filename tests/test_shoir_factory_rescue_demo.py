@@ -95,7 +95,7 @@ def test_factory_rescue_evidence_workbook_and_bundle_are_readable():
     assert "presenter_brief.md" in names
     manifest = json.loads(bundle.read("evidence_manifest.json"))
     assert manifest["scenario"] == "72-Hour Factory Rescue"
-    assert "synthetic demonstration" in bundle.read("presenter_brief.md").decode("utf-8")
+    assert "synthetic records" in bundle.read("presenter_brief.md").decode("utf-8")
 
 
 def test_factory_rescue_page_renders_for_enterprise_plus_account():
