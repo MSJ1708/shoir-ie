@@ -239,3 +239,123 @@ def test_t024_predecessor_cells_are_converted_to_lists():
         {"task_id": "Cut", "duration": 2.5},
         {"task_id": "Weld", "duration": 3.0, "predecessors": ["Cut", "Deburr"]},
     ]
+
+
+
+def test_t023_takt_import_sums_available_time_and_demand_and_averages_cycle():
+    frame = pd.DataFrame({
+        "available_minutes": [480, 450],
+        "required_demand": [200, 180],
+        "cycle_time": [2.0, 2.4],
+    })
+    mapped = map_uploaded_table(
+        frame,
+        _target("T023", "takt_inputs"),
+        {
+            "available_time": "available_minutes",
+            "demand_units": "required_demand",
+            "cycle_time": "cycle_time",
+        },
+    )
+    assert mapped == {
+        "tool023_available": 930,
+        "tool023_demand": 380,
+        "tool023_cycle": 2.2,
+    }
+
+
+def test_t040_quality_cost_import_maps_counts_and_cost_rates():
+    frame = pd.DataFrame({
+        "produced_units": [500, 500],
+        "defects": [15, 25],
+        "scrap_quantity": [4, 6],
+        "rework_units": [8, 12],
+        "scrap_unit_cost": [20, 24],
+        "rework_unit_cost": [8, 10],
+        "inspection_cost_total": [150, 250],
+    })
+    mapped = map_uploaded_table(
+        frame,
+        _target("T040", "quality_cost_inputs"),
+        {
+            "total_units": "produced_units",
+            "defective_units": "defects",
+            "scrap_units": "scrap_quantity",
+            "rework_units": "rework_units",
+            "scrap_cost_per_unit": "scrap_unit_cost",
+            "rework_cost_per_unit": "rework_unit_cost",
+            "inspection_cost": "inspection_cost_total",
+        },
+    )
+    assert mapped == {
+        "tool040_total": 1000,
+        "tool040_defects": 40,
+        "tool040_scrap_units": 10,
+        "tool040_rework_units": 20,
+        "tool040_scrap_cost": 22,
+        "tool040_rework_cost": 9,
+        "tool040_inspection_cost": 400,
+    }
+
+
+def test_t070_queue_import_averages_rates():
+    frame = pd.DataFrame({
+        "arrivals_per_hour": [4, 6, 5],
+        "services_per_hour": [7, 8, 9],
+    })
+    mapped = map_uploaded_table(
+        frame,
+        _target("T070", "queue_rates"),
+        {"arrival_rate": "arrivals_per_hour", "service_rate": "services_per_hour"},
+    )
+    assert mapped == {"tool070_arrival": 5, "tool070_service": 8}
+
+
+def test_t082_cost_variance_import_aggregates_quantity_and_average_price():
+    frame = pd.DataFrame({
+        "standard_input_per_unit": [2.0, 2.0],
+        "output_units": [50, 60],
+        "input_quantity": [102, 122],
+        "standard_price": [5, 5],
+        "actual_price": [6, 6.5],
+    })
+    mapped = map_uploaded_table(
+        frame,
+        _target("T082", "cost_variance_inputs"),
+        {
+            "standard_qty_per_unit": "standard_input_per_unit",
+            "actual_output_units": "output_units",
+            "actual_input_quantity": "input_quantity",
+            "standard_unit_cost": "standard_price",
+            "actual_unit_cost": "actual_price",
+        },
+    )
+    assert mapped == {
+        "tool082_std_qty": 2,
+        "tool082_output": 110,
+        "tool082_actual_qty": 224,
+        "tool082_std_price": 5,
+        "tool082_actual_price": 6.25,
+    }
+
+
+def test_t083_roi_import_uses_first_project_level_values():
+    frame = pd.DataFrame({
+        "before_cost": [1000, 2000],
+        "after_cost": [700, 1500],
+        "project_cost": [100, 250],
+    })
+    mapped = map_uploaded_table(
+        frame,
+        _target("T083", "roi_inputs"),
+        {
+            "baseline_cost": "before_cost",
+            "post_change_cost": "after_cost",
+            "implementation_cost": "project_cost",
+        },
+    )
+    assert mapped == {
+        "tool083_baseline": 1000,
+        "tool083_post": 700,
+        "tool083_implementation": 100,
+    }
