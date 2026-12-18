@@ -240,6 +240,8 @@ def run_factory_rescue_demo(
 
 def build_presenter_brief(summary: Mapping[str, Any]) -> str:
     """Create a short, honest talk track for a live walkthrough."""
+    breakeven = summary.get("breakeven_contribution_margin_sar_per_unit")
+    breakeven_text = (f"SAR {float(breakeven):.2f} per additional good unit" if breakeven is not None else "not defined because the selected case estimates zero additional units")
     return f"""# 72-Hour Factory Rescue — presenter brief
 
 ## Opening (20 seconds)
@@ -255,7 +257,7 @@ At a {summary['selected_downtime_recovery_pct']:.0f}% downtime-recovery assumpti
 A separate discrete-event experiment compares one with two parallel Assembly servers. Mean modeled throughput moves from {summary['baseline_des_throughput_jobs_per_minute']:.3f} to {summary['intervention_des_throughput_jobs_per_minute']:.3f} jobs/minute, while mean queue wait changes from {summary['baseline_des_average_queue_wait_minutes']:.2f} to {summary['intervention_des_average_queue_wait_minutes']:.2f} minutes. This is a separate synthetic FCFS model, not calibrated plant behavior.
 
 ## Value and decision (20 seconds)
-The financial view uses an editable contribution margin and intervention cost. Any net figure is only a planning proxy, not realized savings. The sensible next step is a measured pilot: verify the data, investigate Line B, validate staffing/quality/parts constraints, then compare actual before-and-after results.
+The financial view uses an editable contribution margin and intervention cost. Break-even contribution margin is {breakeven_text}. Any net figure is only a planning proxy, not realized savings. The sensible next step is a measured pilot: verify the data, investigate Line B, validate staffing/quality/parts constraints, then compare actual before-and-after results.
 
 ## Questions to invite
 - Which downtime causes explain Line B's performance gap?
