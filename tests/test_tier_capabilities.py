@@ -403,3 +403,12 @@ def test_app_subscription_menus_are_cumulative_and_research_pack_stays_separate(
         "Autonomous Kinetic-Digital Twin (AKDT) for Industrial Logistics Resilience"
         not in lists["research_pack_features"]
     )
+
+
+
+def test_public_explorer_includes_specialist_registry_by_default_and_filters_cumulatively():
+    app_source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+
+    assert 'value=True,\n            key="explore_include_target_tools_v2"' in app_source
+    assert "platform_tier_allows(_browse_tier, str(_m.get(\"tier\") or \"Starter\"))" in app_source
+    assert '"search_aliases": " ".join(tool_search_aliases(_tool_id))' in app_source
