@@ -24,6 +24,7 @@ import html
 
 from industrial_platform import render_module, PLATFORM_CATALOG, init_platform_db
 from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access, find_tool
+from shoir_application_shell import _module_search_matches
 from shoir_tool_trust_center import (classify_diagnostic, summarize_capability_registry, search_tool_help, build_redacted_support_bundle, redact_diagnostic_text)
 from shoir_ergonomics import calculate_rnle_lifting_index
 from shoir_remaining_tool_engines import get_tool_example_json, run_additional_tool
@@ -274,17 +275,12 @@ _shell_allowed_modules = list(dict.fromkeys(
     for item in st.session_state.get("shoir_shell_allowed_modules", [])
     if str(item).strip()
 ))
+_shell_module_metadata = st.session_state.get("shoir_shell_module_metadata", {})
 _shell_module_hits = []
 if search.strip():
-    _module_query = re.sub(r"[^a-z0-9]+", " ", search.casefold()).strip()
-    _module_terms = [term for term in _module_query.split() if term not in {"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"}]
     _shell_module_hits = [
         name for name in _shell_allowed_modules
-        if _module_query in re.sub(r"[^a-z0-9]+", " ", name.casefold()).strip()
-        or (_module_terms and all(
-            term in re.sub(r"[^a-z0-9]+", " ", name.casefold()).split()
-            for term in _module_terms
-        ))
+        if _module_search_matches(search, name, _shell_module_metadata)
     ]
 if _shell_allowed_modules:
     st.sidebar.caption(
