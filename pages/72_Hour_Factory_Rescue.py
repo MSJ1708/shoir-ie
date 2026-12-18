@@ -310,6 +310,7 @@ with tab_evidence:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",
         use_container_width=True,
+        key="factory_rescue_workbook",
     )
     st.download_button(
         "📦 Download complete presentation evidence bundle (.zip)",
@@ -317,6 +318,7 @@ with tab_evidence:
         file_name="72_hour_factory_rescue_presentation_pack.zip",
         mime="application/zip",
         use_container_width=True,
+        key="factory_rescue_bundle",
     )
     st.download_button(
         "📝 Download presenter brief (.md)",
@@ -324,6 +326,7 @@ with tab_evidence:
         file_name="72_hour_factory_rescue_presenter_brief.md",
         mime="text/markdown",
         use_container_width=True,
+        key="factory_rescue_presenter_brief",
     )
 
 st.divider()
