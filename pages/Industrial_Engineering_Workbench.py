@@ -185,6 +185,12 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
             for index, (key, number, was_float) in enumerate(metric_items[:4]):
                 display = f"{number:,.3f}" if was_float else f"{number:,.0f}" if number.is_integer() else f"{number:,.3f}"
                 metric_columns[index].metric(_result_label(key), display)
+            if len(metric_items) > 4:
+                with st.expander("Additional numeric measures", expanded=False):
+                    extra_columns = st.columns(min(4, len(metric_items) - 4))
+                    for extra_index, (key, number, was_float) in enumerate(metric_items[4:]):
+                        display = f"{number:,.3f}" if was_float else f"{number:,.0f}" if number.is_integer() else f"{number:,.3f}"
+                        extra_columns[extra_index % len(extra_columns)].metric(_result_label(key), display)
 
         headline_keys = (
             "bottleneck_process", "limiting_process", "recommended_action",
