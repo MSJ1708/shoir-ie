@@ -113,4 +113,4 @@ def test_factory_rescue_page_renders_for_enterprise_plus_account():
     assert any("72-Hour Factory Rescue" in str(x.value) for x in at.title)
     assert at.session_state.get("factory_rescue_result") is not None
     assert any(x.label == "▶ Run full scenario" for x in at.button)
-    assert any(x.label == "📦 Download complete presentation evidence bundle (.zip)" for x in at.button)
+    assert any(x.key == "factory_rescue_bundle" for x in at.get("download_button"))
