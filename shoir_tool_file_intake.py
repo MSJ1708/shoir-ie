@@ -112,8 +112,8 @@ TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
         "queue_rates", "Queue arrival and service-rate inputs", "tool070_queue_rates",
         file_format="scalar_fields",
         fields=(
-            _scalar_field("arrival_rate", "Average arrival rate", "tool070_arrival", ("arrival_rate", "arrival_rate_per_hour", "arrivals_per_hour", "arrival")),
-            _scalar_field("service_rate", "Average service rate", "tool070_service", ("service_rate", "service_rate_per_hour", "services_per_hour", "service")),
+            _scalar_field("arrival_rate", "Average arrival rate", "tool070_arrival", ("arrival_rate", "arrival_rate_per_hour", "arrivals_per_hour", "arrival"), aggregation="mean"),
+            _scalar_field("service_rate", "Average service rate", "tool070_service", ("service_rate", "service_rate_per_hour", "services_per_hour", "service"), aggregation="mean"),
         ),
         description="Rate values are averaged across the uploaded rows. Confirm both rates use the same time unit and server definition.",
     ),),
