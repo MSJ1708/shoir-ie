@@ -862,3 +862,30 @@ def test_workbench_searches_oee_by_friendly_name_not_internal_id():
     result = at.session_state.get("shoir_tool_result_T026")
     assert result is not None
     assert result["oee_pct"] == pytest.approx(79.1666666667)
+
+
+
+def test_primary_sidebar_search_discovers_and_opens_registry_only_specialist_tools():
+    from streamlit.testing.v1 import AppTest
+
+    page = ROOT / "pages" / "Industrial_Engineering_Workbench.py"
+    at = AppTest.from_file(page, default_timeout=90)
+    at.session_state["current_user"] = "primary-search-checker"
+    at.session_state["authenticated"] = True
+    at.session_state["user_tier"] = "Enterprise Plus Tier"
+    at.run(timeout=90)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+
+    cases = (
+        ("workhouse slotting and picking optimizer", "T059", "Warehouse Slotting and Picking Optimizer", "tool059_run"),
+        ("engineer cost calculator", "T081", "Engineering Economics Calculator", "tool081_run"),
+    )
+    for query, tool_id, canonical_name, run_button in cases:
+        at.text_input(key="workbench_module_search").set_value(query)
+        at.run(timeout=90)
+        assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+        at.button(key=f"workbench_search_open_{tool_id}").click()
+        at.run(timeout=90)
+        assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+        assert at.session_state["shoir_100_tool_inspector"] == f"{tool_id} · {canonical_name}"
+        assert at.button(key=run_button) is not None
