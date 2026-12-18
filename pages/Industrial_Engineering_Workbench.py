@@ -21,6 +21,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import html
+from collections.abc import Mapping
 
 from industrial_platform import render_module, PLATFORM_CATALOG, init_platform_db
 from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access, find_tool
@@ -28,6 +29,7 @@ from shoir_application_shell import _module_search_matches
 from shoir_tool_trust_center import (classify_diagnostic, summarize_capability_registry, search_tool_help, build_redacted_support_bundle, redact_diagnostic_text)
 from shoir_ergonomics import calculate_rnle_lifting_index
 from shoir_remaining_tool_engines import get_tool_example_json, run_additional_tool
+from shoir_tool_file_intake import render_tool_file_intake
 
 _ADDITIONAL_TOOL_IDS = {"T006", "T020", "T060", "T074", "T080", "T094", "T096", "T097", "T098", "T099"}
 from industrial_platform_excellence import (
@@ -82,6 +84,17 @@ st.markdown("""
 .workbench-hero p{margin:0;color:#64748b}
 .result-card{padding:15px 17px;border:1px solid #dbeafe;border-radius:15px;background:#fff;box-shadow:0 5px 18px rgba(15,23,42,.04)}
 .action-row{margin-top:10px}
+.tool-detail-shell{padding:22px 24px;border:1px solid #cbd5e1;border-radius:18px;background:linear-gradient(135deg,#f8fafc 0%,#ffffff 55%,#f0fdfa 100%);box-shadow:0 10px 28px rgba(15,23,42,.055);margin:10px 0 18px}
+.tool-detail-kicker{font-size:10px;font-weight:900;letter-spacing:.12em;text-transform:uppercase;color:#0f766e;margin-bottom:7px}
+.tool-detail-title{font-size:25px;font-weight:850;line-height:1.18;color:#0f172a;margin:0 0 8px}
+.tool-detail-description{font-size:14px;color:#475569;line-height:1.55;margin:0}
+.tool-run-kicker{font-size:11px;font-weight:900;letter-spacing:.12em;text-transform:uppercase;color:#0f766e}
+.tool-result-shell{padding:18px;border:1px solid #dbe4ef;border-radius:16px;background:linear-gradient(180deg,#ffffff,#fbfdff);margin:10px 0 14px}
+.tool-result-heading{font-size:18px;font-weight:850;color:#0f172a;margin-bottom:4px}
+.tool-meta-line{font-size:12px;color:#64748b}
+div[data-testid="stMetric"]{background:#ffffff;border:1px solid #e2e8f0;border-radius:13px;padding:12px 14px;box-shadow:0 3px 12px rgba(15,23,42,.035)}
+div[data-testid="stMetric"] label{color:#64748b!important;font-size:11px!important;font-weight:750!important}
+div[data-testid="stMetric"] [data-testid="stMetricValue"]{font-size:24px;font-weight:850;color:#0f172a}
 </style>
 <div class="workbench-hero">
   <div class="workbench-kicker">Industrial Decision Platform</div>
@@ -103,69 +116,209 @@ h5.metric("Models", model_count)
 
 st.divider()
 
+def _result_label(value):
+    return str(value).replace("_", " ").replace("-", " ").strip().title()
+
+
+def _result_number(value):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return None
+    number = float(value)
+    return number if np.isfinite(number) else None
+
+
 def render_engineering_result(value, title="Analysis result", key_prefix="result"):
-    """Render structured results as readable KPIs/tables/charts, not raw JSON."""
-    st.markdown(f"### {title}")
+    """Present outputs as decision-ready summaries with evidence tables and adjustable charts."""
+    st.markdown(
+        f'<div class="tool-result-shell"><div class="tool-result-heading">{html.escape(str(title))}</div>'
+        '<div class="tool-meta-line">Calculated output · Review assumptions and data provenance before operational use.</div></div>',
+        unsafe_allow_html=True,
+    )
     if isinstance(value, dict):
-        scalar={k:v for k,v in value.items() if not isinstance(v,(dict,list,pd.DataFrame,np.ndarray))}
-        frames={k:v for k,v in value.items() if isinstance(v,pd.DataFrame)}
-        nested={k:v for k,v in value.items() if isinstance(v,(dict,list))}
-        if scalar:
-            cols=st.columns(min(4,max(1,len(scalar))))
-            for i,(k,v) in enumerate(scalar.items()):
-                label=str(k).replace("_"," ").title()
-                display=f"{v:,.3f}" if isinstance(v,(float,np.floating)) else f"{v:,}" if isinstance(v,(int,np.integer)) else str(v)
-                # Long narrative diagnostics and guidance belong in the text flow,
-                # not cramped into KPI cards. Short metrics retain the established UI.
-                if isinstance(v, str) and len(v) > 90:
-                    st.markdown(f"**{label}**")
-                    st.write(v)
-                else:
-                    cols[i%len(cols)].metric(label,display)
-        for k,df in frames.items():
-            st.markdown(f"**{str(k).replace('_',' ').title()}**")
-            st.dataframe(df,use_container_width=True,hide_index=True)
-            _render_result_chart(df,f"{str(k).replace('_',' ').title()} chart",f"{key_prefix}_{k}")
+        status = value.get("status")
+        if status:
+            status_text = str(status).replace("_", " ").replace("-", " ").title()
+            status_token = str(status).upper()
+            if any(token in status_token for token in ("SHORTFALL", "FAIL", "ERROR", "WARNING", "ATTENTION", "OVERDUE", "INFEASIBLE", "UNAVAILABLE")):
+                st.warning(f"**Result status · {status_text}**")
+            elif any(token in status_token for token in ("PASS", "SUCCESS", "COMPLETE", "FEASIBLE", "MEETS_DEMAND", "CALCULATED")):
+                st.success(f"**Result status · {status_text}**")
+            else:
+                st.info(f"**Result status · {status_text}**")
+
+        provenance = value.get("data_provenance")
+        if provenance:
+            st.caption(f"Data provenance: **{str(provenance).replace('_', ' ')}**")
+        persistence = value.get("_workspace_persistence")
+        if persistence:
+            st.caption(f"Workspace persistence: **{str(persistence).replace('_', ' ')}**")
+
+        excluded = {
+            "status", "method", "formula", "assumptions", "warning",
+            "provenance_warning", "data_provenance", "_workspace_persistence",
+            "factor_source", "factor_date", "boundary",
+        }
+        metric_items = []
+        narrative_items = []
+        for key, item in value.items():
+            if key in excluded or isinstance(item, (dict, list, tuple, pd.DataFrame, np.ndarray)):
+                continue
+            number = _result_number(item)
+            if number is not None:
+                metric_items.append((key, number, isinstance(item, (float, np.floating))))
+            elif isinstance(item, str) and item.strip():
+                narrative_items.append((key, item))
+
+        preferred_metric_words = (
+            "shortfall", "bottleneck", "capacity", "demand", "headroom",
+            "availability", "utilization", "rate", "mean", "score", "count",
+            "total", "cost", "npv", "irr", "lead_time", "forecast",
+        )
+        metric_items.sort(
+            key=lambda entry: (
+                min((preferred_metric_words.index(word) for word in preferred_metric_words if word in entry[0].casefold()), default=999),
+                entry[0],
+            )
+        )
+        if metric_items:
+            metric_columns = st.columns(min(4, len(metric_items)))
+            for index, (key, number, was_float) in enumerate(metric_items[:4]):
+                display = f"{number:,.3f}" if was_float else f"{number:,.0f}" if number.is_integer() else f"{number:,.3f}"
+                metric_columns[index].metric(_result_label(key), display)
+            if len(metric_items) > 4:
+                with st.expander("Additional numeric measures", expanded=False):
+                    extra_columns = st.columns(min(4, len(metric_items) - 4))
+                    for extra_index, (key, number, was_float) in enumerate(metric_items[4:]):
+                        display = f"{number:,.3f}" if was_float else f"{number:,.0f}" if number.is_integer() else f"{number:,.3f}"
+                        extra_columns[extra_index % len(extra_columns)].metric(_result_label(key), display)
+
+        headline_keys = (
+            "bottleneck_process", "limiting_process", "recommended_action",
+            "recommended_policy", "critical_item", "primary_risk",
+        )
+        for key, item in narrative_items:
+            if any(token in key.casefold() for token in headline_keys):
+                st.markdown(f"#### {_result_label(key)} · {html.escape(str(item))}")
+        narrative_items = [
+            (key, item) for key, item in narrative_items
+            if not any(token in key.casefold() for token in headline_keys)
+        ]
+
+        warning_text = value.get("warning")
+        if warning_text:
+            st.warning(str(warning_text))
+        provenance_warning = value.get("provenance_warning")
+        if provenance_warning:
+            if str(provenance).upper() == "SYNTHETIC_EXAMPLE":
+                st.info(str(provenance_warning))
+            else:
+                st.warning(str(provenance_warning))
+
+        frames = {key: item for key, item in value.items() if isinstance(item, pd.DataFrame)}
+        for key, frame in frames.items():
+            with st.container(border=True):
+                st.markdown(f"**{_result_label(key)}**")
+                st.dataframe(frame, use_container_width=True, hide_index=True)
+                if not frame.empty:
+                    safe_key = re.sub(r"[^a-zA-Z0-9_]+", "_", f"{key_prefix}_{key}").strip("_")
+                    st.download_button(
+                        "Download this table (CSV)",
+                        data=frame.to_csv(index=False).encode("utf-8-sig"),
+                        file_name=f"{safe_key}.csv",
+                        mime="text/csv",
+                        key=f"{safe_key}_download",
+                    )
+                    _render_result_chart(frame, f"{_result_label(key)} chart", safe_key)
+
+        narrative_keys = ("method", "formula", "assumptions", "factor_source", "factor_date", "boundary")
+        available_narrative = [(key, value.get(key)) for key in narrative_keys if value.get(key)]
+        if available_narrative or narrative_items:
+            with st.expander("Method, assumptions and supporting details", expanded=False):
+                for key, item in available_narrative:
+                    st.markdown(f"**{_result_label(key)}**")
+                    st.write(item)
+                if narrative_items:
+                    st.markdown("**Additional result fields**")
+                    for key, item in narrative_items:
+                        st.markdown(f"**{_result_label(key)}:** {item}")
+
+        nested = {
+            key: item for key, item in value.items()
+            if isinstance(item, (dict, list, tuple, np.ndarray)) and key not in {"revision_history"}
+        }
         if nested:
-            with st.expander("🔎 Detailed diagnostics",expanded=False):
-                for k,v in nested.items():
-                    st.markdown(f"**{str(k).replace('_',' ').title()}**")
-                    if isinstance(v, list):
-                        if not v:
+            with st.expander("Detailed diagnostics and supporting records", expanded=False):
+                for key, item in nested.items():
+                    st.markdown(f"**{_result_label(key)}**")
+                    if isinstance(item, dict):
+                        st.dataframe(pd.DataFrame([item]), use_container_width=True, hide_index=True)
+                    elif isinstance(item, (list, tuple, np.ndarray)):
+                        rows = list(item)
+                        if not rows:
                             st.caption("No items.")
-                        elif all(isinstance(item, dict) for item in v):
-                            st.dataframe(pd.json_normalize(v),use_container_width=True,hide_index=True)
+                        elif all(isinstance(row, Mapping) for row in rows):
+                            st.dataframe(pd.json_normalize(rows), use_container_width=True, hide_index=True)
                         else:
-                            # Lists of strings/numbers (for example missing evidence items)
-                            # are valid diagnostic output, not records for json_normalize.
-                            st.write(v)
-                    elif isinstance(v, dict):
-                        st.dataframe(pd.DataFrame([v]),use_container_width=True,hide_index=True)
+                            st.write(rows)
         return
-    if isinstance(value,pd.DataFrame):
-        st.dataframe(value,use_container_width=True,hide_index=True)
-        _render_result_chart(value,title+" chart",key_prefix)
+
+    if isinstance(value, pd.DataFrame):
+        with st.container(border=True):
+            st.dataframe(value, use_container_width=True, hide_index=True)
+            st.download_button(
+                "Download table (CSV)",
+                data=value.to_csv(index=False).encode("utf-8-sig"),
+                file_name=f"{re.sub(r'[^a-zA-Z0-9_]+', '_', str(key_prefix)).strip('_')}.csv",
+                mime="text/csv",
+                key=f"{key_prefix}_download",
+            )
+            _render_result_chart(value, title + " chart", key_prefix)
         return
     st.write(value)
 
-def _render_result_chart(df,title,key_prefix):
-    if not isinstance(df,pd.DataFrame) or df.empty:
+
+def _render_result_chart(df, title, key_prefix):
+    if not isinstance(df, pd.DataFrame) or df.empty:
         return
-    numeric=[c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    numeric = [column for column in df.columns if pd.api.types.is_numeric_dtype(df[column])]
     if not numeric:
         return
-    y=st.selectbox("Chart metric",numeric,key=f"{key_prefix}_metric")
-    x_candidates=[c for c in df.columns if c != y]
-    x=st.selectbox("X-axis / category",x_candidates,key=f"{key_prefix}_x") if x_candidates else None
-    chart=st.selectbox("Visualization",["Bar","Line","Scatter"],key=f"{key_prefix}_type")
-    plot=df[[x,y]].dropna() if x else df[[y]].dropna()
-    if plot.empty: return
-    if chart=="Line" and x: fig=px.line(plot,x=x,y=y,markers=True,title=title)
-    elif chart=="Scatter" and x: fig=px.scatter(plot,x=x,y=y,title=title)
-    else: fig=px.bar(plot,x=x,y=y,title=title) if x else px.bar(plot,y=y,title=title)
-    fig.update_layout(height=340,margin=dict(l=10,r=10,t=55,b=10))
-    st.plotly_chart(fig,use_container_width=True)
 
+    x_candidates = [column for column in df.columns if column not in numeric]
+    if not x_candidates:
+        x_candidates = [column for column in df.columns if column != numeric[0]]
+    default_y = next(
+        (column for token in ("capacity", "demand", "value", "count", "actual", "cost", "score", "rate")
+         for column in numeric if token in str(column).casefold()),
+        numeric[0],
+    )
+    default_x = x_candidates[0] if x_candidates else None
+    if default_x is not None:
+        fig = px.bar(df, x=default_x, y=default_y, title=title)
+    else:
+        fig = px.bar(df, y=default_y, title=title)
+    fig.update_layout(height=360, margin=dict(l=10, r=10, t=55, b=10), template="plotly_white")
+    st.plotly_chart(fig, use_container_width=True)
+
+    with st.expander("Customize visualization", expanded=False):
+        chart_y = st.selectbox("Chart metric", numeric, index=numeric.index(default_y), key=f"{key_prefix}_metric")
+        chart_x = st.selectbox(
+            "X-axis / category",
+            ["(Row order)"] + [str(column) for column in df.columns if column != chart_y],
+            key=f"{key_prefix}_x",
+        )
+        chart_type = st.selectbox("Visualization", ["Bar", "Line", "Scatter"], key=f"{key_prefix}_type")
+        x_column = None if chart_x == "(Row order)" else chart_x
+        plot = df[[x_column, chart_y]].dropna() if x_column else df[[chart_y]].dropna()
+        if not plot.empty:
+            if chart_type == "Line" and x_column:
+                custom_fig = px.line(plot, x=x_column, y=chart_y, markers=True, title=title)
+            elif chart_type == "Scatter" and x_column:
+                custom_fig = px.scatter(plot, x=x_column, y=chart_y, title=title)
+            else:
+                custom_fig = px.bar(plot, x=x_column, y=chart_y, title=title) if x_column else px.bar(plot, y=chart_y, title=title)
+            custom_fig.update_layout(height=360, margin=dict(l=10, r=10, t=55, b=10), template="plotly_white")
+            st.plotly_chart(custom_fig, use_container_width=True)
 
 def _require_focused_tool_actor():
     """Require a real authenticated account before executing specialist actions."""
@@ -484,13 +637,25 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
         chosen_id = chosen.split(" · ", 1)[0]
         selected_tool = next((item for item in TOOL_TARGETS if item["tool_id"] == chosen_id), None)
         if selected_tool:
-            st.markdown(f"**{selected_tool['canonical_name']}** · {selected_tool['target_minimum_tier']} minimum")
-            st.write(selected_tool["calculation_or_action"])
+            tool_allowed = tier_allows_tool(RAW_TIER, selected_tool["tool_id"])
+            readiness_label = str(selected_tool.get("implementation_status", "Readiness not declared")).replace("_", " ").title()
+            with st.container(border=True):
+                st.markdown(
+                    f'<div class="tool-detail-kicker">{html.escape(str(selected_tool["workbench"]))} · {html.escape(str(selected_tool["tool_id"]))}</div>'
+                    f'<div class="tool-detail-title">{html.escape(str(selected_tool["canonical_name"]))}</div>'
+                    f'<div class="tool-detail-description">{html.escape(str(selected_tool["calculation_or_action"]))}</div>',
+                    unsafe_allow_html=True,
+                )
+                status_cols = st.columns(4)
+                status_cols[0].metric("Minimum tier", str(selected_tool["target_minimum_tier"]))
+                status_cols[1].metric("Access", "Included" if tool_allowed else "Locked")
+                status_cols[2].metric("Readiness", readiness_label)
+                status_cols[3].metric("Workbench", str(selected_tool["workbench"]))
             mapped_route = str(selected_tool["existing_module_or_route"])
             mapped_row = next((row for row in MODULE_MATRIX if row[1] == mapped_route), None)
             if mapped_row:
                 legacy_required_tier = mapped_row[2]
-                if not tier_allows_tool(RAW_TIER, selected_tool["tool_id"]):
+                if not tool_allowed:
                     st.caption(f"Target access requires {selected_tool['target_minimum_tier']}; direct opening is unavailable on this package.")
                 elif not tier_allows(RAW_TIER, legacy_required_tier):
                     st.warning(
@@ -504,23 +669,24 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                 ):
                     st.session_state["shoir_pending_tool_module"] = mapped_route
                     st.rerun()
-            st.markdown("**Required inputs**")
-            st.write(selected_tool["input_contract"])
-            st.markdown("**Expected outputs**")
-            st.write(selected_tool["output_contract"])
-            st.markdown("**Mapped existing route**")
-            st.write(selected_tool["existing_module_or_route"])
-            st.markdown("**Source candidates**")
-            st.write(", ".join(selected_tool["source_files"]) or "No specialist source identified in targeted search.")
-            st.markdown("**Open gap**")
-            st.write(selected_tool["remaining_gap"])
-            if selected_tool["external_dependency"]:
-                st.markdown("**External dependency**")
-                st.write(selected_tool["external_dependency"])
-            st.caption(
-                "Authorization note: this directory does not execute the tool. The mapped legacy route, "
-                "Copilot action, API and export path must enforce their own server-side entitlement checks."
-            )
+            with st.expander("Tool specification, input contract and implementation notes", expanded=False):
+                st.markdown("**Required inputs**")
+                st.write(selected_tool["input_contract"])
+                st.markdown("**Expected outputs**")
+                st.write(selected_tool["output_contract"])
+                st.markdown("**Mapped existing route**")
+                st.write(selected_tool["existing_module_or_route"])
+                st.markdown("**Source candidates**")
+                st.write(", ".join(selected_tool["source_files"]) or "No specialist source identified in targeted search.")
+                st.markdown("**Open gap**")
+                st.write(selected_tool["remaining_gap"])
+                if selected_tool["external_dependency"]:
+                    st.markdown("**External dependency**")
+                    st.write(selected_tool["external_dependency"])
+                st.caption(
+                    "Authorization note: this directory does not execute the tool. The mapped legacy route, "
+                    "Copilot action, API and export path must enforce their own server-side entitlement checks."
+                )
 
             if selected_tool["tool_id"] in {"T002", "T006", "T007", "T009", "T010", "T015", "T016", "T017", "T018", "T019", "T020", "T021", "T022", "T023", "T024", "T025", "T026", "T027", "T028", "T029", "T030", "T031", "T032", "T033", "T034", "T035", "T036", "T037", "T038", "T039", "T040", "T041", "T042", "T043", "T044", "T045", "T046", "T047", "T048", "T049", "T050", "T051", "T052", "T054", "T055", "T056", "T058", "T059", "T060", "T062", "T063", "T066", "T069", "T070", "T071", "T072", "T074", "T075", "T076", "T077", "T078", "T079", "T080", "T081", "T082", "T083", "T084", "T085", "T087", "T089", "T094", "T096", "T097", "T098", "T099", "T100"}:
                 st.markdown("---")
@@ -535,6 +701,9 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                         "The method is not executable on the current package."
                     )
                 else:
+                    st.markdown('<div class="tool-run-kicker">Configure · Import · Run</div>', unsafe_allow_html=True)
+                    st.markdown("### Prepare the analysis")
+                    render_tool_file_intake(selected_tool["tool_id"])
                     with st.form("shoir_target_method_form_" + selected_tool["tool_id"]):
                         if selected_tool["tool_id"] in _ADDITIONAL_TOOL_IDS:
                             st.caption("Structured tool input. Examples are synthetic. Never enter credentials, tokens, or customer secrets in this editor; use the approved deployment secret store.")
@@ -544,11 +713,17 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 st.warning("Current T098 behavior is configuration-readiness inspection only. It does not implement an OIDC login flow, prove provider-enforced MFA, or verify durable security-audit persistence. Do not treat configured flags as active controls.")
                             _saved_tool_inputs = st.session_state.get("shoir_tool_inputs_" + selected_tool["tool_id"], {})
                             _saved_payload_json = _saved_tool_inputs.get("payload_json") if isinstance(_saved_tool_inputs, dict) else None
+                            _payload_widget_key = "additional_tool_payload_" + selected_tool["tool_id"]
+                            if _payload_widget_key not in st.session_state:
+                                st.session_state[_payload_widget_key] = (
+                                    _saved_payload_json
+                                    if isinstance(_saved_payload_json, str) and _saved_payload_json.strip()
+                                    else get_tool_example_json(selected_tool["tool_id"])
+                                )
                             additional_tool_payload = st.text_area(
                                 "Tool inputs (JSON object)",
-                                value=_saved_payload_json if isinstance(_saved_payload_json, str) and _saved_payload_json.strip() else get_tool_example_json(selected_tool["tool_id"]),
                                 height=260,
-                                key="additional_tool_payload_" + selected_tool["tool_id"],
+                                key=_payload_widget_key,
                             )
                             run_method = st.form_submit_button("Run " + selected_tool["canonical_name"], type="primary", use_container_width=True, key="additional_tool_run_" + selected_tool["tool_id"])
                         elif selected_tool["tool_id"] == "T007":
@@ -1574,6 +1749,18 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                         current_tool_inputs = {
                             "cohen_d": effect_size, "alpha": alpha,
                             "target_power": target_power, "maximum_n_per_group": int(search_limit),
+                        }
+
+                    _file_import_meta = st.session_state.get("shoir_tool_file_meta_" + selected_tool["tool_id"])
+                    if isinstance(_file_import_meta, dict):
+                        current_tool_inputs["_file_import"] = {
+                            "file_name": _file_import_meta.get("file_name"),
+                            "row_count": _file_import_meta.get("row_count"),
+                            "column_count": _file_import_meta.get("column_count"),
+                            "destination": _file_import_meta.get("destination"),
+                            "sheet": _file_import_meta.get("sheet"),
+                            "sha256": _file_import_meta.get("sha256"),
+                            "import_status": _file_import_meta.get("import_status"),
                         }
 
                     if run_method:
