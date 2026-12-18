@@ -63,7 +63,7 @@ def run_factory_rescue_demo(
     *,
     downtime_reduction_fraction: float = 0.25,
     contribution_margin_sar: float = 18.0,
-    intervention_cost_sar: float = 35000.0,
+    intervention_cost_sar: float = 1500.0,
     job_count: int = 240,
     replications: int = 10,
     random_seed: int = 42,
@@ -173,6 +173,7 @@ def run_factory_rescue_demo(
         "intervention_cost_assumption_sar": cost,
         "gross_contribution_proxy_sar": gross_contribution_proxy,
         "net_contribution_proxy_sar": net_contribution_proxy,
+        "breakeven_contribution_margin_sar_per_unit": (cost / incremental_units if incremental_units > 0 else None),
         "baseline_des_throughput_jobs_per_minute": _mean_metric(des_baseline, throughput_col),
         "intervention_des_throughput_jobs_per_minute": _mean_metric(des_recovery, throughput_col),
         "baseline_des_average_queue_wait_minutes": _mean_metric(des_baseline, wait_col),
@@ -279,7 +280,10 @@ def build_factory_rescue_excel(result: Mapping[str, Any]) -> bytes:
         ("DES Base Stations", result["des_baseline_stations"]),
         ("DES Recovery Stations", result["des_recovery_stations"]),
         ("Assumptions", pd.DataFrame({"Assumption": result["assumptions"]})),
-        ("Evidence Manifest", pd.DataFrame([result["manifest"]])),
+        ("Evidence Manifest", pd.DataFrame([{
+            key: (json.dumps(value, ensure_ascii=False, default=str) if isinstance(value, (dict, list, tuple)) else value)
+            for key, value in result["manifest"].items()
+        }])),
     ]
     with pd.ExcelWriter(
         buffer,
