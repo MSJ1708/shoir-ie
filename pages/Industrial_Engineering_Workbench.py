@@ -257,7 +257,10 @@ if _pending_tool_module:
     st.session_state["workbench_category"] = "All"
     st.session_state.pop("workbench_module_selector", None)
 
-st.sidebar.header("Workbench")
+st.sidebar.header("Industrial Engineering Workbench")
+st.sidebar.caption(f"SHOIR-IE shell v3.3 · {len(TOOL_TARGETS)} specialist tools indexed")
+if st.sidebar.button("← Home / Command Center", use_container_width=True, key="shoir_workbench_return_home"):
+    st.switch_page("app.py")
 search = st.sidebar.text_input("🔎 Search modules and tools", "", key="workbench_module_search")
 category = st.sidebar.selectbox("Category", ["All"] + sorted({x[0] for x in MODULE_MATRIX}), key="workbench_category")
 available = module_availability(RAW_TIER)
