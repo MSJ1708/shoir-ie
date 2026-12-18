@@ -6,6 +6,7 @@ This module does not execute calculations or bypass entitlement checks.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -519,6 +520,7 @@ def render_tool_file_intake(tool_id: str) -> None:
                     "destination": destination_label,
                     "sheet": sheet_name or "",
                     "file_size_bytes": int(len(file_bytes)),
+                    "sha256": hashlib.sha256(file_bytes).hexdigest(),
                     "import_status": "MAPPED_TO_TOOL_INPUT",
                 }
                 st.success(
