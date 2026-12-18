@@ -707,11 +707,17 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 st.warning("Current T098 behavior is configuration-readiness inspection only. It does not implement an OIDC login flow, prove provider-enforced MFA, or verify durable security-audit persistence. Do not treat configured flags as active controls.")
                             _saved_tool_inputs = st.session_state.get("shoir_tool_inputs_" + selected_tool["tool_id"], {})
                             _saved_payload_json = _saved_tool_inputs.get("payload_json") if isinstance(_saved_tool_inputs, dict) else None
+                            _payload_widget_key = "additional_tool_payload_" + selected_tool["tool_id"]
+                            if _payload_widget_key not in st.session_state:
+                                st.session_state[_payload_widget_key] = (
+                                    _saved_payload_json
+                                    if isinstance(_saved_payload_json, str) and _saved_payload_json.strip()
+                                    else get_tool_example_json(selected_tool["tool_id"])
+                                )
                             additional_tool_payload = st.text_area(
                                 "Tool inputs (JSON object)",
-                                value=_saved_payload_json if isinstance(_saved_payload_json, str) and _saved_payload_json.strip() else get_tool_example_json(selected_tool["tool_id"]),
                                 height=260,
-                                key="additional_tool_payload_" + selected_tool["tool_id"],
+                                key=_payload_widget_key,
                             )
                             run_method = st.form_submit_button("Run " + selected_tool["canonical_name"], type="primary", use_container_width=True, key="additional_tool_run_" + selected_tool["tool_id"])
                         elif selected_tool["tool_id"] == "T007":
