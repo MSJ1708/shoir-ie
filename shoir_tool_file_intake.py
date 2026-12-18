@@ -62,6 +62,21 @@ def _target(
 ADDITIONAL_JSON_OBJECT_TOOL_IDS = {"T006", "T020", "T060", "T074", "T080", "T094", "T096", "T097", "T098", "T099"}
 
 
+def _scalar_field(
+    name: str,
+    label: str,
+    widget_key: str,
+    aliases: Sequence[str] = (),
+    *,
+    aggregation: str = "sum",
+) -> dict[str, Any]:
+    return {
+        **_field(name, label, aliases, required=True, value_type="number"),
+        "widget_key": widget_key,
+        "aggregation": aggregation,
+    }
+
+
 TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
     "T017": (
         _target("left", "Left table records", "tool017_left"),
@@ -74,8 +89,20 @@ TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
         fields=(
             _field("task_id", "Task ID", ("task_id", "task", "operation", "activity", "id"), required=True),
             _field("duration", "Duration", ("duration", "cycle_time", "processing_time", "time"), required=True, value_type="number"),
-            _field("predecessors", "Predecessors (optional)", ("predecessors", "predecessor", "depends_on")),
+            _field("predecessors", "Predecessors (optional)", ("predecessors", "predecessor", "depends_on"), value_type="list"),
         ),
+    ),),
+    "T026": (_target(
+        "oee_metrics", "OEE production totals", "tool026_oee_metrics",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("planned_time", "Planned production time", "tool026_planned", ("planned_time", "planned_production_time", "planned_minutes", "planned_duration", "planned")),
+            _scalar_field("downtime", "Recorded downtime", "tool026_downtime", ("downtime", "downtime_minutes", "stop_time", "unplanned_downtime")),
+            _scalar_field("ideal_cycle", "Ideal cycle time per unit", "tool026_cycle", ("ideal_cycle", "ideal_cycle_time", "cycle_time", "ideal_ct"), aggregation="mean"),
+            _scalar_field("total_output", "Total output", "tool026_total", ("total_output", "total_count", "total_units", "produced")),
+            _scalar_field("good_output", "Good output", "tool026_good", ("good_output", "good_count", "good_units", "accepted")),
+        ),
+        description="Time and output totals are summed across rows; ideal cycle time is averaged. Confirm consistent time units and row scope.",
     ),),
     "T025": (_target(
         "processes", "Process capacity table", "tool025_processes",
@@ -142,6 +169,15 @@ TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
     "T049": (_target("orders", "Maintenance work orders", "tool049_orders"),),
     "T051": (_target("demand_history", "Chronological demand history", "tool051_history", file_format="csv_numbers"),),
     "T052": (_target("periods", "S&OP planning periods", "tool052_periods"),),
+    "T055": (_target(
+        "demand_history", "Daily demand history", "tool055_demand_history",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("mean_daily_demand", "Mean daily demand", "tool055_demand", ("demand", "daily_demand", "units_sold", "quantity"), aggregation="mean"),
+            _scalar_field("daily_demand_sd", "Daily demand standard deviation", "tool055_sd", ("demand", "daily_demand", "units_sold", "quantity"), aggregation="std"),
+        ),
+        description="Upload one chronological demand column. The adapter calculates the sample mean and standard deviation; check that each row represents one comparable day.",
+    ),),
     "T056": (_target("items", "SKU inventory records", "tool056_items"),),
     "T058": (_target("suppliers", "Supplier performance records", "tool058_suppliers"),),
     "T059": (
@@ -156,6 +192,15 @@ TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
     ),
     "T071": (_target("stations", "Ordered simulation stations", "tool071_steps"),),
     "T072": (_target("components", "Monte Carlo cost / benefit components", "tool072_components"),),
+    "T078": (_target(
+        "activity_amount", "Activity quantities", "tool078_activity_amount",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("activity_amount", "Total activity amount", "tool078_amount", ("activity_amount", "activity", "quantity", "amount", "consumption", "usage"), aggregation="sum"),
+        ),
+        description="Activity quantities are summed. Keep the activity unit and emission-factor boundary consistent with the uploaded records.",
+    ),),
+    "T081": (_target("cash_flows", "Cash flows by period (CF0 first)", "tool081_cashflows", file_format="csv_numbers"),),
     "T075": (
         _target("predictions", "Forecast predictions", "tool075_predictions", file_format="csv_numbers"),
         _target("actuals", "Observed actuals", "tool075_actuals", file_format="csv_numbers"),
@@ -346,6 +391,10 @@ def _convert_field_value(value: Any, value_type: str, field_name: str, row_numbe
         if not float(number).is_integer():
             raise ValueError(f"Row {row_number}: '{field_name}' must be a whole number.")
         return int(number)
+    if value_type == "list":
+        if isinstance(cleaned, (list, tuple)):
+            return list(cleaned)
+        return [part.strip() for part in re.split(r"[,;|]", str(cleaned)) if part.strip()]
     if value_type == "boolean":
         if isinstance(cleaned, bool):
             return cleaned
@@ -367,6 +416,43 @@ def map_uploaded_table(
     if frame is None or frame.empty:
         raise ValueError("There are no rows to import.")
     file_format = str(target.get("format", "records"))
+    if file_format == "scalar_fields":
+        mapping = column_mapping or {}
+        scalar_values: dict[str, float | int] = {}
+        for field in target.get("fields", ()):
+            field_name = str(field["name"])
+            source_column = mapping.get(field_name)
+            if not source_column or source_column not in frame.columns:
+                if field.get("required"):
+                    raise ValueError(f"Map a source column to required field '{field['label']}'.")
+                continue
+            source = frame[source_column]
+            nonblank = source.notna() & source.astype(str).str.strip().ne("")
+            numeric = pd.to_numeric(source[nonblank], errors="coerce")
+            if numeric.isna().any():
+                bad_index = int(numeric[numeric.isna()].index[0]) + 1
+                raise ValueError(f"Source column '{source_column}' contains a non-numeric value at row {bad_index}.")
+            if numeric.empty:
+                raise ValueError(f"Source column '{source_column}' has no numeric values.")
+            aggregation = str(field.get("aggregation", "sum"))
+            if aggregation == "mean":
+                value = float(numeric.mean())
+            elif aggregation == "std":
+                value = float(numeric.std(ddof=1)) if len(numeric) > 1 else 0.0
+            elif aggregation == "min":
+                value = float(numeric.min())
+            elif aggregation == "max":
+                value = float(numeric.max())
+            elif aggregation == "first":
+                value = float(numeric.iloc[0])
+            else:
+                value = float(numeric.sum())
+            widget_key = str(field.get("widget_key") or "")
+            if not widget_key:
+                raise ValueError(f"Scalar import field '{field_name}' has no destination widget.")
+            scalar_values[widget_key] = int(value) if value.is_integer() else value
+        return scalar_values
+
     if file_format in {"csv_numbers", "json_numbers"}:
         column = (column_mapping or {}).get("value")
         if not column or column not in frame.columns:
@@ -554,7 +640,11 @@ def render_tool_file_intake(tool_id: str) -> None:
                     )
                 else:
                     payload = map_uploaded_table(frame, destination, column_mapping)
-                st.session_state[str(destination["widget_key"])] = payload
+                if isinstance(payload, Mapping):
+                    for widget_key, widget_value in payload.items():
+                        st.session_state[str(widget_key)] = widget_value
+                else:
+                    st.session_state[str(destination["widget_key"])] = payload
                 st.session_state[f"shoir_tool_file_meta_{tool_id}"] = {
                     "file_name": uploaded.name,
                     "row_count": int(len(frame)),
