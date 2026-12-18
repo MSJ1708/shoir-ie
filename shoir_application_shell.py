@@ -11,6 +11,7 @@ import hashlib
 import html
 import json
 import math
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
@@ -19,7 +20,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-SHELL_VERSION = "3.2"
+SHELL_VERSION = "3.3"
 
 NAV_GROUPS = {
     "HOME": "⌂ Home",
@@ -434,6 +435,36 @@ def _resolve_requested_module_selection(
     return str(selected_label) if selected_label is not None else None
 
 
+_MODULE_SEARCH_STOP_WORDS = frozenset({"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"})
+
+
+def _module_search_matches(
+    query: str,
+    module: str,
+    module_metadata: Mapping[str, Any] | None = None,
+) -> bool:
+    """Match a module by its name, category, descriptive metadata, or all query terms."""
+    normalized_query = re.sub(r"[^a-z0-9]+", " ", str(query or "").casefold()).strip()
+    if not normalized_query:
+        return True
+
+    metadata = (module_metadata or {}).get(str(module), {})
+    candidates = [str(module), module_group(str(module), module_metadata)]
+    if isinstance(metadata, Mapping):
+        for key in ("category", "description", "summary", "keywords", "aliases", "route", "group", "tags"):
+            value = metadata.get(key)
+            if isinstance(value, (list, tuple, set)):
+                candidates.extend(str(item) for item in value if item is not None)
+            elif value is not None:
+                candidates.append(str(value))
+    elif metadata:
+        candidates.append(str(metadata))
+
+    haystack = re.sub(r"[^a-z0-9]+", " ", " ".join(candidates).casefold()).strip()
+    terms = [term for term in normalized_query.split() if term not in _MODULE_SEARCH_STOP_WORDS]
+    return normalized_query in haystack or bool(terms) and all(term in haystack for term in terms)
+
+
 def render_global_search(
     allowed_modules: Sequence[str],
     module_metadata: Mapping[str, Any] | None = None,
@@ -453,13 +484,15 @@ def render_global_search(
     term = query.strip().lower()
     module_hits = [
         m for m in allowed_modules
-        if term in str(m).lower() or term in module_group(str(m), module_metadata).lower()
+        if _module_search_matches(query, str(m), module_metadata)
     ]
+    tool_search_error = None
     try:
         from shoir_tool_registry import find_tool
         tool_hits = list(find_tool(query))
-    except Exception:
+    except Exception as exc:
         tool_hits = []
+        tool_search_error = type(exc).__name__
     dataset_hits = _query_df(
         """SELECT dataset_id,name,source,owner,updated_at
            FROM os160_datasets ORDER BY updated_at DESC LIMIT 500"""
@@ -499,8 +532,11 @@ def render_global_search(
                     # instantiated; changing it after rendering causes Streamlit errors.
                     st.session_state["_shoir_clear_global_search_before_render"] = True
                     st.rerun()
-        if tool_hits:
-            st.markdown("**Engineering tools — search by name**")
+        if tool_search_error:
+            st.error("Engineering-tool search is unavailable because the tool registry failed to load.")
+            st.caption(f"Search diagnostic: {tool_search_error}")
+        elif tool_hits:
+            st.markdown(f"**Engineering tools — {len(tool_hits)} matches**")
             for tool in tool_hits[:12]:
                 tool_id = str(tool.get("tool_id") or "")
                 tool_name = str(tool.get("canonical_name") or tool_id)
@@ -525,8 +561,8 @@ def render_global_search(
         if not decision_hits.empty:
             st.markdown("**Decisions**")
             st.dataframe(decision_hits.head(20), use_container_width=True, hide_index=True)
-        if not module_hits and not tool_hits and dataset_hits.empty and run_hits.empty and decision_hits.empty:
-            st.info("No matching engineering objects were found.")
+        if not module_hits and not tool_hits and not tool_search_error and dataset_hits.empty and run_hits.empty and decision_hits.empty:
+            st.info("No matching modules, specialist tools, datasets, runs or decisions were found.")
 
 
 def _module_choices(
@@ -578,21 +614,12 @@ def _module_choices(
     filtered = [
         x for x in modules
         if in_section(x)
-        and (
-            not q
-            or q in x.lower()
-            or q in module_group(x, module_metadata).lower()
-            or q in str(
-                (module_metadata or {}).get(x, {}).get("category", "")
-                if isinstance((module_metadata or {}).get(x, {}), Mapping)
-                else (module_metadata or {}).get(x, "")
-            ).lower()
-        )
+        and (not q or _module_search_matches(q, x, module_metadata))
     ]
     # A search may intentionally look across the whole accessible catalog. Without
     # a search term, never silently show every module under an unrelated section.
     if not filtered and q:
-        filtered = [x for x in modules if q in x.lower()]
+        filtered = [x for x in modules if _module_search_matches(q, x, module_metadata)]
     return filtered
 
 
@@ -1043,6 +1070,9 @@ def render_application_shell(
         if is_admin or str(x).strip().casefold() not in {"admin panel", "admin"}
     )
     allowed_modules = safe_allowed_modules
+    # Share the current, tier-filtered main-app module inventory with the
+    # multipage Workbench. The main app rechecks authorization on every launch.
+    st.session_state["shoir_shell_allowed_modules"] = list(allowed_modules)
     # This metadata is built by the application from its full Explorer catalog
     # (legacy and specialist platform modules), so the launcher and search share
     # one category assignment instead of independently guessing from names.
@@ -1104,30 +1134,59 @@ def render_application_shell(
             label_visibility="collapsed",
         )
 
-        # Registry tools are searchable here by their actual names and use cases.
-        # They are routed into the established specialist Workbench, not guessed
-        # from a marketing label or executed inside the navigation control.
-        if search.strip():
-            try:
-                from shoir_tool_registry import find_tool, tier_allows_tool
-                sidebar_tool_hits = list(find_tool(search))
-            except Exception:
-                sidebar_tool_hits = []
-            if sidebar_tool_hits:
-                st.caption("Engineering tool matches")
-                for tool in sidebar_tool_hits[:5]:
-                    tool_id = str(tool.get("tool_id") or "")
-                    tool_name = str(tool.get("canonical_name") or tool_id)
-                    required_tier = str(tool.get("target_minimum_tier") or "Configured")
-                    if tier_allows_tool(tier, tool_id):
-                        if st.button(
-                            f"Open · {tool_name}",
-                            key="shoir_sidebar_tool_" + tool_id,
-                            use_container_width=True,
-                        ):
-                            _open_workbench_tool(tool, tier)
-                    else:
-                        st.caption(f"🔒 {tool_name} · Requires {required_tier}")
+        # Keep the specialist directory independent from the legacy module list.
+        # Load and report the registry even before the user types a query. This
+        # makes a missing registry visible on Home and every navigation section.
+        sidebar_tool_hits = []
+        sidebar_registry_size = None
+        sidebar_tool_search_error = None
+        try:
+            from shoir_tool_registry import TOOL_TARGETS, find_tool, tier_allows_tool
+            sidebar_registry_size = len(TOOL_TARGETS)
+        except Exception as exc:
+            sidebar_tool_search_error = type(exc).__name__
+
+        if sidebar_tool_search_error:
+            st.warning("Specialist-tool registry could not load. This is an application issue, not a missing module.")
+            st.caption(f"Search diagnostic: {sidebar_tool_search_error}")
+            st.caption(f"{len(allowed_modules)} plan-authorized app modules · specialist-tool index unavailable")
+        else:
+            st.caption(
+                f"{len(allowed_modules)} plan-authorized app modules · "
+                f"{sidebar_registry_size} specialist tools indexed"
+            )
+            if search.strip():
+                try:
+                    sidebar_tool_hits = list(find_tool(search))
+                except Exception as exc:
+                    sidebar_tool_search_error = type(exc).__name__
+
+                if sidebar_tool_search_error:
+                    st.warning("Specialist-tool search failed. This is an application issue, not a missing module.")
+                    st.caption(f"Search diagnostic: {sidebar_tool_search_error}")
+                elif sidebar_tool_hits:
+                    st.caption(
+                        f"Engineering tool matches · {len(sidebar_tool_hits)} of "
+                        f"{sidebar_registry_size} indexed"
+                    )
+                    for tool in sidebar_tool_hits[:5]:
+                        tool_id = str(tool.get("tool_id") or "")
+                        tool_name = str(tool.get("canonical_name") or tool_id)
+                        required_tier = str(tool.get("target_minimum_tier") or "Configured")
+                        if tier_allows_tool(tier, tool_id):
+                            if st.button(
+                                f"Open · {tool_name}",
+                                key="shoir_sidebar_tool_" + tool_id,
+                                use_container_width=True,
+                            ):
+                                _open_workbench_tool(tool, tier)
+                        else:
+                            st.caption(f"🔒 {tool_name} · Requires {required_tier}")
+                else:
+                    st.caption(
+                        f"No specialist tool matched that wording · "
+                        f"{sidebar_registry_size} tools indexed"
+                    )
 
         recent = _recent_modules(allowed_modules)
         recent_choice = "—"
@@ -1182,7 +1241,9 @@ def render_application_shell(
             use_container_width=True,
             key="shoir_shell_open_engineering_workbench",
         ):
-            st.session_state["shoir_100_tool_query"] = ""
+            _workbench_query = str(search or "").strip()
+            st.session_state["shoir_100_tool_query"] = _workbench_query
+            st.session_state["workbench_module_search"] = _workbench_query
             st.session_state["shoir_100_tool_workbench"] = "All workbenches"
             st.session_state["shoir_100_tool_status"] = "All statuses"
             st.session_state["shoir_expand_target_directory"] = True
@@ -1248,11 +1309,13 @@ def render_application_shell(
     # behavior for modules inside the Workbench section.
     if explicit_module_request:
         surface = None
+    elif surface is None and section == "WORKBENCH":
+        # Workbench is a destination, not a landing card. Keep routing to the
+        # actual tool directory even after a rerun or browser refresh.
+        surface = "workbench"
     elif surface is None and section_changed:
         if section == "HOME":
             surface = "home"
-        elif section == "WORKBENCH":
-            surface = "workbench"
         elif section == "DATA":
             surface = "catalog"
         elif section == "DECISIONS":
@@ -1772,8 +1835,8 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
         section_label = NAV_GROUPS.get(section, section.title())
         st.markdown("## Module selection")
         if surface == "search_empty":
-            st.info(f"No accessible module matched the current search in {section_label}.")
-            st.caption("Clear the module search or try a shorter term. Access restrictions remain in effect for your plan.")
+            st.info(f"No legacy module matched this search in {section_label}.")
+            st.caption("Specialist tools are searched separately. Their match count or a search-engine diagnostic appears under Module Launcher; module access restrictions remain in effect for your plan.")
         else:
             st.info(f"No modules are available in {section_label} for the {tier} plan.")
             st.caption("Choose another navigation section, or use the global search to find a module available to your account.")
@@ -1794,11 +1857,24 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
     elif surface == "new_study":
         render_new_study(username, tier, module)
     elif surface == "workbench":
+        # The primary Workbench navigation must open the complete specialist
+        # tool directory, not the separate guided-adoption landing surface.
+        # Carry the current launcher query into the 100-target directory.
+        _workbench_query = str(
+            st.session_state.get("shoir_shell_module_search") or ""
+        ).strip()
+        st.session_state["shoir_100_tool_query"] = _workbench_query
+        st.session_state["workbench_module_search"] = _workbench_query
+        st.session_state["shoir_100_tool_workbench"] = "All workbenches"
+        st.session_state["shoir_100_tool_status"] = "All statuses"
+        st.session_state["shoir_expand_target_directory"] = True
+        st.switch_page("pages/Industrial_Engineering_Workbench.py")
+    elif surface == "guided_workbench":
         try:
             from shoir_adoption_engine import render_adoption_center
             render_adoption_center(username, tier, initial_tab="Home")
         except Exception as exc:
-            st.error(f"Workbench could not render safely: {exc}")
+            st.error(f"Guided Workbench could not render safely: {exc}")
     elif surface == "copilot":
         try:
             from shoir_copilot_orchestrator import build_workflow_plan

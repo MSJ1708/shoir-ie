@@ -2573,7 +2573,7 @@ if st.session_state.pop("force_workbook_module", False):
         st.session_state["_shoir_requested_module"] = wb
         st.session_state["shoir_shell_section"] = "WORKBENCH"
 if st.session_state.pop("force_adoption_center", False):
-    st.session_state["shoir_shell_surface"] = "workbench"
+    st.session_state["shoir_shell_surface"] = "guided_workbench"
 if st.session_state.pop("force_unified_workspace", False):
     st.session_state["shoir_shell_surface"] = "unified"
 if st.session_state.pop("force_universal_engine", False):
