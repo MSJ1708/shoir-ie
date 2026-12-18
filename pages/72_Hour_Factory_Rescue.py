@@ -36,7 +36,7 @@ if "factory_rescue_downtime_pct" not in st.session_state:
 if "factory_rescue_margin_sar" not in st.session_state:
     st.session_state["factory_rescue_margin_sar"] = 18.0
 if "factory_rescue_intervention_cost_sar" not in st.session_state:
-    st.session_state["factory_rescue_intervention_cost_sar"] = 35000.0
+    st.session_state["factory_rescue_intervention_cost_sar"] = 1500.0
 if "factory_rescue_replications" not in st.session_state:
     st.session_state["factory_rescue_replications"] = 10
 
