@@ -2230,12 +2230,12 @@ if not st.session_state.get("current_user"):
 
         st.markdown("### Find the capability for the problem you have")
 
-        # Optional target-registry view keeps the existing public showcase compact.
-        # Readiness and route metadata are shown only when the visitor opts in.
+        # Keep the full engineering-tool registry searchable beside the established
+        # module catalogue. Readiness and mapped-route details remain explicit.
         _target_catalog_rows = []
         _target_catalog_error = ""
         try:
-            from shoir_tool_registry import TOOL_TARGETS as _target_tool_targets
+            from shoir_tool_registry import TOOL_TARGETS as _target_tool_targets, tool_search_aliases as _tool_search_aliases
 
             for _target in _target_tool_targets:
                 _tool_id = str(_target.get("tool_id", "")).strip()
@@ -2252,6 +2252,7 @@ if not st.session_state.get("current_user"):
                         f"Expected output: {_target.get('output_contract', '')}"
                     ),
                     "tool_id": _tool_id,
+                    "search_aliases": " ".join(_tool_search_aliases(_tool_id)),
                     "readiness_status": str(_target.get("implementation_status") or "BLOCKED"),
                     "mapped_route": str(_target.get("existing_module_or_route") or ""),
                     "required_inputs": str(_target.get("input_contract") or ""),
@@ -2263,10 +2264,10 @@ if not st.session_state.get("current_user"):
             _target_catalog_error = type(_registry_exc).__name__
 
         _include_target_tools = st.checkbox(
-            "Include the 100 target engineering tools (shows readiness and mapped routes)",
-            value=False,
-            key="explore_include_target_tools_v1",
-            help="Optional expanded view. Foundation-only methods and unconfigured integrations are labelled, not presented as verified tools.",
+            "Include specialist tool directory (shows readiness and mapped routes)",
+            value=True,
+            key="explore_include_target_tools_v2",
+            help="The complete specialist registry is included by default. Foundation-only methods and unconfigured integrations are labelled, not presented as verified tools.",
         )
         _explore_catalog = list(MODULE_CATALOG)
         if _include_target_tools:
@@ -2295,10 +2296,14 @@ if not st.session_state.get("current_user"):
             key="explore_category_filter_v2"
         )
 
-        _query = _search.strip().lower()
+        _query = _search.strip().casefold()
+        _query_terms = [
+            term for term in re.findall(r"[a-z0-9]+", _query)
+            if term not in {"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"}
+        ]
         _filtered_modules = []
         for _m in _explore_catalog:
-            if _browse_tier != "All capabilities" and _m.get("tier") != _browse_tier:
+            if _browse_tier != "All capabilities" and not platform_tier_allows(_browse_tier, str(_m.get("tier") or "Starter")):
                 continue
             if _browse_category != "All categories" and _m.get("category") != _browse_category:
                 continue
@@ -2308,19 +2313,25 @@ if not st.session_state.get("current_user"):
                 str(_m.get("when","")),
                 str(_m.get("example","")),
                 str(_m.get("tool_id","")),
+                str(_m.get("search_aliases","")),
                 str(_m.get("readiness_status","")),
                 str(_m.get("mapped_route","")),
                 str(_m.get("required_inputs","")),
                 str(_m.get("expected_outputs","")),
                 str(_m.get("remaining_gap","")),
-            ]).lower()
-            if _query and _query not in _haystack:
+            ]).casefold()
+            _haystack_terms = re.findall(r"[a-z0-9]+", _haystack)
+            if _query_terms and not all(
+                any(term in candidate for candidate in _haystack_terms)
+                for term in _query_terms
+            ):
                 continue
             _filtered_modules.append(_m)
 
         st.markdown(
-            f"**{len(_filtered_modules)} capabilities shown** · "
-            f"{len(MODULE_CATALOG)} capabilities in the complete catalog"
+            f"**{len(_filtered_modules)} results shown** · "
+            f"{len(MODULE_CATALOG)} established modules + "
+            f"{len(_target_catalog_rows) if _include_target_tools else 0} specialist tool entries indexed"
         )
 
         if _browse_tier != "All capabilities":

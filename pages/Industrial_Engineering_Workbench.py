@@ -258,7 +258,7 @@ if _pending_tool_module:
     st.session_state.pop("workbench_module_selector", None)
 
 st.sidebar.header("Workbench")
-search = st.sidebar.text_input("🔎 Search modules", "", key="workbench_module_search")
+search = st.sidebar.text_input("🔎 Search modules and tools", "", key="workbench_module_search")
 category = st.sidebar.selectbox("Category", ["All"] + sorted({x[0] for x in MODULE_MATRIX}), key="workbench_category")
 available = module_availability(RAW_TIER)
 filtered = available.copy()
@@ -268,9 +268,41 @@ if search.strip():
     q=search.strip().lower()
     filtered=filtered[filtered["Module"].str.lower().str.contains(q, regex=False)]
 
+# The main sidebar searches the full specialist registry alongside the legacy
+# module matrix. Tool results link to the existing inspector and retain native
+# execution-time entitlement checks.
+_sidebar_tool_matches = find_tool(search)[:8] if search.strip() else ()
+if _sidebar_tool_matches:
+    st.sidebar.markdown("---")
+    st.sidebar.markdown("**Matching specialist tools**")
+    for _tool_match in _sidebar_tool_matches:
+        _tool_id = str(_tool_match["tool_id"])
+        _tool_name = str(_tool_match["canonical_name"])
+        _tool_allowed = tier_allows_tool(RAW_TIER, _tool_id)
+        _access_label = (
+            "Included in this package"
+            if _tool_allowed
+            else "Locked · requires " + str(_tool_match["target_minimum_tier"])
+        )
+        st.sidebar.caption(
+            f"{_tool_id} · {_tool_match['implementation_status']} · {_access_label}"
+        )
+        if st.sidebar.button(
+            f"Open {_tool_id} · {_tool_name}",
+            key=f"workbench_search_open_{_tool_id}",
+            use_container_width=True,
+        ):
+            st.session_state["shoir_100_tool_query"] = _tool_name
+            st.session_state["shoir_100_tool_workbench"] = "All workbenches"
+            st.session_state["shoir_100_tool_status"] = "All statuses"
+            st.session_state["shoir_100_tool_inspector"] = f"{_tool_id} · {_tool_name}"
+            st.session_state["shoir_expand_target_directory"] = True
+            st.rerun()
+
 labels = filtered["Module"].tolist()
 if not labels:
-    st.sidebar.warning("No modules match the current filter.")
+    if not _sidebar_tool_matches:
+        st.sidebar.warning("No modules or tools match the current filter.")
     selected = "Engineering Validation Center"
 else:
     _module_rows = {row["Module"]: row for _, row in filtered.iterrows()}

@@ -150,8 +150,12 @@ def test_explore_modules_can_opt_in_to_target_tools_with_readiness_and_existing_
     source = APP_PATH.read_text(encoding="utf-8")
 
     assert "from shoir_tool_registry import TOOL_TARGETS as _target_tool_targets" in source
-    assert "Include the 100 target engineering tools" in source
-    assert 'key="explore_include_target_tools_v1"' in source
+    assert "Include specialist tool directory" in source
+    assert 'key="explore_include_target_tools_v2"' in source
+    checkbox_key = source.index('key="explore_include_target_tools_v2"')
+    assert "value=True" in source[checkbox_key - 100:checkbox_key]
+    assert '"search_aliases": " ".join(_tool_search_aliases(_tool_id))' in source
+    assert "platform_tier_allows(_browse_tier" in source
     assert "_explore_catalog = list(MODULE_CATALOG)" in source
     assert "_explore_catalog.extend(_target_catalog_rows)" in source
     assert "for _m in _explore_catalog:" in source

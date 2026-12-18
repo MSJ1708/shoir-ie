@@ -223,7 +223,17 @@ def search_tool_help(
                 "input_contract", "output_contract", "remaining_gap",
             )
         ).casefold()
-        score = sum(2 if term in str(row.get("canonical_name", "")).casefold() else 1 for term in terms if term in haystack)
+        try:
+            from shoir_tool_registry import tool_search_aliases
+            aliases = " ".join(tool_search_aliases(str(row.get("tool_id", "")))).casefold()
+        except (ImportError, AttributeError):
+            aliases = ""
+        searchable = f"{haystack} {aliases}"
+        score = sum(
+            2 if term in str(row.get("canonical_name", "")).casefold()
+            else 1
+            for term in terms if term in searchable
+        )
         if not terms or score:
             ranked.append((score, row))
     ranked.sort(key=lambda pair: (-pair[0], str(pair[1].get("tool_id", ""))))

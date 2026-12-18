@@ -340,3 +340,12 @@ def test_every_app_module_follows_the_shared_allow_deny_matrix_for_all_tiers():
             if tier_allows(current_tier, required_tier)
         }
         assert actual == expected, f"Tier policy mismatch for {current_tier}"
+
+
+
+def test_public_explorer_defaults_to_registry_tools_and_searches_with_cumulative_tiers():
+    source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    assert 'key="explore_include_target_tools_v2"' in source
+    assert 'value=True,' in source[source.index('key="explore_include_target_tools_v2"')-100:source.index('key="explore_include_target_tools_v2"')]
+    assert '"search_aliases": " ".join(_tool_search_aliases(_tool_id))' in source
+    assert "platform_tier_allows(_browse_tier, str(_m.get(\"tier\") or \"Starter\"))" in source

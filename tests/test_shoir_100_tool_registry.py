@@ -16,6 +16,8 @@ from shoir_tool_registry import (
     TOOL_STATUS_VALUES,
     TOOL_TARGETS,
     get_tool,
+    find_tool,
+    tool_search_aliases,
     require_tool_access,
     tier_allows_tool,
     tool_status_counts,
@@ -183,3 +185,44 @@ def test_external_configuration_targets_are_entitlement_gated_and_never_claim_ac
     assert tier_allows_tool("Enterprise Plus", "T098")
     assert not tier_allows_tool("Enterprise", "T098")
 
+
+
+
+def test_registry_search_finds_reported_specialist_tool_names_and_aliases():
+    cases = (
+        ("Bottleneck and Constraint Analyzer", "T025"),
+        ("OEE and Loss Analysis", "T026"),
+        ("spare parts critical planner", "T045"),
+        ("Inventory Policy Optimizer", "T055"),
+        ("workhouse slotting and picking optimizer", "T059"),
+        ("Discrete Event Simulation", "T071"),
+        ("engineer cost calculator", "T081"),
+    )
+    for query, expected_id in cases:
+        matches = find_tool(query)
+        assert expected_id in {tool["tool_id"] for tool in matches}, query
+
+
+def test_search_aliases_do_not_change_canonical_names_tiers_or_statuses():
+    expected = {
+        "T025": ("Bottleneck and Constraint Analyzer", "Mid-Tier Pro"),
+        "T026": ("OEE and Loss Analysis", "Mid-Tier Pro"),
+        "T045": ("Spare Parts and Criticality Planner", "Professional"),
+        "T055": ("Inventory Policy Optimizer", "Mid-Tier Pro"),
+        "T059": ("Warehouse Slotting and Picking Optimizer", "Mid-Tier Pro"),
+        "T071": ("Discrete-Event Simulation", "Enterprise"),
+        "T081": ("Engineering Economics Calculator", "Mid-Tier Pro"),
+    }
+    for tool_id, (name, tier) in expected.items():
+        tool = next(item for item in TOOL_TARGETS if item["tool_id"] == tool_id)
+        assert tool["canonical_name"] == name
+        assert tool["target_minimum_tier"] == tier
+        assert tool["implementation_status"] == "IMPLEMENTED_NEEDS_VALIDATION"
+        assert tool_search_aliases(tool_id)
+
+
+
+def test_all_one_hundred_canonical_tool_names_are_searchable():
+    for tool in TOOL_TARGETS:
+        matches = find_tool(tool["canonical_name"])
+        assert tool["tool_id"] in {item["tool_id"] for item in matches}, tool["tool_id"]
