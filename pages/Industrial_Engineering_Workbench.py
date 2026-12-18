@@ -21,6 +21,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import html
+from collections.abc import Mapping
 
 from industrial_platform import render_module, PLATFORM_CATALOG, init_platform_db
 from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access, find_tool
@@ -184,6 +185,18 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
             for index, (key, number, was_float) in enumerate(metric_items[:4]):
                 display = f"{number:,.3f}" if was_float else f"{number:,.0f}" if number.is_integer() else f"{number:,.3f}"
                 metric_columns[index].metric(_result_label(key), display)
+
+        headline_keys = (
+            "bottleneck_process", "limiting_process", "recommended_action",
+            "recommended_policy", "critical_item", "primary_risk",
+        )
+        for key, item in narrative_items:
+            if any(token in key.casefold() for token in headline_keys):
+                st.markdown(f"#### {_result_label(key)} · {html.escape(str(item))}")
+        narrative_items = [
+            (key, item) for key, item in narrative_items
+            if not any(token in key.casefold() for token in headline_keys)
+        ]
 
         warning_text = value.get("warning")
         if warning_text:
