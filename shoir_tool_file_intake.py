@@ -721,6 +721,7 @@ def render_tool_file_intake(tool_id: str) -> None:
         if isinstance(metadata, Mapping) and metadata.get("import_status") == "MAPPED_TO_TOOL_INPUT":
             st.caption(
                 f"Last import: {metadata.get('file_name')} · "
-                f"{metadata.get('row_count', 0):,} rows → {metadata.get('destination')}. "
-                "The source has been mapped into the editable tool input; rerun to calculate from the updated input."
+                f"{metadata.get('row_count', 0):,} rows → {metadata.get('destination')} · "
+                f"SHA-256: {str(metadata.get('sha256') or '')[:12]}…"
             )
+            st.caption("The source has been mapped into the editable tool input; review the values below and rerun to calculate. The fingerprint identifies the uploaded source file; it does not independently verify its contents.")
