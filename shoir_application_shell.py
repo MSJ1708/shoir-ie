@@ -1206,7 +1206,9 @@ def render_application_shell(
             use_container_width=True,
             key="shoir_shell_open_engineering_workbench",
         ):
-            st.session_state["shoir_100_tool_query"] = str(search or "").strip()
+            _workbench_query = str(search or "").strip()
+            st.session_state["shoir_100_tool_query"] = _workbench_query
+            st.session_state["workbench_module_search"] = _workbench_query
             st.session_state["shoir_100_tool_workbench"] = "All workbenches"
             st.session_state["shoir_100_tool_status"] = "All statuses"
             st.session_state["shoir_expand_target_directory"] = True
@@ -1821,9 +1823,11 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
         # The primary Workbench navigation must open the complete specialist
         # tool directory, not the separate guided-adoption landing surface.
         # Carry the current launcher query into the 100-target directory.
-        st.session_state["shoir_100_tool_query"] = str(
+        _workbench_query = str(
             st.session_state.get("shoir_shell_module_search") or ""
         ).strip()
+        st.session_state["shoir_100_tool_query"] = _workbench_query
+        st.session_state["workbench_module_search"] = _workbench_query
         st.session_state["shoir_100_tool_workbench"] = "All workbenches"
         st.session_state["shoir_100_tool_status"] = "All statuses"
         st.session_state["shoir_expand_target_directory"] = True
