@@ -120,7 +120,8 @@ def test_multiple_table_tools_offer_separate_import_destinations():
 
 
 def test_scalar_only_tool_does_not_advertise_a_fake_table_input():
-    assert get_tool_file_targets("T070") == ()
+    assert get_tool_file_targets("T070")  # arrival and service rate columns have an explicit import contract
+    assert get_tool_file_targets("T100") == ()
 
 
 def test_unsupported_and_oversized_files_are_rejected():
