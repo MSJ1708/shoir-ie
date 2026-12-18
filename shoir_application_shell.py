@@ -11,6 +11,7 @@ import hashlib
 import html
 import json
 import math
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
@@ -434,6 +435,36 @@ def _resolve_requested_module_selection(
     return str(selected_label) if selected_label is not None else None
 
 
+_MODULE_SEARCH_STOP_WORDS = frozenset({"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"})
+
+
+def _module_search_matches(
+    query: str,
+    module: str,
+    module_metadata: Mapping[str, Any] | None = None,
+) -> bool:
+    """Match a module by its name, category, descriptive metadata, or all query terms."""
+    normalized_query = re.sub(r"[^a-z0-9]+", " ", str(query or "").casefold()).strip()
+    if not normalized_query:
+        return True
+
+    metadata = (module_metadata or {}).get(str(module), {})
+    candidates = [str(module), module_group(str(module), module_metadata)]
+    if isinstance(metadata, Mapping):
+        for key in ("category", "description", "summary", "keywords", "aliases", "route", "group", "tags"):
+            value = metadata.get(key)
+            if isinstance(value, (list, tuple, set)):
+                candidates.extend(str(item) for item in value if item is not None)
+            elif value is not None:
+                candidates.append(str(value))
+    elif metadata:
+        candidates.append(str(metadata))
+
+    haystack = re.sub(r"[^a-z0-9]+", " ", " ".join(candidates).casefold()).strip()
+    terms = [term for term in normalized_query.split() if term not in _MODULE_SEARCH_STOP_WORDS]
+    return normalized_query in haystack or bool(terms) and all(term in haystack for term in terms)
+
+
 def render_global_search(
     allowed_modules: Sequence[str],
     module_metadata: Mapping[str, Any] | None = None,
@@ -453,7 +484,7 @@ def render_global_search(
     term = query.strip().lower()
     module_hits = [
         m for m in allowed_modules
-        if term in str(m).lower() or term in module_group(str(m), module_metadata).lower()
+        if _module_search_matches(query, str(m), module_metadata)
     ]
     tool_search_error = None
     try:
@@ -583,21 +614,12 @@ def _module_choices(
     filtered = [
         x for x in modules
         if in_section(x)
-        and (
-            not q
-            or q in x.lower()
-            or q in module_group(x, module_metadata).lower()
-            or q in str(
-                (module_metadata or {}).get(x, {}).get("category", "")
-                if isinstance((module_metadata or {}).get(x, {}), Mapping)
-                else (module_metadata or {}).get(x, "")
-            ).lower()
-        )
+        and (not q or _module_search_matches(q, x, module_metadata))
     ]
     # A search may intentionally look across the whole accessible catalog. Without
     # a search term, never silently show every module under an unrelated section.
     if not filtered and q:
-        filtered = [x for x in modules if q in x.lower()]
+        filtered = [x for x in modules if _module_search_matches(q, x, module_metadata)]
     return filtered
 
 
