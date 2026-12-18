@@ -84,6 +84,61 @@ TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
     ),
     "T018": (_target("records", "Timestamped records", "tool018_records"),),
     "T021": (_target("observations", "Observed cycle times", "tool021_observations", file_format="csv_numbers"),),
+    "T023": (_target(
+        "takt_inputs", "Takt-time and capacity inputs", "tool023_takt_inputs",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("available_time", "Available time per period", "tool023_available", ("available_time", "available_time_per_period", "available_minutes", "planned_time")),
+            _scalar_field("demand_units", "Demand units per period", "tool023_demand", ("demand", "demand_units", "required_units", "required_demand")),
+            _scalar_field("cycle_time", "Observed cycle time", "tool023_cycle", ("cycle_time", "observed_cycle_time", "ct"), aggregation="mean"),
+        ),
+        description="Available time and demand are summed across rows; cycle time is averaged. Use comparable period and unit definitions.",
+    ),),
+    "T040": (_target(
+        "quality_cost_inputs", "Quality-cost and defect records", "tool040_quality_cost_inputs",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("total_units", "Total produced units", "tool040_total", ("total_units", "produced_units", "production", "total_output")),
+            _scalar_field("defective_units", "Defective units", "tool040_defects", ("defective_units", "defects", "defect_count")),
+            _scalar_field("scrap_units", "Scrap units", "tool040_scrap_units", ("scrap_units", "scrap_quantity")),
+            _scalar_field("rework_units", "Reworked units", "tool040_rework_units", ("rework_units", "reworked_units")),
+            _scalar_field("scrap_cost_per_unit", "Scrap cost per unit", "tool040_scrap_cost", ("scrap_cost_per_unit", "scrap_unit_cost"), aggregation="mean"),
+            _scalar_field("rework_cost_per_unit", "Rework cost per unit", "tool040_rework_cost", ("rework_cost_per_unit", "rework_unit_cost"), aggregation="mean"),
+            _scalar_field("inspection_cost", "Inspection cost for period", "tool040_inspection_cost", ("inspection_cost", "inspection_cost_total")),
+        ),
+        description="Production counts and period inspection cost are summed; per-unit scrap/rework costs are averaged. Confirm a consistent reporting period.",
+    ),),
+    "T070": (_target(
+        "queue_rates", "Queue arrival and service-rate inputs", "tool070_queue_rates",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("arrival_rate", "Average arrival rate", "tool070_arrival", ("arrival_rate", "arrival_rate_per_hour", "arrivals_per_hour", "arrival")),
+            _scalar_field("service_rate", "Average service rate", "tool070_service", ("service_rate", "service_rate_per_hour", "services_per_hour", "service")),
+        ),
+        description="Rate values are averaged across the uploaded rows. Confirm both rates use the same time unit and server definition.",
+    ),),
+    "T082": (_target(
+        "cost_variance_inputs", "Direct-material cost-variance inputs", "tool082_cost_variance_inputs",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("standard_qty_per_unit", "Standard input quantity per output unit", "tool082_std_qty", ("standard_qty_per_unit", "standard_quantity_per_unit", "standard_input_per_unit"), aggregation="mean"),
+            _scalar_field("actual_output_units", "Actual output quantity", "tool082_output", ("actual_output_units", "actual_output", "output_units")),
+            _scalar_field("actual_input_quantity", "Actual input quantity", "tool082_actual_qty", ("actual_input_quantity", "actual_input", "input_quantity")),
+            _scalar_field("standard_unit_cost", "Standard unit cost", "tool082_std_price", ("standard_unit_cost", "standard_price"), aggregation="mean"),
+            _scalar_field("actual_unit_cost", "Actual unit cost", "tool082_actual_price", ("actual_unit_cost", "actual_price"), aggregation="mean"),
+        ),
+        description="Output/input quantities are summed; per-unit standards and prices are averaged. Currency and reporting period remain editable.",
+    ),),
+    "T083": (_target(
+        "roi_inputs", "ROI and savings comparison inputs", "tool083_roi_inputs",
+        file_format="scalar_fields",
+        fields=(
+            _scalar_field("baseline_cost", "Comparable baseline cost", "tool083_baseline", ("baseline_cost", "before_cost", "current_cost"), aggregation="first"),
+            _scalar_field("post_change_cost", "Comparable post-change cost", "tool083_post", ("post_change_cost", "after_cost", "new_cost"), aggregation="first"),
+            _scalar_field("implementation_cost", "Implementation cost", "tool083_implementation", ("implementation_cost", "project_cost"), aggregation="first"),
+        ),
+        description="The first nonblank project-level value is used for each field. Currency, measurement window and evidence references remain editable.",
+    ),),
     "T024": (_target(
         "tasks", "Production tasks", "tool024_tasks",
         fields=(
