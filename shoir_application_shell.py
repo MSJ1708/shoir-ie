@@ -451,7 +451,7 @@ def _module_search_matches(
     metadata = (module_metadata or {}).get(str(module), {})
     candidates = [str(module), module_group(str(module), module_metadata)]
     if isinstance(metadata, Mapping):
-        for key in ("category", "description", "summary", "keywords", "aliases", "route", "group", "tags"):
+        for key in ("category", "description", "summary", "when", "example", "keywords", "aliases", "route", "group", "tags"):
             value = metadata.get(key)
             if isinstance(value, (list, tuple, set)):
                 candidates.extend(str(item) for item in value if item is not None)
@@ -463,6 +463,21 @@ def _module_search_matches(
     haystack = re.sub(r"[^a-z0-9]+", " ", " ".join(candidates).casefold()).strip()
     terms = [term for term in normalized_query.split() if term not in _MODULE_SEARCH_STOP_WORDS]
     return normalized_query in haystack or bool(terms) and all(term in haystack for term in terms)
+
+
+def _resolve_empty_module_search_surface(
+    choices: Sequence[str],
+    explicit_module_request: bool,
+    current_surface: str | None,
+    query: str,
+    specialist_tool_hits: Sequence[Mapping[str, Any]],
+) -> str | None:
+    """Route tool-only searches to Workbench instead of a false empty-module screen."""
+    if choices or explicit_module_request or current_surface is not None:
+        return current_surface
+    if str(query or "").strip() and specialist_tool_hits:
+        return "workbench"
+    return "search_empty" if str(query or "").strip() else "navigation_empty"
 
 
 def render_global_search(
@@ -1082,6 +1097,10 @@ def render_application_shell(
             name = str(item.get("name") or "").strip()
             if name:
                 module_metadata[name] = item
+    # Make the exact tier-filtered catalog available to the multipage Workbench.
+    # It is discovery metadata only; the main app repeats the authoritative
+    # entitlement check whenever an app module is opened.
+    st.session_state["shoir_shell_module_metadata"] = module_metadata
     nav_labels = [key for key in NAV_GROUPS.keys() if is_admin or key != "ADMIN"]
     # A deep link must take control of the navigation widget before st.radio mounts.
     if st.session_state.get("_shoir_requested_module"):
@@ -1292,8 +1311,13 @@ def render_application_shell(
         st.caption(f"Shoir-IE shell v{SHELL_VERSION}")
 
     surface = st.session_state.pop("shoir_shell_surface", None)
-    if not choices and not explicit_module_request and surface is None:
-        surface = "search_empty" if search.strip() else "navigation_empty"
+    surface = _resolve_empty_module_search_surface(
+        choices=choices,
+        explicit_module_request=explicit_module_request,
+        current_surface=surface,
+        query=search,
+        specialist_tool_hits=sidebar_tool_hits,
+    )
 
     if surface == "edit_account":
         st.session_state["selected_nav"] = "Edit Account"
