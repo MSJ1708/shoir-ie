@@ -165,3 +165,77 @@ def test_workbench_exposes_file_intake_and_improved_result_presentation():
     assert "Customize visualization" in source
     assert "Tool specification, input contract and implementation notes" in source
     assert 'current_tool_inputs["_file_import"]' in source
+
+
+
+def test_t026_oee_import_aggregates_period_totals_and_mean_cycle_time():
+    frame = pd.DataFrame({
+        "planned_time": [480, 480],
+        "downtime": [60, 30],
+        "ideal_cycle_time": [2.0, 2.2],
+        "total_output": [100, 120],
+        "good_output": [95, 115],
+    })
+    target = _target("T026", "oee_metrics")
+    mapped = map_uploaded_table(
+        frame,
+        target,
+        {
+            "planned_time": "planned_time",
+            "downtime": "downtime",
+            "ideal_cycle": "ideal_cycle_time",
+            "total_output": "total_output",
+            "good_output": "good_output",
+        },
+    )
+    assert mapped == {
+        "tool026_planned": 960,
+        "tool026_downtime": 90,
+        "tool026_cycle": 2.1,
+        "tool026_total": 220,
+        "tool026_good": 210,
+    }
+
+
+def test_t055_inventory_policy_import_calculates_demand_mean_and_sample_sd():
+    frame = pd.DataFrame({"Daily demand": [10, 12, 13, 15]})
+    target = _target("T055", "demand_history")
+    mapped = map_uploaded_table(
+        frame,
+        target,
+        {
+            "mean_daily_demand": "Daily demand",
+            "daily_demand_sd": "Daily demand",
+        },
+    )
+    assert mapped["tool055_demand"] == pytest.approx(12.5)
+    assert mapped["tool055_sd"] == pytest.approx(2.0816659994661326)
+
+
+def test_t078_emissions_import_sums_activity_quantities():
+    frame = pd.DataFrame({"electricity_kwh": [100, 125.5, 75]})
+    target = _target("T078", "activity_amount")
+    mapped = map_uploaded_table(frame, target, {"activity_amount": "electricity_kwh"})
+    assert mapped == {"tool078_amount": 300.5}
+
+
+def test_t024_predecessor_cells_are_converted_to_lists():
+    frame = pd.DataFrame({
+        "activity": ["Cut", "Weld"],
+        "duration": [2.5, 3.0],
+        "depends_on": ["", "Cut;Deburr"],
+    })
+    target = _target("T024", "tasks")
+    payload = json.loads(map_uploaded_table(
+        frame,
+        target,
+        {
+            "task_id": "activity",
+            "duration": "duration",
+            "predecessors": "depends_on",
+        },
+    ))
+    assert payload == [
+        {"task_id": "Cut", "duration": 2.5},
+        {"task_id": "Weld", "duration": 3.0, "predecessors": ["Cut", "Deburr"]},
+    ]
