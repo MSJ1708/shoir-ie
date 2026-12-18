@@ -59,6 +59,9 @@ def _target(
     }
 
 
+ADDITIONAL_JSON_OBJECT_TOOL_IDS = {"T006", "T020", "T060", "T074", "T080", "T094", "T096", "T097", "T098", "T099"}
+
+
 TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
     "T017": (
         _target("left", "Left table records", "tool017_left"),
@@ -162,7 +165,33 @@ TOOL_FILE_TARGETS: dict[str, tuple[dict[str, Any], ...]] = {
 
 def get_tool_file_targets(tool_id: str) -> tuple[dict[str, Any], ...]:
     """Return explicit file destinations supported by the selected specialist method."""
-    return TOOL_FILE_TARGETS.get(str(tool_id or "").strip().upper(), ())
+    normalized = str(tool_id or "").strip().upper()
+    if normalized in ADDITIONAL_JSON_OBJECT_TOOL_IDS:
+        return (
+            _target(
+                "payload",
+                "Structured JSON payload",
+                f"additional_tool_payload_{normalized}",
+                file_format="json_object",
+                description="Upload a JSON object matching this tool's documented payload contract.",
+            ),
+        )
+    return TOOL_FILE_TARGETS.get(normalized, ())
+
+
+def load_uploaded_json_object(file_name: str, file_bytes: bytes) -> dict[str, Any]:
+    """Read a JSON-object payload for tools whose existing input contract is an object."""
+    if len(file_bytes) > MAX_UPLOAD_BYTES:
+        raise ValueError("File exceeds the 25 MB upload limit.")
+    if str(file_name or "").lower().rsplit(".", 1)[-1] != "json":
+        raise ValueError("This tool accepts a JSON object file for this input; CSV and Excel tables are not interchangeable with its payload contract.")
+    try:
+        document = json.loads(file_bytes.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("JSON file is not valid UTF-8 JSON.") from exc
+    if not isinstance(document, dict):
+        raise ValueError("The uploaded JSON payload must have an object at its root.")
+    return document
 
 
 def _safe_json_value(value: Any) -> Any:
@@ -408,9 +437,14 @@ def render_tool_file_intake(tool_id: str) -> None:
             "and map columns before transferring data into the tool's editable inputs. "
             "The tool's normal validation still runs when you submit the analysis."
         )
+        upload_types = (
+            ["json"]
+            if all(item.get("format") == "json_object" for item in targets)
+            else list(SUPPORTED_UPLOAD_TYPES)
+        )
         uploaded = st.file_uploader(
             "Drop a data file here or browse",
-            type=list(SUPPORTED_UPLOAD_TYPES),
+            type=upload_types,
             key=f"shoir_tool_file_{tool_id}",
             help="Maximum 25 MB and 10,000 data rows per tool import.",
         )
@@ -511,7 +545,15 @@ def render_tool_file_intake(tool_id: str) -> None:
 
         if apply:
             try:
-                payload = map_uploaded_table(frame, destination, column_mapping)
+                if destination.get("format") == "json_object":
+                    payload = json.dumps(
+                        load_uploaded_json_object(uploaded.name, file_bytes),
+                        ensure_ascii=False,
+                        indent=2,
+                        allow_nan=False,
+                    )
+                else:
+                    payload = map_uploaded_table(frame, destination, column_mapping)
                 st.session_state[str(destination["widget_key"])] = payload
                 st.session_state[f"shoir_tool_file_meta_{tool_id}"] = {
                     "file_name": uploaded.name,
