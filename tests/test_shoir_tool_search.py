@@ -115,6 +115,8 @@ def test_primary_workbench_navigation_opens_the_complete_specialist_directory():
     assert 'shoir_shell_allowed_modules' in shell_source
     assert "_shell_module_hits" in workbench_page
     assert "Plan-authorized app modules:" in workbench_page
+    assert "All plan-authorized app modules (" in workbench_page
+    assert "Open selected app module" in workbench_page
     assert 'st.session_state["_shoir_requested_module"] = _module_name' in workbench_page
     assert 'elif surface == "guided_workbench":' in shell_source
     assert 'st.session_state["shoir_shell_surface"] = "guided_workbench"' in app_source
