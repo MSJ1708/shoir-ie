@@ -107,6 +107,7 @@ def test_primary_workbench_navigation_opens_the_complete_specialist_directory():
     workbench_block = shell_source.split('elif surface == "workbench":', 1)[1].split('elif surface == "guided_workbench":', 1)[0]
     assert 'st.switch_page("pages/Industrial_Engineering_Workbench.py")' in workbench_block
     assert 'st.session_state["shoir_expand_target_directory"] = True' in workbench_block
+    assert 'st.session_state["workbench_module_search"] = _workbench_query' in workbench_block
     workbench_page = (ROOT / "pages" / "Industrial_Engineering_Workbench.py").read_text(encoding="utf-8")
     assert "SHOIR-IE shell v3.3" in workbench_page
     assert "Home / Command Center" in workbench_page
