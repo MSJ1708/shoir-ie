@@ -131,3 +131,20 @@ def test_global_search_does_not_hide_registry_failures_as_zero_matches():
     assert "Engineering-tool search is unavailable" in shell_source
     assert "Search diagnostic:" in shell_source
     assert "No matching modules, specialist tools, datasets, runs or decisions were found." in shell_source
+
+
+def test_app_module_search_matches_multiword_terms_and_catalog_metadata():
+    from shoir_application_shell import _module_search_matches
+
+    metadata = {
+        "Supplier Operations Workspace": {
+            "category": "Supply Chain",
+            "description": "Supplier performance, risk scorecards and inventory visibility",
+            "aliases": ["supplier scorecard", "vendor performance"],
+        }
+    }
+    name = "Supplier Operations Workspace"
+    assert _module_search_matches("supplier scorecard", name, metadata)
+    assert _module_search_matches("inventory visibility", name, metadata)
+    assert _module_search_matches("supply chain supplier", name, metadata)
+    assert not _module_search_matches("unrelated chemistry lab", name, metadata)
