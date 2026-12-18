@@ -19,7 +19,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-SHELL_VERSION = "3.2"
+SHELL_VERSION = "3.3"
 
 NAV_GROUPS = {
     "HOME": "⌂ Home",
@@ -455,11 +455,13 @@ def render_global_search(
         m for m in allowed_modules
         if term in str(m).lower() or term in module_group(str(m), module_metadata).lower()
     ]
+    tool_search_error = None
     try:
         from shoir_tool_registry import find_tool
         tool_hits = list(find_tool(query))
-    except Exception:
+    except Exception as exc:
         tool_hits = []
+        tool_search_error = type(exc).__name__
     dataset_hits = _query_df(
         """SELECT dataset_id,name,source,owner,updated_at
            FROM os160_datasets ORDER BY updated_at DESC LIMIT 500"""
@@ -499,8 +501,11 @@ def render_global_search(
                     # instantiated; changing it after rendering causes Streamlit errors.
                     st.session_state["_shoir_clear_global_search_before_render"] = True
                     st.rerun()
-        if tool_hits:
-            st.markdown("**Engineering tools — search by name**")
+        if tool_search_error:
+            st.error("Engineering-tool search is unavailable because the tool registry failed to load.")
+            st.caption(f"Search diagnostic: {tool_search_error}")
+        elif tool_hits:
+            st.markdown(f"**Engineering tools — {len(tool_hits)} matches**")
             for tool in tool_hits[:12]:
                 tool_id = str(tool.get("tool_id") or "")
                 tool_name = str(tool.get("canonical_name") or tool_id)
@@ -525,8 +530,8 @@ def render_global_search(
         if not decision_hits.empty:
             st.markdown("**Decisions**")
             st.dataframe(decision_hits.head(20), use_container_width=True, hide_index=True)
-        if not module_hits and not tool_hits and dataset_hits.empty and run_hits.empty and decision_hits.empty:
-            st.info("No matching engineering objects were found.")
+        if not module_hits and not tool_hits and not tool_search_error and dataset_hits.empty and run_hits.empty and decision_hits.empty:
+            st.info("No matching modules, specialist tools, datasets, runs or decisions were found.")
 
 
 def _module_choices(
@@ -1198,7 +1203,7 @@ def render_application_shell(
             use_container_width=True,
             key="shoir_shell_open_engineering_workbench",
         ):
-            st.session_state["shoir_100_tool_query"] = ""
+            st.session_state["shoir_100_tool_query"] = str(search or "").strip()
             st.session_state["shoir_100_tool_workbench"] = "All workbenches"
             st.session_state["shoir_100_tool_status"] = "All statuses"
             st.session_state["shoir_expand_target_directory"] = True
@@ -1810,11 +1815,22 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
     elif surface == "new_study":
         render_new_study(username, tier, module)
     elif surface == "workbench":
+        # The primary Workbench navigation must open the complete specialist
+        # tool directory, not the separate guided-adoption landing surface.
+        # Carry the current launcher query into the 100-target directory.
+        st.session_state["shoir_100_tool_query"] = str(
+            st.session_state.get("shoir_shell_module_search") or ""
+        ).strip()
+        st.session_state["shoir_100_tool_workbench"] = "All workbenches"
+        st.session_state["shoir_100_tool_status"] = "All statuses"
+        st.session_state["shoir_expand_target_directory"] = True
+        st.switch_page("pages/Industrial_Engineering_Workbench.py")
+    elif surface == "guided_workbench":
         try:
             from shoir_adoption_engine import render_adoption_center
             render_adoption_center(username, tier, initial_tab="Home")
         except Exception as exc:
-            st.error(f"Workbench could not render safely: {exc}")
+            st.error(f"Guided Workbench could not render safely: {exc}")
     elif surface == "copilot":
         try:
             from shoir_copilot_orchestrator import build_workflow_plan
