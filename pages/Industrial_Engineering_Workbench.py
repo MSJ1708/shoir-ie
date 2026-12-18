@@ -411,7 +411,7 @@ if not _selected_module_allowed:
     st.dataframe(available[["Category","Module","Required Tier","Available"]], use_container_width=True, hide_index=True)
 
 # New cross-cutting platform controls
-top1,top2,top3,top4 = st.columns(4)
+top1,top2,top3,top4,top5 = st.columns(5)
 with top1:
     if st.button("📥 Import / Validate", use_container_width=True):
         st.session_state["show_exchange"]=True
@@ -424,6 +424,9 @@ with top3:
 with top4:
     if st.button("📋 Decision Card", use_container_width=True):
         st.session_state["show_decision"]=True
+with top5:
+    if st.button("🏭 72-Hour Factory Rescue", use_container_width=True, key="open_72_hour_factory_rescue"):
+        st.switch_page("pages/72_Hour_Factory_Rescue.py")
 
 
 # Progressive-disclosure directory: keep the established shell and module routes intact.
