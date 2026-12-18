@@ -85,3 +85,14 @@ def test_workbench_shows_all_100_tools_in_the_open_directory_by_default():
     alias_options = list(at.selectbox(key="shoir_100_tool_inspector").options)
     assert len(alias_options) == 1
     assert "Discrete-Event Simulation" in str(alias_options[0])
+
+
+def test_live_tool_search_reports_index_health_in_both_navigation_surfaces():
+    shell_source = (ROOT / "shoir_application_shell.py").read_text(encoding="utf-8")
+    workbench_source = (ROOT / "pages" / "Industrial_Engineering_Workbench.py").read_text(encoding="utf-8")
+
+    assert "sidebar_registry_size = len(TOOL_TARGETS)" in shell_source
+    assert "Search diagnostic:" in shell_source
+    assert "No specialist tool matched that wording" in shell_source
+    assert "No legacy module matched this search" in shell_source
+    assert "Specialist tool index:" in workbench_source
