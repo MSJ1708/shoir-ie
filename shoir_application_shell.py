@@ -1113,45 +1113,58 @@ def render_application_shell(
         )
 
         # Keep the specialist directory independent from the legacy module list.
-        # A registry error must be visible; silently treating it as zero matches
-        # makes an application/runtime fault look like a user search mistake.
+        # Load and report the registry even before the user types a query. This
+        # makes a missing registry visible on Home and every navigation section.
         sidebar_tool_hits = []
         sidebar_registry_size = None
         sidebar_tool_search_error = None
-        if search.strip():
-            try:
-                from shoir_tool_registry import TOOL_TARGETS, find_tool, tier_allows_tool
-                sidebar_registry_size = len(TOOL_TARGETS)
-                sidebar_tool_hits = list(find_tool(search))
-            except Exception as exc:
-                sidebar_tool_search_error = type(exc).__name__
+        try:
+            from shoir_tool_registry import TOOL_TARGETS, find_tool, tier_allows_tool
+            sidebar_registry_size = len(TOOL_TARGETS)
+        except Exception as exc:
+            sidebar_tool_search_error = type(exc).__name__
 
-            if sidebar_tool_search_error:
-                st.warning("Specialist-tool search could not load. This is an application issue, not a missing module.")
-                st.caption(f"Search diagnostic: {sidebar_tool_search_error}")
-            elif sidebar_tool_hits:
-                st.caption(
-                    f"Engineering tool matches · {len(sidebar_tool_hits)} of "
-                    f"{sidebar_registry_size} indexed"
-                )
-                for tool in sidebar_tool_hits[:5]:
-                    tool_id = str(tool.get("tool_id") or "")
-                    tool_name = str(tool.get("canonical_name") or tool_id)
-                    required_tier = str(tool.get("target_minimum_tier") or "Configured")
-                    if tier_allows_tool(tier, tool_id):
-                        if st.button(
-                            f"Open · {tool_name}",
-                            key="shoir_sidebar_tool_" + tool_id,
-                            use_container_width=True,
-                        ):
-                            _open_workbench_tool(tool, tier)
-                    else:
-                        st.caption(f"🔒 {tool_name} · Requires {required_tier}")
-            else:
-                st.caption(
-                    f"No specialist tool matched that wording · "
-                    f"{sidebar_registry_size or 0} tools indexed"
-                )
+        if sidebar_tool_search_error:
+            st.warning("Specialist-tool registry could not load. This is an application issue, not a missing module.")
+            st.caption(f"Search diagnostic: {sidebar_tool_search_error}")
+            st.caption(f"{len(allowed_modules)} plan-authorized app modules · specialist-tool index unavailable")
+        else:
+            st.caption(
+                f"{len(allowed_modules)} plan-authorized app modules · "
+                f"{sidebar_registry_size} specialist tools indexed"
+            )
+            if search.strip():
+                try:
+                    sidebar_tool_hits = list(find_tool(search))
+                except Exception as exc:
+                    sidebar_tool_search_error = type(exc).__name__
+
+                if sidebar_tool_search_error:
+                    st.warning("Specialist-tool search failed. This is an application issue, not a missing module.")
+                    st.caption(f"Search diagnostic: {sidebar_tool_search_error}")
+                elif sidebar_tool_hits:
+                    st.caption(
+                        f"Engineering tool matches · {len(sidebar_tool_hits)} of "
+                        f"{sidebar_registry_size} indexed"
+                    )
+                    for tool in sidebar_tool_hits[:5]:
+                        tool_id = str(tool.get("tool_id") or "")
+                        tool_name = str(tool.get("canonical_name") or tool_id)
+                        required_tier = str(tool.get("target_minimum_tier") or "Configured")
+                        if tier_allows_tool(tier, tool_id):
+                            if st.button(
+                                f"Open · {tool_name}",
+                                key="shoir_sidebar_tool_" + tool_id,
+                                use_container_width=True,
+                            ):
+                                _open_workbench_tool(tool, tier)
+                        else:
+                            st.caption(f"🔒 {tool_name} · Requires {required_tier}")
+                else:
+                    st.caption(
+                        f"No specialist tool matched that wording · "
+                        f"{sidebar_registry_size} tools indexed"
+                    )
 
         recent = _recent_modules(allowed_modules)
         recent_choice = "—"
