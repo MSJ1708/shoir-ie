@@ -1274,11 +1274,13 @@ def render_application_shell(
     # behavior for modules inside the Workbench section.
     if explicit_module_request:
         surface = None
+    elif surface is None and section == "WORKBENCH":
+        # Workbench is a destination, not a landing card. Keep routing to the
+        # actual tool directory even after a rerun or browser refresh.
+        surface = "workbench"
     elif surface is None and section_changed:
         if section == "HOME":
             surface = "home"
-        elif section == "WORKBENCH":
-            surface = "workbench"
         elif section == "DATA":
             surface = "catalog"
         elif section == "DECISIONS":
