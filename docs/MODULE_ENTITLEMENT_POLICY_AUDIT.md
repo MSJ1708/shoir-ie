@@ -4,6 +4,22 @@
 
 The shared tier policy in `shoir_tier_capabilities.py` defines explicit minimum tiers for the current 96-name app catalog and subscription feature set. A name discovered outside that set and absent from `MODULE_REQUIREMENTS` remains unresolved; its absence must not be interpreted automatically as proof that the feature is free, permitted, or protected elsewhere.
 
+
+## Paid-tier inheritance contract
+
+The five standard paid tiers form one cumulative ladder:
+
+1. **Starter** includes its Starter tools.
+2. **Mid-Tier Pro** includes every Starter tool plus its own additions.
+3. **Professional** includes every Starter and Mid-Tier Pro tool plus its own additions.
+4. **Enterprise** includes every lower-tier tool plus its Enterprise additions.
+5. **Enterprise Plus** includes every tool from Starter through Enterprise plus its Enterprise Plus additions.
+
+The subscription feature lists in `app.py` follow this progression. The shared `industrial_platform.TIER_FEATURES` catalogue also exposes cumulative lists; its original tier declarations are retained and combined in order, with duplicate display names shown only once. Each module/tool still has one explicit minimum tier, and runtime access is decided by the shared minimum-tier policy rather than by hiding a card alone.
+
+**Research Pack is a separate add-on, not a sixth step in the paid-tier ladder.** It inherits the ordinary base through Enterprise and adds research capabilities, but it does not grant Enterprise Plus-only capabilities; Enterprise Plus likewise does not grant Research Pack-only capabilities. This separation is intentional and covered by regression tests.
+
+
 The helper `audit_module_entitlement_coverage(catalog_names)` provides a machine-readable report for an observed module catalogue. It deduplicates labels, counts entries with a recognized explicit tier, lists unmapped module names, and separately reports mappings that name an unknown tier.
 
 ## Interpretation
