@@ -142,3 +142,15 @@ def test_support_bundle_is_redacted_not_sent_and_has_a_reference():
     assert "top-secret-key" not in result["redacted_summary"]
     assert "owner@example.com" not in result["redacted_summary"]
     assert "no data was transmitted" in result["next_action"]
+
+
+
+def test_help_search_accepts_common_search_aliases_for_specialist_tools():
+    cases = (
+        ("spare parts critical planner", "T045"),
+        ("workhouse slotting and picking optimizer", "T059"),
+        ("engineer cost calculator", "T081"),
+    )
+    for query, expected_id in cases:
+        result = search_tool_help(TOOL_TARGETS, query, limit=100)
+        assert expected_id in {row["tool_id"] for row in result["results"]}, query
