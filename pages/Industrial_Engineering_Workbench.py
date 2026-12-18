@@ -2977,7 +2977,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             k3.metric("Quality", f"{result['quality_pct']:.2f}%")
                             k4.metric("OEE", f"{result['oee_pct']:.2f}%")
                             st.caption(result["formula"])
-                            st.warning(result["warning"]) if result["status"] != "CALCULATED" else st.caption(result["warning"])
+                            # Keep this as a statement block: a bare conditional expression
+                            # returns a DeltaGenerator, which Streamlit magic may render as text.
+                            if result["status"] != "CALCULATED":
+                                st.warning(result["warning"])
+                            else:
+                                st.caption(result["warning"])
                             st.dataframe(result["losses"], use_container_width=True, hide_index=True)
                             st.plotly_chart(px.bar(result["losses"], x="Component", y=f"Time equivalent ({result['time_unit']})", title="OEE loss decomposition"), use_container_width=True)
                     elif selected_tool["tool_id"] == "T032":
