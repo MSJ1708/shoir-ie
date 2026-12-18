@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import hashlib
 import sqlite3
 from datetime import datetime
 from uuid import uuid4
@@ -260,8 +261,51 @@ if _pending_tool_module:
 st.sidebar.header("Industrial Engineering Workbench")
 st.sidebar.caption(f"SHOIR-IE shell v3.3 · {len(TOOL_TARGETS)} specialist tools indexed")
 if st.sidebar.button("← Home / Command Center", use_container_width=True, key="shoir_workbench_return_home"):
+    st.session_state["shoir_shell_section"] = "HOME"
+    st.session_state.pop("shoir_shell_section_radio", None)
     st.switch_page("app.py")
 search = st.sidebar.text_input("🔎 Search modules and tools", "", key="workbench_module_search")
+
+# Include every app-level module authorized for the current account, not only
+# the subset mirrored into MODULE_MATRIX. Opening one returns to app.py, where
+# the authoritative plan gate is evaluated again before rendering its route.
+_shell_allowed_modules = list(dict.fromkeys(
+    str(item).strip()
+    for item in st.session_state.get("shoir_shell_allowed_modules", [])
+    if str(item).strip()
+))
+_shell_module_hits = []
+if search.strip():
+    _module_query = re.sub(r"[^a-z0-9]+", " ", search.casefold()).strip()
+    _module_terms = [term for term in _module_query.split() if term not in {"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"}]
+    _shell_module_hits = [
+        name for name in _shell_allowed_modules
+        if _module_query in re.sub(r"[^a-z0-9]+", " ", name.casefold()).strip()
+        or (_module_terms and all(
+            term in re.sub(r"[^a-z0-9]+", " ", name.casefold()).split()
+            for term in _module_terms
+        ))
+    ]
+if _shell_allowed_modules:
+    st.sidebar.caption(
+        f"Plan-authorized app modules: {len(_shell_allowed_modules)} indexed"
+        + (f" · {len(_shell_module_hits)} search matches" if search.strip() else "")
+    )
+if _shell_module_hits:
+    st.sidebar.markdown("**Matching platform modules**")
+    for _module_name in _shell_module_hits[:8]:
+        _module_key = hashlib.sha256(_module_name.encode("utf-8")).hexdigest()[:12]
+        if st.sidebar.button(
+            f"Open module · {_module_name}",
+            key="workbench_shell_module_" + _module_key,
+            use_container_width=True,
+        ):
+            st.session_state["_shoir_requested_module"] = _module_name
+            st.session_state["shoir_shell_section"] = "WORKBENCH"
+            st.session_state.pop("shoir_shell_section_radio", None)
+            st.session_state["shoir_shell_module_search"] = ""
+            st.switch_page("app.py")
+
 category = st.sidebar.selectbox("Category", ["All"] + sorted({x[0] for x in MODULE_MATRIX}), key="workbench_category")
 available = module_availability(RAW_TIER)
 filtered = available.copy()
