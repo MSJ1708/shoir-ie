@@ -20,9 +20,10 @@ st.set_page_config(
 )
 
 username = str(st.session_state.get("current_user") or "")
+authenticated = st.session_state.get("authenticated") is True
 tier = str(st.session_state.get("user_tier") or "Starter")
-if not username or username.casefold() in {"guest", "unknown", "anonymous"}:
-    st.error("Sign in to SHOIR-IE to open the Factory Rescue scenario.")
+if not authenticated or not username or username.casefold() in {"guest", "guest visitor", "unknown", "anonymous"}:
+    st.error("Sign in to SHOIR-IE with an active authenticated account to open the Factory Rescue scenario.")
     st.stop()
 if not tier_allows_tool(tier, "T071"):
     st.error("The complete Factory Rescue demonstration requires Enterprise-level simulation access.")
