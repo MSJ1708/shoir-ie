@@ -142,3 +142,38 @@ def test_support_bundle_is_redacted_not_sent_and_has_a_reference():
     assert "top-secret-key" not in result["redacted_summary"]
     assert "owner@example.com" not in result["redacted_summary"]
     assert "no data was transmitted" in result["next_action"]
+
+
+def test_help_search_finds_reported_specialist_tools_by_name_and_common_aliases():
+    cases = (
+        ("Bottleneck and Constraint Analyzer", "T025"),
+        ("OEE and Loss Analysis", "T026"),
+        ("spare parts critical planner", "T045"),
+        ("Inventory Policy Optimizer", "T055"),
+        ("workhouse slotting and picking optimizer", "T059"),
+        ("Discrete Event Simulation", "T071"),
+        ("engineer cost calculator", "T081"),
+    )
+    for query, expected_tool_id in cases:
+        result = search_tool_help(TOOL_TARGETS, query, limit=100)
+        matched_ids = {row["tool_id"] for row in result["results"]}
+        assert expected_tool_id in matched_ids, (
+            f"{query!r} did not find {expected_tool_id}; returned {sorted(matched_ids)}"
+        )
+
+
+def test_search_aliases_do_not_change_canonical_registry_names_or_access_metadata():
+    canonical_before = {
+        row["tool_id"]: (
+            row["canonical_name"],
+            row["target_minimum_tier"],
+            row["implementation_status"],
+        )
+        for row in TOOL_TARGETS
+    }
+    result = search_tool_help(TOOL_TARGETS, "engineering cost calculator", limit=100)
+    match = next(row for row in result["results"] if row["tool_id"] == "T081")
+
+    assert match["name"] == canonical_before["T081"][0]
+    assert match["minimum_tier"] == canonical_before["T081"][1]
+    assert match["status"] == canonical_before["T081"][2]
