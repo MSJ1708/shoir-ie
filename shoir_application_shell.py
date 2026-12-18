@@ -1104,17 +1104,28 @@ def render_application_shell(
             label_visibility="collapsed",
         )
 
-        # Registry tools are searchable here by their actual names and use cases.
-        # They are routed into the established specialist Workbench, not guessed
-        # from a marketing label or executed inside the navigation control.
+        # Keep the specialist directory independent from the legacy module list.
+        # A registry error must be visible; silently treating it as zero matches
+        # makes an application/runtime fault look like a user search mistake.
+        sidebar_tool_hits = []
+        sidebar_registry_size = None
+        sidebar_tool_search_error = None
         if search.strip():
             try:
-                from shoir_tool_registry import find_tool, tier_allows_tool
+                from shoir_tool_registry import TOOL_TARGETS, find_tool, tier_allows_tool
+                sidebar_registry_size = len(TOOL_TARGETS)
                 sidebar_tool_hits = list(find_tool(search))
-            except Exception:
-                sidebar_tool_hits = []
-            if sidebar_tool_hits:
-                st.caption("Engineering tool matches")
+            except Exception as exc:
+                sidebar_tool_search_error = type(exc).__name__
+
+            if sidebar_tool_search_error:
+                st.warning("Specialist-tool search could not load. This is an application issue, not a missing module.")
+                st.caption(f"Search diagnostic: {sidebar_tool_search_error}")
+            elif sidebar_tool_hits:
+                st.caption(
+                    f"Engineering tool matches · {len(sidebar_tool_hits)} of "
+                    f"{sidebar_registry_size} indexed"
+                )
                 for tool in sidebar_tool_hits[:5]:
                     tool_id = str(tool.get("tool_id") or "")
                     tool_name = str(tool.get("canonical_name") or tool_id)
@@ -1128,6 +1139,11 @@ def render_application_shell(
                             _open_workbench_tool(tool, tier)
                     else:
                         st.caption(f"🔒 {tool_name} · Requires {required_tier}")
+            else:
+                st.caption(
+                    f"No specialist tool matched that wording · "
+                    f"{sidebar_registry_size or 0} tools indexed"
+                )
 
         recent = _recent_modules(allowed_modules)
         recent_choice = "—"
@@ -1772,8 +1788,8 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
         section_label = NAV_GROUPS.get(section, section.title())
         st.markdown("## Module selection")
         if surface == "search_empty":
-            st.info(f"No accessible module matched the current search in {section_label}.")
-            st.caption("Clear the module search or try a shorter term. Access restrictions remain in effect for your plan.")
+            st.info(f"No legacy module matched this search in {section_label}.")
+            st.caption("Specialist tools are searched separately. Their match count or a search-engine diagnostic appears under Module Launcher; module access restrictions remain in effect for your plan.")
         else:
             st.info(f"No modules are available in {section_label} for the {tier} plan.")
             st.caption("Choose another navigation section, or use the global search to find a module available to your account.")
