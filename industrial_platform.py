@@ -91,7 +91,11 @@ PLATFORM_CATALOG = [
      "example":"Import production-event CSV rows, validate planned time, downtime, ideal cycle, total output and good output, compare line OEE, then export calculated baseline metrics and clearly labeled simulated recovery estimates with input/result hashes."},
 ]
 
-TIER_FEATURES = {
+# Keep the original declared feature names intact, then expose cumulative access lists.
+# Each higher paid tier inherits every lower paid tier before adding its own capabilities.
+# Research Pack stays a separate Enterprise-level add-on in the shared entitlement policy;
+# it is intentionally not treated as a sixth step above Enterprise Plus.
+_TIER_FEATURES_DECLARED = {
     "Starter": ["Engineering Validation Center", "Excel Data Cleaning & Import", "AI Copilot"],
     "Mid-Tier Pro": [
         "Industrial Data Model & Digital Thread",
@@ -139,6 +143,20 @@ TIER_FEATURES = {
         "Benchmarking & Engineering Standards","Industrial Data Model & Digital Thread",
     ],
 }
+
+_BASE_TIER_FEATURE_ORDER = (
+    "Starter",
+    "Mid-Tier Pro",
+    "Professional",
+    "Enterprise",
+    "Enterprise Plus",
+)
+TIER_FEATURES = {}
+_cumulative_tier_features = []
+for _tier_name in _BASE_TIER_FEATURE_ORDER:
+    _cumulative_tier_features.extend(_TIER_FEATURES_DECLARED.get(_tier_name, []))
+    # Preserve first-seen order and show each inherited tool exactly once.
+    TIER_FEATURES[_tier_name] = list(dict.fromkeys(_cumulative_tier_features))
 
 TIER_ORDER = ["Starter","Mid-Tier Pro","Professional","Enterprise","Enterprise Plus","Research Pack"]
 
