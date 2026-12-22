@@ -1,0 +1,250 @@
+"""Trust boundary for customer-supplied queries, DSNs, URLs and secret references.
+
+One server process and one SQLite file serve every customer, so nothing a customer
+types may reach that file, the server's own credentials, or an address inside the
+hosting network. The rules are enforced here rather than in each screen:
+
+* SQL runs in a private in-memory database that holds only the tables passed in.
+* A server-side token is released only to a named owner, for its approved host.
+* Outbound HTTPS and PostgreSQL connections go to a validated public address, and
+  the validated address is the one that is connected to (no second DNS lookup).
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import socket
+import sqlite3
+import ssl
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+from urllib.parse import parse_qsl, unquote, urlsplit
+
+import pandas as pd
+
+from shoir_rest_connector import (
+    ConnectorFailure,
+    _config_value,
+    _parse_allowlisted_hosts,
+    _PinnedHTTPSConnection,
+    _resolve_pinned_ip,
+)
+
+MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+MAX_TIMEOUT_SECONDS = 60.0
+_SECRET_REFERENCE = re.compile(r"(?:env:)?(SHOIR_CONNECTOR_[A-Z0-9_]+)_TOKEN")
+_POSTGRES_TLS_MODES = {"require", "verify-ca", "verify-full"}
+
+
+class ConnectorBlocked(ValueError):
+    """The request crosses a trust boundary. The message is safe to show a customer."""
+
+
+# --- Customer SQL -----------------------------------------------------------
+
+_READ_ONLY_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_RECURSIVE}
+
+
+def _authorize_read_only(action, arg1, arg2, _database, _trigger):
+    if action in _READ_ONLY_ACTIONS:
+        return sqlite3.SQLITE_OK
+    if action == sqlite3.SQLITE_FUNCTION and str(arg2 or "").lower() != "load_extension":
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def query_isolated_tables(
+    tables: Mapping[str, pd.DataFrame], sql: str, *, limit: int = 1000, timeout: float = 5.0,
+) -> pd.DataFrame:
+    """Run one read-only query over ``tables`` and nothing else."""
+    statement = str(sql or "").strip()
+    if not statement:
+        raise ConnectorBlocked("Enter a SELECT query.")
+    conn = sqlite3.connect(":memory:")
+    try:
+        for name, frame in tables.items():
+            prepared = frame.copy()
+            prepared.columns = [str(column) for column in prepared.columns]
+            for column in prepared.columns[prepared.dtypes == object]:
+                prepared[column] = prepared[column].map(
+                    lambda value: value if value is None or isinstance(value, (str, int, float)) else str(value))
+            prepared.to_sql(str(name), conn, index=False)
+        conn.commit()
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 10_000_000)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        conn.set_authorizer(_authorize_read_only)
+        deadline = time.monotonic() + float(timeout)
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+        try:
+            cursor = conn.execute(statement)
+            if cursor.description is None:
+                raise ConnectorBlocked("Only a single SELECT query is allowed.")
+            rows = cursor.fetchmany(max(1, int(limit)))
+        except (sqlite3.Error, sqlite3.Warning) as exc:
+            if "interrupted" in str(exc):
+                raise ConnectorBlocked("The query exceeded its time limit. Narrow it and try again.") from exc
+            raise ConnectorBlocked(f"The query could not run: {exc}") from exc
+        return pd.DataFrame(rows, columns=[item[0] for item in cursor.description])
+    finally:
+        conn.close()
+
+
+# --- Server-side secrets ----------------------------------------------------
+
+def resolve_connector_secret(reference: str, *, username: str, host: str, port: int) -> str:
+    """Return a connector token only for its named owner and its approved host.
+
+    An administrator configures ``SHOIR_CONNECTOR_<NAME>_TOKEN`` with a matching
+    ``_ENDPOINT`` and ``_OWNERS`` (comma-separated usernames), and lists the host in
+    ``SHOIR_CONNECTOR_ALLOWED_HOSTS``. Anything missing or different fails closed.
+    """
+    value = str(reference or "").strip()
+    if not value:
+        return ""
+    refused = ConnectorBlocked(
+        "This secret reference is not available to your account for this endpoint. An administrator "
+        "must register the connector token, its endpoint and its owners before it can be used.")
+    match = _SECRET_REFERENCE.fullmatch(value)
+    if not match:
+        raise refused
+    prefix = match.group(1)
+    owners = {item.strip().casefold() for item in _config_value(prefix + "_OWNERS").split(",") if item.strip()}
+    if not str(username or "").strip() or str(username).strip().casefold() not in owners:
+        raise refused
+    try:
+        approved = urlsplit(_config_value(prefix + "_ENDPOINT"))
+        approved_target = ((approved.hostname or "").lower(), approved.port or 443)
+        target = (str(host or "").rstrip(".").lower(), int(port))
+        allowlist = _parse_allowlisted_hosts(_config_value("SHOIR_CONNECTOR_ALLOWED_HOSTS"))
+    except (ValueError, ConnectorFailure) as exc:
+        raise refused from exc
+    if not target[0] or target != approved_target or target not in allowlist:
+        raise refused
+    token = _config_value(prefix + "_TOKEN")
+    if not token:
+        raise refused
+    return token
+
+
+# --- Outbound connections ---------------------------------------------------
+
+def public_address(host: str, port: int, resolver: Callable[..., Any] | None = None) -> str:
+    """Resolve ``host`` and return one public address, refusing internal networks."""
+    try:
+        return _resolve_pinned_ip(host, port, (), resolver=resolver)
+    except ConnectorFailure as exc:
+        if exc.status == "DESTINATION_BLOCKED":
+            raise ConnectorBlocked("The endpoint must resolve to a public internet address.") from exc
+        raise ConnectorBlocked("The endpoint's hostname could not be resolved.") from exc
+
+
+@dataclass(frozen=True)
+class GuardedResponse:
+    status: int
+    content_type: str
+    body: bytes
+
+    def json(self) -> Any:
+        return json.loads(self.body.decode("utf-8"))
+
+
+def _https_get(host: str, port: int, pinned_ip: str, target: str, headers: Mapping[str, str], timeout: float):
+    connection = _PinnedHTTPSConnection(host, port, pinned_ip, timeout)
+    try:
+        connection.request("GET", target, headers=dict(headers))
+        response = connection.getresponse()
+        body = response.read(MAX_RESPONSE_BYTES + 1)
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ConnectorBlocked("The response is larger than the 5 MiB limit.")
+        return response.status, str(response.getheader("Content-Type") or ""), body
+    finally:
+        connection.close()
+
+
+def parse_https_url(url: str) -> tuple[str, int, str]:
+    """Return host, port and request target for a plain HTTPS URL."""
+    try:
+        parts = urlsplit(str(url or "").strip())
+        host, port = (parts.hostname or "").rstrip(".").lower(), parts.port or 443
+    except ValueError as exc:
+        raise ConnectorBlocked("The endpoint is not a valid URL.") from exc
+    if parts.scheme.lower() != "https" or not host:
+        raise ConnectorBlocked("The endpoint must be an https:// URL.")
+    if parts.username or parts.password:
+        raise ConnectorBlocked("Do not put credentials in the URL.")
+    target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    if any(ord(character) <= 32 or ord(character) == 127 for character in target):
+        raise ConnectorBlocked("The endpoint contains unsupported characters.")
+    return host, port, target
+
+
+def guarded_get(
+    url: str, *, token: str = "", timeout: float = 8.0, resolver: Callable[..., Any] | None = None,
+) -> GuardedResponse:
+    """GET a public HTTPS URL without following redirects."""
+    host, port, target = parse_https_url(url)
+    if len(token) > 4096 or any(ord(character) < 32 or ord(character) == 127 for character in token):
+        raise ConnectorBlocked("The token is too long or contains unsupported characters.")
+    headers = {"Accept": "application/json", "User-Agent": "Shoir-IE-Connector/1.0", "Connection": "close"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    pinned_ip = public_address(host, port, resolver)
+    seconds = min(MAX_TIMEOUT_SECONDS, max(1.0, float(timeout)))
+    try:
+        status, content_type, body = _https_get(host, port, pinned_ip, target, headers, seconds)
+    except ssl.SSLError as exc:
+        raise ConnectorBlocked("The endpoint's TLS certificate could not be verified.") from exc
+    if 300 <= status < 400:
+        raise ConnectorBlocked("The endpoint answered with a redirect, which is not followed. Use the final URL.")
+    return GuardedResponse(status, content_type, body)
+
+
+CONNECTION_ERRORS = (OSError, http.client.HTTPException, socket.timeout)
+
+
+def postgres_connect_arguments(
+    dsn: str, *, timeout: float = 8.0, resolver: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Turn a customer DSN into explicit libpq arguments.
+
+    The DSN is never passed to libpq as text: options such as ``host``, ``service``,
+    ``passfile`` or ``sslkey`` could redirect the connection or read server files.
+    """
+    try:
+        parts = urlsplit(str(dsn or "").strip())
+        host, port = (parts.hostname or "").lower(), parts.port or 5432
+    except ValueError as exc:
+        raise ConnectorBlocked("The PostgreSQL DSN is not valid.") from exc
+    if parts.scheme.lower() not in {"postgres", "postgresql"} or not host:
+        raise ConnectorBlocked("Use a DSN such as postgresql://user:password@db.example.com:5432/database.")
+    options = dict(parse_qsl(parts.query, keep_blank_values=True))
+    tls_mode = options.pop("sslmode", "require").lower()
+    if options:
+        raise ConnectorBlocked("The only DSN option supported is sslmode.")
+    if tls_mode not in _POSTGRES_TLS_MODES:
+        raise ConnectorBlocked("PostgreSQL connections must use TLS (sslmode=require or stricter).")
+    return {
+        "host": host, "hostaddr": public_address(host, port, resolver), "port": port,
+        "user": unquote(parts.username or ""), "password": unquote(parts.password or ""),
+        "dbname": unquote(parts.path.lstrip("/")) or "postgres", "sslmode": tls_mode,
+        "connect_timeout": max(1, int(min(MAX_TIMEOUT_SECONDS, float(timeout)))),
+        "application_name": "shoir-ie-connector",
+    }
+
+
+def connect_postgres_read_only(dsn: str, *, timeout: float = 8.0):
+    """Open a read-only PostgreSQL session with a statement time limit."""
+    import psycopg2
+
+    conn = psycopg2.connect(**postgres_connect_arguments(dsn, timeout=timeout))
+    try:
+        conn.set_session(readonly=True)
+        with conn.cursor() as cursor:
+            cursor.execute("SET statement_timeout = %s", (int(min(MAX_TIMEOUT_SECONDS, float(timeout)) * 1000),))
+        conn.commit()  # A session setting is undone if its transaction later rolls back.
+    except Exception:
+        conn.close()
+        raise
+    return conn

@@ -28,8 +28,9 @@ from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
-import requests
 import streamlit as st
+
+import shoir_connector_guard as connector_guard
 
 try:
     from durable_account_store import _pg_connect, database_url, postgres_backend_configured
@@ -985,19 +986,15 @@ def connector_health_frame(username: str, workspace: str = "default") -> pd.Data
 
 
 def check_rest_connector(url: str, token: str = "", timeout: float = 8.0) -> tuple[str, float, str]:
-    target = str(url or "").strip()
-    if not re.match(r"^https?://", target, flags=re.I):
-        return "Configuration Error", 0.0, "Endpoint must use http:// or https://."
     started = datetime.now(timezone.utc)
     try:
-        headers = {"Authorization": "Bearer " + token} if token else {}
-        response = requests.get(target, headers=headers, timeout=max(1.0, float(timeout)))
-        elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        status = "Healthy" if 200 <= response.status_code < 400 else "Attention"
-        return status, round(elapsed, 1), "HTTP " + str(response.status_code)
-    except requests.RequestException as exc:
-        elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        return "Offline", round(elapsed, 1), type(exc).__name__ + ": " + str(exc)[:220]
+        response = connector_guard.guarded_get(url, token=token, timeout=timeout)
+        status, detail = ("Healthy" if 200 <= response.status < 300 else "Attention"), "HTTP " + str(response.status)
+    except connector_guard.ConnectorBlocked as exc:
+        status, detail = "Configuration Error", str(exc)
+    except connector_guard.CONNECTION_ERRORS as exc:
+        status, detail = "Offline", f"The endpoint could not be reached ({type(exc).__name__})."
+    return status, round((datetime.now(timezone.utc) - started).total_seconds() * 1000.0, 1), detail
 
 
 def validate_connector_profile(system_type: str, protocol: str, endpoint: str) -> dict[str, Any]:
@@ -1013,14 +1010,14 @@ def validate_connector_profile(system_type: str, protocol: str, endpoint: str) -
         errors.append("Unsupported protocol profile.")
     elif system in CONNECTOR_SYSTEM_PROTOCOLS and proto not in CONNECTOR_SYSTEM_PROTOCOLS[system]:
         errors.append(f"Protocol {proto} is not executable for system type {system} in the current adapter build.")
-    if proto in {"REST", "ODATA", "HTTPS"} and ep and not re.match(r"^https?://", ep, flags=re.I):
-        errors.append("HTTP-based endpoints must use http:// or https://.")
+    if proto in {"REST", "ODATA", "HTTPS"} and ep and not re.match(r"^https://", ep, flags=re.I):
+        errors.append("HTTP-based endpoints must use https://.")
     if proto == "MQTT" and ep and not re.match(r"^(mqtt|mqtts)://", ep, flags=re.I):
         errors.append("MQTT endpoints should use mqtt:// or mqtts://.")
     if proto == "OPC-UA" and ep and not re.match(r"^opc\.tcp://", ep, flags=re.I):
         errors.append("OPC-UA endpoints should use opc.tcp://.")
-    if proto in {"SQL", "JDBC"} and ep and not re.match(r"^(sqlite:///|postgres(ql)?://)", ep, flags=re.I):
-        errors.append("SQL adapter currently accepts sqlite:/// or PostgreSQL DSNs.")
+    if proto in {"SQL", "JDBC"} and ep and not re.match(r"^postgres(ql)?://", ep, flags=re.I):
+        errors.append("The SQL adapter accepts PostgreSQL DSNs (postgresql://…).")
     return {"valid": not errors, "errors": errors, "system_type": system, "protocol": proto, "adapter": CONNECTOR_PROTOCOLS.get(proto, proto)}
 
 CONNECTOR_SYSTEM_PROTOCOLS = {
@@ -1050,33 +1047,20 @@ CONNECTOR_PROTOCOLS = {
 }
 
 
-def resolve_connector_secret(secret_ref: str = "") -> str:
-    """Resolve credentials by reference without ever persisting the secret value."""
-    ref = str(secret_ref or "").strip()
-    if not ref:
-        return ""
-    key = ref[4:] if ref.lower().startswith("env:") else ref
+def _connector_target(protocol: str, endpoint: str) -> tuple[str, int]:
+    """Return the host and port a connector secret would be sent to."""
+    from urllib.parse import urlsplit
+    defaults = {"https": 443, "mqtts": 8883, "mqtt": 1883, "opc.tcp": 4840, "postgresql": 5432, "postgres": 5432}
     try:
-        value = os.environ.get(key)
-        if value:
-            return value
-    except Exception:
-        pass
-    try:
-        import streamlit as st
-        for section in ("connector_secrets", "secrets", "authentication"):
-            try:
-                section_value = st.secrets.get(section, {})
-                if isinstance(section_value, Mapping) and key in section_value:
-                    return str(section_value[key])
-            except Exception:
-                continue
-        try:
-            return str(st.secrets.get(key, ""))
-        except Exception:
-            return ""
-    except Exception:
-        return ""
+        parts = urlsplit(str(endpoint or "").strip())
+        return (parts.hostname or "").lower(), int(parts.port or defaults.get(parts.scheme.lower(), 0))
+    except ValueError:
+        return "", 0
+
+
+def _connector_secret(username: str, protocol: str, endpoint: str, secret_ref: str) -> str:
+    host, port = _connector_target(protocol, endpoint)
+    return connector_guard.resolve_connector_secret(secret_ref, username=username, host=host, port=port)
 
 
 def _record_connector_run(
@@ -1136,34 +1120,21 @@ def connector_run_frame(username: str, workspace: str = "default", limit: int = 
 
 def _connector_sql_test(endpoint: str, timeout: float = 8.0) -> tuple[str, float, str, int]:
     started = datetime.now(timezone.utc)
-    target = str(endpoint or "").strip()
-    if target.lower().startswith("sqlite:///"):
-        db_path = target[10:]
+    records = 0
+    try:
+        conn = connector_guard.connect_postgres_read_only(endpoint, timeout=timeout)
         try:
-            with sqlite3.connect(db_path, timeout=max(1.0, float(timeout))) as conn:
-                row = conn.execute("SELECT 1").fetchone()
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Healthy", elapsed, "SQLite connection validated.", int(bool(row))
-        except sqlite3.Error as exc:
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Offline", elapsed, f"{type(exc).__name__}: {str(exc)[:220]}", 0
-    if target.lower().startswith(("postgresql://", "postgres://")):
-        try:
-            import psycopg2
-            conn = psycopg2.connect(target, connect_timeout=max(1, int(timeout)))
-            try:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT 1")
-                    row = cur.fetchone()
-            finally:
-                conn.close()
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Healthy", elapsed, "PostgreSQL connection validated.", int(bool(row))
-        except Exception as exc:
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Offline", elapsed, f"{type(exc).__name__}: {str(exc)[:220]}", 0
-    elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-    return "Configuration Error", elapsed, "SQL adapter supports sqlite:/// and PostgreSQL DSNs.", 0
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                records = int(bool(cur.fetchone()))
+        finally:
+            conn.close()
+        status, detail = "Healthy", "PostgreSQL connection validated in a read-only session."
+    except connector_guard.ConnectorBlocked as exc:
+        status, detail = "Configuration Error", str(exc)
+    except Exception as exc:
+        status, detail = "Offline", f"The database could not be reached or refused the login ({type(exc).__name__})."
+    return status, (datetime.now(timezone.utc) - started).total_seconds() * 1000.0, detail, records
 
 
 def _connector_mqtt_test(endpoint: str, username: str = "", password: str = "", timeout: float = 8.0) -> tuple[str, float, str, int]:
@@ -1178,13 +1149,28 @@ def _connector_mqtt_test(endpoint: str, username: str = "", password: str = "", 
         parsed = urlparse(target if "://" in target else "mqtt://" + target)
         host = parsed.hostname or ""
         port = parsed.port or (8883 if parsed.scheme == "mqtts" else 1883)
-        client = mqtt.Client()
+        connector_guard.public_address(host, port)
+        if username and parsed.scheme != "mqtts":
+            raise connector_guard.ConnectorBlocked("Use mqtts:// so the credential is sent over TLS.")
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        if parsed.scheme == "mqtts":
+            client.tls_set()
         if username:
             client.username_pw_set(username, password or None)
         client.connect(host, port, keepalive=max(5, int(timeout)))
+        # connect() only opens the socket; the broker accepts the session in its reply.
+        deadline = started.timestamp() + max(1.0, float(timeout))
+        while not client.is_connected() and datetime.now(timezone.utc).timestamp() < deadline:
+            if client.loop(timeout=0.2) != mqtt.MQTT_ERR_SUCCESS:
+                break
+        accepted = client.is_connected()
         client.disconnect()
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        return "Healthy", elapsed, f"MQTT broker {host}:{port} accepted a connection.", 1
+        if not accepted:
+            return "Attention", elapsed, f"{host}:{port} is reachable but did not accept an MQTT session.", 0
+        return "Healthy", elapsed, f"MQTT broker {host}:{port} accepted a session.", 1
+    except connector_guard.ConnectorBlocked as exc:
+        return "Configuration Error", 0.0, str(exc), 0
     except Exception as exc:
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
         return "Offline", elapsed, f"{type(exc).__name__}: {str(exc)[:220]}", 0
@@ -1198,6 +1184,7 @@ def _connector_opcua_test(endpoint: str, timeout: float = 8.0) -> tuple[str, flo
         return "Dependency Missing", 0.0, "Install opcua to enable live OPC-UA adapter tests.", 0
     client = None
     try:
+        connector_guard.public_address(*_connector_target("OPC-UA", endpoint))
         client = Client(str(endpoint), timeout=max(1.0, float(timeout)))
         client.connect()
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
@@ -1247,10 +1234,16 @@ def test_connector_profile(
             "records": 0,
         }
 
-    secret = resolve_connector_secret(secret_ref)
     started = datetime.now(timezone.utc)
     pr = str(protocol).strip().upper()
-    if pr in {"REST", "ODATA", "HTTPS"}:
+    secret, refusal = "", ""
+    try:
+        secret = _connector_secret(username, pr, endpoint, secret_ref)
+    except connector_guard.ConnectorBlocked as exc:
+        refusal = str(exc)
+    if refusal:
+        status, latency, detail, records = "Configuration Error", 0.0, refusal, 0
+    elif pr in {"REST", "ODATA", "HTTPS"}:
         status, latency, detail = check_rest_connector(endpoint, secret, timeout)
         records = 1 if status == "Healthy" else 0
     elif pr in {"SQL", "JDBC"}:
@@ -1334,14 +1327,15 @@ def fetch_connector_sample(
     limit = max(1, min(10000, int(limit)))
     started = datetime.now(timezone.utc)
     proto = str(protocol or "").strip().upper()
-    secret = resolve_connector_secret(secret_ref)
     frame = pd.DataFrame()
     detail = ""
     status = "Configuration Error"
     if proto in {"REST", "ODATA", "HTTPS"}:
         try:
-            response = requests.get(str(endpoint).strip(), headers={"Authorization":"Bearer "+secret} if secret else {}, timeout=max(1.0, float(timeout)))
-            response.raise_for_status()
+            response = connector_guard.guarded_get(
+                endpoint, token=_connector_secret(username, proto, endpoint, secret_ref), timeout=timeout)
+            if not 200 <= response.status < 300:
+                raise ValueError(f"The endpoint returned HTTP {response.status}.")
             payload = response.json()
             if isinstance(payload, list):
                 frame = pd.json_normalize(payload).head(limit)
@@ -1356,28 +1350,21 @@ def fetch_connector_sample(
             status = "Healthy"
             detail = f"Fetched {len(frame):,} record(s) from the REST endpoint."
         except Exception as exc:
-            detail = f"{type(exc).__name__}: {str(exc)[:300]}"
-            status = "Offline" if isinstance(exc, requests.RequestException) else "Read Error"
+            detail = str(exc)[:300] if isinstance(exc, ValueError) else f"The endpoint could not be read ({type(exc).__name__})."
+            status = "Offline" if isinstance(exc, connector_guard.CONNECTION_ERRORS) else "Read Error"
     elif proto in {"SQL", "JDBC"}:
         if not _safe_read_sql_query(query):
             detail = "Only a single read-only SELECT/WITH query is allowed for connector samples."
         else:
             bounded_query = "SELECT * FROM (" + str(query).strip().rstrip(";") + f") AS shoir_sample LIMIT {limit}"
             try:
-                target = str(endpoint).strip()
-                if target.lower().startswith("sqlite:///"):
-                    db_path = target[10:]
-                    with sqlite3.connect(db_path, timeout=max(1.0, float(timeout))) as conn:
-                        frame = pd.read_sql_query(bounded_query, conn)
-                elif target.lower().startswith(("postgresql://", "postgres://")):
-                    import psycopg2
-                    conn = psycopg2.connect(target, connect_timeout=max(1, int(timeout)))
-                    try:
-                        frame = pd.read_sql_query(bounded_query, conn)
-                    finally:
-                        conn.close()
-                else:
-                    raise ValueError("SQL sample adapter supports sqlite:/// and PostgreSQL DSNs.")
+                conn = connector_guard.connect_postgres_read_only(endpoint, timeout=timeout)
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(bounded_query)
+                        frame = pd.DataFrame(cur.fetchall(), columns=[item[0] for item in cur.description])
+                finally:
+                    conn.close()
                 status = "Healthy"
                 detail = f"Fetched {len(frame):,} record(s) from the SQL source."
             except Exception as exc:

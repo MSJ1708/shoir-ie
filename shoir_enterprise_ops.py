@@ -559,8 +559,8 @@ def render_connectivity_extension() -> None:
             protocol = st.selectbox("Protocol / adapter", protocols, index=protocols.index(default_protocol), key="conn_wizard_protocol")
             name = st.text_input("Connection name", value=f"{system_type} connection", key="conn_wizard_name")
         with right:
-            endpoint = st.text_input("Endpoint / DSN", placeholder="https://… | postgresql://… | sqlite:///… | mqtt://… | opc.tcp://…", key="conn_wizard_endpoint")
-            secret_ref = st.text_input("Secret reference (optional)", placeholder="env:SAP_API_TOKEN", type="password", key="conn_wizard_secret_ref", help="Reference only. The secret value is never persisted.")
+            endpoint = st.text_input("Endpoint / DSN", placeholder="https://… | postgresql://… | mqtts://… | opc.tcp://…", key="conn_wizard_endpoint")
+            secret_ref = st.text_input("Secret reference (optional)", placeholder="env:SHOIR_CONNECTOR_<NAME>_TOKEN", type="password", key="conn_wizard_secret_ref", help="Name of a token your administrator registered for this endpoint and your account. The secret value is never shown or saved.")
             timeout = st.number_input("Timeout (seconds)", 1.0, 60.0, 8.0, 1.0, key="conn_wizard_timeout")
 
         profile = validate_connector_profile(system_type, protocol, endpoint)

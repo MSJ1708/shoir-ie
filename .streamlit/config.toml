@@ -8,5 +8,6 @@ font = "sans serif"
 
 [server]
 headless = true
-enableCORS = false
+# With CORS off, Streamlit accepts WebSocket connections from any website.
+enableCORS = true
 enableXsrfProtection = true

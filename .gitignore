@@ -1,2 +1,16 @@
 # Credentials generated for the isolated staging end-to-end test identities.
 /.staging-e2e-credentials.json
+
+# Local application databases hold account and customer rows; never commit them.
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+
+# Local secrets, environments and caches.
+.streamlit/secrets.toml
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+artifacts/

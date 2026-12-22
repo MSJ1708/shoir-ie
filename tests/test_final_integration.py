@@ -124,13 +124,10 @@ def test_connector_system_transport_boundaries_are_explicit():
 
 def test_connector_sql_adapter_and_endpoint_redaction(tmp_path, monkeypatch):
     import shoir_enterprise_layer as ent
-    db = tmp_path / "source.db"
-    import sqlite3
-    with sqlite3.connect(db) as conn:
-        conn.execute("select 1")
     monkeypatch.setattr(ent, "DEFAULT_DB", str(tmp_path / "enterprise.db"))
     monkeypatch.setattr(ent, "_remote", lambda: False)
-    result = ent.test_connector_profile("alice", "Local SQL", "SQL", "SQL", "sqlite:///" + str(db))
+    monkeypatch.setattr(ent, "_connector_sql_test", lambda endpoint, timeout: ("Healthy", 1.0, "ok", 1))
+    result = ent.test_connector_profile("alice", "Plant SQL", "SQL", "SQL", "postgresql://reader@db.example.com/plant")
     assert result["status"] == "Healthy"
     assert result["run_id"].startswith("CRUN-")
     secret_id = ent.record_connector_health("alice", "REST", "REST", "REST", "https://example.test/api?token=topsecret&x=1", "Healthy")
@@ -181,14 +178,10 @@ def test_canonical_control_tower_uses_real_entities(tmp_path, monkeypatch):
 def test_connector_schedule_executes_due_health_check(tmp_path, monkeypatch):
     import sqlite3
     import shoir_enterprise_layer as ent
-    db = tmp_path / "source.db"
-    with sqlite3.connect(db) as conn:
-        conn.execute("create table t(x integer)")
-        conn.execute("insert into t values(1)")
-        conn.commit()
     monkeypatch.setattr(ent, "DEFAULT_DB", str(tmp_path / "enterprise.db"))
     monkeypatch.setattr(ent, "_remote", lambda: False)
-    tested = ent.test_connector_profile("alice", "Local SQL", "SQL", "SQL", f"sqlite:///{db}", workspace="plant-a")
+    monkeypatch.setattr(ent, "_connector_sql_test", lambda endpoint, timeout: ("Healthy", 1.0, "ok", 1))
+    tested = ent.test_connector_profile("alice", "Plant SQL", "SQL", "SQL", "postgresql://reader@db.example.com/plant", workspace="plant-a")
     schedule_id = ent.schedule_connector_sync("alice", tested["connector_id"], 60, "plant-a", enabled=True)
     with sqlite3.connect(str(ent.DEFAULT_DB)) as conn:
         conn.execute("update shoir_ent_connector_schedules set next_run_at=? where schedule_id=?",

@@ -3365,7 +3365,7 @@ elif selected == "Industrial Connectivity Hub":
     conns=st.data_editor(st.session_state.get("wb_connectors",pd.DataFrame({
         "Name":["Plant REST","Plant MQTT","Machine OPC-UA","Analytics SQL"],
         "System Type":["REST","MQTT","OPC-UA","SQL"],
-        "Endpoint":["https://example.com/api","mqtts://broker.example","opc.tcp://localhost:4840","sqlite://enterprise_full_workspace.db"]
+        "Endpoint":["https://example.com/api","mqtts://broker.example","opc.tcp://localhost:4840","postgresql://reader@db.example.com:5432/plant"]
     })),num_rows="dynamic",use_container_width=True,key="wb_conn_editor")
     for row in conns.to_dict("records"):
         if st.button(f"🧪 Validate {row['Name']}",use_container_width=True,key="conn_"+re.sub(r"[^A-Za-z0-9]","_",str(row["Name"]))):

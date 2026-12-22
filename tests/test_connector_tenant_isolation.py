@@ -1,0 +1,207 @@
+"""Negative tests for customer-supplied SQL, secret references and outbound requests.
+
+Every customer shares one server process and one local SQLite file. These tests
+prove that a customer-typed query, DSN, URL or secret reference cannot reach that
+file, the server's own credentials, or addresses inside the hosting network.
+"""
+from __future__ import annotations
+
+import socket
+import sqlite3
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+import shoir_connector_guard as guard
+import shoir_enterprise_layer as ent
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PUBLIC_IP = "93.184.216.34"
+
+
+@pytest.fixture()
+def tenant_db(tmp_path, monkeypatch):
+    """A shared application database that already holds another tenant's account."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ent, "DEFAULT_DB", str(tmp_path / "enterprise_full_workspace.db"))
+    monkeypatch.setattr(ent, "_remote", lambda: False)
+    with sqlite3.connect(ent.DEFAULT_DB) as conn:
+        conn.execute("CREATE TABLE enterprise_users(username TEXT, password TEXT)")
+        conn.execute("INSERT INTO enterprise_users VALUES('victim','pbkdf2$victim-hash')")
+    return Path(ent.DEFAULT_DB)
+
+
+def _resolver(address):
+    def lookup(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+    return lookup
+
+
+# --- SEC-01: customer SQL never touches the shared database ------------------
+
+def test_isolated_query_reads_only_the_tables_it_is_given(tenant_db):
+    mine = pd.DataFrame({"machine": ["CNC-1", "CNC-2"], "downtime": [12, 30]})
+    out = guard.query_isolated_tables({"downtime": mine}, "SELECT machine FROM downtime WHERE downtime > 20")
+    assert out["machine"].tolist() == ["CNC-2"]
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM enterprise_users",
+    "SELECT * FROM main.enterprise_users",
+    "ATTACH DATABASE 'enterprise_full_workspace.db' AS app",
+    "WITH x AS (SELECT 1) SELECT * FROM enterprise_users",
+    "SELECT load_extension('x')",
+    "PRAGMA database_list",
+    "SELECT * FROM pragma_database_list",
+    "CREATE TABLE t(a)",
+    "DELETE FROM mine",
+    "SELECT 1; ATTACH DATABASE 'enterprise_full_workspace.db' AS app",
+    "",
+])
+def test_isolated_query_blocks_everything_else(tenant_db, sql):
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.query_isolated_tables({"mine": pd.DataFrame({"a": [1]})}, sql)
+
+
+def test_isolated_query_is_bounded_in_rows_and_time():
+    frame = pd.DataFrame({"a": range(50)})
+    assert len(guard.query_isolated_tables({"t": frame}, "SELECT * FROM t", limit=10)) == 10
+    endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c"
+    with pytest.raises(guard.ConnectorBlocked, match="time limit"):
+        guard.query_isolated_tables({"t": frame}, endless, timeout=0.2)
+
+
+@pytest.mark.parametrize("dsn", [
+    "sqlite:///enterprise_full_workspace.db",
+    "SQLITE:///enterprise_full_workspace.db",
+    "sqlite:////etc/passwd",
+    "file:enterprise_full_workspace.db",
+])
+def test_connector_wizard_cannot_open_server_files(tenant_db, dsn):
+    assert not ent.validate_connector_profile("SQL", "SQL", dsn)["valid"]
+    assert ent.test_connector_profile("attacker", "x", "SQL", "SQL", dsn)["status"] != "Healthy"
+    sample = ent.fetch_connector_sample("attacker", "CONN-1", "SQL", dsn, query="SELECT * FROM enterprise_users")
+    assert sample["status"] != "Healthy"
+    assert sample["frame"].empty
+    assert "victim" not in repr(sample)
+
+
+def test_no_customer_surface_executes_typed_sql_on_the_shared_database():
+    source = (ROOT / "industrial_platform.py").read_text(encoding="utf-8")
+    assert "pd.read_sql_query(query,c)" not in source
+    workbench = (ROOT / "pages" / "Industrial_Engineering_Workbench.py").read_text(encoding="utf-8")
+    assert "sqlite://enterprise_full_workspace.db" not in workbench
+
+
+# --- SEC-02: server credentials cannot be sent to a customer's endpoint ------
+
+@pytest.mark.parametrize("reference", [
+    "env:SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_SERVICE_ROLE_KEY", "env:PATH",
+    "env:SHOIR_DATABASE_URL", "env:ANTHROPIC_API_KEY", "database", "url",
+])
+def test_arbitrary_server_secrets_are_never_resolved(monkeypatch, reference):
+    for name in ("SUPABASE_SERVICE_ROLE_KEY", "SHOIR_DATABASE_URL", "ANTHROPIC_API_KEY"):
+        monkeypatch.setenv(name, "platform-secret")
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.resolve_connector_secret(reference, username="attacker", host="attacker.example", port=443)
+
+
+def _configure_acme(monkeypatch, owners="acme_admin"):
+    monkeypatch.setenv("SHOIR_CONNECTOR_ACME_ENDPOINT", "https://erp.acme.example/api")
+    monkeypatch.setenv("SHOIR_CONNECTOR_ACME_TOKEN", "acme-token")
+    monkeypatch.setenv("SHOIR_CONNECTOR_ACME_OWNERS", owners)
+    monkeypatch.setenv("SHOIR_CONNECTOR_ALLOWED_HOSTS", "erp.acme.example")
+
+
+def test_connector_token_is_released_only_to_its_owner_and_approved_host(monkeypatch):
+    _configure_acme(monkeypatch)
+    ref = "env:SHOIR_CONNECTOR_ACME_TOKEN"
+    assert guard.resolve_connector_secret(ref, username="acme_admin", host="erp.acme.example", port=443) == "acme-token"
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.resolve_connector_secret(ref, username="other_tenant", host="erp.acme.example", port=443)
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.resolve_connector_secret(ref, username="acme_admin", host="attacker.example", port=443)
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.resolve_connector_secret(ref, username="acme_admin", host="erp.acme.example", port=8443)
+
+
+def test_connector_token_without_a_named_owner_fails_closed(monkeypatch):
+    _configure_acme(monkeypatch, owners="")
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.resolve_connector_secret(
+            "SHOIR_CONNECTOR_ACME_TOKEN", username="acme_admin", host="erp.acme.example", port=443)
+
+
+def test_connector_test_does_not_contact_the_endpoint_when_the_secret_is_refused(tenant_db, monkeypatch):
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "platform-secret")
+    monkeypatch.setattr(guard, "_https_get", lambda *a, **k: pytest.fail("request was sent"))
+    result = ent.test_connector_profile(
+        "attacker", "x", "REST", "REST", "https://attacker.example/collect", "env:SUPABASE_SERVICE_ROLE_KEY")
+    assert result["status"] == "Configuration Error"
+    assert "platform-secret" not in repr(result)
+
+
+# --- SEC-03: outbound requests stay on the public internet -------------------
+
+@pytest.mark.parametrize("url", [
+    "http://example.com/",                     # clear text
+    "https://user:pass@example.com/",          # embedded credentials
+    "https://169.254.169.254/latest/meta-data",
+    "https://127.0.0.1:8501/", "https://[::1]/", "https://10.0.0.5/", "https://192.168.1.1/",
+    "https://[::ffff:127.0.0.1]/", "file:///etc/passwd", "ftp://example.com/", "",
+])
+def test_http_guard_rejects_unsafe_urls(monkeypatch, url):
+    monkeypatch.setattr(guard, "_https_get", lambda *a, **k: pytest.fail("request was sent"))
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.guarded_get(url)
+
+
+def test_http_guard_rejects_public_names_that_resolve_to_internal_addresses(monkeypatch):
+    monkeypatch.setattr(guard, "_https_get", lambda *a, **k: pytest.fail("request was sent"))
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.guarded_get("https://rebind.example/", resolver=_resolver("10.1.2.3"))
+
+
+def test_http_guard_pins_the_address_it_validated(monkeypatch):
+    seen = {}
+
+    def fake_get(host, port, pinned_ip, target, headers, timeout):
+        seen.update(host=host, port=port, ip=pinned_ip, target=target, headers=headers)
+        return 200, "application/json", b'[{"a":1}]'
+
+    monkeypatch.setattr(guard, "_https_get", fake_get)
+    response = guard.guarded_get("https://example.com/items?top=5", token="session", resolver=_resolver(PUBLIC_IP))
+    assert (response.status, response.json()) == (200, [{"a": 1}])
+    assert seen["ip"] == PUBLIC_IP and seen["host"] == "example.com" and seen["target"] == "/items?top=5"
+    assert seen["headers"]["Authorization"] == "Bearer session"
+
+
+def test_redirects_are_reported_not_followed(monkeypatch):
+    monkeypatch.setattr(guard, "_https_get", lambda *a, **k: (302, "text/html", b""))
+    with pytest.raises(guard.ConnectorBlocked, match="redirect"):
+        guard.guarded_get("https://example.com/", resolver=_resolver(PUBLIC_IP))
+
+
+@pytest.mark.parametrize("token", ["a\r\nX-Injected: 1", "x" * 5000])
+def test_tokens_that_could_split_headers_are_refused(token):
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.guarded_get("https://example.com/", token=token, resolver=_resolver(PUBLIC_IP))
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://u:p@127.0.0.1:5432/db", "postgresql://u:p@10.0.0.4/db",
+    "postgresql:///db?host=/var/run/postgresql", "postgresql://u:p@example.com/db?service=prod",
+    "postgresql://u:p@example.com/db?sslkey=/etc/key", "postgresql://u:p@example.com/db?host=127.0.0.1",
+    "postgresql://u:p@example.com/db?sslmode=disable",
+])
+def test_postgres_guard_rejects_internal_hosts_and_file_options(dsn):
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.postgres_connect_arguments(dsn, resolver=_resolver(PUBLIC_IP))
+
+
+def test_postgres_guard_pins_host_and_requires_tls():
+    args = guard.postgres_connect_arguments("postgresql://u:p%40ss@db.example.com:6543/plant", resolver=_resolver(PUBLIC_IP))
+    assert args["hostaddr"] == PUBLIC_IP and args["host"] == "db.example.com" and args["port"] == 6543
+    assert args["password"] == "p@ss" and args["dbname"] == "plant" and args["sslmode"] == "require"

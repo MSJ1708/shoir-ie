@@ -36,6 +36,7 @@ from shoir_engine_studio import (
     render_optimization_studio, render_decision_center_studio,
 )
 from shoir_investor_demo import render_investor_control_center
+from shoir_connector_guard import CONNECTION_ERRORS, ConnectorBlocked, guarded_get, query_isolated_tables
 from shoir_workspace_rbac import list_workspace_members, save_workspace_members, WORKSPACE_ROLES
 
 PLATFORM_CATALOG = [
@@ -1478,21 +1479,26 @@ def render_module(module: str, tier: str, username: str):
             conn_df=st.data_editor(st.session_state.setdefault("conn_df",pd.DataFrame({"Name":["SAP Demo","Oracle Demo","WMS Demo"],"System Type":["SAP","Oracle","WMS"],"Endpoint":["https://example.com","",""],"Status":["Not Tested","",""]})),num_rows="dynamic",use_container_width=True,key="conn_editor")
             selected=st.selectbox("Connector",conn_df["Name"].tolist(),key="conn_selected"); token=st.text_input("Bearer token (session only)",type="password",key="conn_token")
             if st.button("🔌 Test REST Connector",type="primary",use_container_width=True,key="conn_rest"):
-                import requests
                 row=conn_df[conn_df["Name"]==selected].iloc[0]; url=str(row["Endpoint"]).strip()
-                if not url: st.error("Enter an endpoint."); 
+                if not url: st.error("Enter an endpoint.")
                 else:
                     try:
-                        rr=requests.get(url,headers={"Authorization":"Bearer "+token} if token else {},timeout=10); st.success(f"HTTP {rr.status_code}"); log_security_event(username,"connector_test",f"{selected}|HTTP {rr.status_code}")
-                    except Exception as exc: st.error(f"Connection failed safely: {exc}")
+                        response=guarded_get(url,token=token,timeout=10)
+                        (st.success if 200<=response.status<300 else st.warning)(f"HTTP {response.status}")
+                        log_security_event(username,"connector_test",f"{selected}|HTTP {response.status}")
+                    except ConnectorBlocked as exc: st.error(str(exc))
+                    except CONNECTION_ERRORS as exc: st.error(f"The endpoint could not be reached ({type(exc).__name__}).")
         with tabs[1]:
-            query=st.text_area("Read-only SQL query","SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-            if st.button("🗄️ Execute Read-Only SQL",use_container_width=True,key="conn_sql"):
-                if not query.lstrip().lower().startswith("select"): st.error("Only SELECT queries are permitted.")
-                else:
-                    try:
-                        with sqlite3.connect("enterprise_full_workspace.db") as c: st.dataframe(pd.read_sql_query(query,c))
-                    except Exception as exc: st.error(f"SQL failed safely: {exc}")
+            st.caption("Query your own tables with SQL. Your upload is available as `uploaded` and the connector list as `connectors`. Queries run in a private in-memory database and cannot see other data.")
+            source=st.file_uploader("CSV or Excel table to query (optional)",type=["csv","xlsx"],key="conn_sql_file")
+            query=st.text_area("SQL query","SELECT * FROM connectors",key="conn_sql_query")
+            if st.button("🗄️ Run query",use_container_width=True,key="conn_sql"):
+                try:
+                    tables={"connectors":conn_df}
+                    if source is not None: tables["uploaded"]=pd.read_csv(source) if source.name.lower().endswith(".csv") else pd.read_excel(source)
+                    st.dataframe(query_isolated_tables(tables,query),use_container_width=True,hide_index=True)
+                except ConnectorBlocked as exc: st.error(str(exc))
+                except Exception as exc: st.error(f"The file could not be read as a table ({type(exc).__name__}).")
         with tabs[2]:
             st.info("MQTT and OPC-UA connectors are configuration-ready. Live sessions require the site broker/server and protocol libraries.")
             mqtt_topic=st.text_input("MQTT topic","factory/telemetry/#"); opc_url=st.text_input("OPC-UA endpoint","opc.tcp://localhost:4840")
