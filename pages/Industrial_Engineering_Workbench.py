@@ -3165,10 +3165,16 @@ elif selected == "Quality Engineering & Reliability":
             ycol="Rate" if "Rate" in out else "Value"
             st.line_chart(out.set_index(out.columns[0])[[ycol]])
     with tab2:
-        qc=st.data_editor(st.session_state.get("wb_qc",pd.DataFrame({"Measurement":[10.1,10.0,9.9,10.2,9.8,10.05],"Part":[1,1,2,2,3,3],"Operator":["A","B","A","B","A","B"]})),num_rows="dynamic",use_container_width=True,key="wb_qc_editor")
+        qc=st.data_editor(st.session_state.get("wb_qc",pd.DataFrame({"Measurement":[10.1,10.12,10.0,10.03,9.9,9.88,9.85,9.87,10.2,10.17,10.15,10.18],"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3})),num_rows="dynamic",use_container_width=True,key="wb_qc_editor")
         lsl=st.number_input("LSL",value=9.0); usl=st.number_input("USL",value=11.0); target=st.number_input("Target",value=10.0)
+        st.caption("Sample readings. For Gage R&R, every operator must measure every part at least twice, one row per reading.")
         if st.button("🔬 Capability + Gage R&R",use_container_width=True):
-            render_engineering_result({"Capability":capability_extended(qc["Measurement"],lsl,usl,target),"Gage R&R":gage_rr_extended(qc)},"Capability & Gage R&R","capability_result")
+            try:
+                capability_msa={"Capability":capability_extended(qc["Measurement"],lsl,usl,target),"Gage R&R":gage_rr_extended(qc)}
+            except ValueError as exc:
+                st.error(f"The analysis was not run. {exc}")
+            else:
+                render_engineering_result(capability_msa,"Capability & Gage R&R","capability_result")
     with tab3:
         doe=st.data_editor(st.session_state.get("wb_doe",pd.DataFrame({"A":[-1,-1,1,1],"B":[-1,1,-1,1],"Response":[10,12,14,16]})),num_rows="dynamic",use_container_width=True,key="wb_doe_editor")
         response=st.selectbox("Response",list(doe.columns),index=2 if len(doe.columns)>2 else 0)

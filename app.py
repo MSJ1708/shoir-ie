@@ -37,7 +37,7 @@ from email.mime.multipart import MIMEMultipart
 from PIL import Image
 from scipy import stats
 from shoir_upgrade import (align_imported_table, clean_dataframe, build_excel_report, build_workbook_bundle, read_uploaded_workbook, apply_excel_function, EXCEL_FUNCTIONS, copilot_module_recommendation)
-from industrial_platform import PLATFORM_CATALOG, render_module as render_industrial_module, ml_demand_forecast, tier_allows as platform_tier_allows
+from industrial_platform import PLATFORM_CATALOG, render_module as render_industrial_module, ml_demand_forecast, slotting_velocity_match, tier_allows as platform_tier_allows
 from industrial_operating_system import render_industrial_operating_system
 from industrial_experience import COPILOT_TOOLS, ensure_experience_db, feature_stats, load_research_protocol, list_research_studies, register_research_run, log_copilot_action, benchmark_duration
 from research_experiment_engine import apply_evidence_conflict
@@ -1416,13 +1416,6 @@ if "meio_data" not in st.session_state:
 
 if "meio_optimized_results" not in st.session_state:
     st.session_state.meio_optimized_results = None
-
-if "slotting_data" not in st.session_state:
-    st.session_state.slotting_data = [
-        {"SKU": "SKU-A001", "Category": "Fast-Moving", "Pallets": 450, "Zone": "Zone A (Aisle 1-3)", "Pick Frequency": "High"},
-        {"SKU": "SKU-B204", "Category": "Medium-Moving", "Pallets": 280, "Zone": "Zone B (Aisle 4-6)", "Pick Frequency": "Medium"},
-        {"SKU": "SKU-C992", "Category": "Bulky / Slow", "Pallets": 150, "Zone": "Zone C (Bulk Storage)", "Pick Frequency": "Low"}
-    ]
 
 if "copilot_messages" not in st.session_state:
     st.session_state.copilot_messages = [
@@ -8613,10 +8606,7 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
 
     # 1. Initialize Dynamic Session States (Fully Customizable)
     if "ergonomic_tasks" not in st.session_state:
-        st.session_state.ergonomic_tasks = [
-            {"task_id": "T-101", "station": "Palletizing Line A", "load_kg": 18.5, "rwl_kg": 14.2, "li": 1.30, "risk": "Moderate Risk"},
-            {"task_id": "T-102", "station": "Raw Material Unloading", "load_kg": 25.0, "rwl_kg": 11.0, "li": 2.27, "risk": "High Risk"},
-        ]
+        st.session_state.ergonomic_tasks = []
         
     if "time_studies" not in st.session_state:
         st.session_state.time_studies = [
@@ -8659,7 +8649,7 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
         "⏱️ Time Study Manager",
         "📋 Risk Task Register",
         "⚖️ NIOSH Lifting Calculator", 
-        "🦴 RULA / REBA Scorer", 
+        "🦴 RULA / REBA", 
         "🔋 Fatigue Modeler"
     ])
 
@@ -8782,9 +8772,16 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
         with col_r1:
             df_erg = pd.DataFrame(st.session_state.ergonomic_tasks)
             if not df_erg.empty:
+                if any(not task.get("method") for task in st.session_state.ergonomic_tasks):
+                    st.warning(
+                        "Rows with no method are samples or came from an earlier version of the lifting calculator, "
+                        "which left out shift duration and could show a limit that was too high. Assess those lifts again."
+                    )
                 st.dataframe(df_erg.rename(columns={
                     "task_id": "Task ID", "station": "Workstation", "load_kg": "Load (kg)",
-                    "rwl_kg": "RWL (kg)", "li": "Lifting Index", "risk": "Risk Status"
+                    "rwl_kg": "RWL (kg)", "li": "Lifting Index", "risk": "Risk Status",
+                    "frequency_per_min": "Lifts/min", "duration": "Duration",
+                    "limiting_end": "Limiting end", "method": "Method",
                 }), use_container_width=True, hide_index=True)
             else:
                 st.info("No ergonomic tasks registered.")
@@ -8803,58 +8800,17 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
     # TAB 4: NIOSH LIFTING CALCULATOR (INTEGRATED)
     # ----------------------------------------------------
     with tab_niosh:
-        st.markdown("#### ⚖️ NIOSH Lifting Equation Calculator")
-        col_n1, col_n2 = st.columns(2)
-        with col_n1:
-            load_weight = st.number_input("Actual Object Weight Lifted (kg)", 1.0, 50.0, 18.5)
-            h_dist = st.slider("Horizontal Distance (H in cm)", 20, 80, 35)
-            v_height = st.slider("Vertical Height (V in cm)", 0, 175, 75)
-            d_travel = st.slider("Vertical Travel Distance (D in cm)", 20, 150, 50)
-            a_angle = st.slider("Asymmetric Angle (A in degrees)", 0, 135, 15)
-            lifts_per_min = st.slider("Lifting Frequency (lifts/min)", 0.2, 15.0, 2.0)
-            coupling_quality = st.selectbox("Hand Coupling Quality", ["Good", "Fair", "Poor"])
+        from shoir_human_factors import render_lifting_calculator
 
-        with col_n2:
-            hm = max(0.0, min(1.0, 25.0 / h_dist))
-            vm = max(0.0, min(1.0, 1.0 - (0.003 * abs(v_height - 75.0))))
-            dm = max(0.71, min(1.0, 0.82 + (4.5 / max(d_travel, 1))))
-            am = max(0.0, min(1.0, 1.0 - (0.0032 * a_angle)))
-            fm = 0.85 if lifts_per_min <= 1 else (0.60 if lifts_per_min <= 5 else 0.30)
-            cm = 1.0 if "Good" in coupling_quality else (0.95 if "Fair" in coupling_quality else 0.90)
-
-            rwl = 23.0 * hm * vm * dm * am * fm * cm
-            li = load_weight / rwl if rwl > 0 else 99.0
-
-            risk_badge = "Safe" if li <= 1.0 else ("Moderate Risk" if li <= 2.0 else "High Risk")
-
-            st.metric("Recommended Weight Limit (RWL)", f"{rwl:.2f} kg")
-            st.metric("Lifting Index (LI)", f"{li:.2f}")
-
-            if st.button("📌 Log Assessment to Risk Register", use_container_width=True):
-                new_id = f"T-{str(uuid.uuid4())[:4].upper()}"
-                st.session_state.ergonomic_tasks.append({
-                    "task_id": new_id, "station": f"Station (H:{h_dist} V:{v_height})", "load_kg": float(load_weight),
-                    "rwl_kg": round(rwl, 2), "li": round(li, 2), "risk": risk_badge
-                })
-                st.success(f"Assessment **{new_id}** saved to Risk Register!")
+        render_lifting_calculator()
 
     # ----------------------------------------------------
     # TAB 5: RULA / REBA POSTURAL SCORER
     # ----------------------------------------------------
     with tab_rula:
-        st.markdown("#### 🦴 Rapid Postural Risk Assessors")
-        c1, c2 = st.columns(2)
-        with c1:
-            upper_arm = st.slider("Upper Arm Angle", 1, 4, 2)
-            lower_arm = st.slider("Lower Arm Angle", 1, 3, 2)
-            trunk_score = st.slider("Trunk / Torso Angle", 1, 4, 2)
-            load_force = st.selectbox("Load Force Factor", ["< 5 kg", "5 to 10 kg", "> 10 kg"])
-        with c2:
-            base_score = upper_arm + lower_arm + trunk_score
-            force_add = 0 if "< 5" in load_force else (1 if "5 to" in load_force else 2)
-            final_score = min(7, max(1, int(round((base_score / 3.0) + force_add))))
-            st.metric("Postural Risk Score", f"Level {final_score} / 7")
-            st.info("Levels 1-2: Low Risk | Levels 3-4: Medium Risk | Levels 5+: High Risk")
+        from shoir_human_factors import render_posture_notice
+
+        render_posture_notice()
 
     # ----------------------------------------------------
     # TAB 6: FATIGUE-RECOVERY MODELER
@@ -11198,43 +11154,43 @@ elif mod == "Slotting & Gantt":
 
         # Use native st.data_editor for reliable, interactive data modification
         slot_df_input = pd.DataFrame(st.session_state.slotting_data)
+        # Older saved tables lack some columns. Show them empty for the user to
+        # fill in; an assumed velocity or pallet count would look like real data.
+        for _slot_column in ("SKU", "Description", "Pallets", "Velocity (picks/wk)", "Zone"):
+            if _slot_column not in slot_df_input.columns:
+                slot_df_input[_slot_column] = None
+        for _slot_column in ("Pallets", "Velocity (picks/wk)"):
+            slot_df_input[_slot_column] = pd.to_numeric(slot_df_input[_slot_column], errors="coerce")
         slot_df = st.data_editor(
             slot_df_input,
             use_container_width=True,
             num_rows="dynamic",
             key="native_slotting_data_editor"
         )
-
-        if isinstance(slot_df, pd.DataFrame):
-            st.session_state.slotting_data = slot_df.to_dict('records')
-
-        # Safety checks to ensure all required columns exist and prevent KeyErrors
-        if "SKU" not in slot_df.columns:
-            slot_df["SKU"] = [f"SKU-{100+i}" for i in range(len(slot_df))]
-        if "Description" not in slot_df.columns:
-            slot_df["Description"] = "Standard Item"
-        if "Pallets" not in slot_df.columns:
-            slot_df["Pallets"] = 50
-        if "Velocity (picks/wk)" not in slot_df.columns:
-            slot_df["Velocity (picks/wk)"] = 100
-        if "Zone" not in slot_df.columns:
-            slot_df["Zone"] = "Zone A"
+        st.session_state.slotting_data = slot_df.to_dict("records")
 
         # Executive Metrics Summary
         total_pallets = int(slot_df["Pallets"].sum()) if not slot_df.empty else 0
         total_skus = len(slot_df)
-        avg_velocity = float(slot_df["Velocity (picks/wk)"].mean()) if not slot_df.empty else 0.0
+        avg_velocity = slot_df["Velocity (picks/wk)"].mean()
 
         m1, m2, m3 = st.columns(3)
         m1.metric("Active Tracked SKUs", f"{total_skus} Items", delta="Inventory Catalog")
         m2.metric("Total Stored Pallets", f"{total_pallets:,} units", delta="Warehouse Capacity")
-        m3.metric("Avg SKU Pick Velocity", f"{avg_velocity:.1f} picks/wk", delta="Throughput Index")
+        m3.metric("Avg SKU Pick Velocity", f"{avg_velocity:.1f} picks/wk" if pd.notna(avg_velocity) else "Not entered")
 
         st.markdown("---")
 
         if st.button("🚀 Calculate Slotting Efficiency", type="primary", key="btn_run_slotting_opt"):
-            with st.spinner("Analyzing SKU travel distance, pick frequency, and optimal zone affinity..."):
-                st.success("✨ Slotting efficiency analyzed successfully! Optimal zone match rate computed at **94.2%**.")
+            with st.spinner("Comparing each SKU's zone with its pick velocity..."):
+                try:
+                    slotting_result = slotting_velocity_match(slot_df)
+                except ValueError as exc:
+                    st.error(f"Slotting match not calculated. {exc}")
+                else:
+                    st.metric("Weekly picks already in the velocity-ranked zone", f"{slotting_result['match_pct']:.1f}%")
+                    st.caption(slotting_result["method"])
+                    st.dataframe(slotting_result["table"], use_container_width=True, hide_index=True)
 
                 fig_slot = px.bar(
                     slot_df,
@@ -11242,7 +11198,7 @@ elif mod == "Slotting & Gantt":
                     y="Pallets",
                     color="Zone",
                     text="Velocity (picks/wk)",
-                    title="<b>Pallet Distribution by SKU and Optimal Storage Zone</b>",
+                    title="<b>Pallet Distribution by SKU and Current Zone</b>",
                     color_discrete_sequence=px.colors.qualitative.Prism
                 )
                 fig_slot.update_traces(texttemplate='%{text} picks/wk', textposition='outside')

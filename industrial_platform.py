@@ -37,6 +37,7 @@ from shoir_engine_studio import (
 )
 from shoir_investor_demo import render_investor_control_center
 from shoir_connector_guard import CONNECTION_ERRORS, ConnectorBlocked, guarded_get, query_isolated_tables
+from industrial_platform_excellence import gage_rr_extended
 from shoir_workspace_rbac import list_workspace_members, save_workspace_members, WORKSPACE_ROLES
 
 PLATFORM_CATALOG = [
@@ -397,12 +398,57 @@ def pareto_counts(values: Sequence[Any]) -> pd.DataFrame:
     s=pd.Series(values).astype(str); out=s.value_counts().rename_axis("Category").reset_index(name="Count"); out["Cumulative %"]=out["Count"].cumsum()/max(1,out["Count"].sum())*100; return out
 
 def gage_rr(measurements: pd.DataFrame, part_col="Part", operator_col="Operator", value_col="Measurement") -> dict:
-    req={part_col,operator_col,value_col}
-    if not req<=set(measurements.columns): raise ValueError(f"Gage R&R requires {sorted(req)}")
-    d=measurements.copy(); d[value_col]=pd.to_numeric(d[value_col],errors="coerce"); d=d.dropna(subset=[value_col])
-    grand=d[value_col].mean(); part_means=d.groupby(part_col)[value_col].mean(); op_means=d.groupby(operator_col)[value_col].mean()
-    repeat_var=float(d.groupby([part_col,operator_col])[value_col].var(ddof=1).fillna(0).mean()); part_var=float(part_means.var(ddof=1)) if len(part_means)>1 else 0.0; op_var=float(op_means.var(ddof=1)) if len(op_means)>1 else 0.0
-    total_var=max(1e-12,repeat_var+part_var+op_var); return {"Repeatability SD":math.sqrt(repeat_var),"Part-to-Part SD":math.sqrt(max(part_var,0)),"Operator SD":math.sqrt(max(op_var,0)),"%GRR":repeat_var/total_var*100,"%Part":part_var/total_var*100,"Mean":float(grand)}
+    """Crossed Gage R&R. See ``gage_rr_extended`` for what each percentage means."""
+    return gage_rr_extended(measurements, part_col, operator_col, value_col)
+
+def slotting_velocity_match(skus: pd.DataFrame, sku_col="SKU", velocity_col="Velocity (picks/wk)", zone_col="Zone") -> dict:
+    """Share of weekly picks whose SKU already sits in the zone its velocity earns.
+
+    SKUs are ranked by picks per week and dealt into the zones in name order,
+    with each zone keeping the number of SKUs it holds today. SKUs with equal
+    velocity are interchangeable, so one that can stay where it is does.
+    """
+    frame = skus.reset_index(drop=True)
+    if frame.empty:
+        raise ValueError("Enter at least one SKU.")
+    velocity = pd.to_numeric(frame[velocity_col], errors="coerce")
+    if not (np.isfinite(velocity) & velocity.ge(0)).all():
+        raise ValueError("Every SKU needs a pick velocity of zero or more.")
+    if velocity.sum() <= 0:
+        raise ValueError("At least one SKU must have weekly picks.")
+    zones = frame[zone_col].fillna("").astype(str).str.strip()
+    if zones.eq("").any():
+        raise ValueError("Every SKU needs a storage zone.")
+
+    places = sorted(zones)
+    ranked = pd.Series(index=frame.index, dtype=object)
+    start = 0
+    for _, group in sorted(velocity.groupby(velocity), reverse=True):
+        available = places[start:start + len(group)]
+        start += len(group)
+        movers = []
+        for row in group.index:
+            if zones[row] in available:
+                available.remove(zones[row])
+                ranked[row] = zones[row]
+            else:
+                movers.append(row)
+        for row, zone in zip(movers, available):
+            ranked[row] = zone
+    matched = ranked.eq(zones)
+    table = pd.DataFrame({
+        sku_col: frame[sku_col], velocity_col: velocity, zone_col: zones,
+        "Velocity-ranked zone": ranked, "In ranked zone": matched,
+    }).sort_values(velocity_col, ascending=False, kind="stable").reset_index(drop=True)
+    return {
+        "match_pct": float(100 * velocity[matched].sum() / velocity.sum()),
+        "table": table,
+        "method": (
+            "SKUs are ranked by picks per week and assigned to zones in name order (Zone A first, as the zone nearest "
+            "dispatch), keeping the number of SKUs each zone holds today. Travel distance, weight, size and pallet "
+            "capacity are not considered."
+        ),
+    }
 
 def one_way_anova(df: pd.DataFrame, group_col: str, value_col: str) -> dict:
     groups=[g[value_col].dropna().values for _,g in df.groupby(group_col)]
@@ -1411,8 +1457,18 @@ def render_module(module: str, tier: str, username: str):
                 q4.metric("σ", f"{_qr.get('sigma', float('nan')):.3f}")
                 st.json(_qr)
         with tabs[1]:
-            msa=st.data_editor(st.session_state.setdefault("msa_df",pd.DataFrame({"Part":[1,1,2,2,3,3],"Operator":["A","B"]*3,"Measurement":[10.1,10.2,11.0,10.9,9.9,10.0]})),num_rows="dynamic",use_container_width=True,key="msa_editor")
-            if st.button("🔬 Calculate Gage R&R",use_container_width=True,key="msa_run"): st.json(gage_rr(msa))
+            msa=st.data_editor(st.session_state.setdefault("msa_df",pd.DataFrame({"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3,"Measurement":[10.1,10.12,10.2,10.17,11.0,10.97,10.9,10.93,9.9,9.93,10.0,9.98]})),num_rows="dynamic",use_container_width=True,key="msa_editor")
+            st.caption("Sample readings. Replace them with your own study: every operator must measure every part at least twice, one row per reading.")
+            if st.button("🔬 Calculate Gage R&R",use_container_width=True,key="msa_run"):
+                try:
+                    msa_result=gage_rr(msa)
+                except ValueError as exc:
+                    st.error(f"Gage R&R was not calculated. {exc}")
+                else:
+                    g1,g2,g3=st.columns(3)
+                    g1.metric("%GRR (study variation)",f"{msa_result['%GRR']:.1f}%"); g2.metric("% contribution (variance)",f"{msa_result['%Contribution']:.1f}%"); g3.metric("Distinct categories (ndc)",str(msa_result["ndc"]) if msa_result["ndc"] is not None else "n/a")
+                    st.info(msa_result["AIAG guideline"]+" At least 5 distinct categories are normally expected.")
+                    st.json(msa_result)
         with tabs[2]:
             anova=st.data_editor(st.session_state.setdefault("anova_df",pd.DataFrame({"Group":["A","A","B","B","C","C"],"Value":[1.0,1.1,1.8,1.7,2.2,2.1],"X1":[1,2,3,4,5,6]})),num_rows="dynamic",use_container_width=True,key="anova_editor")
             if st.button("🧪 Run ANOVA",use_container_width=True,key="anova_run"): st.json(one_way_anova(anova,"Group","Value"))

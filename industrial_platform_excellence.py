@@ -35,6 +35,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from shoir_target_engines import analyze_crossed_gage_rr
+
 CANONICAL_TIERS = [
     {
         "key": "Starter",
@@ -534,24 +536,51 @@ def capability_extended(values: Sequence[float], lsl: float, usl: float, target:
     return out
 
 def gage_rr_extended(df: pd.DataFrame, part="Part", operator="Operator", value="Measurement") -> dict:
-    req={part,operator,value}
-    if not req.issubset(df.columns):
-        raise ValueError(f"Gage R&R requires {sorted(req)}")
-    d=df.copy()
-    d[value]=pd.to_numeric(d[value],errors="coerce")
-    d=d.dropna(subset=[value])
-    if d.empty:
-        raise ValueError("No valid measurements.")
-    repeat_var=float(d.groupby([part,operator])[value].var(ddof=1).fillna(0).mean())
-    part_var=float(d.groupby(part)[value].mean().var(ddof=1)) if d[part].nunique()>1 else 0.0
-    op_var=float(d.groupby(operator)[value].mean().var(ddof=1)) if d[operator].nunique()>1 else 0.0
-    total=max(1e-12,repeat_var+part_var+op_var)
-    grr=repeat_var+op_var
-    ndc=1.41*math.sqrt(max(part_var,0)/max(grr,1e-12))
-    return {"Repeatability SD":math.sqrt(max(repeat_var,0)),
-            "Reproducibility SD":math.sqrt(max(op_var,0)),
-            "Part SD":math.sqrt(max(part_var,0)),
-            "%GRR":grr/total*100,"%Part":part_var/total*100,"ndc":int(max(0,math.floor(ndc)))}
+    """Crossed Gage R&R from a table of readings, one row per reading.
+
+    ``%GRR`` and ``%Part`` are shares of study variation (standard deviations),
+    the figures the AIAG 10% and 30% guidelines refer to. ``%Contribution`` is
+    the share of variance, which is always a smaller number.
+    """
+    required = {part, operator, value}
+    if not required.issubset(df.columns):
+        raise ValueError(f"Gage R&R requires {sorted(required)}")
+    study = df[[part, operator, value]].dropna(how="all")
+    if study.empty:
+        raise ValueError("No measurements were entered.")
+    if study.isna().any().any() or pd.to_numeric(study[value], errors="coerce").isna().any():
+        raise ValueError("Every row needs a part, an operator and a numeric reading; at least one is missing.")
+    study = pd.DataFrame({
+        "part": study[part].astype(str).str.strip(),
+        "operator": study[operator].astype(str).str.strip(),
+        "measurement": pd.to_numeric(study[value]),
+    })
+    study["trial"] = study.groupby(["part", "operator"]).cumcount() + 1
+    result = analyze_crossed_gage_rr(study.to_dict("records"))
+    percent = result["gage_rr_percent_study_variation"]
+    if percent < 10:
+        guidance = "Under 10%: generally considered acceptable."
+    elif percent <= 30:
+        guidance = "10% to 30%: may be acceptable, depending on the application, the gauge cost and the repair cost."
+    else:
+        guidance = "Over 30%: generally considered unacceptable. Improve the measurement system."
+    return {
+        "Repeatability SD": result["repeatability_sd"],
+        "Reproducibility SD": result["reproducibility_sd"],
+        "Part SD": result["part_to_part_sd"],
+        "%GRR": percent,
+        "%Part": 100 * result["part_to_part_sd"] / result["total_study_sd"],
+        "%Contribution": result["gage_rr_percent_variance"],
+        "%Part contribution": result["part_percent_variance"],
+        "ndc": result["number_of_distinct_categories"],
+        "Mean": float(study["measurement"].mean()),
+        "Parts": result["part_count"],
+        "Operators": result["operator_count"],
+        "Trials": result["repeat_count"],
+        "AIAG guideline": guidance,
+        "Method": result["method"],
+        "Notes": result["warnings"] + [result["warning"]],
+    }
 
 def doe_2level_effects(df: pd.DataFrame, response: str, factors: Sequence[str]) -> pd.DataFrame:
     if response not in df.columns or any(c not in df.columns for c in factors):

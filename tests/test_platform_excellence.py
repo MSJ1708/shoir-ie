@@ -52,8 +52,9 @@ def test_schedule_and_quality():
     assert "OutOfControl" in spc.columns
     cap=capability_extended([9.9,10.0,10.1,10.05,9.95],9,11,10)
     assert cap["Cpk"]>0
-    rr=gage_rr_extended(pd.DataFrame({"Part":[1,1,2,2],"Operator":["A","B","A","B"],"Measurement":[10,10.1,11,10.9]}))
-    assert rr["%GRR"]>=0
+    rr=gage_rr_extended(pd.DataFrame({"Part":[1,1,1,1,2,2,2,2],"Operator":["A","A","B","B"]*2,"Measurement":[9.8,9.9,10.0,10.1,11.8,11.9,12.0,12.1]}))
+    # Repeatability 0.005, operator 0.02, part 2.0 (variances), worked by hand.
+    assert abs(rr["%GRR"]-100*(0.025/2.025)**0.5)<1e-6
 
 def test_experiments_layout_and_risk():
     doe=doe_2level_effects(pd.DataFrame({"A":[-1,-1,1,1],"B":[-1,1,-1,1],"Response":[10,12,14,16]}),"Response",["A","B"])
