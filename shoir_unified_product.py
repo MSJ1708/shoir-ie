@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 from industrial_experience import (
     create_decision,
@@ -127,7 +128,7 @@ def assess_data_readiness(df: pd.DataFrame, required: Optional[Sequence[str]] = 
     checks.append({"name": "Required columns", "status": not missing_required, "detail": "All required columns found." if not missing_required else "Missing: " + ", ".join(missing_required[:8])})
     missing_pct = float(df.isna().mean().mean() * 100) if len(df.columns) else 100.0
     checks.append({"name": "Missingness", "status": missing_pct <= 5.0, "detail": f"{missing_pct:.1f}% missing values."})
-    duplicate_pct = float(df.duplicated().mean() * 100) if len(df) else 0.0
+    duplicate_pct = float(duplicated_rows(df).mean() * 100) if len(df) else 0.0
     checks.append({"name": "Duplicate rows", "status": duplicate_pct <= 2.0, "detail": f"{duplicate_pct:.1f}% duplicate rows."})
     numeric = df.select_dtypes(include=np.number)
     finite = bool(np.isfinite(numeric.to_numpy(dtype=float)).all()) if not numeric.empty else True

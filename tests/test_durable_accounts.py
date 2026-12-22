@@ -157,8 +157,8 @@ def test_edge_login_contract_denies_inactive_accounts_and_supports_session_revoc
     assert _source_contract_contains(edge_source, 'if(!row||row.active===false||!await verifyPassword(row.password_hash,password))')
     assert _source_contract_contains(edge_source, 'if(action==="logout")')
     assert _source_contract_contains(edge_source, '.eq("token_hash",tokenHash).eq("username_lc",usernameLc).select("token_hash")')
-    assert 'edge_logout(_logout_user, _logout_token)' in app_source
-    assert 'if _shell_surface == "logout":' in app_source
+    # test_workspace_durability.py checks that signing out really revokes the token.
+    assert app_source.count('sign_out(edge_logout, log_audit)') == 2
     assert 'edge_logout(_renew_username, _renew_token)' in app_source
 
 

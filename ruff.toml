@@ -1,0 +1,13 @@
+# Used by CI to catch names that do not exist. Such a name crashes only when
+# someone presses the button that reaches it, so tests can miss it.
+extend-exclude = [".claude"]
+
+# app.py loads these from durable_account_store at start-up.
+builtins = [
+  "account_is_expired", "durable_backend_configured", "edge_admin_approve", "edge_admin_decline",
+  "edge_admin_list_requests", "edge_login", "edge_logout", "edge_renew_request", "insert_remote_request",
+  "remote_account", "renewed_expiry", "sync_durable_accounts", "sync_remote_requests_to_local",
+]
+
+[lint]
+select = ["E9", "F821"]

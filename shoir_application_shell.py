@@ -19,6 +19,7 @@ from typing import Any, Mapping, Sequence
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 SHELL_VERSION = "3.3"
 
@@ -272,7 +273,7 @@ def data_readiness(df: pd.DataFrame) -> dict[str, Any]:
     rows = len(df)
     cols = len(df.columns)
     missing_pct = float(df.isna().mean().mean() * 100.0) if cols else 100.0
-    duplicate_pct = float(df.duplicated().mean() * 100.0) if rows else 0.0
+    duplicate_pct = float(duplicated_rows(df).mean() * 100.0) if rows else 0.0
     score = max(0.0, min(100.0, 100.0 - (missing_pct * 0.55) - (duplicate_pct * 0.45)))
     warnings: list[str] = []
     if missing_pct > 10:
@@ -825,7 +826,7 @@ def render_inspector(module: str, username: str, tier: str) -> None:
 
             snapshot = pd.DataFrame([
                 {"Signal":"Data readiness","Value":f"{metrics['data_readiness']:.1f}%","Evidence":"Deterministic dataset completeness/duplicate checks"},
-                {"Signal":"Provenance","Value":provenance,"Evidence":"Explicit workspace data-state contract"},
+                {"Signal":"Provenance","Value":metrics["provenance"],"Evidence":"Explicit workspace data-state contract"},
                 {"Signal":"Platform health","Value":f"{metrics['platform_health']:.1f}%","Evidence":"Recorded platform health snapshot"},
                 {"Signal":"Verified capabilities","Value":f"{metrics['verified_capabilities']}/{metrics['capabilities']}","Evidence":"Capability evidence matrix"},
                 {"Signal":"Assumptions","Value":str(metrics['assumptions']),"Evidence":"Workspace assumption records"},
@@ -1933,17 +1934,6 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
         st.info("Administrative capabilities remain in the existing Admin Panel. The application shell keeps them visually separate from engineering workflows.")
     elif surface == "edit_account":
         st.session_state["selected_nav"] = "Edit Account"
-    elif surface == "logout":
-        st.session_state["selected_nav"] = "Dashboard"
-        user = st.session_state.get("current_user", "")
-        if user:
-            try:
-                from workspace_persistence import save_user_workspace
-                save_user_workspace(user, st.session_state)
-            except Exception:
-                pass
-        st.session_state["_shoir_clear_session_before_render"] = True
-        st.rerun()
 
 
 def render_post_module_context(module: str, username: str, tier: str) -> None:

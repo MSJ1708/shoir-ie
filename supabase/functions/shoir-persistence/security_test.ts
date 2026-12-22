@@ -2,6 +2,7 @@ import {
   MAX_REQUEST_BODY_BYTES,
   MAX_WORKSPACE_STATE_BYTES,
   normalizeWorkspaceStateJson,
+  parseBaseRevision,
   publicErrorFor,
   PublicRequestError,
   readBoundedJsonObject,
@@ -156,4 +157,18 @@ Deno.test("public error mapping does not expose internal infrastructure details"
     invalidProof.status === 400,
     "Invalid proof should be a client error.",
   );
+});
+
+Deno.test("workspace revision is optional but must be a date", async () => {
+  assert(parseBaseRevision(undefined) === null, "Older clients send none.");
+  assert(parseBaseRevision(null) === null, "A first save has none.");
+  const revision = "2026-01-02T03:04:05.678901+00:00";
+  assert(parseBaseRevision(revision) === revision, "Kept to the microsecond.");
+  for (const bad of ["", "latest", 5, {}, "2026-01-01" + " ".repeat(80)]) {
+    await expectPublicError(
+      () => parseBaseRevision(bad),
+      400,
+      "must be a date",
+    );
+  }
 });

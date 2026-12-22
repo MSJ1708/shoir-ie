@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import os
 import sqlite3
 from typing import Any, Mapping, Optional
@@ -1048,17 +1049,57 @@ def sync_durable_accounts(db_path: str = "enterprise_full_workspace.db") -> bool
     return True
 
 
+class WorkspaceConflict(RuntimeError):
+    """The stored workspace changed after this session read it."""
+
+
+_WORKSPACE_REVISION = "_workspace_revision"
+_WORKSPACE_UNCONFIRMED = "_workspace_unconfirmed_save"
+
+
+def _confirmed(result: Any) -> dict[str, Any]:
+    """Return the answer only if the service said the action was done."""
+    if not isinstance(result, dict) or result.get("error") or result.get("ok") is not True:
+        reason = result.get("error") if isinstance(result, dict) else None
+        raise RuntimeError(str(reason or "The storage service did not confirm the request."))
+    return result
+
+
 def save_remote_workspace(username: str, state_json: str) -> bool:
-    """Persist serialized Streamlit workspace state in managed Supabase."""
+    """Persist serialized Streamlit workspace state in managed Supabase.
+
+    The save names the revision this session last read or wrote. If the stored
+    workspace has moved on, nothing is written and ``WorkspaceConflict`` is
+    raised. An edge function that predates revisions ignores the field.
+    """
     if edge_backend_configured():
         if st is None:
             return False
         token = str(st.session_state.get("remote_session_token") or "")
         if not token:
             return False
-        _edge_call("workspace_save", {
-            "username": username, "token": token, "state_json": state_json,
-        })
+        request = {"username": username, "token": token, "state_json": state_json}
+        revision = st.session_state.get(_WORKSPACE_REVISION)
+        if revision:
+            request["base_updated_at"] = revision
+        earlier_attempt = st.session_state.get(_WORKSPACE_UNCONFIRMED)
+        st.session_state[_WORKSPACE_UNCONFIRMED] = hashlib.sha256(state_json.encode("utf-8")).hexdigest()
+        try:
+            result = _confirmed(_edge_call("workspace_save", request))
+        except RuntimeError as exc:
+            if "WORKSPACE_CONFLICT" not in str(exc):
+                raise
+            # An earlier save from here may have arrived although its answer was
+            # lost. Then the "newer" workspace is this session's own.
+            stored = _confirmed(_edge_call("workspace_load", {"username": username, "token": token}))
+            digest = hashlib.sha256(str(stored.get("state_json") or "").encode("utf-8")).hexdigest()
+            if not earlier_attempt or digest != earlier_attempt:
+                st.session_state[_WORKSPACE_UNCONFIRMED] = earlier_attempt
+                raise WorkspaceConflict(str(exc)) from exc
+            request["base_updated_at"] = stored.get("updated_at")
+            result = _confirmed(_edge_call("workspace_save", request))
+        st.session_state.pop(_WORKSPACE_UNCONFIRMED, None)
+        st.session_state[_WORKSPACE_REVISION] = result.get("updated_at")
         return True
     if not durable_backend_configured():
         return False
@@ -1097,7 +1138,8 @@ def load_remote_workspace(username: str) -> Optional[str]:
         token = str(st.session_state.get("remote_session_token") or "")
         if not token:
             return None
-        result = _edge_call("workspace_load", {"username": username, "token": token})
+        result = _confirmed(_edge_call("workspace_load", {"username": username, "token": token}))
+        st.session_state[_WORKSPACE_REVISION] = result.get("updated_at")
         return result.get("state_json")
     if not durable_backend_configured():
         return None

@@ -30,6 +30,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 from industrial_experience import (
     ensure_experience_db,
@@ -415,7 +416,7 @@ def profile_dataset(df: pd.DataFrame) -> dict[str, Any]:
     numeric = df.select_dtypes(include=np.number)
     dates = [col for col in df.columns if any(t in normalize_column_name(col) for t in ("date","time","timestamp"))]
     missing_pct = round(float(df.isna().mean().mean() * 100), 2) if len(df.columns) else 0.0
-    duplicate_pct = round(float(df.duplicated().mean() * 100), 2) if len(df) else 0.0
+    duplicate_pct = round(float(duplicated_rows(df).mean() * 100), 2) if len(df) else 0.0
     quality = max(0.0, min(100.0, 100.0 - missing_pct * 0.7 - duplicate_pct * 0.4))
     return {"rows": int(len(df)), "columns": int(len(df.columns)), "numeric_fields": int(len(numeric.columns)),
             "date_candidates": dates, "missing_pct": missing_pct, "duplicate_pct": duplicate_pct,
@@ -445,7 +446,7 @@ def clean_dataset(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, Any]]]
         changed=int((before.astype("string") != out[col]).fillna(False).sum())
         if changed: audit.append({"action":f"Trim/normalize {col}","changed":changed})
     before_rows=len(out)
-    out=out.drop_duplicates().reset_index(drop=True)
+    out=out[~duplicated_rows(out)].reset_index(drop=True)
     if len(out)!=before_rows: audit.append({"action":"Remove exact duplicates","changed":before_rows-len(out)})
     for col in list(out.columns):
         if out[col].dtype==object or str(out[col].dtype).startswith("string"):

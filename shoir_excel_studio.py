@@ -18,6 +18,8 @@ from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
+import plotly.express as px
+from shoir_table_checks import duplicated_rows
 
 
 ERROR_TOKENS = {"#N/A", "#VALUE!", "#DIV/0!", "#REF!", "#NAME?", "#NULL!", "#NUM!"}
@@ -294,7 +296,7 @@ def profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     missing = int(df.isna().sum().sum())
     cells = max(1, rows * max(1, cols))
     missing_pct = 100.0 * missing / cells
-    duplicates = int(df.duplicated().sum()) if rows else 0
+    duplicates = int(duplicated_rows(df).sum()) if rows else 0
     score = max(0.0, min(100.0, 100.0 - missing_pct * 0.65 - (duplicates / max(1, rows)) * 25.0))
     numeric = int(sum(pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c]) for c in df.columns))
     dates = int(sum(pd.api.types.is_datetime64_any_dtype(df[c]) for c in df.columns))
@@ -1029,7 +1031,7 @@ def _schema_fingerprint(df: pd.DataFrame) -> str:
 def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     rows = len(df)
-    duplicates = int(df.duplicated().sum()) if rows else 0
+    duplicates = int(duplicated_rows(df).sum()) if rows else 0
     if duplicates:
         issues.append({
             "Severity": "High" if duplicates / max(1, rows) >= 0.05 else "Medium",
@@ -1767,7 +1769,7 @@ def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
             "Columns removed": int(max(0, len(table.columns) - len(cleaned_df.columns))),
             "Missing before": int(table.isna().sum().sum()) if not table.empty else 0,
             "Missing after": int(cleaned_df.isna().sum().sum()) if not cleaned_df.empty else 0,
-            "Duplicate rows removed": max(0, int(table.duplicated().sum()) - int(cleaned_df.duplicated().sum())) if not table.empty else 0,
+            "Duplicate rows removed": max(0, int(duplicated_rows(table).sum()) - int(duplicated_rows(cleaned_df).sum())) if not table.empty else 0,
             "Schema fingerprint": profiles[source_name].get("Schema fingerprint", "—"),
         })
 
@@ -2788,7 +2790,7 @@ def _definitive_process_uploaded_workbook(raw: bytes, filename: str) -> dict[str
             "Columns removed": int(max(0, len(table.columns) - len(cleaned_df.columns))),
             "Missing before": int(table.isna().sum().sum()) if not table.empty else 0,
             "Missing after": int(cleaned_df.isna().sum().sum()) if not cleaned_df.empty else 0,
-            "Duplicate rows removed": int(table.duplicated().sum() - cleaned_df.duplicated().sum()) if not table.empty else 0,
+            "Duplicate rows removed": int(duplicated_rows(table).sum() - duplicated_rows(cleaned_df).sum()) if not table.empty else 0,
             "Schema fingerprint": profiles[source_name].get("Schema fingerprint", "—"),
         })
 
@@ -3535,7 +3537,7 @@ def _excel_remediation_preview(df: pd.DataFrame, action: str, field: str = "") -
     elif action == "Normalize missing tokens":
         out, _ = _enhanced_null_normalise(out)
     elif action == "Remove exact duplicate rows":
-        out = out.drop_duplicates().reset_index(drop=True)
+        out = out[~duplicated_rows(out)].reset_index(drop=True)
     elif action == "Numeric coercion":
         if field and field in out.columns:
             out[field] = pd.to_numeric(out[field], errors="coerce")

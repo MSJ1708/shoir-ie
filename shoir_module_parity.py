@@ -15,6 +15,7 @@ import html
 import io
 import json
 import re
+import time
 import zipfile
 from datetime import datetime, timezone
 from typing import Any
@@ -23,6 +24,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 from shoir_performance import (
     DEFAULT_PREVIEW_ROWS,
@@ -108,7 +110,7 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
 
     rows, cols = df.shape
     duplicate_columns = int(len(df.columns) - len(set(map(str, df.columns))))
-    duplicate_rows = int(df.duplicated().sum()) if not df.empty else 0
+    duplicate_rows = int(duplicated_rows(df).sum()) if not df.empty else 0
     missing_cells = int(df.isna().sum().sum()) if not df.empty else 0
     empty_strings = 0
     if not df.empty:

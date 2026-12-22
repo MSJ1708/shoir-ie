@@ -20,12 +20,14 @@ import pandas as pd
 from scipy import stats
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+from shoir_table_checks import duplicated_rows
 from industrial_experience import (
     render_experience_shell, render_blank_module_studio, create_decision,
     transition_decision, save_decision_spec, load_decision_spec,
     decision_approval_history,
 )
 from shoir_enterprise_services import record_workspace_artifact
+from shoir_upgrade import align_imported_table
 from shoir_forecasting import engineering_forecast, infer_forecast_target, FORECAST_TARGETS
 from shoir_optimization import (
     solve_linear_program, solve_quadratic_program, solve_robust_linear_program,
@@ -227,7 +229,7 @@ def register_dataset(name: str, source_name: str, df: pd.DataFrame, db_path: str
 def data_quality_report(df: pd.DataFrame) -> dict:
     if df is None: return {"score":0.0,"rows":0,"columns":0,"missing_pct":100.0,"duplicate_pct":100.0,"issues":["No data"]}
     rows=max(1,len(df)); missing=float(df.isna().mean().mean()*100) if df.shape[1] else 100.0
-    duplicate=float(df.duplicated().mean()*100) if len(df) else 0.0
+    duplicate=float(duplicated_rows(df).mean()*100) if len(df) else 0.0
     issues=[]
     if missing>10: issues.append(f"Missing values: {missing:.1f}%")
     if duplicate>5: issues.append(f"Duplicate rows: {duplicate:.1f}%")

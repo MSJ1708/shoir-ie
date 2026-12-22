@@ -21,9 +21,11 @@ from typing import Any, Mapping, Optional
 import numpy as np
 import pandas as pd
 import plotly.express as px
+from shoir_table_checks import duplicated_rows
 
 from shoir_experiment_engine import render_experiment_engine
 from shoir_module_customization import (
+    evaluate_kpi_target,
     apply_display_labels,
     default_module_profile,
     display_field_label,
@@ -799,7 +801,7 @@ def generic_result(df: pd.DataFrame) -> dict:
         return {"rows": 0, "columns": 0, "quality": 0.0, "numeric_fields": 0, "status": "No data"}
     numeric = df.select_dtypes(include=np.number)
     missing = float(df.isna().mean().mean() * 100) if len(df.columns) else 100.0
-    duplicates = float(df.duplicated().mean() * 100) if len(df) else 0.0
+    duplicates = float(duplicated_rows(df).mean() * 100) if len(df) else 0.0
     finite = bool(np.isfinite(numeric.to_numpy(dtype=float)).all()) if not numeric.empty else True
     quality = max(0.0, min(100.0, 100.0 - missing * 0.7 - duplicates * 0.4 - (0 if finite else 20)))
     return {

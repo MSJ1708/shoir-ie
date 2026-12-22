@@ -126,6 +126,13 @@ SHOIR_CSS = r"""
     color: #2563eb;
     font-size: 10px;
 }
+.shoir-system-ribbon .system-value.warn { color: #b42318; }
+.shoir-system-ribbon .system-value.warn::before {
+    content: "▲";
+    margin-right: 6px;
+    color: #b42318;
+    font-size: 10px;
+}
 
 /* ---- sidebar ---- */
 section[data-testid="stSidebar"] {
@@ -279,14 +286,29 @@ def apply_shoir_design_system() -> None:
     st.session_state[marker] = True
 
 
-def render_workspace_status(*, user: str, tier: str, durable: bool, autosave: bool = True) -> None:
-    """Render a compact system-health ribbon beneath the hero."""
+def _save_label(status: dict | None) -> tuple[str, str]:
+    """Return ``(text, style)`` for the last save the storage service confirmed or refused."""
+    status = status or {}
+    state = status.get("state")
+    saved_at = str(status.get("last_saved_at") or "")[11:16]
+    if state == "saved":
+        if status.get("left_out"):
+            return f"Partly saved {saved_at} UTC", "warn"
+        return f"Saved {saved_at} UTC", "good"
+    if state == "blocked":
+        return "Saving is off", "warn"
+    if state in {"failed", "conflict"}:
+        return f"Not saved since {saved_at} UTC" if saved_at else "Not saved", "warn"
+    return "Nothing saved yet", "info"
+
+
+def render_workspace_status(*, user: str, tier: str, durable: bool, save_status: dict | None = None) -> None:
+    """Show where work is stored and the outcome of the last save."""
     user_safe = html.escape(str(user or "Workspace"))
     tier_safe = html.escape(str(tier or "Starter Tier"))
-    storage_label = "Cloud workspace" if durable else "Local workspace"
+    storage_label = "Cloud workspace" if durable else "This server only (temporary)"
     storage_class = "good" if durable else "info"
-    autosave_label = "Autosave active" if autosave else "Autosave limited"
-    autosave_class = "good" if autosave else "info"
+    save_text, save_class = _save_label(save_status)
 
     st.markdown(
         f"""
@@ -300,8 +322,8 @@ def render_workspace_status(*, user: str, tier: str, durable: bool, autosave: bo
             <div class="system-value {storage_class}">{storage_label}</div>
           </div>
           <div class="system-cell">
-            <div class="system-label">State</div>
-            <div class="system-value {autosave_class}">{autosave_label}</div>
+            <div class="system-label">Last save</div>
+            <div class="system-value {save_class}" role="status">{save_text}</div>
           </div>
           <div class="system-cell">
             <div class="system-label">Platform</div>

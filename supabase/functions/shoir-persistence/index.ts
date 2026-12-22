@@ -2,7 +2,9 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import {
   normalizeWorkspaceStateJson,
+  parseBaseRevision,
   publicErrorFor,
+  PublicRequestError,
   readBoundedJsonObject,
 } from "./security.ts";
 
@@ -777,13 +779,30 @@ Deno.serve(async (req) => {
       await getSession(String(body.token), String(body.username));
       // Validate before upsert so malformed/oversized state never replaces the last valid save.
       const workspaceState = normalizeWorkspaceStateJson(body.state_json);
-      const { error } = await supabase.from("shoir_workspace_states").upsert({
-        username_lc: String(body.username).trim().toLowerCase(),
-        state_json: workspaceState,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: "username_lc" });
+      const usernameLc = String(body.username).trim().toLowerCase();
+      const updatedAt = new Date().toISOString();
+      // A client that names the revision it read must not replace a newer one.
+      // Clients that predate this field keep the earlier last-write-wins rule.
+      const baseRevision = parseBaseRevision(body.base_updated_at);
+      if (baseRevision) {
+        const { data, error } = await supabase.from("shoir_workspace_states")
+          .update({ state_json: workspaceState, updated_at: updatedAt })
+          .eq("username_lc", usernameLc).eq("updated_at", baseRevision)
+          .select("updated_at");
+        if (error) throw error;
+        if (!data?.length) {
+          throw new PublicRequestError("WORKSPACE_CONFLICT", 409);
+        }
+        return response({ ok: true, updated_at: data[0].updated_at });
+      }
+      const { data, error } = await supabase.from("shoir_workspace_states")
+        .upsert({
+          username_lc: usernameLc,
+          state_json: workspaceState,
+          updated_at: updatedAt,
+        }, { onConflict: "username_lc" }).select("updated_at").single();
       if (error) throw error;
-      return response({ ok: true });
+      return response({ ok: true, updated_at: data.updated_at });
     }
     if (action === "renew_request") {
       const row = await getSession(

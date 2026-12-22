@@ -34,6 +34,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
 from scipy import stats
+from scipy.optimize import brentq
+from shoir_table_checks import duplicated_rows
 
 from shoir_target_engines import analyze_crossed_gage_rr
 
@@ -286,7 +288,7 @@ def deep_data_quality(df: pd.DataFrame) -> dict:
     rows, cols = len(df), len(df.columns)
     issues: List[str] = []
     missing_pct = float(df.isna().mean().mean()*100) if cols else 100.0
-    duplicate_pct = float(df.duplicated().mean()*100) if rows else 0.0
+    duplicate_pct = float(duplicated_rows(df).mean()*100) if rows else 0.0
     if missing_pct > 0:
         issues.append(f"Missing cells: {missing_pct:.1f}%")
     if duplicate_pct > 0:

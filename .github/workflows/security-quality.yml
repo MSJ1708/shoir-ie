@@ -25,9 +25,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pip-audit
+          pip install pip-audit ruff==0.17.8
       - name: Compile
         run: python -m compileall -q .
+      - name: Undefined names
+        run: ruff check .
       - name: Regression tests
         run: python -m pytest -q tests
       - name: Dependency audit

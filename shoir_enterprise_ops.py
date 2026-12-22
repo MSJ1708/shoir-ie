@@ -770,41 +770,30 @@ def record_artifact(kind: str, name: str, value: Any, source_module: str, owner:
 
 def render_persistence_extension(username: str, show_controls: bool = True) -> None:
     from durable_account_store import durable_backend_configured
-    from workspace_persistence import save_user_workspace, load_user_workspace
+    from workspace_persistence import SAVE_STATUS, save_user_workspace
+    from workspace_recovery import reload_saved_workspace
     st.markdown("### ☁️ Durable Workspace & Artifact Journal")
     cloud_ready = bool(durable_backend_configured())
     catalog = st.session_state.get("shoir_artifact_catalog", [])
-    last_save = st.session_state.get("workspace_last_save_ok", st.session_state.get("enterprise_persistence_last_save"))
+    save_status = st.session_state.get(SAVE_STATUS) or {}
+    last_saved = str(save_status.get("last_saved_at") or "")
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Managed persistence", "Configured" if cloud_ready else "Not configured")
     c2.metric("Artifact records", f"{len(catalog):,}")
     c3.metric("Owner", username or "unknown")
-    c4.metric("Last workspace save", "OK" if last_save is True else ("Failed" if last_save is False else "Not recorded"))
+    c4.metric("Last confirmed save", f"{last_saved[11:16]} UTC" if last_saved else "None yet")
     if show_controls:
         save_col, restore_col = st.columns(2)
         with save_col:
             if st.button("💾 Save workspace now", type="primary", use_container_width=True, key="enterprise_persistence_save"):
-                try:
-                    ok = bool(save_user_workspace(username, st.session_state))
-                    st.session_state["enterprise_persistence_last_save"] = ok
-                    st.session_state["workspace_last_save_ok"] = ok
-                    if ok:
-                        st.success("Workspace saved through the active persistence backend.")
-                    else:
-                        st.warning("Workspace save did not complete. No success message is shown unless the persistence call returned success.")
-                except Exception as exc:
-                    st.error(f"Workspace save failed safely: {type(exc).__name__}: {exc}")
+                if save_user_workspace(username, st.session_state):
+                    st.success("Workspace saved." if cloud_ready else "Workspace saved on this server only. It is lost when the app restarts.")
+                else:
+                    reason = (st.session_state.get(SAVE_STATUS) or {}).get("message") or "The storage service did not confirm the save."
+                    st.error(f"Not saved. {reason}")
         with restore_col:
-            if st.button("🔄 Restore saved workspace", use_container_width=True, key="enterprise_persistence_restore"):
-                try:
-                    ok = bool(load_user_workspace(username, st.session_state))
-                    if ok:
-                        st.success("Saved workspace state restored. The page will refresh with the recovered values.")
-                        st.rerun()
-                    else:
-                        st.warning("No restorable workspace record was returned by the active persistence backend.")
-                except Exception as exc:
-                    st.error(f"Workspace restore failed safely: {type(exc).__name__}: {exc}")
+            st.button("🔄 Restore saved workspace", use_container_width=True, key="enterprise_persistence_restore",
+                      on_click=reload_saved_workspace, help="Replaces what is on this screen with the last saved version.")
     if catalog:
         st.dataframe(pd.DataFrame(catalog), use_container_width=True, hide_index=True)
     st.caption("Workspace state, including module datasets/results and artifact metadata, follows the configured persistence path. Exported binary files are represented by provenance/hash metadata unless separately stored in a connected file/object store.")

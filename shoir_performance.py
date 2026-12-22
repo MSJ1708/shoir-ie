@@ -14,6 +14,7 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 # These are deliberately conservative browser/rendering budgets rather than
 # data-loss limits. The source DataFrame is never modified or truncated.
@@ -167,7 +168,7 @@ def quick_readiness(df: pd.DataFrame, sample_rows: int = 5000) -> dict[str, Any]
     sample = sample_preview(df, sample_rows)
     rows, cols = df.shape
     missing = int(sample.isna().sum().sum()) if not sample.empty else 0
-    duplicate_rows = int(sample.duplicated().sum()) if not sample.empty else 0
+    duplicate_rows = int(duplicated_rows(sample).sum()) if not sample.empty else 0
     cells = max(1, len(sample) * max(1, cols))
     sample_missing_pct = missing / cells * 100.0
     sample_duplicate_pct = duplicate_rows / max(1, len(sample)) * 100.0

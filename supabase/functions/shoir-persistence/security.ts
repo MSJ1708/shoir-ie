@@ -140,6 +140,21 @@ export function normalizeWorkspaceStateJson(
   return serialized;
 }
 
+/**
+ * Return the workspace revision a client says it last read, or null for clients
+ * that predate revision checks.
+ */
+export function parseBaseRevision(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (
+    typeof value !== "string" || value.length > 64 ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    throw new PublicRequestError("base_updated_at must be a date.", 400);
+  }
+  return value;
+}
+
 export function publicErrorFor(
   error: unknown,
 ): { status: number; message: string } {

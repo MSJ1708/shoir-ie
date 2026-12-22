@@ -1,0 +1,175 @@
+"""A saved workspace must come back exactly, and must never carry sign-in state."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+
+import numpy as np
+import pandas as pd
+import pytest
+from hypothesis import given, settings, strategies as st
+from hypothesis.extra import pandas as pdst
+
+import workspace_snapshot as snapshot
+
+
+def round_trip(value):
+    return snapshot.unpack(json.loads(json.dumps(snapshot.pack(value), allow_nan=False)))
+
+
+FRAMES = {
+    "tiny, missing and infinite numbers": pd.DataFrame({"p": [1e-20, np.nan, np.inf, -np.inf, 0.1 + 0.2]}),
+    "text with gaps": pd.DataFrame({"name": ["pump", None, "قطعة"]}),
+    "nanosecond dates": pd.DataFrame({"t": pd.to_datetime(["2026-01-01T00:00:00.123456789", None], format="ISO8601")}),
+    "time zone": pd.DataFrame({"t": pd.to_datetime(["2026-01-01", "2026-06-01", None]).tz_localize("Asia/Riyadh")}),
+    "durations": pd.DataFrame({"d": pd.to_timedelta([1, None, 90_000_000_000], unit="ns")}),
+    "ordered categories": pd.DataFrame({"r": pd.Categorical(["low", "high"], ["low", "high", "unused"], ordered=True)}),
+    "nullable integers": pd.DataFrame({"n": pd.array([1, None, 3], dtype="Int64"), "b": [True, False, True]}),
+    "large integers": pd.DataFrame({"n": [2**62, -(2**62)]}),
+    "mixed cells": pd.DataFrame({"x": [{"q": 1}, [1, 2], dt.date(2026, 1, 1)]}),
+    "repeated column names": pd.DataFrame([[1, 2.5], [3, 4.5]], columns=["qty", "qty"]),
+    "number and text column names": pd.DataFrame([[1, 2]], columns=[2026, "total"]),
+    "two-level index and columns": pd.DataFrame(
+        [[1, 2], [3, 4]],
+        index=pd.MultiIndex.from_tuples([("A", 1), ("A", 2)], names=["line", "shift"]),
+        columns=pd.MultiIndex.from_tuples([("oee", "plan"), ("oee", "actual")]),
+    ),
+    "date index": pd.DataFrame({"v": [1.5, 2.5]}, index=pd.to_datetime(["2026-01-01", "2026-01-03"])),
+    "stepped range index": pd.DataFrame({"v": [1, 2]}, index=pd.RangeIndex(10, 14, 2)),
+    "no rows": pd.DataFrame({"a": pd.Series(dtype=float), "b": pd.Series(dtype=str)}),
+    "nothing at all": pd.DataFrame(),
+    "numbered columns": pd.DataFrame(np.eye(2)),
+}
+
+
+@pytest.mark.parametrize("frame", FRAMES.values(), ids=FRAMES.keys())
+def test_frames_come_back_exactly(frame):
+    pd.testing.assert_frame_equal(round_trip(frame), frame, check_exact=True, check_freq=False)
+
+
+@settings(max_examples=60, deadline=None)
+@given(pdst.data_frames([
+    pdst.column("f", dtype=float), pdst.column("i", dtype="int64"), pdst.column("b", dtype=bool),
+    pdst.column("s", elements=st.text(max_size=8), dtype=object),
+]))
+def test_any_simple_frame_comes_back_exactly(frame):
+    pd.testing.assert_frame_equal(round_trip(frame), frame, check_exact=True)
+
+
+@pytest.mark.parametrize("value", [
+    None, True, 3, 1e-300, float("inf"), "نص", b"\x00\xff", dt.date(2026, 1, 2), dt.time(3, 4, 5, 6),
+    dt.datetime(2026, 1, 2, 3, 4, 5, 6), dt.timedelta(days=1, microseconds=7), pd.Timestamp("2026-01-02T03:04:05"),
+    (1, "a"), {1, 2}, [1, [2]], {"a": {"b": (1,)}}, {1: "one", (2, 3): "pair"},
+], ids=repr)
+def test_values_keep_their_type(value):
+    result = round_trip(value)
+    assert result == value and type(result) is type(value)
+
+
+def test_arrays_series_and_nan():
+    array = np.arange(6, dtype="float32").reshape(2, 3)
+    restored = round_trip(array)
+    assert restored.dtype == array.dtype and (restored == array).all()
+    series = pd.Series([1.5, np.nan], index=["a", "b"], name="load")
+    pd.testing.assert_series_equal(round_trip(series), series)
+    assert math.isnan(round_trip(float("nan")))
+
+
+def build(state, limit=10**6):
+    text, too_large, unsupported = snapshot.build_snapshot(state, snapshot.is_identity_key, limit)
+    return json.loads(text), too_large, unsupported
+
+
+def restore(payload):
+    return snapshot.read_snapshot(payload, snapshot.is_identity_key)
+
+
+SENSITIVE = {
+    "remote_session_token": "tok-1", "subscription_expires_at": "2026-01-01", "user_tier": "Enterprise Plus Tier",
+    "role": "Admin", "is_admin": True, "mfa_verified": True, "decision_approved": True, "conn_token": "sap-secret",
+    "renewal_session_token": "tok-2", "expired_renewal_reference": "TX-1", "_shoir_anything": 1, "apiKey": "k",
+    "openai_api_key": "k",
+}
+
+
+@pytest.mark.parametrize("key", SENSITIVE)
+def test_sign_in_state_and_secrets_are_neither_saved_nor_restored(key):
+    payload, _, _ = build({key: SENSITIVE[key], "note": "kept"})
+    assert key not in payload and payload["note"] == "kept"
+    # Snapshots already stored by earlier releases do contain them.
+    values, unread = restore({key: snapshot.pack(SENSITIVE[key]) if key != "conn_token" else "sap-secret", "note": "kept"})
+    assert values == {"note": "kept"} and not unread
+
+
+def test_secrets_inside_saved_tables_of_settings_are_dropped():
+    payload, _, _ = build({"connector": {"name": "WMS", "api_key": "k-1", "bearerToken": "t", "max_tokens": 400}})
+    assert snapshot.unpack(payload["connector"]) == {"name": "WMS", "max_tokens": 400}
+
+
+def test_pending_table_edits_are_not_applied_a_second_time():
+    edits = {"edited_rows": {}, "added_rows": [{"SKU": "NEW"}], "deleted_rows": []}
+    payload, _, _ = build({"editor": edits, "note": "kept"})
+    assert "editor" not in payload
+    assert restore({"editor": snapshot.pack(edits)})[0] == {}
+
+
+def test_a_pressed_button_in_an_old_snapshot_is_not_pressed_again():
+    values, _ = restore({"approve_order": True, "include_scrap": False, "onboarded": True})
+    assert values == {"include_scrap": False, "onboarded": True}
+    # Ticked boxes in a new snapshot are restored: buttons were left out when it was written.
+    assert restore({snapshot.VERSION_KEY: 2, "include_scrap": True})[0] == {"include_scrap": True}
+
+
+def test_one_value_that_cannot_be_stored_does_not_stop_the_others():
+    payload, too_large, unsupported = build({"figure": object(), "note": "kept", "limit": float("inf")})
+    assert unsupported == ["figure"] and not too_large
+    assert payload["note"] == "kept" and snapshot.unpack(payload["limit"]) == math.inf
+
+
+def test_only_the_largest_item_is_left_out_when_the_workspace_is_too_big():
+    payload, too_large, _ = build({"huge": "x" * 5000, "medium": "y" * 800, "note": "kept"}, limit=1500)
+    assert too_large == ["huge"] and set(payload) >= {"medium", "note"}
+    text, _, _ = snapshot.build_snapshot({"a": "ع" * 400, "b": "z"}, snapshot.is_identity_key, 500)
+    assert len(text.encode("utf-8")) <= 500
+
+
+def test_an_item_that_cannot_be_read_is_reported_and_the_rest_is_restored():
+    broken = {"__type__": "from-the-future", "value": 1}
+    values, unread = restore({"broken": broken, "note": "kept"})
+    assert values == {"note": "kept"} and unread == {"broken": broken}
+
+
+def test_an_earlier_release_can_open_a_new_snapshot():
+    frame = pd.DataFrame({"SKU": ["A", "B"], "Demand": [10.5, 20.0], "Day": pd.to_datetime(["2026-01-01", "2026-01-02"])})
+    stored = snapshot.pack(frame)
+    pd.testing.assert_frame_equal(snapshot._unpack_legacy_frame(stored), frame)
+
+
+def test_buttons_are_recognised_in_the_running_app():
+    """Guards the use of Streamlit internals: this fails if an upgrade changes them."""
+    from streamlit.testing.v1 import AppTest
+
+    def app():
+        import pandas as pd
+        import streamlit as st
+
+        import workspace_snapshot
+
+        st.button("Approve", key="approve_order")
+        st.checkbox("Include scrap", key="include_scrap")
+        st.text_input("Note", key="note")
+        with st.form("f"):
+            st.form_submit_button("Send", key="send_form")
+        st.data_editor(pd.DataFrame({"a": [1]}), key="editor", num_rows="dynamic")
+        st.session_state["found"] = sorted(workspace_snapshot.pressed_widget_keys(st.session_state))
+        st.session_state["text"] = workspace_snapshot.build_snapshot(
+            st.session_state, workspace_snapshot.is_identity_key, 10**6)[0]
+
+    at = AppTest.from_function(app).run()
+    at.checkbox(key="include_scrap").check()
+    at.button(key="approve_order").click().run()
+    assert not at.exception
+    assert at.session_state["found"] == ["approve_order", "send_form"]
+    saved = json.loads(at.session_state["text"])
+    assert saved["include_scrap"] is True and "approve_order" not in saved and "editor" not in saved

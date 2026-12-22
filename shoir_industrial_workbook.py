@@ -30,6 +30,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 import pandas as pd
 import plotly.express as px
+from shoir_table_checks import duplicated_rows
 
 DB_PATH = "enterprise_full_workspace.db"
 WORKBOOK_STATE_KEY = "industrial_workbook"
@@ -485,7 +486,7 @@ def validate_workbook(workbook: Mapping[str,pd.DataFrame]) -> dict[str,Any]:
     for name,df in workbook.items():
         if not isinstance(df,pd.DataFrame):
             sheets.append({"Sheet":name,"Status":"Error","Rows":0,"Columns":0,"Missing":0,"Duplicates":0}); continue
-        missing=int(df.isna().sum().sum()); dup_rows=int(df.duplicated().sum()) if len(df) else 0
+        missing=int(df.isna().sum().sum()); dup_rows=int(duplicated_rows(df).sum()) if len(df) else 0
         dup_cols=int(df.columns.duplicated().sum()); total_rows+=len(df); total_cells+=int(df.size)
         missing_cells+=missing; duplicate_columns+=dup_cols; duplicate_rows+=dup_rows
         sheets.append({"Sheet":str(name),"Status":"Ready" if len(df) else "Empty","Rows":int(len(df)),

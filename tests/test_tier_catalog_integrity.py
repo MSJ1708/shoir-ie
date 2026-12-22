@@ -156,7 +156,7 @@ def test_legacy_module_stop_hook_keeps_shared_results_and_autosave():
     assert 'and not globals().get("_shell_surface")' in stop_hook
     assert 'active_module in set(map(str, allowed))' in stop_hook
     assert 'render_universal_module_parity(active_module, phase="results")' in stop_hook
-    assert 'save_user_workspace(st.session_state["current_user"], st.session_state)' in stop_hook
+    assert 'save_and_report(' in stop_hook
 
 
 

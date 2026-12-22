@@ -24,6 +24,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 
 CAPABILITY_STATE = {
@@ -148,7 +149,7 @@ def data_intelligence_profile(df: pd.DataFrame, reference: pd.DataFrame | None =
                 iqr = q3 - q1
                 outliers[name] = int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum()) if iqr > 0 else 0
     missing_pct = float(df.isna().mean().mean() * 100) if cols else 100.0
-    duplicate_pct = float(df.duplicated().mean() * 100) if rows else 0.0
+    duplicate_pct = float(duplicated_rows(df).mean() * 100) if rows else 0.0
     drift = detect_data_drift(df, reference) if isinstance(reference, pd.DataFrame) and not reference.empty else {"available": False}
     return {
         "rows": int(rows),

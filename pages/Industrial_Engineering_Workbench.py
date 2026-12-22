@@ -546,7 +546,7 @@ else:
         f"""<div class="result-card">
         <div style="font-size:10px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#0f766e">{html.escape(str(_selected_row['Category']))}</div>
         <div style="font-size:15px;font-weight:800;margin-top:4px;color:#0f172a">{html.escape(str(selected))}</div>
-        <div style="font-size:11px;color:#64748b;margin-top:4px">Required tier: {html.escape(str(required)) if 'required' in locals() else 'Configured'}</div>
+        <div style="font-size:11px;color:#64748b;margin-top:4px">Required tier: {html.escape(str(_selected_row['Required Tier']))}</div>
         </div>""",
         unsafe_allow_html=True,
     )
@@ -3145,36 +3145,69 @@ elif selected == "Advanced Planning & Scheduling":
 elif selected == "Quality Engineering & Reliability":
     st.subheader("📈 Quality Engineering & Reliability")
     tab1,tab2,tab3,tab4 = st.tabs(["SPC","Capability / MSA","DOE / ANOVA","Reliability"])
+
+    def _typed_numbers(text, label):
+        """Read numbers separated by commas or new lines; name the first entry that is not a number."""
+        numbers=[]
+        for entry in text.replace("\n",",").split(","):
+            if entry.strip():
+                try: numbers.append(float(entry))
+                except ValueError: raise ValueError(f"{label}: '{entry.strip()}' is not a number.") from None
+        return numbers
+
     with tab1:
-        vals=st.text_area("Measurements","10,10.1,9.9,10.05,9.95,10.2,10.0,9.8")
         chart=st.selectbox("Chart type",["I-MR","Individuals","p","u"])
+        if chart in {"p","u"}:
+            what="defective units" if chart=="p" else "defects"
+            vals=st.text_area(f"Number of {what} in each sample","5,7,4,9,6,5,8,6",key=f"wb_counts_{chart}",help="Sample data. Separate the counts with commas, in time order.")
+            sizes=st.text_input("Units inspected in each sample","",key="wb_sample_size",placeholder="for example 50, or one number for each sample: 50,48,52",help="Enter one number if every sample has the same size.")
+        else:
+            vals=st.text_area("Measurements","10,10.1,9.9,10.05,9.95,10.2,10.0,9.8",help="Sample data. Separate the readings with commas, in the order they were measured.")
         if st.button("📊 Build control chart",type="primary",use_container_width=True):
             try:
-                nums=[float(x.strip()) for x in vals.split(",") if x.strip()]
+                nums=_typed_numbers(vals,"Counts" if chart in {"p","u"} else "Measurements")
                 if chart in {"p","u"}:
-                    counts=nums
-                    samples=[100]*len(nums)
-                    out=proportion_chart(counts,samples,chart)
+                    samples=_typed_numbers(sizes,"Units inspected")
+                    if not samples:
+                        raise ValueError("Enter how many units were inspected in each sample. The limits depend on it.")
+                    out=proportion_chart(nums,samples*len(nums) if len(samples)==1 else samples,chart)
                 else:
                     out=control_chart(nums,chart)
                 st.session_state["wb_spc"]=out
             except Exception as exc:
-                st.error(f"SPC analysis failed safely: {exc}")
+                st.session_state.pop("wb_spc",None)
+                st.error(f"The control chart was not built. {exc}")
         if "wb_spc" in st.session_state:
             out=st.session_state["wb_spc"]; st.dataframe(out,use_container_width=True,hide_index=True)
             ycol="Rate" if "Rate" in out else "Value"
-            st.line_chart(out.set_index(out.columns[0])[[ycol]])
+            st.line_chart(out.set_index(out.columns[0])[[c for c in (ycol,"Center","UCL","LCL") if c in out]])
+            flagged=int(out["OutOfControl"].sum())+int(out["MR OutOfControl"].sum() if "MR OutOfControl" in out else 0)
+            if flagged: st.warning(f"{flagged} point(s) fall outside the control limits.")
+            st.caption("Control limits show what the process normally does. They are not specification limits."+(" They come from the average moving range / 1.128." if ycol=="Value" else " They follow the units inspected in each sample."))
     with tab2:
-        qc=st.data_editor(st.session_state.get("wb_qc",pd.DataFrame({"Measurement":[10.1,10.12,10.0,10.03,9.9,9.88,9.85,9.87,10.2,10.17,10.15,10.18],"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3})),num_rows="dynamic",use_container_width=True,key="wb_qc_editor")
+        st.markdown("#### Process capability")
+        readings=st.text_area("Readings in time order","10.02,9.95,10.08,9.91,10.05,10.11,9.97,10.0,9.89,10.06,9.98,10.03",key="wb_capability_readings",help="Sample data. Separate the readings with commas, in the order they were measured. Do not use Gage R&R readings: they repeat the same parts.")
         lsl=st.number_input("LSL",value=9.0); usl=st.number_input("USL",value=11.0); target=st.number_input("Target",value=10.0)
-        st.caption("Sample readings. For Gage R&R, every operator must measure every part at least twice, one row per reading.")
-        if st.button("🔬 Capability + Gage R&R",use_container_width=True):
+        subgroup=st.number_input("Readings per subgroup",1,25,1,key="wb_capability_subgroup",help="Leave at 1 for single readings. Otherwise each group of this many consecutive readings was measured together.")
+        if st.button("📐 Calculate capability",type="primary",use_container_width=True,key="wb_capability_run"):
             try:
-                capability_msa={"Capability":capability_extended(qc["Measurement"],lsl,usl,target),"Gage R&R":gage_rr_extended(qc)}
+                capability=capability_extended(_typed_numbers(readings,"Readings"),lsl,usl,target,subgroup_size=int(subgroup))
             except ValueError as exc:
-                st.error(f"The analysis was not run. {exc}")
+                st.error(f"Capability was not calculated. {exc}")
             else:
-                render_engineering_result(capability_msa,"Capability & Gage R&R","capability_result")
+                for column,label in zip(st.columns(4),("Cp","Cpk","Pp","Ppk")): column.metric(label,f"{capability[label]:.3f}")
+                method=capability.pop("Method")
+                render_engineering_result({"Capability":capability,"method":method},"Process capability","capability_result")
+        st.markdown("#### Gage R&R")
+        qc=st.data_editor(st.session_state.get("wb_qc",pd.DataFrame({"Measurement":[10.1,10.12,10.0,10.03,9.9,9.88,9.85,9.87,10.2,10.17,10.15,10.18],"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3})),num_rows="dynamic",use_container_width=True,key="wb_qc_editor")
+        st.caption("Sample readings. For Gage R&R, every operator must measure every part at least twice, one row per reading.")
+        if st.button("🔬 Calculate Gage R&R",use_container_width=True):
+            try:
+                gauge={"Gage R&R":gage_rr_extended(qc)}
+            except ValueError as exc:
+                st.error(f"Gage R&R was not calculated. {exc}")
+            else:
+                render_engineering_result(gauge,"Gage R&R","gage_rr_result")
     with tab3:
         doe=st.data_editor(st.session_state.get("wb_doe",pd.DataFrame({"A":[-1,-1,1,1],"B":[-1,1,-1,1],"Response":[10,12,14,16]})),num_rows="dynamic",use_container_width=True,key="wb_doe_editor")
         response=st.selectbox("Response",list(doe.columns),index=2 if len(doe.columns)>2 else 0)
@@ -3182,13 +3215,15 @@ elif selected == "Quality Engineering & Reliability":
         if factors and st.button("🧪 Estimate effects",use_container_width=True):
             st.dataframe(doe_2level_effects(doe,response,factors),use_container_width=True,hide_index=True)
     with tab4:
-        failures=st.text_area("Failure times","10,20,30,40,50,65,80")
+        failures=st.text_area("Failure times","10,20,30,40",help="Sample data. Time in service when each unit failed, separated by commas.")
+        still=st.text_area("Times of units still running","50,65,80",key="wb_running_times",help="Sample data. Time in service so far for units that have not failed. Leave empty if every unit failed.")
+        st.caption("Leaving out units that are still running makes the life look shorter than it is.")
         if st.button("📉 Fit reliability model",use_container_width=True):
             try:
-                nums=[float(x.strip()) for x in failures.split(",") if x.strip()]
-                render_engineering_result(reliability_summary(nums),"Reliability result","reliability_result")
+                failed,running=_typed_numbers(failures,"Failure times"),_typed_numbers(still,"Times of units still running")
+                render_engineering_result(reliability_summary(failed+running,[False]*len(failed)+[True]*len(running)),"Reliability result","reliability_result")
             except Exception as exc:
-                st.error(f"Reliability analysis failed safely: {exc}")
+                st.error(f"The reliability model was not fitted. {exc}")
 
 elif selected == "Industrial Simulation Lab":
     st.subheader("🧪 Industrial Simulation Lab")

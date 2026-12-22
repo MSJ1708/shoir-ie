@@ -36,14 +36,16 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from PIL import Image
 from scipy import stats
+from shoir_table_checks import duplicated_rows
 from shoir_upgrade import (align_imported_table, clean_dataframe, build_excel_report, build_workbook_bundle, read_uploaded_workbook, apply_excel_function, EXCEL_FUNCTIONS, copilot_module_recommendation)
 from industrial_platform import PLATFORM_CATALOG, render_module as render_industrial_module, ml_demand_forecast, slotting_velocity_match, tier_allows as platform_tier_allows
 from industrial_operating_system import render_industrial_operating_system
 from industrial_experience import COPILOT_TOOLS, ensure_experience_db, feature_stats, load_research_protocol, list_research_studies, register_research_run, log_copilot_action, benchmark_duration
 from research_experiment_engine import apply_evidence_conflict
 from industrial_excellence_hub import render_platform_excellence_hub
-from workspace_persistence import ensure_workspace_state_db, load_user_workspace, save_user_workspace
-from shoir_visual_system import apply_shoir_design_system, render_workspace_status
+from workspace_persistence import ensure_workspace_state_db, save_user_workspace
+from workspace_recovery import StatusRibbon, restore_after_sign_in, save_and_report, sign_out, sign_out_requested
+from shoir_visual_system import apply_shoir_design_system
 from shoir_live_visuals import discover_visual_tables
 from shoir_module_parity import render_universal_module_parity
 # Startup compatibility guard: if Streamlit Cloud is pinned to a stale commit where the
@@ -265,18 +267,9 @@ def _shoir_module_stop():
             st.warning("Universal Module Studio could not render the results surface; the native module remains available.")
             with st.expander("Module parity diagnostic"):
                 st.code(f"{type(exc).__name__}: {exc}")
-        try:
-            save_user_workspace(st.session_state["current_user"], st.session_state)
-        except Exception:
-            pass
-    else:
-        # Shell/settings pages can stop before the module workspace exists, but
-        # their ordinary account/workspace data still follows the same saver.
-        if st.session_state.get("authenticated") and st.session_state.get("current_user"):
-            try:
-                save_user_workspace(st.session_state["current_user"], st.session_state)
-            except Exception:
-                pass
+    # Shell and settings pages can stop before the module workspace exists, but
+    # their account and workspace data follows the same saver.
+    save_and_report(globals().get("_workspace_ribbon"))
     st.stop()
 from shoir_venture_studio import render_venture_studio
 from shoir_160 import init_160_platform, render_160_command_center
@@ -1488,9 +1481,10 @@ if st.session_state.get("authenticated") and st.session_state.get("current_user"
         conn.close()
         if row and row[0] and active_user.lower() != "sho" and account_is_expired(row[0]):
             save_user_workspace(active_user, st.session_state)
-            st.session_state["authenticated"] = False
-            st.session_state["current_user"] = ""
-            st.session_state["subscription_expired_notice"] = True
+            # Leave nothing of this account behind for whoever signs in next.
+            st.session_state["_shoir_preserve_expired_notice_on_reset"] = True
+            st.session_state["_shoir_clear_session_before_render"] = True
+            st.rerun()
     except Exception:
         pass
 
@@ -2441,20 +2435,16 @@ if not st.session_state.get("current_user"):
 # PERSISTENT USER WORKSPACE — load once after authentication
 # =====================================================================
 if st.session_state.get("current_user") and st.session_state.get("authenticated"):
-    _workspace_user = st.session_state["current_user"]
-    if st.session_state.get("_workspace_loaded_for_user") != _workspace_user:
-        ensure_workspace_state_db()
-        load_user_workspace(_workspace_user, st.session_state)
-        st.session_state["_workspace_loaded_for_user"] = _workspace_user
+    ensure_workspace_state_db()
+    restore_after_sign_in(st.session_state["current_user"])
 
 # =====================================================================
-# WORKSPACE STATUS RIBBON — durable state + autosave visibility
+# WORKSPACE STATUS RIBBON — where work is stored and whether it is saved
 # =====================================================================
-render_workspace_status(
+_workspace_ribbon = StatusRibbon(
     user=st.session_state.get("current_user", "Workspace"),
     tier=st.session_state.get("user_tier", "Starter Tier"),
     durable=bool(durable_backend_configured() and st.session_state.get("remote_session_token")),
-    autosave=bool(st.session_state.get("authenticated") and st.session_state.get("current_user")),
 )
 
 # =====================================================================
@@ -2583,26 +2573,8 @@ selected_module, _shell_surface = render_application_shell(
 )
 st.session_state.pop("_shoir_requested_module", None)
 
-if _shell_surface == "logout":
-    _logout_user = str(st.session_state.get("current_user") or "")
-    _logout_token = str(st.session_state.get("remote_session_token") or st.session_state.get("renewal_session_token") or "")
-    # Flush the last workspace snapshot before revoking its server session. A
-    # post-revocation save cannot be relied on because the Edge API correctly
-    # rejects writes made with a revoked token.
-    if _logout_user:
-        try:
-            save_user_workspace(_logout_user, st.session_state)
-            log_audit(_logout_user, "User Logged Out")
-        except Exception:
-            pass
-    if _logout_user and _logout_token:
-        try:
-            edge_logout(_logout_user, _logout_token)
-        except Exception:
-            st.error("Server logout could not revoke this session. Please retry; you are still signed in.")
-            st.stop()
-    st.session_state["_shoir_clear_session_before_render"] = True
-    st.rerun()
+if _shell_surface == "logout" or sign_out_requested():
+    sign_out(edge_logout, log_audit)
 # Compatibility contract retained for existing smoke tests and legacy integrations.
 # IMPORTANT: this is state only; it is intentionally NOT reused as a Streamlit widget key,
 # avoiding the historical widget-instantiation conflict while preserving the old selector name.
@@ -2801,8 +2773,7 @@ except Exception:
 # =====================================================================
 # AUTOSAVE LAST KNOWN USER WORKSPACE STATE
 # =====================================================================
-if st.session_state.get("authenticated") and st.session_state.get("current_user"):
-    save_user_workspace(st.session_state["current_user"], st.session_state)
+save_and_report(_workspace_ribbon)
 
 # =====================================================================
 # PLATFORM EXCELLENCE HUB — unified cross-cutting command center
@@ -2953,22 +2924,7 @@ if str(st.session_state.get("current_user", "")).strip().lower() != "sho":
 
 st.sidebar.markdown("---")
 if st.sidebar.button("Lock / Logout Workspace"):
-    _logout_user = str(st.session_state.get("current_user") or "")
-    _logout_token = str(st.session_state.get("remote_session_token") or st.session_state.get("renewal_session_token") or "")
-    if _logout_user:
-        try:
-            save_user_workspace(_logout_user, st.session_state)
-            log_audit(_logout_user, "User Logged Out")
-        except Exception:
-            pass
-    if _logout_user and _logout_token:
-        try:
-            edge_logout(_logout_user, _logout_token)
-        except Exception:
-            st.error("Server logout could not revoke this session. Please retry; you are still signed in.")
-            st.stop()
-    st.session_state["_shoir_clear_session_before_render"] = True
-    st.rerun()
+    sign_out(edge_logout, log_audit)
 elif selected_module in ["Autonomous Cognitive Operations & Zero-Knowledge Mesh (ACO-ZKMS)", "⚡ ACO-ZKMS Master Engine"]:
     import streamlit as st
     import pandas as pd
@@ -6773,7 +6729,7 @@ if selected_module == "Statistical Hypothesis Testing":
             d1, d2, d3 = st.columns(3)
             d1.metric("Normality p-value", "N/A" if np.isnan(diag_p) else f"{diag_p:.4f}")
             d2.metric("Valid values", f"{df[diag_col].notna().sum():,}")
-            d3.metric("Duplicate rows", f"{int(df.duplicated().sum()):,}")
+            d3.metric("Duplicate rows", f"{int(duplicated_rows(df).sum()):,}")
 
         # ---------------------------------------------------------------
         # 4. EXECUTION
@@ -13153,8 +13109,4 @@ if (
             st.code(f"{type(exc).__name__}: {exc}")
 
 # Capture module calculations and parity edits after the selected module has rendered.
-if st.session_state.get("authenticated") and st.session_state.get("current_user"):
-    try:
-        save_user_workspace(st.session_state["current_user"], st.session_state)
-    except Exception:
-        pass
+save_and_report(_workspace_ribbon)

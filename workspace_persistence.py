@@ -1,8 +1,11 @@
-"""Persistent per-user Shoir-IE workspace state.
+"""Save and restore each user's workspace.
 
-The Streamlit session is ephemeral. This module snapshots the user's
-workspace state into SQLite so a later login restores the same dashboard
-inputs, tables, selections, research state, and Copilot conversation.
+The Streamlit session is temporary. This module stores it as one snapshot per
+user, in the managed backend, or in SQLite for local development.
+
+Three outcomes of a restore are kept apart: loaded, empty (nothing saved yet)
+and failed. After a failure nothing is saved for the rest of the session,
+because the screen shows defaults and saving them would replace the user's work.
 """
 
 from __future__ import annotations
@@ -11,13 +14,34 @@ import datetime as _dt
 import hashlib
 import json
 import sqlite3
-from io import StringIO
+from dataclasses import dataclass, field
 from typing import Any, MutableMapping
 
 import numpy as np
 import pandas as pd
 
-from durable_account_store import durable_backend_configured, save_remote_workspace, load_remote_workspace
+from durable_account_store import (
+    WorkspaceConflict,
+    durable_backend_configured,
+    load_remote_workspace,
+    save_remote_workspace,
+)
+from workspace_snapshot import build_snapshot, is_identity_key, read_snapshot
+
+# The edge function refuses more than 8 MiB. Stay below it so that an oversized
+# table is left out and named here, not rejected together with everything else.
+MAX_SNAPSHOT_BYTES = 7_900_000
+LOADED_FOR = "_workspace_loaded_for_user"
+RESTORE_FAILED = "_workspace_restore_failed"
+SAVE_STATUS = "_workspace_save_status"
+UNREAD_ITEMS = "_workspace_unread_items"
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    status: str  # "loaded", "empty" or "failed"
+    unread: tuple[str, ...] = field(default=())
+
 
 _STATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS workspace_states (
@@ -135,109 +159,18 @@ _ACTION_KEYS = {
 def _excluded(key: str) -> bool:
     lowered = str(key).lower()
     return (
-        key in _EXACT_EXCLUDE
+        is_identity_key(key)
+        or key in _EXACT_EXCLUDE
         or key in _ACTION_KEYS
         or any(key.startswith(p) for p in _PREFIX_EXCLUDE)
         or lowered.startswith(("download_", "upload_"))
         or lowered.endswith(("_button", "_btn", "_submit"))
     )
 
-def _pack(value: Any) -> Any:
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        return None if np.isnan(value) else value
-    if isinstance(value, np.generic):
-        return _pack(value.item())
-    if isinstance(value, pd.DataFrame):
-        return {
-            "__type__": "dataframe",
-            "value": value.to_json(orient="split", date_format="iso", double_precision=15),
-            # Preserve column dtypes because JSON can infer integral-valued floats as integers.
-            "dtypes": [str(dtype) for dtype in value.dtypes],
-        }
-    if isinstance(value, pd.Series):
-        return {
-            "__type__": "series",
-            "value": value.to_json(date_format="iso"),
-        }
-    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
-        return {"__type__": "datetime", "value": value.isoformat()}
-    if isinstance(value, dict):
-        return {
-            "__type__": "dict",
-            "value": {str(k): _pack(v) for k, v in value.items()},
-        }
-    if isinstance(value, list):
-        return {"__type__": "list", "value": [_pack(v) for v in value]}
-    if isinstance(value, tuple):
-        return {"__type__": "tuple", "value": [_pack(v) for v in value]}
-    if isinstance(value, set):
-        return {"__type__": "set", "value": [_pack(v) for v in value]}
-    try:
-        json.dumps(value)
-        return value
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-def _unpack(value: Any) -> Any:
-    if not isinstance(value, dict) or "__type__" not in value:
-        return value
-    kind = value["__type__"]
-    payload = value.get("value")
-    if kind == "dataframe":
-        frame = pd.read_json(StringIO(payload), orient="split")
-        saved_dtypes = value.get("dtypes")
-        if isinstance(saved_dtypes, list) and len(saved_dtypes) == len(frame.columns):
-            for column, dtype in zip(frame.columns, saved_dtypes):
-                try:
-                    frame[column] = frame[column].astype(dtype)
-                except (TypeError, ValueError, OverflowError) as exc:
-                    # Keep workspace loading recoverable for types not supported by
-                    # a future/pandas-specific dtype. Make the loss visible in logs.
-                    import warnings
-                    warnings.warn(
-                        f"Could not restore saved dtype {dtype!r} for workspace column {str(column)!r}; "
-                        "the parsed dtype was retained.",
-                        RuntimeWarning,
-                        stacklevel=2,
-                    )
-        return frame
-    if kind == "series":
-        return pd.read_json(StringIO(payload), typ="series")
-    if kind == "datetime":
-        try:
-            return _dt.datetime.fromisoformat(payload)
-        except ValueError:
-            return payload
-    if kind == "dict":
-        return {k: _unpack(v) for k, v in payload.items()}
-    if kind == "list":
-        return [_unpack(v) for v in payload]
-    if kind == "tuple":
-        return tuple(_unpack(v) for v in payload)
-    if kind == "set":
-        return set(_unpack(v) for v in payload)
-    return payload
-
 def ensure_workspace_state_db(db_path: str = "enterprise_full_workspace.db") -> None:
     with sqlite3.connect(db_path, timeout=15) as conn:
         conn.execute(_STATE_TABLE_SQL)
         conn.commit()
-
-def _snapshot(session_state: MutableMapping[str, Any]) -> dict[str, Any]:
-    result = {}
-    for key, value in session_state.items():
-        key = str(key)
-        if _excluded(key):
-            continue
-        packed = _pack(value)
-        try:
-            json.dumps(packed)
-            result[key] = packed
-        except (TypeError, ValueError, OverflowError):
-            continue
-    return result
 
 def _persist_domain_manifest(username: str, session_state: MutableMapping[str, Any], db_path: str) -> None:
     """Persist a compact durable manifest of the user's engineering state."""
@@ -346,6 +279,10 @@ def _nested_value_signature(value: Any) -> str:
             return item
         if isinstance(item, (pd.Timestamp, _dt.datetime, _dt.date)):
             return {"__type__": type(item).__name__, "value": item.isoformat()}
+        if isinstance(item, np.ndarray):
+            # str() of a large array leaves out the middle.
+            data = item.tolist() if item.dtype.hasobject else hashlib.sha256(np.ascontiguousarray(item).tobytes()).hexdigest()
+            return {"__type__": "ndarray", "dtype": str(item.dtype), "shape": list(item.shape), "data": data}
         return {"__type__": type(item).__name__, "value": str(item)}
 
     canonical = json.dumps(normalize(value), sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -373,90 +310,138 @@ def _workspace_change_signature(session_state: MutableMapping[str, Any]) -> str:
     parts: list[str] = []
     for key, value in session_state.items():
         key = str(key)
-        if _excluded(key) or key.startswith("_shoir_persist_"):
+        if _excluded(key):
             continue
         if isinstance(value, pd.DataFrame):
             parts.append(f"DF|{key}|{id(value)}|{_dataframe_content_signature(value)}")
         elif isinstance(value, pd.Series):
             parts.append(f"SER|{key}|{id(value)}|{_series_content_signature(value)}")
-        elif isinstance(value, (dict, list, tuple, set)):
+        elif isinstance(value, (dict, list, tuple, set, np.ndarray)):
             parts.append(f"C|{key}|{type(value).__name__}|{_nested_value_signature(value)}")
         else:
             try:
-                parts.append(f"V|{key}|{type(value).__name__}|{repr(value)[:1000]}")
+                text = repr(value)
+                if len(text) > 1000:
+                    text = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+                parts.append(f"V|{key}|{type(value).__name__}|{text}")
             except Exception:
                 parts.append(f"V|{key}|{type(value).__name__}")
     return hashlib.sha1("\n".join(sorted(parts)).encode("utf-8", errors="replace")).hexdigest()
+
+def _record_status(session_state: MutableMapping[str, Any], state: str, message: str = "", left_out: Any = ()) -> None:
+    previous = session_state.get(SAVE_STATUS) or {}
+    now = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
+    session_state[SAVE_STATUS] = {
+        "state": state,
+        "message": message,
+        "left_out": list(left_out),
+        "last_saved_at": now if state == "saved" else previous.get("last_saved_at"),
+    }
+
+
+def _failure_message(exc: Exception) -> str:
+    text = str(exc)
+    if "Unauthorized session" in text or "session" in text.lower() and "expired" in text.lower():
+        return "Your sign-in is no longer valid. Sign in again in another tab, then copy across anything you need from here."
+    if "SUBSCRIPTION_EXPIRED" in text:
+        return "Your subscription has expired, so changes are no longer saved."
+    if "size limit" in text:
+        return "The workspace is too large to save."
+    return "The storage service did not confirm the save. The app tries again on your next action."
+
 
 def save_user_workspace(
     username: str,
     session_state: MutableMapping[str, Any],
     db_path: str = "enterprise_full_workspace.db",
 ) -> bool:
+    """Save the workspace. True means the storage service confirmed it, or nothing had changed.
+
+    The reason for a False result is in ``session_state[SAVE_STATUS]``.
+    """
     if not username or username == "Guest Visitor":
+        return False
+    if session_state.get(RESTORE_FAILED):
+        _record_status(session_state, "blocked", "Your saved workspace could not be opened, so nothing is saved over it.")
+        return False
+    # A custom db_path is used by local/regression tests and intentionally
+    # bypasses the remote backend. The deployed application uses the default
+    # enterprise_full_workspace.db path and therefore uses Supabase.
+    remote_mode = durable_backend_configured() and db_path == "enterprise_full_workspace.db"
+    if remote_mode and session_state.get("authenticated") and session_state.get(LOADED_FOR) != username:
+        # The session still holds defaults, or another account's work.
         return False
     try:
         # Most Streamlit interactions rerun the script without changing the
         # durable workspace. Avoid serializing large Excel-backed DataFrames on
         # those no-op reruns (chart filters, tab switches, UI interactions).
         change_signature = _workspace_change_signature(session_state)
-        prior_signature = session_state.get("_shoir_persist_change_signature")
-        if prior_signature == change_signature:
+        if session_state.get("_shoir_persist_change_signature") == change_signature:
             return True
-        payload = json.dumps(_snapshot(session_state), ensure_ascii=False, separators=(",", ":"))
-        # A custom db_path is used by local/regression tests and intentionally
-        # bypasses the remote backend. The deployed application uses the default
-        # enterprise_full_workspace.db path and therefore uses Supabase.
-        remote_mode = durable_backend_configured() and db_path == "enterprise_full_workspace.db"
+        payload, too_large, unsupported = build_snapshot(session_state, _excluded, MAX_SNAPSHOT_BYTES)
+        unread = {
+            key: stored for key, stored in (session_state.get(UNREAD_ITEMS) or {}).items() if key not in session_state
+        }
+        if unread:
+            # Keep what this release could not read, so that saving does not delete it.
+            payload = json.dumps({**json.loads(payload), **unread}, ensure_ascii=False, separators=(",", ":"))
         if remote_mode:
             # In durable mode, never silently persist to shared/ephemeral SQLite.
             # A failed cloud write must stay a failed cloud write.
-            ok = bool(save_remote_workspace(username, payload))
-            if ok:
-                session_state["_shoir_persist_change_signature"] = change_signature
-                _persist_domain_manifest(username, session_state, db_path)
-            return ok
-
-        # Local development fallback only. A deployed Streamlit instance should
-        # configure a managed database because local files are ephemeral.
-        ensure_workspace_state_db(db_path)
-        now = _dt.datetime.now(_dt.timezone.utc).isoformat()
-        with sqlite3.connect(db_path, timeout=15) as conn:
-            conn.execute(
-                """
-                INSERT INTO workspace_states (username, state_json, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(username) DO UPDATE SET
-                    state_json = excluded.state_json,
-                    updated_at = excluded.updated_at
-                """,
-                (username.strip().lower(), payload, now),
-            )
-            conn.commit()
+            if not save_remote_workspace(username, payload):
+                raise RuntimeError("The storage service did not confirm the save.")
+        else:
+            # Local development fallback only. A deployed Streamlit instance should
+            # configure a managed database because local files are ephemeral.
+            ensure_workspace_state_db(db_path)
+            now = _dt.datetime.now(_dt.timezone.utc).isoformat()
+            with sqlite3.connect(db_path, timeout=15) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO workspace_states (username, state_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(username) DO UPDATE SET
+                        state_json = excluded.state_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (username.strip().lower(), payload, now),
+                )
+                conn.commit()
         session_state["_shoir_persist_change_signature"] = change_signature
+        _record_status(
+            session_state, "saved",
+            "Too large to save: " + ", ".join(too_large) + ". Export these before you leave." if too_large else "",
+            [*too_large, *unsupported],
+        )
         _persist_domain_manifest(username, session_state, db_path)
         return True
-    except Exception:
+    except WorkspaceConflict:
+        _record_status(
+            session_state, "conflict",
+            "This workspace was changed in another tab or device after you opened it here.",
+        )
+        return False
+    except Exception as exc:
         # Workspace persistence should never crash the engineering application.
+        _record_status(session_state, "failed", _failure_message(exc))
         return False
 
-def load_user_workspace(
+
+def restore_user_workspace(
     username: str,
     session_state: MutableMapping[str, Any],
     db_path: str = "enterprise_full_workspace.db",
-) -> bool:
+) -> RestoreResult:
+    """Load the saved workspace into the session before any widget is drawn."""
     if not username or username == "Guest Visitor":
-        return False
+        return RestoreResult("empty")
     try:
         remote_mode = durable_backend_configured() and db_path == "enterprise_full_workspace.db"
         if remote_mode:
             # A configured managed backend is authoritative. Do not fall back
             # to SQLite when the remote record is missing or temporarily empty;
             # doing so can resurrect stale cross-user/local state after a restart.
-            remote_payload = load_remote_workspace(username)
-            if not remote_payload:
-                return False
-            payload = json.loads(remote_payload)
+            stored = load_remote_workspace(username)
         else:
             ensure_workspace_state_db(db_path)
             with sqlite3.connect(db_path, timeout=15) as conn:
@@ -464,15 +449,28 @@ def load_user_workspace(
                     "SELECT state_json FROM workspace_states WHERE username = ?",
                     (username.strip().lower(),),
                 ).fetchone()
-            if not row or not row[0]:
-                return False
-            payload = json.loads(row[0])
-        for key, value in payload.items():
-            if _excluded(str(key)):
-                continue
-            # Load persisted workspace values before module widgets are rendered.
-            # This intentionally replaces initial defaults on first login.
-            session_state[key] = _unpack(value)
-        return True
+            stored = row[0] if row else None
+        if not stored:
+            return RestoreResult("empty")
+        payload = json.loads(stored)
+        if not isinstance(payload, dict):
+            raise ValueError("The saved workspace is not a JSON object.")
+        values, unread = read_snapshot(payload, _excluded)
     except Exception:
-        return False
+        return RestoreResult("failed")
+    for key, value in values.items():
+        # Load persisted workspace values before module widgets are rendered.
+        # This intentionally replaces initial defaults on first login.
+        session_state[key] = value
+    if unread:
+        session_state[UNREAD_ITEMS] = unread
+    return RestoreResult("loaded", tuple(sorted(unread)))
+
+
+def load_user_workspace(
+    username: str,
+    session_state: MutableMapping[str, Any],
+    db_path: str = "enterprise_full_workspace.db",
+) -> bool:
+    """True when a saved workspace was restored. Use ``restore_user_workspace`` to tell why not."""
+    return restore_user_workspace(username, session_state, db_path).status == "loaded"

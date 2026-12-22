@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+from shoir_table_checks import duplicated_rows
 
 from shoir_live_visuals import build_visualization_suite, figure_fingerprint
 
@@ -249,7 +250,7 @@ def inspect_data(df: pd.DataFrame) -> dict[str, Any]:
         "numeric_columns": numeric,
         "date_like_columns": date_like,
         "missing_cells": int(df.isna().sum().sum()) if not df.empty else 0,
-        "duplicate_rows": int(df.duplicated().sum()) if not df.empty else 0,
+        "duplicate_rows": int(duplicated_rows(df).sum()) if not df.empty else 0,
         "column_names": [str(c) for c in df.columns],
     }
 

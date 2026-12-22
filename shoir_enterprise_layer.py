@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import numpy as np
 import pandas as pd
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 import shoir_connector_guard as connector_guard
 
@@ -2075,7 +2076,7 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
     ids: list[str] = []
     units: dict[str, str] = {}
     missing = int(df.isna().sum().sum()) if rows else 0
-    duplicate_rows = int(df.duplicated().sum()) if rows else 0
+    duplicate_rows = int(duplicated_rows(df).sum()) if rows else 0
     duplicate_columns = int(len(df.columns) - len(set(map(str, df.columns))))
     outliers: dict[str, int] = {}
 

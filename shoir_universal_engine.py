@@ -20,6 +20,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
+from shoir_table_checks import duplicated_rows
 
 from shoir_performance import as_frame as _perf_as_frame, quick_readiness, sample_for_plot
 
@@ -99,7 +100,7 @@ def data_readiness(df: pd.DataFrame) -> dict[str, Any]:
         df = _safe_frame(df)
     rows, cols = df.shape
     missing = int(df.isna().sum().sum()) if not df.empty else 0
-    duplicate_rows = int(df.duplicated().sum()) if not df.empty else 0
+    duplicate_rows = int(duplicated_rows(df).sum()) if not df.empty else 0
     duplicate_columns = int(df.columns.duplicated().sum())
     non_empty = max(1, rows * max(1, cols))
     score = max(
