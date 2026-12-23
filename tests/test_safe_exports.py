@@ -265,7 +265,6 @@ def test_workbook_formulas_stay_formulas_and_imported_text_stays_text():
     (COMMAND, "Unsupported"),                               # not a formula at all
     ("=OEE(0.9,0.9,0.9)", "Excel does not have"),           # Excel would show #NAME?
     ("=AVERAGE(A1:A3)", "empty or text"),                   # the workbook counts the empty cell as 0: 10 / 3, Excel 10 / 2
-    ("=ROUND(2.5,0)", "rounds"),                            # 2 in the workbook, 3 in Excel
     ("=B1+1", "Circular"),
     ("=A0", "outside"),                                     # would point at the heading row
 ])
@@ -278,6 +277,17 @@ def test_a_formula_that_excel_would_not_repeat_is_exported_as_its_value(formula,
     book = load_workbook(io.BytesIO(payload))
     assert book["S"]["B4"].value == pytest.approx(float(sheets["S"].iloc[0, 1]))
     assert reason in book["FORMULA REGISTER"]["D2"].value
+
+
+def test_round_is_exported_as_a_formula_now_that_the_workbook_rounds_a_half_away_from_zero_as_excel_does():
+    """The workbook used to round 2.5 to 2, so the formula was exported as a value. Excel's ROUND gives 3, and so does the workbook."""
+    import shoir_industrial_workbook as workbook
+
+    registered = {"S": {"B1": "=ROUND(2.5,0)", "B2": "=ROUND(-2.5,0)"}}
+    sheets, _ = workbook.evaluate_workbook_formulas({"S": pd.DataFrame({"A": [4.0, 6.0], "B": [1.0, 1.0]})}, registered)
+    payload = workbook._serialize_workbook(sheets, registered)
+    assert formulas(payload) == {"S!B4": "=ROUND(2.5,0)", "S!B5": "=ROUND((-2.5),0)"}  # the export brackets a sign
+    assert (sheets["S"].iloc[0, 1], sheets["S"].iloc[1, 1]) == (3, -3)
 
 
 def test_saved_workbook_returns_text_that_looks_like_a_formula():
@@ -341,3 +351,14 @@ def test_statistics_workbook_from_an_uploaded_file(app, downloads):
     at.button(key="stats_run").click().run()
     assert not at.exception
     assert_text(downloads["shoir_ie_statistical_analysis_results.xlsx"], "=cmd|calc!A0")
+
+
+@pytest.mark.parametrize("value", ["\n=1+1", "＝1+1", "＋1", "－1", "＠SUM(A1)", "x;=1+1", "x;+cmd", "x\t=1+1", "=1+1;ok"])
+def test_text_that_a_spreadsheet_would_run_is_neutralised_in_every_cell_it_can_start(value):
+    text = safe_csv(pd.DataFrame({"a": [value]}), index=False)
+    cells = [piece for row in list(csv.reader(io.StringIO(text)))[1:] for cell in row for piece in re.split(r"[;\t]", cell)]
+    assert cells and not any(cell.startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠")) for cell in cells), text
+
+
+def test_a_number_after_a_semicolon_is_not_changed():
+    assert safe_csv(pd.DataFrame({"a": ["x;-5", "-5", "plain; text"]}), index=False).splitlines()[1:] == ["x;-5", "-5", "plain; text"]

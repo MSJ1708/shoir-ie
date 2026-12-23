@@ -440,12 +440,19 @@ def build_snapshot(
     sizes = {key: len(json.dumps(key)) + len(text.encode("utf-8")) + 2 for key, text in parts.items()}
     total = sum(sizes.values()) + 64
     too_large: list[str] = []
+    dropped: dict[str, str] = {}
     for key in sorted(sizes, key=lambda name: (name.startswith(EARLIER_PREFIX), sizes[name]), reverse=True):
         if total <= max_bytes:
             break
         total -= sizes[key]
         too_large.append(key)
-        del parts[key]
+        dropped[key] = parts.pop(key)
+    # An earlier version is left out first, but only if that helped: put back what fits after the large item went.
+    for key in sorted((name for name in too_large if name.startswith(EARLIER_PREFIX)), key=sizes.__getitem__):
+        if total + sizes[key] <= max_bytes:
+            total += sizes[key]
+            too_large.remove(key)
+            parts[key] = dropped.pop(key)
     body = [f"{_to_json(key)}:{text}" for key, text in {VERSION_KEY: _to_json(SNAPSHOT_VERSION), **parts}.items()]
     return "{" + ",".join(body) + "}", sorted(too_large), sorted(unsupported), sorted(set(secret))
 

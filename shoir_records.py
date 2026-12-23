@@ -46,6 +46,7 @@ SHARED_TABLES = frozenset({
 # What the app itself keeps in an account's file. No record table has a name that starts like this.
 _INTERNAL = "_records_"
 _STORED_TABLE, _SENT_TABLE = "_records_stored", "_records_sent"
+_ASIDE_TABLE = "_records_aside"
 _OWNER_COLUMNS = ("created_by", "username", "owner", "actor")
 _VISITOR = "visitor:"  # Free access without an account: one file per browser session.
 _VISITOR_FILE_SECONDS = 24 * 3600
@@ -376,13 +377,55 @@ class Restored:
     combined: list[str] = field(default_factory=list)  # Tables with rows from here and from the stored workspace.
 
 
-def import_records(username: str, stored: dict[str, Any]) -> Restored:
+def _write_aside(conn: sqlite3.Connection, items: dict[str, Any]) -> None:
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {_ASIDE_TABLE}(name TEXT PRIMARY KEY, item TEXT NOT NULL)")
+    for name, item in items.items():
+        conn.execute(f"INSERT OR REPLACE INTO {_ASIDE_TABLE} VALUES(?,?)", (name, json.dumps(item)))
+
+
+def aside_items(username: str) -> dict[str, Any]:
+    """Versions that lost, and stored tables that could not be opened, which no confirmed save holds yet."""
+    path = records_path_for(username)
+    if not os.path.exists(path):
+        return {}
+    with contextlib.closing(sqlite3.connect(path, timeout=30)) as conn:
+        if _ASIDE_TABLE not in _tables(conn):
+            return {}
+        found = {}
+        for name, item in conn.execute(f"SELECT name, item FROM {_ASIDE_TABLE}"):
+            try:
+                found[name] = json.loads(item)
+            except ValueError:
+                continue
+        return found
+
+
+def clear_aside(username: str, keep: Iterable[str] = ()) -> None:
+    """Forget every set-aside item except ``keep``. Call it only after the storage service confirmed a save of them.
+
+    Items the customer removed are gone from the session, so they are cleared here too.
+    """
+    path = records_path_for(username)
+    keep = set(keep)
+    if not os.path.exists(path):
+        return
+    with contextlib.closing(sqlite3.connect(path, timeout=30)) as conn, conn:
+        if _ASIDE_TABLE in _tables(conn):
+            names = [row[0] for row in conn.execute(f"SELECT name FROM {_ASIDE_TABLE}")]
+            conn.executemany(f"DELETE FROM {_ASIDE_TABLE} WHERE name=?", [(name,) for name in names if name not in keep])
+
+
+def import_records(
+    username: str, stored: dict[str, Any], name_aside: Callable[[Restored], dict[str, Any]] | None = None,
+) -> Restored:
     """Bring stored records into the account's file. The caller keeps ``unread`` and ``replaced``.
 
     * If this server sent the stored version, its file is as new or newer and stays as it is.
     * A local table is replaced only when the storage service confirmed exactly those rows.
     * Otherwise the rows of both are combined.
     * A table that cannot be read, or that the stored workspace does not mention, changes nothing.
+    * ``name_aside`` turns ``unread`` and ``replaced`` into named items. They are written to the account's file in the
+      same transaction, so that a failed first save cannot lose them. ``drop_aside`` removes them once saved.
     """
     with account_lock(username), acting_for(username):
         path = records_path()
@@ -395,6 +438,8 @@ def import_records(username: str, stored: dict[str, Any]) -> Restored:
             conn.execute("BEGIN IMMEDIATE")  # Nothing is written by another tab until everything below is done.
             try:
                 result = _merge(conn, stored, untouched)
+                if name_aside is not None and (result.unread or result.replaced):
+                    _write_aside(conn, name_aside(result))
                 conn.execute("COMMIT")
                 return result
             except BaseException:

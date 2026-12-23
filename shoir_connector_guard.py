@@ -14,9 +14,11 @@ from __future__ import annotations
 import http.client
 import json
 import re
+from contextvars import ContextVar
 import socket
 import sqlite3
 import ssl
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping
@@ -46,15 +48,27 @@ class ConnectorBlocked(ValueError):
 
 # --- Customer SQL -----------------------------------------------------------
 
+# load_extension reads files. json_patch took 25 s for two objects of 40,000 keys, and SQLite cannot be interrupted inside it.
+_REFUSED_FUNCTIONS = frozenset({"load_extension", "json_patch", "jsonb_patch"})
+# The longest LIKE or GLOB pattern SQLite itself accepts.
+MAX_PATTERN_CHARACTERS = 50_000
+_deadline: ContextVar[float | None] = ContextVar("shoir_sql_deadline", default=None)
 _READ_ONLY_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_RECURSIVE}
 
 
 def _authorize_read_only(action, arg1, arg2, _database, _trigger):
     if action in _READ_ONLY_ACTIONS:
         return sqlite3.SQLITE_OK
-    if action == sqlite3.SQLITE_FUNCTION and str(arg2 or "").lower() != "load_extension":
+    if action == sqlite3.SQLITE_FUNCTION and str(arg2 or "").lower() not in _REFUSED_FUNCTIONS:
         return sqlite3.SQLITE_OK
     return sqlite3.SQLITE_DENY
+
+
+def _check_time() -> None:
+    """SQLite looks at the clock only between its own steps, so each function that can take long looks at it too."""
+    limit = _deadline.get()
+    if limit is not None and time.monotonic() > limit:
+        raise ValueError("The query exceeded its time limit.")
 
 
 def _as_text(value: Any) -> str:
@@ -70,6 +84,7 @@ def _as_text(value: Any) -> str:
 def _instr(text: Any, part: Any) -> int | None:
     if text is None or part is None:
         return None
+    _check_time()
     if isinstance(text, bytes) and isinstance(part, bytes):
         return text.find(part) + 1
     return _as_text(text).find(_as_text(part)) + 1
@@ -79,6 +94,7 @@ def _replace(text: Any, old: Any, new: Any) -> str | None:
     if text is None or old is None or new is None:
         return None
     text, old, new = _as_text(text), _as_text(old), _as_text(new)
+    _check_time()
     if not old:
         return text
     if len(text) + text.count(old) * max(0, len(new) - len(old)) > MAX_CELL_BYTES:
@@ -148,6 +164,9 @@ def _matches(pieces: list[list[str]] | None, text: str) -> bool:
     """The first place that fits is always good enough, so the work never grows faster than text times pattern."""
     if pieces is None:
         return False
+    _check_time()
+    if sum(map(len, pieces)) > MAX_PATTERN_CHARACTERS:
+        raise ValueError("The pattern is too long.")
     if sum(map(len, pieces)) * len(text) > 100_000_000:
         raise ValueError("The pattern is too long for this text.")
     patterns = [re.compile("".join(piece)) for piece in pieces]
@@ -214,6 +233,7 @@ def query_isolated_tables(
         _use_bounded_functions(conn)
         conn.set_authorizer(_authorize_read_only)
         deadline = time.monotonic() + float(timeout)
+        _deadline.set(deadline)
         conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1_000)
         try:
             cursor = conn.execute(statement)
@@ -228,7 +248,7 @@ def query_isolated_tables(
                 if len(rows) >= max(1, int(limit)):
                     break
         except (sqlite3.Error, sqlite3.Warning) as exc:
-            if "interrupted" in str(exc):
+            if "interrupted" in str(exc) or time.monotonic() > deadline:
                 raise ConnectorBlocked("The query exceeded its time limit. Narrow it and try again.") from exc
             raise ConnectorBlocked(f"The query could not run: {exc}") from exc
         return pd.DataFrame(rows, columns=[item[0] for item in cursor.description])
@@ -296,15 +316,40 @@ class GuardedResponse:
 
 
 def _https_get(host: str, port: int, pinned_ip: str, target: str, headers: Mapping[str, str], timeout: float):
+    """GET with one total time limit. The socket timeout alone restarts at every byte, so a server that sends one byte
+    a second could hold a session thread for as long as it likes."""
     connection = _PinnedHTTPSConnection(host, port, pinned_ip, timeout)
+    expired = threading.Event()
+
+    def stop() -> None:
+        expired.set()
+        connection.close()  # Closing the socket ends a read that is blocked in another thread.
+
+    watchdog = threading.Timer(timeout, stop)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         connection.request("GET", target, headers=dict(headers))
         response = connection.getresponse()
-        body = response.read(MAX_RESPONSE_BYTES + 1)
+        body = bytearray()
+        while len(body) <= MAX_RESPONSE_BYTES:
+            chunk = response.read(min(65_536, MAX_RESPONSE_BYTES + 1 - len(body)))
+            if not chunk:
+                break
+            body += chunk
+            if expired.is_set():
+                break
+        if expired.is_set():
+            raise ConnectorBlocked("The endpoint did not finish answering within the time limit.")
         if len(body) > MAX_RESPONSE_BYTES:
             raise ConnectorBlocked("The response is larger than the 5 MiB limit.")
-        return response.status, str(response.getheader("Content-Type") or ""), body
+        return response.status, str(response.getheader("Content-Type") or ""), bytes(body)
+    except (OSError, http.client.HTTPException, ValueError):
+        if expired.is_set():
+            raise ConnectorBlocked("The endpoint did not answer within the time limit.") from None
+        raise
     finally:
+        watchdog.cancel()
         connection.close()
 
 
@@ -391,7 +436,9 @@ def postgres_connect_arguments(
     if parts.scheme.lower() not in {"postgres", "postgresql"} or not host:
         raise ConnectorBlocked("Use a DSN such as postgresql://user:password@db.example.com:5432/database.")
     options = dict(parse_qsl(parts.query, keep_blank_values=True))
-    tls_mode = options.pop("sslmode", "require").lower()
+    # Without a choice, the server's certificate and name are checked. "require" encrypts but accepts any certificate,
+    # so it is used only when the customer writes it into the DSN.
+    tls_mode = options.pop("sslmode", "verify-full").lower()
     if options:
         raise ConnectorBlocked("The only DSN option supported is sslmode.")
     if tls_mode not in _POSTGRES_TLS_MODES:

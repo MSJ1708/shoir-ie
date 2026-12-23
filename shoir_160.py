@@ -602,15 +602,17 @@ def add_os_comment(project_id: Optional[str],decision_id: Optional[str],actor: s
 
 def connector_profile(name: str,system_type: str,endpoint: str,owner: str,secret_ref: str="not-stored") -> dict[str,Any]:
     check=connector_validation(name,system_type,endpoint)
+    # A warning (for example the wrong URL scheme) means the address is not in the expected form.
+    format_ok=bool(check.get("valid")) and not check.get("warnings")
     return {"connector_id":_safe_id("CON160"),"name":str(name)[:120],"system_type":str(system_type)[:80],"endpoint":redact_connector_endpoint(endpoint)[:300],
-            "status":"Adapter Validated" if check.get("valid") else "Needs Review","latency_ms":0.0,"error_rate":0.0,
+            "status":"Address format checked; not contacted" if format_ok else "Needs Review","format_ok":format_ok,"latency_ms":None,"error_rate":None,
             "data_freshness_sec":None,"secret_ref":"reference-only","owner":owner,"last_checked":_now(),"validation":check}
 
 def save_connector(profile: Mapping[str,Any],db_path: str="enterprise_full_workspace.db") -> str:
     init_160_platform(db_path); p=dict(profile); cid=str(p.get("connector_id") or _safe_id("CON160"))
     with _db(db_path) as conn:
         conn.execute("INSERT OR REPLACE INTO os160_connectors VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                     (cid,p.get("name"),p.get("system_type"),p.get("endpoint"),p.get("status"),float(p.get("latency_ms",0.0)),float(p.get("error_rate",0.0)),
+                     (cid,p.get("name"),p.get("system_type"),p.get("endpoint"),p.get("status"),p.get("latency_ms"),p.get("error_rate"),
                       p.get("data_freshness_sec"),p.get("secret_ref","reference-only"),p.get("owner","unknown"),p.get("last_checked",_now())))
         conn.commit()
     return cid
@@ -1218,14 +1220,14 @@ def render_160_command_center(username: str,tier: str) -> None:
             endpoint=st.text_input("Endpoint",value="https://example.internal/api",key="os160_con_endpoint")
             if st.button("🔌 Validate & save adapter profile",type="primary",key="os160_save_conn"):
                 profile=connector_profile(cname,ctype,endpoint,username); save_connector(profile)
-                if profile["validation"].get("valid"): st.success(f"{cname} adapter profile validated. No credentials were stored.")
-                else: st.error("Endpoint did not pass adapter validation; review the diagnostics.")
+                if profile["format_ok"]: st.success(f"{cname}: the address has a valid format and the profile is saved. Nothing was contacted, so reachability and speed are not known. No credentials were stored.")
+                else: st.error("The endpoint did not pass the format check; review the diagnostics.")
         with q2:
             with _db() as conn: cons=pd.read_sql_query("SELECT name,system_type,endpoint,status,latency_ms,error_rate,data_freshness_sec,last_checked FROM os160_connectors ORDER BY last_checked DESC",conn)
             if cons.empty: st.info("No connector profiles saved.")
             else:
                 st.dataframe(cons,use_container_width=True,hide_index=True)
-                fig=px.bar(cons,x="name",y=["latency_ms","error_rate"],barmode="group",title="Connector diagnostics"); fig.update_layout(height=280,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+                st.caption("Latency and error rate are blank because this layer does not contact the endpoint; use the Industrial Connectivity Hub to test a live connection.")
         st.caption("External credentials, certificates and network permissions remain deployment-owned; this layer stores only safe references.")
 
     with tabs[8]:

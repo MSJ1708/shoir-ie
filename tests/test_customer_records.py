@@ -196,6 +196,15 @@ def test_a_page_shows_nothing_without_sign_in(edge, name, tmp_path):
     assert not list(tmp_path.glob("**/*.db")), "no file is created for a visitor"
 
 
+def test_the_owner_account_has_no_end_date_for_pages(edge):
+    """The main app and the edge function already exempt it; the pages said the subscription had ended."""
+    at = AppTest.from_file(str(ROOT / "pages" / PAGES[1]), default_timeout=90)
+    at.session_state["authenticated"], at.session_state["current_user"] = True, "sho"
+    at.session_state["subscription_expires_at"] = "2020-01-01T00:00:00+00:00"
+    at.run()
+    assert not at.exception and not [item.value for item in at.info if "ended" in item.value]
+
+
 @pytest.mark.parametrize("name", PAGES)
 def test_a_page_closes_when_the_subscription_has_ended(edge, name):
     at = AppTest.from_file(str(ROOT / "pages" / name), default_timeout=90)

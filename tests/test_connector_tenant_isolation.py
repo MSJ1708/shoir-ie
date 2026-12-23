@@ -169,6 +169,22 @@ def test_one_cell_cannot_keep_the_shared_server_busy():
     assert time.monotonic() - began < 3
 
 
+def test_what_the_security_review_used_to_hold_the_server_busy_is_stopped():
+    """Found by an independent review: a 980 KB pattern per row took 2 s per row; json_patch took 25 s for 40,000 keys."""
+    began = time.monotonic()
+    rows = pd.DataFrame({"a": ["x"] * 200})
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.query_isolated_tables({"t": rows}, "select count(*) from t where 'ab' like replace(hex(zeroblob(490000)),'0','a')||a")
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.query_isolated_tables({"t": rows}, "select json_patch('{}','{}')")
+    # Many different patterns that are each allowed: the clock is looked at inside the function, not only between steps.
+    with pytest.raises(guard.ConnectorBlocked, match="time limit"):
+        guard.query_isolated_tables(
+            {"t": pd.DataFrame({"a": [str(n) for n in range(5000)]})},
+            "select count(*) from t where 'ab' glob replace(hex(zeroblob(20000)),'0','a')||a", timeout=1.0)
+    assert time.monotonic() - began < 6
+
+
 @pytest.mark.parametrize("call", [
     "instr('abcabc','ca')", "instr('abc','z')", "instr('abc','')", "instr(NULL,'a')", "instr(12345,34)", "instr(1.0,'.0')",
     "instr(x'00FF','a')", "instr(x'0001FF',x'01FF')", "instr(0.1+0.2,'3')", "instr(1e300,'e')", "replace('aXbX','X','--')",
@@ -265,7 +281,11 @@ def test_postgres_guard_rejects_internal_hosts_and_file_options(dsn):
 def test_postgres_guard_pins_host_and_requires_tls():
     args = guard.postgres_connect_arguments("postgresql://u:p%40ss@db.example.com:6543/plant", resolver=_resolver(PUBLIC_IP))
     assert args["hostaddr"] == PUBLIC_IP and args["host"] == "db.example.com" and args["port"] == 6543
-    assert args["password"] == "p@ss" and args["dbname"] == "plant" and args["sslmode"] == "require"
+    assert args["password"] == "p@ss" and args["dbname"] == "plant"
+    # No choice made: the certificate is checked, so a machine on the path cannot read the password.
+    assert args["sslmode"] == "verify-full"
+    chosen = guard.postgres_connect_arguments("postgresql://u:p@db.example.com/plant?sslmode=require", resolver=_resolver(PUBLIC_IP))
+    assert chosen["sslmode"] == "require"
 
 
 # --- MQTT and OPC UA use the address that was checked ------------------------
@@ -309,3 +329,36 @@ def test_opcua_endpoint_carries_the_address_that_was_checked():
 def test_addresses_inside_a_hosting_network_are_refused(address):
     with pytest.raises(guard.ConnectorBlocked):
         guard.public_address("host.example", 443, _resolver(address))
+
+
+def test_a_server_that_sends_one_byte_at_a_time_cannot_hold_a_request_past_the_time_limit(monkeypatch):
+    """The socket timeout restarts at every byte. The total time of a request must still be limited."""
+
+    class Drip:
+        status = 200
+
+        def read(self, size=-1):
+            time.sleep(0.3)
+            return b"x"
+
+        def getheader(self, name):
+            return "application/json"
+
+    class SlowConnection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return Drip()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(guard, "_PinnedHTTPSConnection", SlowConnection)
+    began = time.monotonic()
+    with pytest.raises(guard.ConnectorBlocked, match="time limit"):
+        guard.guarded_get("https://example.com/data", timeout=1.0, resolver=_resolver(PUBLIC_IP))
+    assert time.monotonic() - began < 3

@@ -278,6 +278,14 @@ def render_value_receipt(module: str, username: str) -> None:
 
     profile = task_profile(module)
     saved = _saved_baseline(str(username or "unknown"), module) or {}
+    # Only a baseline that this customer recorded may be compared with. The built-in
+    # task times are planning references, so they are never shown as time or money saved.
+    has_own_baseline = (
+        bool(saved)
+        and _safe_float(saved.get("baseline_minutes"), 0.0) > 0
+        # Older saves kept the built-in reference text as the source: that is not the customer's own figure.
+        and str(saved.get("source") or "").strip() not in {"", "Reference planning benchmark"}
+    )
     traditional_minutes = _safe_float(saved.get("baseline_minutes", profile["baseline_minutes"]))
     traditional_hours = traditional_minutes / 60.0
     time_saved = traditional_hours - (elapsed / 3600.0)
@@ -294,39 +302,50 @@ def render_value_receipt(module: str, username: str) -> None:
     labor_value = signed_time_delta * hourly
     annual_labor_value = annual_hours * hourly
 
-    st.markdown(
-        f"""<div class="hero-card" style="margin:16px 0 14px 0;border-color:#99f6e4;background:linear-gradient(135deg,#f0fdfa,#ffffff 62%,#eff6ff);">
-        <div class="kicker">RESULT VALUE RECEIPT · {html.escape(str(module))}</div>
-        <div class="hero-title">⏱️ This result just saved measurable engineering time</div>
-        <div class="hero-copy">Compared with the traditional time required for the same task. Shoir-IE time is measured from the result-generating action to completion; the traditional time is a configurable task-specific reference baseline.</div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Traditional time", f"{traditional_hours:,.2f} h")
-    c2.metric("Shoir-IE actual time", f"{elapsed / 3600.0:,.2f} h")
-    c3.metric(
-        "Time saved",
-        f"{signed_time_delta:,.2f} h",
-        delta=(f"{saved_pct:,.0f}% less time" if signed_time_delta >= 0 else f"{saved_pct:,.0f}% more time"),
-        delta_color=("normal" if signed_time_delta >= 0 else "inverse"),
-    )
-    c4.metric(f"Est. labor-value difference · {currency}", f"{currency} {labor_value:,.0f}")
+    if has_own_baseline:
+        source_text = html.escape(str(saved.get("source") or "your recorded baseline"))
+        st.markdown(
+            f"""<div class="hero-card" style="margin:16px 0 14px 0;border-color:#99f6e4;background:linear-gradient(135deg,#f0fdfa,#ffffff 62%,#eff6ff);">
+            <div class="kicker">RESULT TIME RECEIPT · {html.escape(str(module))}</div>
+            <div class="hero-title">⏱️ Time from the action to the result, against your recorded baseline</div>
+            <div class="hero-copy">The SHOIR-IE time runs from the result-generating action to its completion. The comparison time is the baseline you recorded (source: {source_text}). It does not include time spent preparing data or reading the result.</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Your recorded baseline", f"{traditional_hours:,.2f} h")
+        c2.metric("Action to result", f"{elapsed / 3600.0:,.4f} h")
+        c3.metric(
+            "Time difference",
+            f"{signed_time_delta:,.2f} h",
+            delta=(f"{saved_pct:,.0f}% less time" if signed_time_delta >= 0 else f"{saved_pct:,.0f}% more time"),
+            delta_color=("normal" if signed_time_delta >= 0 else "inverse"),
+        )
+        c4.metric(f"Labor-value difference · {currency}", f"{currency} {labor_value:,.0f}")
 
-    a1, a2, a3 = st.columns(3)
-    a1.metric("Annual capacity released", f"{annual_hours:,.1f} h")
-    a2.metric("Annual labor-value difference", f"{currency} {annual_labor_value:,.0f}")
-    a3.metric("Result action", str(run.get("label", "Result generation"))[:55])
+        a1, a2, a3 = st.columns(3)
+        a1.metric("Annual time difference", f"{annual_hours:,.1f} h")
+        a2.metric("Annual labor-value difference", f"{currency} {annual_labor_value:,.0f}")
+        a3.metric("Result action", str(run.get("label", "Result generation"))[:55])
+    else:
+        st.markdown(
+            f"""<div class="hero-card" style="margin:16px 0 14px 0;border-color:#cbd5e1;background:#f8fafc;">
+            <div class="kicker">RESULT RECEIPT · {html.escape(str(module))}</div>
+            <div class="hero-title">Result ready in {elapsed:,.1f} s</div>
+            <div class="hero-copy">No time or money saving is shown, because no baseline of your own is recorded for this module. Enter how long this task takes you today below and the next result is compared with it.</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
 
     with st.expander("Calibrate the traditional-time and money baseline", expanded=False):
-        st.caption("The traditional time is a planning reference unless you replace it with your real measured customer baseline. The hourly value is an editable planning assumption, not a claimed industry average.")
+        st.caption("Enter the time this task takes you today, measured or estimated by you, and where the figure comes from. The hourly value is an editable planning assumption, not an industry average.")
         key = "shoir_result_calibrate_" + _slug(module)
         with st.form(key):
             b1, b2, b3 = st.columns(3)
             baseline_input = b1.number_input("Traditional task time (minutes)", min_value=0.0, value=float(traditional_minutes), step=5.0, key=key+"_baseline")
             freq_input = b2.number_input("Tasks / studies per year", min_value=1.0, value=float(studies), step=1.0, key=key+"_frequency")
             hourly_input = b3.number_input(f"Loaded engineering value / hour ({currency})", min_value=0.0, value=float(hourly), step=10.0, key=key+"_hourly")
-            source_input = st.text_input("Traditional-time source / reference", value=str(saved.get("source", "Reference planning benchmark")), key=key+"_source")
+            source_input = st.text_input("Traditional-time source / reference", value=str(saved.get("source", "")), key=key+"_source")
             save_input = st.form_submit_button("Save value baseline", type="primary", use_container_width=True)
         if save_input:
             with connect_records(DB_PATH, timeout=30) as conn:
@@ -341,17 +360,21 @@ def render_value_receipt(module: str, username: str) -> None:
                        source=excluded.source,updated_at=excluded.updated_at""",
                     (str(username or "unknown"), str(module), profile["task"], baseline_input,
                      max(0.01, elapsed/60.0), freq_input, hourly_input, currency,
-                     source_input.strip()[:300] or "Reference planning benchmark", _now()),
+                     source_input.strip()[:300] or "Entered by the customer", _now()),
                 )
                 conn.commit()
             st.success("Value baseline saved for this module.")
             st.rerun()
 
+    if not has_own_baseline:
+        st.caption(f"Measured at {elapsed:,.2f}s after '{str(run.get('label','result'))[:80]}'. Nothing was recorded as a saving.")
+        st.session_state.pop("shoir_value_active_run", None)
+        return
     st.caption(
         f"Measured at {elapsed:,.2f}s after '{str(run.get('label','result'))[:80]}'. "
-        f"Traditional reference: {traditional_minutes:,.0f} min. "
+        f"Your baseline: {traditional_minutes:,.0f} min. "
         f"Time difference: {signed_time_delta:,.2f} h. "
-        f"Money shown is an estimated labor-value difference using {currency} {hourly:,.0f}/h."
+        f"Money shown is a labor-value difference using {currency} {hourly:,.0f}/h, the rate you entered or the default planning rate."
     )
     try:
         record_time_snapshot(
@@ -366,7 +389,7 @@ def render_value_receipt(module: str, username: str) -> None:
                 "annual_time_value": annual_labor_value,
                 "currency": currency,
             },
-            str(saved.get("source") or "Measured result runtime vs reference planning baseline"),
+            str(saved.get("source") or "Customer-recorded baseline"),
         )
     except Exception:
         pass

@@ -342,16 +342,32 @@ def finite_schedule(orders: pd.DataFrame, machine_capacity: Optional[dict]=None,
     return pd.DataFrame(rows)
 
 def mrp_explode(demand: pd.DataFrame, bom: pd.DataFrame, lead_times: Optional[pd.DataFrame]=None) -> pd.DataFrame:
+    """Gross requirements through every level of the bill of materials. Level 1 is the parts of the demanded product.
+
+    A product with no bill of materials gives no rows and is named in ``result.attrs["warnings"]``.
+    """
     if not {"Product","DemandQty"}<=set(demand.columns) or not {"Parent","Component","QtyPer"}<=set(bom.columns): raise ValueError("Demand needs Product/DemandQty and BOM needs Parent/Component/QtyPer")
     dt=demand.dropna(how="all").copy(); b=bom.dropna(how="all").copy()
     for table,col in ((dt,"DemandQty"),(b,"QtyPer")):
         table[col]=pd.to_numeric(table[col],errors="coerce")
         if not (np.isfinite(table[col])&(table[col]>=0)).all(): raise ValueError(f"Every row needs a {col} of zero or more.")
-    out=[]
+    children: dict[str,list[tuple[str,float]]]={}
+    for q in b.itertuples(index=False):
+        children.setdefault(str(q.Parent),[]).append((str(q.Component),float(q.QtyPer)))
+    out=[]; no_bom=[]
+    def explode(parent: str, quantity: float, level: int, path: tuple[str,...]) -> None:
+        for component,per in children.get(parent,[]):
+            if component in path or component==parent: raise ValueError(f"The bill of materials loops: {' > '.join((*path,component))}.")
+            if level>25: raise ValueError("The bill of materials has more than 25 levels.")
+            out.append({"Level":level,"Parent":parent,"Component":component,"Gross Requirement":quantity*per})
+            explode(component,quantity*per,level+1,(*path,component))
     for r in dt.itertuples(index=False):
-        for q in b[b["Parent"].astype(str)==str(r.Product)].itertuples(index=False):
-            out.append({"Parent":r.Product,"Component":q.Component,"Gross Requirement":float(r.DemandQty)*float(q.QtyPer)})
-    res=pd.DataFrame(out)
+        product=str(r.Product)
+        if product not in children: no_bom.append(product)
+        explode(product,float(r.DemandQty),1,(product,))
+    res=pd.DataFrame(out,columns=["Level","Parent","Component","Gross Requirement"])
+    # Components needed through several parents are listed once per parent and level, so nothing is added up silently.
+    if no_bom: res.attrs["warnings"]=[f"No bill of materials was found for: {', '.join(dict.fromkeys(no_bom))}. Nothing is listed for them."]
     if lead_times is not None and not res.empty and {"Component","LeadTimeDays"}<=set(lead_times.columns):
         res=res.merge(lead_times,on="Component",how="left")
     return res
@@ -1380,7 +1396,9 @@ def render_module(module: str, tier: str, username: str):
             demand=st.data_editor(st.session_state.setdefault("aps_demand",pd.DataFrame({"Product":["P-100","P-200"],"DemandQty":[1000,600]})),num_rows="dynamic",use_container_width=True,key="aps_demand_editor")
             bom=st.data_editor(st.session_state.setdefault("aps_bom",pd.DataFrame({"Parent":["P-100","P-200"],"Component":["C-1","C-2"],"QtyPer":[2,3]})),num_rows="dynamic",use_container_width=True,key="aps_bom_editor")
             if st.button("🧮 Explode MRP",use_container_width=True,key="aps_mrp"): _run_result("aps_mrp_result","Requirements were not calculated.",lambda: mrp_explode(demand,bom),demand,bom)
-            if _is_current("aps_mrp_result",demand,bom): st.dataframe(st.session_state["aps_mrp_result"],use_container_width=True)
+            if _is_current("aps_mrp_result",demand,bom):
+                for note in st.session_state["aps_mrp_result"].attrs.get("warnings",[]): st.warning(note)
+                st.dataframe(st.session_state["aps_mrp_result"],use_container_width=True)
         with tabs[1]:
             orders=st.data_editor(st.session_state.setdefault("aps_orders",pd.DataFrame({"Order":["WO-001","WO-002","WO-003"],"Product":["P-100","P-200","P-100"],"Qty":[100,200,150],"DueDate":[datetime.now()+timedelta(hours=8),datetime.now()+timedelta(hours=10),datetime.now()+timedelta(hours=12)],"ProcessingMin":[30,40,25],"SetupMin":[5,10,5],"Machine":["M-01","M-01","M-02"],"Priority":[2,1,3]})),num_rows="dynamic",use_container_width=True,key="aps_orders_editor")
             st.caption("ProcessingMin is the time for the whole order, not for one unit. To use a time per unit, add a MinutesPerUnit column when you import your orders.")

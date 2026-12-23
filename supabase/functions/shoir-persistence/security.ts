@@ -145,7 +145,8 @@ export function attemptLimits(
     } else {
       add(`user:${usernameLc}`, 8, true);
     }
-    if (serverAddress) add(`ip:${serverAddress}`, 600);
+    // A larger limit only for callers that proved a visitor; one address can stand for a whole office.
+    if (serverAddress) add(`ip:${serverAddress}`, visitor ? 600 : 30);
   } else if (action === "register") {
     if (visitor) add(`register-visitor:${visitor}`, 10);
     add(`register-ip:${serverAddress}`, 60);

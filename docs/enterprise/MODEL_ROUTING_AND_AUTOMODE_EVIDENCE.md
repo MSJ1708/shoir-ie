@@ -1,0 +1,72 @@
+# Model, effort and AutoMode evidence
+
+Scope: the browser cloud session `session_0124YZ6ZcDN7f7u6p68Gj2e7`, read on 23 December 2026. Source of each fact is
+named. Nothing here is estimated; where the session does not show a value, it says so.
+
+## Account and billing safety (v7 section 1.1, 1.6)
+
+| Question | Answer | Source |
+|---|---|---|
+| Authenticated through the Claude subscription, not an API key or another provider? | The session runs on `anthropic_cloud`, started from claude.ai (`origin: web_claude_ai`). No API key, gateway or provider variable was set or read. | Session record (`get_session`) |
+| Extra usage ("overage") in use? | No: `isUsingOverage: false`. The weekly limit state was `allowed_warning` (near the limit, not blocked). | Session record |
+| Any billing or credit setting changed? | No. | This session's commands |
+| The `cost_usd` field in the session record | An analytic estimate of API-equivalent cost. It is not a charge, and the billing page was not visible from here. | Session record; v7 section 1.7 |
+
+## Models and effort actually used
+
+| Item | Value | Source |
+|---|---|---|
+| Model the session is configured for | `claude-opus-5-6` | Session record |
+| Effort the session is set to | `medium` (`ultracode` unavailable) | Session record |
+| Model that last served a turn | `claude-sonnet-5-5` | Session record, `last_served_model` |
+| Requests logged by AutoMode in this session | 190 | AutoMode records |
+| ...sent as Sonnet 5.5 at `high` effort | 153 (152 answered by Sonnet 5.5) | AutoMode records |
+| ...sent as Opus 5.6 at `medium` effort | 37 (all answered by Opus 5.6) | AutoMode records |
+| Judge calls made by AutoMode | 12, all Haiku 5.5 and all successful | AutoMode records |
+
+What this means:
+
+- Most of the main session's requests were routed to **Sonnet 5.5 at high effort**, not Opus 5.6. That includes work on
+  persistence, SQL guards and calculations. The router also recorded one escalation to Opus at high effort after a test
+  regression. The 37 Opus requests ran at medium effort; the transcripts of the three independent reviewers show effort
+  `medium`.
+- v7 section 1.4 asks for the strongest eligible model and high or higher effort for security, persistence, engineering
+  and final review. The independent reviews therefore did **not** meet that floor on effort (gap `R2-20`). The reviewers'
+  findings are still valid evidence; what is missing is a re-run at higher effort, which needs allowance.
+- The name "Opus 5.6" in this session's configuration must not be read as "Opus wrote every change".
+
+## AutoMode on this surface (v7 section 1.3)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Plugin installed and enabled | Yes: `automode@automode` 0.12.0, user scope, enabled | `claude plugin list` |
+| Hooks run in this browser session | Yes. Each prompt received a routing line ("AutoMode: T2 sonnet high ...") and its records exist for this session id | Hook output; `plugins/data/automode/records/<session>.jsonl` |
+| Routing actually changes the request | Yes, by the records: for 153 requests `sent` differs from the session's own setting and `answered` equals `sent`; `effortApplied` is true for those 153 | AutoMode records |
+| The mod (the bar above the prompt and the `/automode` text) | **Not loaded.** `/automode status` and `/automode on` return the "not loaded yet" text. A restart of Claude Code loads it. `/reload-plugins` is an app command that this session cannot run | Skill output |
+| Is the browser cloud session a documented surface? | No. The plugin's README lists terminal, Desktop Code tab, VS Code, `claude -p` and the Agent SDK. Browser cloud sessions are not listed. Its hooks run here anyway, as the records show | README, "Where AutoMode runs" |
+| Current online documentation | Not read: `mralexivy.github.io` is refused by this session's network allowlist | Proxy message |
+| Harmless routing tests (v7 1.3 steps 5 and 6) | Not run as separate tests. Routing decisions on real prompts are the evidence | |
+| Net usage effect (v7 1.7) | Not measured. Twelve short judge calls were made; no like-for-like baseline was run | |
+
+Status to report: **AutoMode hooks are active and applying routes in this browser session; the mod is not loaded; the
+surface is not documented as supported.** Do not report the effort as "verified high" for every turn: it is recorded as
+applied for 153 requests and medium for the others.
+
+## Hook text that asks for an agent
+
+Two AutoMode hook messages in this session told the main session to hand work to a Sonnet "builder" agent to repair test
+failures. The failures named were the new tests failing against the old code, which is the intended proof that the tests
+catch the defect; the same tests pass on the current code. No builder was started. Critical persistence and security work
+stays with the strongest available model, as v7 section 1.4 and 6.3 require.
+
+## Subagents
+
+Three read-only reviewers ran at the same time (`shoir-13-independent-qa`, `shoir-02-security-privacy`,
+`shoir-05-ie-math-validation`). Each requested `claude-opus-5-6`, effort `medium`, with tools Read, Grep, Glob and Bash.
+None wrote to the repository.
+
+## Next step for the owner
+
+Restart Claude Code (or run `/reload-plugins` as a command in the app) to load the mod. To keep one model for critical
+work, pin it with `/model` and `/effort`, or begin a prompt with `am:opus` / `am:high`; a pin holds until `am:reset`.
+To remove AutoMode: `claude plugin disable automode@automode`.

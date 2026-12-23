@@ -228,14 +228,19 @@ Deno.test("one visitor cannot lock an account for its owner", () => {
 });
 
 Deno.test("customers behind one application server do not use up a shared limit", () => {
-  for (const visitor of [null, VISITOR_A]) {
-    const shared = attemptLimits("login", "customer", "203.0.113.1", visitor)
-      .filter((limit) => limit.key.startsWith("ip:"));
-    assert(
-      shared.length === 1 && shared[0].maxAttempts >= 600,
-      "The limit per server is only a bound on load.",
-    );
-  }
+  const shared = attemptLimits("login", "customer", "203.0.113.1", VISITOR_A)
+    .filter((limit) => limit.key.startsWith("ip:"));
+  assert(
+    shared.length === 1 && shared[0].maxAttempts >= 600,
+    "The limit per server is only a bound on load.",
+  );
+  // A caller that proves no visitor can be anyone on the network, so it keeps the small limit.
+  const direct = attemptLimits("login", "customer", "203.0.113.1", null)
+    .filter((limit) => limit.key.startsWith("ip:"));
+  assert(
+    direct.length === 1 && direct[0].maxAttempts === 30,
+    "A direct caller keeps the small limit.",
+  );
   assert(allowedAttempts("customer", null) === 8, "The account limit stays.");
 });
 

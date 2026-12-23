@@ -314,3 +314,37 @@ def test_restore_button_brings_back_the_saved_version(edge):
     edge.fail.add("workspace_save")
     at.button(key="enterprise_persistence_restore").click().run()
     assert not at.exception and at.text_input(key="my_note").value == "saved"
+
+
+def _signed_in(edge, monkeypatch, user: str = "tenant-a") -> dict:
+    token = edge("login", {"username": user, "password": "x"})["token"]
+    values = {"authenticated": True, "current_user": user, "remote_session_token": token}
+    monkeypatch.setattr(durable_account_store, "st", types.SimpleNamespace(session_state=values))
+    return values
+
+
+def test_a_table_this_release_cannot_open_survives_a_failed_first_save(edge, monkeypatch):
+    """Stored records that cannot be opened stay in the stored workspace, even if the first save after the restore fails."""
+    import workspace_snapshot as snap
+
+    held = records._pack_table(["id", "column_from_a_newer_release"], [(1, "kept")])
+    edge.stored["tenant-a"] = (json.dumps({snap.VERSION_KEY: snap.SNAPSHOT_VERSION, "records:mes_events": held}), "r1")
+
+    first = _signed_in(edge, monkeypatch)
+    result = wp.restore_user_workspace("tenant-a", first)
+    assert result.status == "loaded" and result.unread == ("mes_events",)
+    first[wp.LOADED_FOR] = "tenant-a"
+    edge.fail.add("workspace_save")
+    first["my_note"] = "typed after the restore"
+    assert not wp.save_user_workspace("tenant-a", first)
+
+    second = _signed_in(edge, monkeypatch)  # The next sign-in: the first session and its set-aside copy are gone.
+    again = wp.restore_user_workspace("tenant-a", second)
+    assert again.unread == ("mes_events",), "the second sign-in must still say the table is waiting"
+    second[wp.LOADED_FOR] = "tenant-a"
+    edge.fail.clear()
+    second["my_note"] = "typed again"
+    assert wp.save_user_workspace("tenant-a", second), second[wp.SAVE_STATUS]
+    stored = edge.state("tenant-a")
+    assert any("mes_events" in key for key in stored), "the stored table was written over"
+    assert not records.aside_items("tenant-a"), "the copy in the account's file is cleared once a save is confirmed"

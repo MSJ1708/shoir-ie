@@ -6,6 +6,10 @@ Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER
 
 | Item | Why it is the owner's | Next action |
 |---|---|---|
+| Commit and push of the second portion's work (24 changed files and 5 new ones, listed in SESSION_HANDOFF.md) | Git push needs approval at the time (v7 section 4.2); the permission check refused one attempt | Approve a commit and push to `claude/fervent-carson-02vil5` |
+| R2-14: a bare "Research Pack" record opens Enterprise, and the deployed edge function still accepts that label | Commercial rule and a deployment | Decide the rule for old records; deploy the edge function with or before the app |
+| R2-19: PostgreSQL connectors now check the server certificate by default | Customer-visible behaviour | Confirm; customers with a mismatched certificate must write `sslmode=require` |
+| Load the AutoMode mod; decide whether to keep the plugin | Tool and usage choice | Restart Claude Code; `claude plugin disable automode@automode` removes it |
 | Deploy the edge function and apply migrations | Production change | Review the diff; test on a disposable project; approve |
 | SEC-33: owner contact and admin rows in public source | Credential rotation | Rotate the admin credential; decide on removing the rows |
 | ARC-07: default backend is the live project | Changes how production starts | Approve an explicit setting |
@@ -21,6 +25,7 @@ Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER
 
 ## Open engineering items
 
+- Second review round, still open: R2-02 (reload after a conflict loses a re-entered value), R2-03 (small payloads that use a lot of memory or time on the shared server), R2-05, R2-11, R2-12, R2-20 (reviews ran at medium effort).
 - DEP-01 Pillow advisory with no fixed release; uploaded payment proofs are shown to the administrator.
 - ARC-05, 08, 09, 10: duplicated engines, file size, unpinned requirements, invented value receipts.
 - Bandit findings not triaged (46 SQL-string, 45 hash without `usedforsecurity=False`).

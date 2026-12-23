@@ -32,6 +32,8 @@ from shoir_records import (
     SNAPSHOT_PREFIX,
     Restored,
     account_lock,
+    aside_items,
+    clear_aside,
     digests,
     export_records,
     file_version,
@@ -43,6 +45,7 @@ from shoir_records import (
 )
 from workspace_snapshot import (
     EARLIER_PREFIX,
+    KEPT_PREFIX,
     build_snapshot,
     earlier_records,
     is_identity_key,
@@ -354,11 +357,18 @@ def _open_payload(username: str, stored: str | None) -> tuple[dict[str, Any], di
     if not isinstance(payload, dict):
         raise ValueError("The saved workspace is not a JSON object.")
     payload, kept = reopen_kept(payload)
+    def name_aside(result: Restored) -> dict[str, Any]:
+        return {
+            **keep_aside({SNAPSHOT_PREFIX + table: item for table, item in result.unread.items()}),
+            **keep_aside({SNAPSHOT_PREFIX + table: item for table, item in result.replaced.items()}, EARLIER_PREFIX),
+        }
+
     outcome = import_records(username, {
         key[len(SNAPSHOT_PREFIX):]: item for key, item in payload.items() if key.startswith(SNAPSHOT_PREFIX)
-    })
-    kept.update(keep_aside({SNAPSHOT_PREFIX + table: item for table, item in outcome.unread.items()}))
-    kept.update(keep_aside({SNAPSHOT_PREFIX + table: item for table, item in outcome.replaced.items()}, EARLIER_PREFIX))
+    }, name_aside)
+    kept.update(name_aside(outcome))
+    # Items set aside at an earlier sign-in whose save was never confirmed: they exist only in this account's file.
+    kept.update(aside_items(username))
     return payload, kept, outcome
 
 
@@ -445,6 +455,8 @@ def _save(username: str, session_state: MutableMapping[str, Any], db_path: str, 
             if not save_remote_workspace(username, payload):
                 raise RuntimeError("The storage service did not confirm the save.")
             mark_stored(username, exported, sent)
+            # What the storage service now holds no longer needs the copy in the account's file.
+            clear_aside(username, keep=too_large)
         else:
             # Local development fallback only. A deployed Streamlit instance should
             # configure a managed database because local files are ephemeral.
@@ -525,8 +537,13 @@ def restore_user_workspace(
         session_state[key] = value
     if kept:
         session_state[UNREAD_ITEMS] = kept
+    # Items that an earlier sign-in set aside and no confirmed save holds yet are still waiting; say so again.
+    waiting_unread = {key.removeprefix(KEPT_PREFIX + SNAPSHOT_PREFIX).rpartition("#")[0] for key in kept
+                      if str(key).startswith(KEPT_PREFIX + SNAPSHOT_PREFIX)}
+    waiting_replaced = {table for table, _ in earlier_records(kept, SNAPSHOT_PREFIX).values()}
     return RestoreResult(
-        "loaded", tuple(sorted([*unread, *outcome.unread])), tuple(sorted(outcome.combined)), tuple(sorted(outcome.replaced)),
+        "loaded", tuple(sorted({*unread, *outcome.unread, *waiting_unread})), tuple(sorted(outcome.combined)),
+        tuple(sorted({*outcome.replaced, *waiting_replaced})),
     )
 
 

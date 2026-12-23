@@ -21,7 +21,7 @@ def require_sign_in() -> str:
     ends = state.get("subscription_expires_at")
     if user.lower() != "sho" and not ends:
         _stop("The end date of your subscription is not known. Sign in again. If you see this message once more, contact support.")
-    if account_is_expired(ends):
+    if user.lower() != "sho" and account_is_expired(ends):
         _stop("Your subscription has ended. Sign in again to renew it.")
     return user
 

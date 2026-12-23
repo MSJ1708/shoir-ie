@@ -269,3 +269,10 @@ def test_buttons_are_recognised_in_the_running_app():
     assert at.session_state["found"] == ["approve_order", "send_form"]
     saved = json.loads(at.session_state["text"])
     assert saved["include_scrap"] is True and "approve_order" not in saved and "editor" not in saved
+
+
+def test_an_earlier_version_stays_when_leaving_out_a_large_value_is_enough():
+    earlier = snapshot.keep_aside({"records:mes_events": "x" * 100}, snapshot.EARLIER_PREFIX)
+    text, too_large, *_ = snapshot.build_snapshot({"big": "y" * 5000, "small": "z"}, snapshot.is_identity_key, 1200, earlier)
+    assert too_large == ["big"], too_large
+    assert next(iter(earlier)) in text

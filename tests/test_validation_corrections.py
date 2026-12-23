@@ -285,3 +285,21 @@ def test_an_unknown_vehicle_battery_is_not_shown_as_full(open_app, module):  # n
     assert at.session_state["agv_fleet"][0]["battery"] is None
     if module == "AGV Fleet Dispatcher":
         assert next(m.value for m in at.metric if m.label == "Average Battery") == "Not known"
+
+
+def test_mrp_goes_through_every_level_of_the_bill_of_materials():
+    demand = pd.DataFrame({"Product": ["P"], "DemandQty": [10]})
+    bom = pd.DataFrame({"Parent": ["P", "C1"], "Component": ["C1", "R"], "QtyPer": [2, 4]})
+    out = mrp_explode(demand, bom)
+    need = dict(zip(out["Component"], out["Gross Requirement"]))
+    assert need == {"C1": 20, "R": 80} and out.set_index("Component")["Level"].to_dict() == {"C1": 1, "R": 2}
+
+
+def test_mrp_names_a_product_without_a_bill_of_materials_and_refuses_a_loop():
+    demand = pd.DataFrame({"Product": ["P", "BOUGHT"], "DemandQty": [1, 5]})
+    bom = pd.DataFrame({"Parent": ["P"], "Component": ["C"], "QtyPer": [1]})
+    out = mrp_explode(demand, bom)
+    assert out["Component"].tolist() == ["C"] and "BOUGHT" in out.attrs["warnings"][0]
+    loop = pd.DataFrame({"Parent": ["P", "C"], "Component": ["C", "P"], "QtyPer": [1, 1]})
+    with pytest.raises(ValueError, match="loops"):
+        mrp_explode(pd.DataFrame({"Product": ["P"], "DemandQty": [1]}), loop)

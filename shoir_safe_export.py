@@ -11,7 +11,7 @@ from typing import Any
 
 import pandas as pd
 
-_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠")
 _PLAIN_NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
@@ -54,10 +54,18 @@ def _holds_text(dtype: Any) -> bool:
     return dtype == object or isinstance(dtype, (pd.StringDtype, pd.CategoricalDtype))
 
 
+def _runs(text: str) -> bool:
+    return text.startswith(_FORMULA_STARTS) and not _PLAIN_NUMBER.fullmatch(text)
+
+
 def _inert(value: Any) -> Any:
-    if isinstance(value, str) and value.startswith(_FORMULA_STARTS) and not _PLAIN_NUMBER.fullmatch(value):
-        return "'" + value
-    return value
+    if not isinstance(value, str):
+        return value
+    # A reader that splits on ";" or a tab starts a new cell after it, so every part after the first is checked too.
+    parts = re.split(r"([;\t])", value)
+    parts[2::2] = ["'" + part if _runs(part) else part for part in parts[2::2]]
+    text = "".join(parts)
+    return "'" + text if _runs(value) else text
 
 
 def _inert_labels(labels: pd.Index) -> pd.Index:

@@ -146,7 +146,7 @@ def _flatten(values: Any) -> list[Any]:
 def _numeric(values: Any) -> list[float]:
     result = []
     for item in _flatten(values):
-        if isinstance(item, (bool, np.bool_)): continue
+        if isinstance(item, (bool, np.bool_, _BlankCell)): continue
         try: number = float(item)
         except (TypeError, ValueError): continue
         if math.isfinite(number): result.append(number)
@@ -159,10 +159,33 @@ def _excel_aggregate(name: str, values: Any) -> float:
     if name == "MIN": return float(min(nums)) if nums else math.nan
     if name == "MAX": return float(max(nums)) if nums else math.nan
     if name == "COUNT": return float(len(nums))
-    if name == "COUNTA": return float(sum(x not in (None, "") for x in _flatten(values)))
+    if name == "COUNTA": return float(sum(x not in (None, "") and not isinstance(x, _BlankCell) for x in _flatten(values)))
     raise ValueError(name)
 
+class _BlankCell(float):
+    """A single empty cell. It still adds as 0, as in Excel, but an engineering function refuses it."""
+
+    def __new__(cls) -> "_BlankCell":
+        return super().__new__(cls, 0.0)
+
+
+def _blank_input_check(name: str, args: list[Any], free_from: int = 0) -> None:
+    """Refuse a function that was given an empty cell as an input. Arguments before free_from are the only ones checked."""
+    for position, value in enumerate(args[:free_from] if free_from else args, start=1):
+        if isinstance(value, _BlankCell):
+            raise ValueError(f"{name} input {position} is an empty cell. Enter a value; an empty cell is not read as 0 here.")
+
+
+def _excel_round(value: Any, places: Any = 0) -> float:
+    """ROUND as Excel does it: a half goes away from zero (2.5 gives 3, -2.5 gives -3)."""
+    number, digits = float(value), int(places)
+    if not math.isfinite(number): raise ValueError("ROUND does not accept NaN or infinite values.")
+    return float(Decimal(f"{number:.15g}").quantize(Decimal(1).scaleb(-digits), ROUND_HALF_UP))
+
+
 def _formula_number(value: Any, name: str) -> float:
+    if isinstance(value, _BlankCell):
+        raise ValueError(f"{name} is an empty cell. Enter a value; an empty cell is not read as 0 here.")
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -205,6 +228,7 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
         if len(args) != 4: raise ValueError("CPK requires mean, standard deviation, LSL and USL.")
         mean, sigma, lsl, usl = [_formula_number(x, "Cpk input") for x in args]
         if sigma <= 0: raise ValueError("CPK standard deviation must be greater than zero.")
+        if lsl >= usl: raise ValueError("CPK needs the lower limit below the upper limit.")
         return min((usl - mean) / (3.0 * sigma), (mean - lsl) / (3.0 * sigma))
     if name == "EOQ":
         if len(args) != 3: raise ValueError("EOQ requires annual demand, ordering cost and holding cost.")
@@ -226,7 +250,7 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
         if len(args) < 2: raise ValueError("NPV requires discount rate and at least one cash-flow.")
         rate = _formula_number(args[0], "Discount rate")
         # Text is refused: skipping it would move every later cash flow one period earlier.
-        cashflows = [0.0 if x in (None, "") else _formula_number(x, "NPV cash flow") for x in _flatten(args[1:])]
+        cashflows = [0.0 if x in (None, "") or isinstance(x, _BlankCell) else _formula_number(x, "NPV cash flow") for x in _flatten(args[1:])]
         if rate <= -1.0: raise ValueError("NPV discount rate must be greater than -100%.")
         # Excel convention: the first value falls at the end of period 1.
         return sum(cf / ((1.0 + rate) ** period) for period, cf in enumerate(cashflows, start=1))
@@ -384,7 +408,9 @@ class SafeFormulaEngine:
             finally:
                 self._stack.discard(key)
         value = df.iloc[row, col]
-        return blank if pd.isna(value) else value
+        if pd.isna(value):
+            return _BlankCell() if blank == 0 else blank
+        return value
 
     def _range(self, sheet: str | None, ref_range: str) -> list[Any]:
         target = str(sheet or self._current_sheet)
@@ -459,10 +485,13 @@ class SafeFormulaEngine:
                 shared_names.add("CPK")
             if name in shared_names:
                 args = [self._eval_node(x, sheet) for x in node.args]
+                _blank_input_check(name, args)
                 from shoir_adoption_engine import evaluate_engineering_function
                 return evaluate_engineering_function(name, args)
             if name in {"OEE","TAKT_TIME","LITTLE_LAW","CPK","EOQ","SERVICE_LEVEL","CO2E","CONVERT","NPV","CAPEX_NPV","FORECAST_DEMAND","CAPACITY_GAP"}:
                 args = [self._eval_node(x, sheet) for x in node.args]
+                # NPV: only the rate must be filled; an empty cash-flow cell is a period with no cash flow.
+                _blank_input_check(name, args, free_from={"NPV": 1, "CAPEX_NPV": 2}.get(name, 0))
                 return _engineering_formula(name, args)
             if name == "IF":
                 if len(node.args) < 2: raise ValueError("IF requires a condition and true value.")
@@ -477,7 +506,7 @@ class SafeFormulaEngine:
             if name == "ABS": return abs(float(args[0]))
             if name == "SQRT": return math.sqrt(float(args[0]))
             if name == "POWER": return float(args[0]) ** float(args[1])
-            if name == "ROUND": return round(float(args[0]), int(args[1]) if len(args)>1 else 0)
+            if name == "ROUND": return _excel_round(args[0], args[1] if len(args)>1 else 0)
             if name == "MOD": return float(args[0]) % float(args[1])
             if name == "NOT": return not bool(args[0])
             if name == "AND": return all(bool(x) for x in args)
@@ -684,7 +713,7 @@ def _evaluate_row_expression(expression:str,row:Mapping[str,Any])->Any:
             if name=="ABS": return abs(float(args[0]))
             if name=="SQRT": return math.sqrt(float(args[0]))
             if name=="POWER": return float(args[0])**float(args[1])
-            if name=="ROUND": return round(float(args[0]),int(args[1]) if len(args)>1 else 0)
+            if name=="ROUND": return _excel_round(args[0], args[1] if len(args)>1 else 0)
             if name=="MIN": return min(_numeric(args)) if _numeric(args) else math.nan
             if name=="MAX": return max(_numeric(args)) if _numeric(args) else math.nan
             if name=="SUM": return sum(_numeric(args))
@@ -899,7 +928,7 @@ def _excel_formula(formula: str, sheet: str, engine: SafeFormulaEngine, sheet_na
     def same_rounding(number: ast.AST, digits: ast.AST) -> None:
         value, places = float(engine._eval_node(number, sheet)), int(engine._eval_node(digits, sheet))
         excel = Decimal(f"{value:.15g}").quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
-        if float(excel) != float(round(value, places)): raise ValueError("Excel rounds this half up, the workbook to the even digit")
+        if float(excel) != _excel_round(value, places): raise ValueError("Excel and the workbook round this differently")
 
     body = engine.parse(formula)
     found = reference(body)
