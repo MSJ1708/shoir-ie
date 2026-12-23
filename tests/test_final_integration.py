@@ -171,7 +171,11 @@ def test_canonical_control_tower_uses_real_entities(tmp_path, monkeypatch):
     ent.upsert_canonical_entity("alice", "Energy", "Electricity", "test", {"kwh": 1200}, workspace="plant-a")
     tower = ent.build_control_tower_health_from_canonical("alice", "plant-a")
     assert set(["Production", "Quality", "Energy"]).issubset(set(tower["Area"]))
-    assert float(tower.loc[tower["Area"].eq("Quality"), "Health %"].iloc[0]) == 100.0
+    # The records hold readings but state no condition, so there is no health figure to give.
+    quality = tower.loc[tower["Area"].eq("Quality")].iloc[0]
+    assert quality["Records"] == 1
+    assert quality["Status"] == "No health data"
+    assert quality["Health %"] != quality["Health %"]
     assert float(tower.loc[tower["Area"].eq("Production"), "Records"].iloc[0]) >= 1
 
 

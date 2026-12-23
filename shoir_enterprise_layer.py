@@ -33,6 +33,7 @@ from shoir_table_checks import duplicated_rows
 from shoir_records import connect_records, keep_account
 
 import shoir_connector_guard as connector_guard
+from shoir_safe_export import safe_csv
 
 try:
     from durable_account_store import _pg_connect, database_url, postgres_backend_configured
@@ -617,14 +618,72 @@ def canonical_health(username: str, workspace: str = "default") -> dict[str, Any
         "Quality","Maintenance","Energy","Cost","Scenario","Decision","Outcome",
     }])
     return {
-        "status": "Healthy" if manifest["entity_count"] > 0 else "No Data",
+        # This says whether records exist. It says nothing about the condition of the plant.
+        "status": "Records present" if manifest["entity_count"] > 0 else "No Data",
         "coverage": round(observed_types / required * 100.0, 1),
         **manifest,
     }
 
 
+_FAULT_WORDS = frozenset(
+    "critical failed failure failures fail failing fault faults faulted faulty down breakdown broken error errors "
+    "offline alarm alarms emergency unhealthy abnormal inoperable stopped tripped collision attention".split()
+)
+_WARNING_WORDS = frozenset("warning warnings warn degraded review poor overdue marginal maintenance standby idle paused".split())
+_HEALTHY_WORDS = frozenset("healthy normal ok okay good running operating operational optimal stable".split())
+_NEGATIONS = frozenset("no not non without never zero 0".split())
+_STATE_FIELDS = ("status", "state", "condition", "health", "health status", "alarm", "alarm state")
+NO_HEALTH_DATA = "No health data"
+
+
+def recorded_health_state(text: Any, extra_healthy: Sequence[str] = ()) -> Optional[str]:
+    """Read a written state as "Attention", "Review" or "Healthy". Return None when it says nothing about health.
+
+    Whole words are compared, so "abnormal" is not "normal". The worst word wins. "not running"
+    counts as a fault, and "no fault" is left out because it does not say that the item is well.
+    """
+    words = re.findall(r"[a-z]+|\d+", str(text or "").casefold())
+    healthy = _HEALTHY_WORDS | frozenset(extra_healthy)
+    found: set[str] = set()
+    for index, word in enumerate(words):
+        negated = bool(_NEGATIONS & set(words[max(0, index - 2):index])) or words[index + 1:index + 2] == ["free"]
+        if word in healthy:
+            found.add("Attention" if negated else "Healthy")
+        elif word in _FAULT_WORDS and not negated:
+            found.add("Attention")
+        elif word in _WARNING_WORDS and not negated:
+            found.add("Review")
+    return next((level for level in ("Attention", "Review", "Healthy") if level in found), None)
+
+
+def _entity_health_state(record: Mapping[str, Any]) -> Optional[str]:
+    """Worst state that a canonical record states about itself, in its status or its state fields."""
+    texts = [record.get("status"), record.get("state")]
+    payload = record.get("state_json")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            texts.append(payload)
+    if isinstance(payload, str):
+        texts.append(payload)
+    if isinstance(payload, Mapping):
+        for key, value in payload.items():
+            name = str(key).casefold().replace("_", " ").strip()
+            if name in _STATE_FIELDS and isinstance(value, str):
+                texts.append(value)
+            elif name in {"alarm", "alarm state", "fault"} and value is True:
+                texts.append("alarm")
+    levels = {recorded_health_state(text) for text in texts if isinstance(text, str)}
+    return next((level for level in ("Attention", "Review", "Healthy") if level in levels), None)
+
+
 def build_control_tower_health_from_canonical(username: str, workspace: str = "default") -> pd.DataFrame:
-    """Build the Control Tower from the durable canonical industrial state."""
+    """Build the Control Tower from the state recorded for each item.
+
+    "Health %" is the share of items with a recorded state that are in a healthy one. It is
+    blank when no item states its condition: the absence of an alert is not evidence of health.
+    """
     entities = canonical_entities_frame(username, workspace, limit=5000)
     events = canonical_events_frame(username, workspace, limit=10000)
     domain_types = {
@@ -652,20 +711,34 @@ def build_control_tower_health_from_canonical(username: str, workspace: str = "d
             if not alert_events.empty and related_ids else pd.DataFrame()
         )
         alerts = int(len(domain_events))
+        states = [_entity_health_state(record) for record in subset.to_dict("records")]
+        known = [state for state in states if state]
+        counts = {level: known.count(level) for level in ("Attention", "Review", "Healthy")}
+        score = counts["Healthy"] * 100.0 / len(known) if known else np.nan
         if records == 0:
-            status, score = "No Data", 0.0
-        elif alerts:
-            status, score = "Attention", 35.0
+            status = "No Data"
+        elif alerts or counts["Attention"]:
+            status = "Attention"
+        elif not known:
+            status = NO_HEALTH_DATA
+        elif counts["Review"] or len(known) < records:
+            status = "Review"
         else:
-            status, score = "Healthy", 100.0
+            status = "Healthy"
+        signal = (
+            f"{len(known)} of {records} records state their condition: {counts['Healthy']} healthy, "
+            f"{counts['Review']} to review, {counts['Attention']} in fault."
+            if known else f"{records} records, none states its condition."
+        )
         rows.append({
             "Area": domain,
             "Status": status,
             "Health %": score,
             "Records": records,
             "Alerts": alerts,
+            "Records with a stated condition": len(known),
             "Last Update": str(subset["updated_at"].max()) if not subset.empty else "—",
-            "Signal": "Canonical Digital Thread" if records else "No canonical entity mapped",
+            "Signal": signal if records else "No canonical entity mapped",
         })
     return pd.DataFrame(rows)
 
@@ -875,16 +948,15 @@ def twin_replay(username: str, scenario_name: Optional[str] = None, workspace: s
 
 
 def _status_from_health(status: str, alerts: int = 0, records: int = 0) -> str:
-    s = str(status or "").lower()
-    if alerts > 0 or any(x in s for x in ("critical", "error", "offline", "failed")):
+    stated = recorded_health_state(status)
+    if alerts > 0 or stated == "Attention":
         return "Attention"
-    if "warn" in s or "review" in s:
+    if stated == "Review":
         return "Review"
     if records <= 0:
         return "No Data"
-    if any(x in s for x in ("ready", "online", "connected", "healthy", "operational")):
-        return "Healthy"
-    return "Ready"
+    # "Ready" or "Connected" says that records exist, not that the area is healthy.
+    return stated or NO_HEALTH_DATA
 
 
 def build_control_tower_health(state: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
@@ -2209,7 +2281,7 @@ def build_research_paper_bundle(
         for label, frame in tables:
             csv_name = safe_module + "_" + re.sub(r"[^A-Za-z0-9]+", "_", str(label)).strip("_").lower() + ".csv"
             data = frame.copy() if isinstance(frame, pd.DataFrame) else pd.DataFrame()
-            zf.writestr(csv_name, data.to_csv(index=False).encode("utf-8"))
+            zf.writestr(csv_name, safe_csv(data, index=False).encode("utf-8"))
             latex.append(r"\subsection*{" + str(label).replace("&", r"\&") + r"}")
             latex.append(r"Source table: \texttt{" + csv_name.replace("_", r"\_") + r"}\\")
             latex.append("Rows: " + str(len(data)) + r"\\")
@@ -2408,8 +2480,9 @@ _BASE_CONTROL_TOWER_HEALTH = build_control_tower_health
 
 def build_control_tower_health(state: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
     df = _BASE_CONTROL_TOWER_HEALTH(state)
-    score_map = {"Healthy": 100, "Ready": 85, "Review": 65, "Attention": 35, "No Data": 0}
-    df.insert(len(df.columns), "Health Score", df["Health"].map(score_map).fillna(50).astype(float))
+    # An area with no data or no stated condition has no score, so it stays blank.
+    score_map = {"Healthy": 100, "Review": 65, "Attention": 35}
+    df.insert(len(df.columns), "Health Score", df["Health"].map(score_map).astype(float))
     return df
 
 # ---------------------------------------------------------------------------

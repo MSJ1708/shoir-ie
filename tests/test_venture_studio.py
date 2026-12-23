@@ -115,7 +115,8 @@ def test_value_summary_does_not_treat_unpriced_measurements_as_economic_value():
     assert result["measured_rows"] == 1
     assert result["priced_rows"] == 0
     assert result["annualized_benefit"] == 0
-    assert result["roi_percent"] == 0
+    # Nothing is priced, so the return is unknown. A 0% return would be a finding.
+    assert np.isnan(result["roi_percent"])
 
 def test_quality_evidence_calculates_error_detection_and_rework_avoided():
     result = vs.quality_evidence_calculation({
@@ -164,7 +165,8 @@ def test_value_summary_blocks_silent_mixed_currency_aggregation():
     assert result["priced_rows"] == 2
     assert result["mixed_currency"] == 1.0
     assert result["annualized_benefit"] == 0.0
-    assert result["roi_percent"] == 0.0
+    # Two currencies cannot be added, so the return is unknown and not 0%.
+    assert np.isnan(result["roi_percent"])
     assert result["currency"] == "MIXED"
 
 

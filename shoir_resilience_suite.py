@@ -18,6 +18,7 @@ from shoir_records import connect_records
 import numpy as np
 import pandas as pd
 from scipy.optimize import Bounds, LinearConstraint, milp
+from shoir_safe_export import safe_csv
 
 
 GLOBAL_SUPPLY = "Autonomous Global Supply Chain & Resilient Logistics Network"
@@ -34,7 +35,7 @@ MODULE_DEFINITIONS = {
         "tier": "Enterprise", "category": "Supply Chain Resilience",
         "when": "Stress-test multi-supplier supply networks against capacity loss, lead-time variation, demand shocks, carbon cost and supplier risk.",
         "example": "Edit supplier capacity and destination demand, disable a supplier, then compare allocations, shortages, modeled cost and emissions proxy.",
-        "kpis": ("Service level", "Unmet demand", "Modeled cost", "Carbon proxy"),
+        "kpis": ("On-time service", "Unmet demand", "Modeled cost", "Carbon proxy"),
     },
     CLOSED_LOOP: {
         "tier": "Enterprise", "category": "Circular Manufacturing",
@@ -87,6 +88,42 @@ def _clean_table(frame: pd.DataFrame, required: Sequence[str]) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
+def _reading(frame: pd.DataFrame, field: str, low: float = 0.0, high: float = math.inf) -> pd.Series:
+    """Read a number and keep blank, text, infinite or out-of-range entries as missing, never as zero."""
+    if field not in frame.columns:
+        return pd.Series(np.nan, index=frame.index, dtype=float)
+    values = pd.to_numeric(frame[field], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    return values.where(values.between(low, high))
+
+
+def _filled_rows(frame: Any) -> pd.DataFrame:
+    """Copy a table without the empty rows that the table editor adds."""
+    if not isinstance(frame, pd.DataFrame):
+        return pd.DataFrame()
+    return frame.dropna(how="all").reset_index(drop=True)
+
+
+def _input_gaps(frame: pd.DataFrame, names: Sequence[str], fields: Sequence[str]) -> list[str]:
+    """List each blank or unusable entry as "name: field"."""
+    return [
+        f"{name}: {field}" for field in fields
+        for name, missing in zip(names, _reading(frame, field).isna()) if missing
+    ]
+
+
+ALLOCATION_BEST_FOUND = "Best found within the time limit (not proven optimal)"
+
+
+def _allocation_metrics(**known: float) -> dict[str, float]:
+    """Fill the allocation figures. A figure that is not known stays NaN and is shown as n/a."""
+    keys = (
+        "total_demand", "delivered", "on_time_units", "late_units", "timing_unknown_units", "unmet_demand",
+        "not_served_on_time", "service_level_pct", "delivered_pct", "modeled_cost", "carbon_proxy_kg",
+        "weighted_objective", "capacity_total", "local_content_proxy_pct", "optimality_gap_pct",
+    )
+    return {key: float(known.get(key, math.nan)) for key in keys}
+
+
 def solve_transport_allocation(
     suppliers: pd.DataFrame,
     demands: pd.DataFrame,
@@ -101,14 +138,20 @@ def solve_transport_allocation(
     local_content_weight: float = 0.0,
     route_adjustments: Mapping[tuple[str, str], float] | None = None,
     integer_units: bool = True,
+    allow_late_routes: bool = False,
+    time_limit_seconds: float = 10.0,
 ) -> dict[str, Any]:
     """Solve a transportation MILP/LP with explicit shortage variables and finite penalties.
 
-    The shortage variables ensure the model stays feasible when demand exceeds capacity;
-    shortages are visible outputs and never silently treated as delivered units.
+    A route is on time when the supplier's lead days are no more than the destination's
+    due days. Late routes are not used unless ``allow_late_routes`` is true, and late
+    units never count as service: ``service_level_pct`` is on-time units over demand.
+    ``delivered`` counts everything that arrives and ``unmet_demand`` what never arrives.
+    A blank lead time or due date means that the route cannot be shown to be on time.
     """
     supplier_required = ("Capacity", "Unit Cost", "Lead Days", "Risk %", "Carbon kg/unit", "Local Share %")
     demand_required = ("Demand", "Priority", "Due Days")
+    suppliers, demands = _filled_rows(suppliers), _filled_rows(demands)
     s = _clean_table(suppliers, supplier_required)
     d = _clean_table(demands, demand_required)
     d_names = d["Destination"].astype(str).tolist() if "Destination" in d.columns else [f"Destination {i+1}" for i in range(len(d))]
@@ -116,33 +159,39 @@ def solve_transport_allocation(
     if integer_units:
         raw_demand = np.ceil(np.maximum(0.0, raw_demand) - 1e-9)
     priorities = np.clip(_number(d, "Priority", 1.0).to_numpy(), 1.0, 5.0)
-    due = _number(d, "Due Days").to_numpy()
+    due = _reading(demands, "Due Days").to_numpy()
+    demand_known = _reading(demands, "Demand").notna().to_numpy()
+    gaps = _input_gaps(demands, d_names, demand_required)
     if d.empty:
         return {
             "status": "No demand data", "routes": pd.DataFrame(),
-            "shortages": pd.DataFrame(columns=["Destination", "Demand", "Fulfilled", "Shortage", "Service %", "Priority", "Due days"]),
-            "supplier_summary": pd.DataFrame(),
-            "metrics": {"total_demand": 0.0, "delivered": 0.0, "unmet_demand": 0.0, "service_level_pct": 100.0, "modeled_cost": 0.0, "carbon_proxy_kg": 0.0, "weighted_objective": 0.0},
+            "shortages": pd.DataFrame(columns=["Destination", "Demand", "Fulfilled", "On time", "Late", "Shortage", "Service %", "Delivered %", "Priority", "Due days"]),
+            "supplier_summary": pd.DataFrame(), "data_gaps": gaps, "unreachable_on_time": [],
+            "metrics": _allocation_metrics(total_demand=0.0, delivered=0.0, on_time_units=0.0, late_units=0.0, unmet_demand=0.0, modeled_cost=0.0, carbon_proxy_kg=0.0),
             "message": "Add at least one demand destination to run an allocation.",
         }
     if s.empty:
         total_demand = float(raw_demand.sum())
+        no_service = np.where(demand_known & (raw_demand > 0), 0.0, np.nan)
         shortage_df = pd.DataFrame({
-            "Destination": d_names, "Demand": raw_demand, "Fulfilled": np.zeros(len(d)),
+            "Destination": d_names, "Demand": np.where(demand_known, raw_demand, np.nan), "Fulfilled": np.zeros(len(d)),
+            "On time": np.zeros(len(d)), "Late": np.zeros(len(d)),
             "Shortage": raw_demand.copy(),
-            "Service %": np.where(raw_demand > 0, 0.0, 100.0), "Priority": priorities, "Due days": due,
+            "Service %": no_service, "Delivered %": no_service, "Priority": priorities, "Due days": due,
         })
         return {
             "status": "No suppliers available", "routes": pd.DataFrame(),
             "shortages": shortage_df, "supplier_summary": pd.DataFrame(
                 columns=["Supplier", "Effective capacity", "Allocated", "Idle capacity", "Utilization %", "Status"]
             ),
-            "metrics": {
-                "total_demand": total_demand, "delivered": 0.0, "unmet_demand": total_demand,
-                "service_level_pct": 100.0 if total_demand <= 0 else 0.0,
-                "modeled_cost": 0.0, "carbon_proxy_kg": 0.0, "weighted_objective": 0.0,
-                "capacity_total": 0.0, "local_content_proxy_pct": 0.0,
-            },
+            "data_gaps": gaps, "unreachable_on_time": [n for n, q in zip(d_names, raw_demand) if q > 0],
+            "metrics": _allocation_metrics(
+                total_demand=total_demand, delivered=0.0, on_time_units=0.0, late_units=0.0, timing_unknown_units=0.0,
+                unmet_demand=total_demand, not_served_on_time=total_demand,
+                service_level_pct=0.0 if total_demand > 0 and demand_known.all() else math.nan,
+                delivered_pct=0.0 if total_demand > 0 and demand_known.all() else math.nan,
+                modeled_cost=0.0, carbon_proxy_kg=0.0, capacity_total=0.0,
+            ),
             "message": "No suppliers are available. All demand is shown as unmet rather than silently removed.",
         }
 
@@ -156,6 +205,14 @@ def solve_transport_allocation(
         raw_demand = np.ceil(np.maximum(0.0, raw_demand) - 1e-9)
     routes_adjust = route_adjustments or {}
     ns, nd = len(s), len(d)
+    gaps = _input_gaps(suppliers, s_names, supplier_required) + gaps
+    lead_days = _reading(suppliers, "Lead Days").to_numpy()
+    # A comparison with a missing value is False, so an unknown date is never "on time".
+    on_time = lead_days[:, None] <= due[None, :] + 1e-9
+    timing_known = np.isfinite(lead_days)[:, None] & np.isfinite(due)[None, :]
+    allowed = np.ones((ns, nd), dtype=bool) if allow_late_routes else on_time
+    reachable = (on_time & (effective_capacity > 0)[:, None]).any(axis=0)
+    unreachable = [name for name, ok, qty in zip(d_names, reachable, raw_demand) if qty > 0 and not ok]
     shipment_count = ns * nd
     c_ship = []
     maximum_unit_cost = max(1.0, float(_number(s, "Unit Cost").max()) if ns else 1.0)
@@ -181,7 +238,11 @@ def solve_transport_allocation(
                 + localization_penalty + adjusted
             )
     shortage_penalty = max(1000.0, (max(c_ship, default=1.0) + 1.0) * 100.0)
-    objective = np.asarray(c_ship + [shortage_penalty * (1.0 + p / 5.0) for p in priorities], dtype=float)
+    destination_weight = shortage_penalty * (1.0 + priorities / 5.0)
+    # A late unit costs half as much as a missing one. The weights run from 1.2 to 2.0, so
+    # an on-time unit anywhere (at least 1.2) is worth more than a late one (at most 1.0).
+    late_cost = np.where(on_time, 0.0, 0.5 * destination_weight[None, :])
+    objective = np.concatenate([np.asarray(c_ship, dtype=float) + late_cost.ravel(), destination_weight])
 
     a_ub = np.zeros((ns, shipment_count + nd), dtype=float)
     for i in range(ns):
@@ -201,26 +262,45 @@ def solve_transport_allocation(
         result = milp(
             c=objective,
             integrality=integrality,
-            bounds=Bounds(np.zeros(shipment_count + nd), np.full(shipment_count + nd, np.inf)),
+            bounds=Bounds(
+                np.zeros(shipment_count + nd),
+                np.concatenate([np.where(allowed.ravel(), np.inf, 0.0), np.full(nd, np.inf)]),
+            ),
             constraints=LinearConstraint(constraint_matrix, lower_bounds, upper_bounds),
-            options={"time_limit": 10.0},
+            # Without this, HiGHS may stop 0.01% short of the best answer and still say optimal.
+            options={"time_limit": float(time_limit_seconds), "mip_rel_gap": 0.0},
         )
     except Exception as exc:
         return {
             "status": f"Solver issue: {type(exc).__name__}",
             "routes": pd.DataFrame(), "shortages": pd.DataFrame(), "supplier_summary": pd.DataFrame(),
-            "metrics": {"service_level_pct": 0.0, "unmet_demand": float(raw_demand.sum())},
+            "data_gaps": gaps, "unreachable_on_time": unreachable,
+            "metrics": _allocation_metrics(total_demand=float(raw_demand.sum())),
             "message": "The optimizer could not solve these inputs. Review values and try again.",
         }
 
-    if not result.success:
+    # Status 0 is a proven optimum. Status 1 is a time limit: use the answer only if it holds up.
+    solution = None if result.x is None else np.asarray(result.x, dtype=float)
+    if solution is not None and integer_units:
+        solution = np.round(solution)
+    feasible = solution is not None and bool(np.isfinite(solution).all())
+    if feasible:
+        x = solution[:shipment_count].reshape((ns, nd))
+        shortage_values = solution[shipment_count:]
+        tolerance = 1e-6 * max(1.0, float(raw_demand.max(initial=0.0)), float(effective_capacity.max(initial=0.0)))
+        feasible = (
+            bool((solution >= -tolerance).all())
+            and bool((x.sum(axis=1) <= effective_capacity + tolerance).all())
+            and bool((np.abs(x.sum(axis=0) + shortage_values - raw_demand) <= tolerance).all())
+            and bool((x[~allowed] <= tolerance).all())
+        )
+    if not feasible or result.status not in (0, 1):
         return {
             "status": f"Solver issue: {result.message}", "routes": pd.DataFrame(), "shortages": pd.DataFrame(),
-            "supplier_summary": pd.DataFrame(), "metrics": {"service_level_pct": 0.0, "unmet_demand": float(raw_demand.sum())},
+            "supplier_summary": pd.DataFrame(), "data_gaps": gaps, "unreachable_on_time": unreachable,
+            "metrics": _allocation_metrics(total_demand=float(raw_demand.sum())),
             "message": "The optimizer could not solve these inputs. Review values and try again.",
         }
-    x = result.x[:shipment_count].reshape((ns, nd))
-    shortage_values = result.x[shipment_count:]
     routes = []
     for i in range(ns):
         for j in range(nd):
@@ -228,17 +308,24 @@ def solve_transport_allocation(
             if qty > 1e-6:
                 routes.append({
                     "Supplier": s_names[i], "Destination": d_names[j], "Allocated units": qty,
-                    "Unit cost": float(s.iloc[i]["Unit Cost"]), "Lead days": float(s.iloc[i]["Lead Days"]),
+                    "Unit cost": float(s.iloc[i]["Unit Cost"]), "Lead days": float(lead_days[i]), "Due days": float(due[j]),
+                    "Arrival": "On time" if on_time[i, j] else ("Late" if timing_known[i, j] else "Timing unknown"),
                     "Risk %": float(s.iloc[i]["Risk %"]), "Carbon kg/unit": float(s.iloc[i]["Carbon kg/unit"]),
                     "Local share %": float(s.iloc[i]["Local Share %"]), "Weighted route score": float(c_ship[i * nd + j]),
                 })
-    route_df = pd.DataFrame(routes, columns=["Supplier", "Destination", "Allocated units", "Unit cost", "Lead days", "Risk %", "Carbon kg/unit", "Local share %", "Weighted route score"])
+    route_df = pd.DataFrame(routes, columns=["Supplier", "Destination", "Allocated units", "Unit cost", "Lead days", "Due days", "Arrival", "Risk %", "Carbon kg/unit", "Local share %", "Weighted route score"])
     shipped_by_dest = x.sum(axis=0)
+    on_time_by_dest = np.where(on_time, x, 0.0).sum(axis=0)
+    late_by_dest = np.where(~on_time & timing_known, x, 0.0).sum(axis=0)
+    rated = demand_known & (raw_demand > 0)
     shortage_df = pd.DataFrame({
-        "Destination": d_names, "Demand": raw_demand, "Fulfilled": shipped_by_dest,
+        "Destination": d_names, "Demand": np.where(demand_known, raw_demand, np.nan), "Fulfilled": shipped_by_dest,
+        "On time": on_time_by_dest, "Late": late_by_dest,
         "Shortage": shortage_values,
-        "Service %": np.divide(shipped_by_dest * 100.0, raw_demand, out=np.full(nd, 100.0), where=raw_demand > 0),
+        "Service %": np.divide(on_time_by_dest * 100.0, raw_demand, out=np.full(nd, np.nan), where=rated),
+        "Delivered %": np.divide(shipped_by_dest * 100.0, raw_demand, out=np.full(nd, np.nan), where=rated),
         "Priority": priorities, "Due days": due,
+        "Can be reached on time": np.where(np.isfinite(due), np.where(reachable, "Yes", "No"), "No due date"),
     })
     used = x.sum(axis=1)
     supplier_summary = pd.DataFrame({
@@ -255,24 +342,45 @@ def solve_transport_allocation(
     if not route_df.empty:
         carbon = float((route_df["Allocated units"] * route_df["Carbon kg/unit"]).sum())
         cost = float((route_df["Allocated units"] * route_df["Unit cost"]).sum())
-    metrics = {
-        "total_demand": total_demand, "delivered": delivered, "unmet_demand": unmet,
-        "service_level_pct": 100.0 if total_demand <= 0 else delivered * 100.0 / total_demand,
-        "modeled_cost": cost, "carbon_proxy_kg": carbon, "weighted_objective": float(result.fun),
-        "capacity_total": float(effective_capacity.sum()),
-        "local_content_proxy_pct": (
+    on_time_total = float(on_time_by_dest.sum())
+    late_total = float(late_by_dest.sum())
+    # With a blank demand the real need is unknown, so no overall percentage is given.
+    percentages_known = total_demand > 0 and bool(demand_known.all())
+    proven = result.status == 0
+    gap = getattr(result, "mip_gap", None)
+    metrics = _allocation_metrics(
+        total_demand=total_demand, delivered=delivered, on_time_units=on_time_total, late_units=late_total,
+        timing_unknown_units=max(0.0, delivered - on_time_total - late_total), unmet_demand=unmet,
+        not_served_on_time=max(0.0, total_demand - on_time_total),
+        service_level_pct=on_time_total * 100.0 / total_demand if percentages_known else math.nan,
+        delivered_pct=delivered * 100.0 / total_demand if percentages_known else math.nan,
+        modeled_cost=cost, carbon_proxy_kg=carbon, weighted_objective=float(result.fun),
+        capacity_total=float(effective_capacity.sum()),
+        local_content_proxy_pct=(
             0.0 if delivered <= 0 else float(
                 (route_df["Allocated units"] * route_df["Local share %"]).sum() / delivered
             )
         ) if not route_df.empty else 0.0,
+        optimality_gap_pct=0.0 if proven else (math.nan if gap is None else float(gap) * 100.0),
+    )
+    message = (
+        "Optimal allocation found." if proven
+        else f"Best allocation found within {float(time_limit_seconds):g} seconds. A better one may exist."
+    ) + (
+        " Late deliveries are allowed and are not counted as service." if allow_late_routes
+        else " Only routes that arrive by the due date are used."
+    ) + " Unmet demand is shown."
+    return {
+        "status": "Optimal" if proven else ALLOCATION_BEST_FOUND, "routes": route_df, "shortages": shortage_df,
+        "supplier_summary": supplier_summary, "metrics": metrics, "message": message,
+        "data_gaps": gaps, "unreachable_on_time": unreachable,
     }
-    return {"status": "Optimal", "routes": route_df, "shortages": shortage_df, "supplier_summary": supplier_summary, "metrics": metrics, "message": "Optimal allocation found; any unmet demand is shown explicitly."}
 
 
 def simulate_disruption_scenarios(
     suppliers: pd.DataFrame, demands: pd.DataFrame, *, iterations: int = 50, seed: int = 17,
     outage_probability: float = 0.12, demand_cv: float = 0.12, integer_units: bool = True,
-    local_content_weight: float = 0.0,
+    local_content_weight: float = 0.0, allow_late_routes: bool = False,
 ) -> pd.DataFrame:
     """Small, reproducible Monte Carlo stress-test over synthetic supply shocks."""
     rng = np.random.default_rng(int(seed))
@@ -285,11 +393,11 @@ def simulate_disruption_scenarios(
         disabled = [name for name in names if rng.random() < outage_probability]
         demand_factor = max(0.0, float(rng.normal(1.0, demand_cv)))
         cap_factor = float(np.clip(rng.normal(0.94, 0.10), 0.20, 1.15))
-        result = solve_transport_allocation(suppliers, demands, disabled_suppliers=disabled, capacity_scale=cap_factor, demand_scale=demand_factor, integer_units=integer_units, local_content_weight=local_content_weight)
+        result = solve_transport_allocation(suppliers, demands, disabled_suppliers=disabled, capacity_scale=cap_factor, demand_scale=demand_factor, integer_units=integer_units, local_content_weight=local_content_weight, allow_late_routes=allow_late_routes)
         m = result["metrics"]
         rows.append({
-            "Iteration": iteration, "Service %": float(m.get("service_level_pct", 0.0)),
-            "Shortage units": float(m.get("unmet_demand", 0.0)),
+            "Iteration": iteration, "Service %": m["service_level_pct"], "Delivered %": m["delivered_pct"],
+            "Shortage units": m["unmet_demand"], "Late units": m["late_units"], "Solver status": result["status"],
             "Capacity factor": cap_factor, "Demand factor": demand_factor,
             "Disabled suppliers": ", ".join(disabled) if disabled else "None",
         })
@@ -340,11 +448,23 @@ def analyze_closed_loop(
     return {"results": result, "metrics": metrics}
 
 
+REFERENCE_CAR_SHARE_PCT = 62.0
+
+
 def analyze_urban_mobility(
     junctions: pd.DataFrame, *, car_mode_share_pct: float = 62.0, signal_efficiency_gain_pct: float = 8.0,
     transit_capacity_gain_pct: float = 15.0, demand_shock_pct: float = 0.0,
+    reference_car_share_pct: float = REFERENCE_CAR_SHARE_PCT,
 ) -> dict[str, Any]:
-    df = junctions.copy(deep=True)
+    """Estimate capacity use, delay and emissions for a change in demand and mode share.
+
+    Emissions scale with car trips, served or queued, against today's trips: the entered
+    demand at ``reference_car_share_pct``. Served trips alone would hold emissions flat once
+    a road is full, which is when queues grow.
+    """
+    if not (math.isfinite(reference_car_share_pct) and 0 < reference_car_share_pct <= 100):
+        raise ValueError("The reference car share must be above 0% and no more than 100%.")
+    df = _filled_rows(junctions)
     fields = ("Passenger demand/hr", "Road capacity/hr", "Transit capacity/hr", "Signal efficiency %", "Baseline delay min", "Emissions kg/hr")
     df = _clean_table(df, fields)
     car_share = float(np.clip(car_mode_share_pct, 0, 100)) / 100.0
@@ -365,7 +485,7 @@ def analyze_urban_mobility(
     baseline_delay = _number(df, "Baseline delay min")
     modeled_delay = baseline_delay * (1.0 + np.maximum(0.0, road_util / 100.0 - 0.75) * 2.0)
     emission_baseline = _number(df, "Emissions kg/hr")
-    modeled_emissions = emission_baseline * (road_flow / np.maximum(1.0, demand * 0.62))
+    modeled_emissions = emission_baseline * (demand_factor * car_share / (float(reference_car_share_pct) / 100.0))
     result = df.copy()
     result["Demand after shock/hr"] = demand
     result["Road flow/hr"] = road_flow
@@ -378,7 +498,7 @@ def analyze_urban_mobility(
     total_demand = float(demand.sum())
     served = float((road_served + transit_served).sum())
     metrics = {
-        "served_demand_pct": 100.0 if total_demand <= 0 else served * 100.0 / total_demand,
+        "served_demand_pct": math.nan if total_demand <= 0 else served * 100.0 / total_demand,
         "served_passengers_hr": served, "demand_passengers_hr": total_demand,
         "average_delay_min": 0.0 if len(result) == 0 else float(modeled_delay.mean()),
         "maximum_road_utilization_pct": 0.0 if len(result) == 0 else float(road_util.max()),
@@ -389,47 +509,127 @@ def analyze_urban_mobility(
     return {"results": result, "metrics": metrics}
 
 
-def score_asset_health(assets: pd.DataFrame, *, telemetry_dropout_pct: float = 0.0, disruption_pct: float = 0.0, mode: str = "Edge") -> dict[str, Any]:
-    df = assets.copy(deep=True)
-    fields = ("Vibration mm/s", "Temperature C", "Operating load %", "Availability %", "Alternate capacity %")
-    df = _clean_table(df, fields)
-    vibration = np.clip(_number(df, "Vibration mm/s") / 12.0, 0.0, 1.5)
-    temperature = np.clip((_number(df, "Temperature C") - 20.0) / 100.0, 0.0, 1.5)
-    load = np.clip(_number(df, "Operating load %") / 100.0, 0.0, 1.0)
-    availability_loss = np.clip(1.0 - _number(df, "Availability %") / 100.0, 0.0, 1.0)
-    risk = np.clip(100.0 * (0.30 * vibration / 1.5 + 0.25 * temperature / 1.5 + 0.20 * load + 0.25 * availability_loss), 0.0, 100.0)
-    score = 100.0 - risk
+# Starting values so that the screen can raise an alarm before anyone sets limits. They are
+# not taken from a standard: the right limit depends on the machine class and its mounting.
+STARTING_VIBRATION_LIMIT_MM_S = 7.1
+STARTING_TEMPERATURE_LIMIT_C = 80.0
+HIGH_RISK_INDEX = 65.0
+# Share of a simulated telemetry gap that edge buffering is assumed to recover.
+EDGE_BUFFER_RECOVERY = 0.45
+
+
+def score_asset_health(
+    assets: pd.DataFrame, *, telemetry_dropout_pct: float = 0.0, disruption_pct: float = 0.0, mode: str = "Edge",
+    vibration_limit_mm_s: float = STARTING_VIBRATION_LIMIT_MM_S,
+    temperature_limit_c: float = STARTING_TEMPERATURE_LIMIT_C, limits_confirmed: bool = False,
+) -> dict[str, Any]:
+    """Screen assets for alarms first, then give a rough risk index.
+
+    A vibration or temperature reading at or above its limit raises an alarm by itself. The
+    limit comes from the asset's own row ("Vibration limit mm/s", "Temperature limit C") or,
+    when that is blank, from the general limit passed in. The index needs all four readings:
+    an asset with a missing reading has no index and is reported as "Insufficient data".
+    """
+    general = {"Vibration mm/s": float(vibration_limit_mm_s), "Temperature C": float(temperature_limit_c)}
+    if not all(math.isfinite(limit) and limit > 0 for limit in general.values()):
+        raise ValueError("Alarm limits must be numbers above zero.")
+    df = _filled_rows(assets)
+    readings = {
+        "Vibration mm/s": _reading(df, "Vibration mm/s"),
+        "Temperature C": _reading(df, "Temperature C", low=-273.15),
+        "Operating load %": _reading(df, "Operating load %"),
+        "Availability %": _reading(df, "Availability %", high=100.0),
+    }
     dropout = float(np.clip(telemetry_dropout_pct, 0.0, 100.0))
-    disruption = float(np.clip(disruption_pct, 0.0, 100.0)) / 100.0
-    alternate = _number(df, "Alternate capacity %") / 100.0
-    available = np.clip(_number(df, "Availability %") / 100.0 * (1.0 - disruption) + alternate * disruption, 0.0, 1.0)
-    if str(mode).lower() == "edge":
-        telemetry_coverage = 100.0 - dropout * 0.55
-    else:
-        telemetry_coverage = 100.0 - dropout
+    edge = str(mode).lower() == "edge"
+    received_share = 1.0 - dropout / 100.0 * ((1.0 - EDGE_BUFFER_RECOVERY) if edge else 1.0)
+
+    missing = pd.DataFrame({name: values.isna() for name, values in readings.items()}, index=df.index)
+    vibration = np.clip(readings["Vibration mm/s"] / 12.0, 0.0, 1.5)
+    temperature = np.clip((readings["Temperature C"] - 20.0) / 100.0, 0.0, 1.5)
+    load = np.clip(readings["Operating load %"] / 100.0, 0.0, 1.0)
+    availability_loss = 1.0 - readings["Availability %"] / 100.0
+    # NaN in any reading carries through, so an incomplete asset gets no index.
+    risk = np.clip(100.0 * (0.30 * vibration / 1.5 + 0.25 * temperature / 1.5 + 0.20 * load + 0.25 * availability_loss), 0.0, 100.0)
+    if received_share <= 0:
+        risk = risk * np.nan
+    score = 100.0 - risk
+
     result = df.copy()
+    alarm = pd.Series(False, index=df.index)
+    reasons = pd.Series("", index=df.index, dtype=object)
+    on_general_limit = pd.Series(False, index=df.index)
+    for name, own_column, unit in (
+        ("Vibration mm/s", "Vibration limit mm/s", "mm/s"), ("Temperature C", "Temperature limit C", "°C"),
+    ):
+        own = _reading(df, own_column)
+        own = own.where(own > 0)
+        used = own.fillna(general[name])
+        breach = readings[name] >= used
+        label = name.split(" ")[0]
+        for row in df.index[breach]:
+            text = f"{label} {readings[name][row]:g} {unit} is at or above the {used[row]:g} {unit} limit"
+            reasons[row] = f"{reasons[row]}; {text}" if reasons[row] else text
+        alarm |= breach
+        on_general_limit |= own.isna()
+        result[f"{label} limit used"] = used
+    incomplete = missing.any(axis=1) | (received_share <= 0)
+    result["Condition status"] = np.select(
+        [alarm, incomplete, risk >= HIGH_RISK_INDEX],
+        ["Alarm", "Insufficient data", "High risk index"], default="No limit exceeded",
+    )
+    result["Alarm reasons"] = reasons
+    result["Missing readings"] = [
+        ", ".join(name for name in missing.columns if missing.at[row, name]) for row in df.index
+    ]
+    result["Limit source"] = np.where(on_general_limit, "General limit for this page", "Set for this asset")
     result["Modeled risk index %"] = risk
     result["Modeled health index %"] = score
+
+    disruption = float(np.clip(disruption_pct, 0.0, 100.0)) / 100.0
+    alternate = _number(df, "Alternate capacity %") / 100.0
+    available = np.clip(readings["Availability %"] / 100.0 * (1.0 - disruption) + alternate * disruption, 0.0, 1.0)
     result["Recovery-adjusted capacity %"] = available * 100.0
-    result["Telemetry status"] = "Complete" if dropout <= 0 else ("Partial / buffered" if str(mode).lower() == "edge" else "Degraded")
+    simulated = "Complete" if dropout <= 0 else ("Partial / buffered" if edge else "Degraded")
+    result["Telemetry status"] = np.where(missing.any(axis=1), "Reading missing", simulated)
+
+    recorded_share = float((~missing).to_numpy().mean()) if len(df) else 0.0
     metrics = {
-        "asset_health_index_pct": 0.0 if len(score) == 0 else float(score.mean()),
-        "high_risk_assets": int((risk >= 65).sum()),
-        "recovery_capacity_pct": 0.0 if len(available) == 0 else float(available.mean() * 100.0),
-        "telemetry_coverage_pct": float(np.clip(telemetry_coverage, 0.0, 100.0)),
+        "asset_health_index_pct": float(score.mean()) if score.notna().any() else math.nan,
+        "lowest_health_index_pct": float(score.min()) if score.notna().any() else math.nan,
+        "high_risk_assets": int((alarm | (risk >= HIGH_RISK_INDEX)).sum()),
+        "assets_total": int(len(df)),
+        "assets_in_alarm": int(alarm.sum()),
+        "assets_insufficient_data": int(incomplete.sum()),
+        "assets_with_index": int(score.notna().sum()),
+        "recovery_capacity_pct": float(available.mean() * 100.0) if available.notna().any() else math.nan,
+        "telemetry_coverage_pct": float(np.clip(recorded_share * received_share * 100.0, 0.0, 100.0)),
     }
-    return {"results": result, "metrics": metrics}
+    limits = {
+        "vibration_mm_s": general["Vibration mm/s"], "temperature_c": general["Temperature C"],
+        "confirmed": bool(limits_confirmed), "assets_on_general_limit": int(on_general_limit.sum()),
+        "note": (
+            f"General alarm limits used: {general['Vibration mm/s']:g} mm/s vibration and {general['Temperature C']:g} °C, "
+            f"for {int(on_general_limit.sum())} of {len(df)} assets. "
+            + ("You confirmed them for these machines." if limits_confirmed else
+               "They are not from a standard. Confirm them for your machine class, or enter each asset's own limits in the table.")
+        ),
+    }
+    return {"results": result, "metrics": metrics, "limits": limits}
 
 
-def analyze_local_capability(suppliers: pd.DataFrame, demands: pd.DataFrame, *, disabled_suppliers: Sequence[str] = (), capacity_scale: float = 1.0, demand_scale: float = 1.0, local_content_weight: float = 1.0) -> dict[str, Any]:
+def analyze_local_capability(suppliers: pd.DataFrame, demands: pd.DataFrame, *, disabled_suppliers: Sequence[str] = (), capacity_scale: float = 1.0, demand_scale: float = 1.0, local_content_weight: float = 1.0, allow_late_routes: bool = False) -> dict[str, Any]:
     """Aggregate local industrial spare-parts capability by generic part family."""
-    supplier_df = suppliers.copy(deep=True)
-    demand_df = demands.copy(deep=True)
+    supplier_df = _filled_rows(suppliers)
+    demand_df = _filled_rows(demands)
     if "Part family" not in supplier_df.columns:
         supplier_df["Part family"] = "General industrial spares"
     if "Part family" not in demand_df.columns:
         demand_df["Part family"] = "General industrial spares"
     all_results, all_shortages, all_capacity = [], [], []
+    statuses: list[str] = []
+    gaps: list[str] = []
+    unreachable: list[str] = []
     local_content_numerator = 0.0
     delivered_total = 0.0
     for family in sorted(set(supplier_df["Part family"].astype(str)) | set(demand_df["Part family"].astype(str))):
@@ -448,29 +648,32 @@ def analyze_local_capability(suppliers: pd.DataFrame, demands: pd.DataFrame, *, 
             }])
             dd_work = pd.DataFrame({
                 "Destination": dd["Plant / depot"].astype(str) if "Plant / depot" in dd else dd.index.astype(str),
-                "Demand": _number(dd, "Monthly demand") * max(0.0, demand_scale),
+                "Demand": _reading(dd, "Monthly demand") * max(0.0, demand_scale),
                 "Priority": _number(dd, "Priority", 1.0).clip(1, 5),
-                "Due Days": _number(dd, "Due days"),
+                "Due Days": _reading(dd, "Due days"),
             })
-            model = solve_transport_allocation(empty_supply, dd_work, capacity_scale=0.0)
+            model = solve_transport_allocation(empty_supply, dd_work, capacity_scale=0.0, allow_late_routes=allow_late_routes)
         else:
             conf = _number(ss, "Qualification confidence %").clip(0, 100)
             mapped = pd.DataFrame({
                 "Supplier": ss["Supplier"].astype(str),
                 "Capacity": _number(ss, "Monthly capacity") * max(0.0, capacity_scale),
                 "Unit Cost": _number(ss, "Unit cost SAR"),
-                "Lead Days": _number(ss, "Lead days"),
+                "Lead Days": _reading(ss, "Lead days"),
                 "Risk %": 100.0 - conf,
                 "Carbon kg/unit": 0.0,
                 "Local Share %": _number(ss, "Local content %").clip(0, 100),
             })
             dd_work = pd.DataFrame({
                 "Destination": dd["Plant / depot"].astype(str) if "Plant / depot" in dd else dd.index.astype(str),
-                "Demand": _number(dd, "Monthly demand") * max(0.0, demand_scale),
+                "Demand": _reading(dd, "Monthly demand") * max(0.0, demand_scale),
                 "Priority": _number(dd, "Priority", 1.0).clip(1, 5),
-                "Due Days": _number(dd, "Due days"),
+                "Due Days": _reading(dd, "Due days"),
             })
-            model = solve_transport_allocation(mapped, dd_work, disabled_suppliers=disabled_suppliers, demand_scale=1.0, local_content_weight=local_content_weight)
+            model = solve_transport_allocation(mapped, dd_work, disabled_suppliers=disabled_suppliers, demand_scale=1.0, local_content_weight=local_content_weight, allow_late_routes=allow_late_routes)
+        statuses.append(str(model["status"]))
+        gaps.extend(model["data_gaps"])
+        unreachable.extend(model["unreachable_on_time"])
         if not model["routes"].empty:
             model["routes"]["Part family"] = family
             # Domestic local-content shares are supplied as editable, not externally certified claims.
@@ -489,15 +692,25 @@ def analyze_local_capability(suppliers: pd.DataFrame, demands: pd.DataFrame, *, 
     total_demand = 0.0 if shortages.empty else float(shortages["Demand"].sum())
     delivered = 0.0 if routes.empty else float(routes["Allocated units"].sum())
     unmet = 0.0 if shortages.empty else float(shortages["Shortage"].sum())
+    on_time = 0.0 if shortages.empty else float(shortages["On time"].sum())
+    unsolved = [status for status in statuses if status.startswith("Solver issue")]
+    # A blank demand or an unsolved part family leaves the overall percentage unknown.
+    percentages_known = total_demand > 0 and not unsolved and bool(shortages["Demand"].notna().all())
     metrics = {
-        "demand_fulfilled_pct": 100.0 if total_demand <= 0 else delivered * 100.0 / total_demand,
-        "monthly_unmet_demand": unmet,
+        "demand_fulfilled_pct": on_time * 100.0 / total_demand if percentages_known else math.nan,
+        "delivered_pct": delivered * 100.0 / total_demand if percentages_known else math.nan,
+        "late_units": 0.0 if shortages.empty else float(shortages["Late"].sum()),
+        "monthly_unmet_demand": math.nan if unsolved else unmet,
         "local_content_proxy_pct": 0.0 if delivered_total <= 0 else local_content_numerator / delivered_total,
         "supplier_count": int(supplier_df["Supplier"].nunique()) if "Supplier" in supplier_df else len(supplier_df),
         "part_family_coverage": int(len(set(supplier_df["Part family"].astype(str)) & set(demand_df["Part family"].astype(str)))),
         "monthly_repair_capacity": float(_number(supplier_df, "Repair capacity/month").sum()) if "Repair capacity/month" in supplier_df else 0.0,
     }
-    return {"routes": routes, "shortages": shortages, "supplier_summary": capacity, "metrics": metrics}
+    status = unsolved[0] if unsolved else next((x for x in statuses if x != "Optimal"), "Optimal" if statuses else "No demand data")
+    return {
+        "routes": routes, "shortages": shortages, "supplier_summary": capacity, "metrics": metrics,
+        "status": status, "data_gaps": gaps, "unreachable_on_time": unreachable,
+    }
 
 
 def _default_data(module: str) -> dict[str, pd.DataFrame]:
@@ -548,10 +761,10 @@ def _default_data(module: str) -> dict[str, pd.DataFrame]:
     if module == AKDT:
         return {
             "assets": pd.DataFrame([
-                {"Asset": "Conveyor line A", "Vibration mm/s": 4.4, "Temperature C": 68, "Operating load %": 82, "Availability %": 93, "Alternate capacity %": 35},
-                {"Asset": "CNC cell B", "Vibration mm/s": 7.6, "Temperature C": 79, "Operating load %": 91, "Availability %": 86, "Alternate capacity %": 42},
-                {"Asset": "Packaging cell C", "Vibration mm/s": 2.8, "Temperature C": 56, "Operating load %": 70, "Availability %": 97, "Alternate capacity %": 18},
-                {"Asset": "Utility compressor D", "Vibration mm/s": 8.8, "Temperature C": 92, "Operating load %": 88, "Availability %": 81, "Alternate capacity %": 25},
+                {"Asset": "Conveyor line A", "Vibration mm/s": 4.4, "Temperature C": 68, "Operating load %": 82, "Availability %": 93, "Alternate capacity %": 35, "Vibration limit mm/s": np.nan, "Temperature limit C": np.nan},
+                {"Asset": "CNC cell B", "Vibration mm/s": 7.6, "Temperature C": 79, "Operating load %": 91, "Availability %": 86, "Alternate capacity %": 42, "Vibration limit mm/s": np.nan, "Temperature limit C": np.nan},
+                {"Asset": "Packaging cell C", "Vibration mm/s": 2.8, "Temperature C": 56, "Operating load %": 70, "Availability %": 97, "Alternate capacity %": 18, "Vibration limit mm/s": np.nan, "Temperature limit C": np.nan},
+                {"Asset": "Utility compressor D", "Vibration mm/s": 8.8, "Temperature C": 92, "Operating load %": 88, "Availability %": 81, "Alternate capacity %": 25, "Vibration limit mm/s": np.nan, "Temperature limit C": np.nan},
             ]),
             "suppliers": _default_data(GLOBAL_SUPPLY)["suppliers"],
             "demands": _default_data(GLOBAL_SUPPLY)["demands"],
@@ -596,7 +809,7 @@ def persist_resilience_run(module: str, username: str, inputs: Mapping[str, pd.D
     """Persist an owner-scoped, hashed scenario snapshot in the application database."""
     clean_inputs = {key: _json_records(value) for key, value in inputs.items() if isinstance(value, pd.DataFrame)}
     clean_results = {
-        key: _json_records(value) if isinstance(value, pd.DataFrame) else value
+        key: _json_records(value) if isinstance(value, pd.DataFrame) else _json_value(value)
         for key, value in results.items()
     }
     payload_inputs = json.dumps(clean_inputs, sort_keys=True, default=str, allow_nan=False, separators=(",", ":"))
@@ -677,6 +890,48 @@ def _to_num(value: Any, decimals: int = 1) -> str:
         return "—"
 
 
+def _pct(value: Any) -> str:
+    text = _to_num(value, 1)
+    return "n/a" if text == "—" else f"{text}%"
+
+
+def _json_value(value: Any) -> Any:
+    """Replace NaN with None in saved figures, because strict JSON has no NaN."""
+    if isinstance(value, Mapping):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _late_choice(st: Any, module: str) -> bool:
+    return st.checkbox(
+        "Allow deliveries after the due date", value=False, key=_state_key(module, "allow_late"),
+        help="Off: a supplier is used only if its lead days are within the destination's due days. "
+             "On: late routes may be used. Late units are shown separately and never count as service.",
+    )
+
+
+def _allocation_notes(st: Any, model: Mapping[str, Any]) -> None:
+    """Say what is missing, late or out of reach before anyone reads the figures."""
+    status = str(model.get("status", "Unknown"))
+    if status.startswith("Solver issue"):
+        st.error("No allocation was produced, so service is not known. Check the table values and try again.")
+        return
+    if status == ALLOCATION_BEST_FOUND:
+        st.warning("The time limit ran out. This is the best allocation found, not a proven optimum.")
+    gaps = list(model.get("data_gaps") or [])
+    if gaps:
+        st.warning(
+            "Values are missing: " + "; ".join(gaps[:12]) + (" and more" if len(gaps) > 12 else "") + ". "
+            "Without a lead time and a due date a delivery is not counted as on time. Without a demand, overall service is not known. "
+            "Other blank values count as zero."
+        )
+    unreachable = list(model.get("unreachable_on_time") or [])
+    if unreachable:
+        st.error("No available supplier can arrive by the due date at: " + ", ".join(unreachable) + ".")
+
+
 def _render_transport(module: str, tier: str, username: str, *, humanitarian: bool = False, akdt: bool = False) -> None:
     import streamlit as st
     import plotly.express as px
@@ -694,16 +949,45 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
             edge_mode = st.toggle("Use edge-buffered mode", value=True, key=_state_key(module, "edge_mode"))
         with c4:
             recovery = st.slider("Alternative capacity contribution (%)", 0, 100, 65, 5, key=_state_key(module, "recovery"))
-        health = score_asset_health(assets, telemetry_dropout_pct=telemetry_dropout, disruption_pct=disruption, mode="Edge" if edge_mode else "Cloud")
+        l1, l2, l3 = st.columns(3)
+        with l1:
+            vibration_limit = st.number_input("General vibration alarm limit (mm/s RMS)", min_value=0.1, max_value=100.0, value=STARTING_VIBRATION_LIMIT_MM_S, step=0.1, key=_state_key(module, "vibration_limit"))
+        with l2:
+            temperature_limit = st.number_input("General temperature alarm limit (°C)", min_value=1.0, max_value=1000.0, value=STARTING_TEMPERATURE_LIMIT_C, step=1.0, key=_state_key(module, "temperature_limit"))
+        with l3:
+            limits_confirmed = st.checkbox("I have confirmed these limits for these machines", value=False, key=_state_key(module, "limits_confirmed"))
+        health = score_asset_health(
+            assets, telemetry_dropout_pct=telemetry_dropout, disruption_pct=disruption, mode="Edge" if edge_mode else "Cloud",
+            vibration_limit_mm_s=vibration_limit, temperature_limit_c=temperature_limit, limits_confirmed=limits_confirmed,
+        )
         asset_results = health["results"]
         st.session_state["akdt_asset_health_df"] = asset_results.copy(deep=True)
+        hm = health["metrics"]
+        for row in asset_results.loc[asset_results["Condition status"].eq("Alarm")].itertuples(index=False):
+            record = dict(zip(asset_results.columns, row))
+            st.error(f"Alarm · {record.get('Asset', 'Asset')}: {record['Alarm reasons']}. Check the machine now.")
+        incomplete = asset_results.loc[asset_results["Missing readings"].ne("")]
+        if not incomplete.empty:
+            st.warning("Insufficient data: " + "; ".join(
+                f"{name} ({fields})" for name, fields in zip(incomplete.get("Asset", incomplete.index).astype(str), incomplete["Missing readings"])
+            ) + ". No index is given for these assets.")
         _metric(st, [
-            ("Asset health index", f"{health['metrics']['asset_health_index_pct']:.1f}%"),
-            ("High-risk flags", str(health["metrics"]["high_risk_assets"])),
-            ("Recovery-adjusted capacity", f"{health['metrics']['recovery_capacity_pct']:.1f}%"),
-            ("Telemetry coverage", f"{health['metrics']['telemetry_coverage_pct']:.1f}%"),
+            ("Assets in alarm", f"{hm['assets_in_alarm']} of {hm['assets_total']}"),
+            ("Insufficient data", f"{hm['assets_insufficient_data']} of {hm['assets_total']}"),
+            ("High-risk flags (alarm or index)", str(hm["high_risk_assets"])),
+            ("Telemetry coverage", _pct(hm["telemetry_coverage_pct"])),
         ])
-        st.caption("Edge mode here is a simulated buffering assumption only. No physical asset, network or controller is connected.")
+        _metric(st, [
+            ("Lowest asset index", _pct(hm["lowest_health_index_pct"])),
+            (f"Average index ({hm['assets_with_index']} of {hm['assets_total']} assets)", _pct(hm["asset_health_index_pct"])),
+            ("Recovery-adjusted capacity", _pct(hm["recovery_capacity_pct"])),
+        ])
+        (st.caption if limits_confirmed else st.warning)(health["limits"]["note"])
+        st.caption(
+            "This is a screening aid. An asset with no limit exceeded has not been shown to be in good condition. The index uses the readings in the table. "
+            f"Edge mode assumes that buffering recovers {EDGE_BUFFER_RECOVERY:.0%} of the telemetry gap. No physical asset, network or controller is connected."
+        )
+        st.dataframe(asset_results, use_container_width=True, hide_index=True)
         st.plotly_chart(px.bar(asset_results, x="Asset", y=["Modeled health index %", "Modeled risk index %"], barmode="group", title="Synthetic asset health and risk", template="plotly_white"), use_container_width=True)
         st.markdown("### 2. Alternate-source allocation")
         supplier_defaults = defaults["suppliers"].copy()
@@ -714,28 +998,33 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
         with col_b:
             demands = _get_editor(st, module, "demands", demand_defaults)
         disabled = st.selectbox("Simulated unavailable supplier", ["None"] + suppliers.get("Supplier", pd.Series(dtype=str)).astype(str).tolist(), key=_state_key(module, "disabled_supplier"))
-        model = solve_transport_allocation(suppliers, demands, disabled_suppliers=[] if disabled == "None" else [disabled], capacity_scale=max(0.1, 1.0 - disruption / 100.0) * (1.0 + recovery / 100.0 * 0.25))
-        baseline_model = solve_transport_allocation(suppliers, demands)
+        allow_late = _late_choice(st, module)
+        model = solve_transport_allocation(suppliers, demands, disabled_suppliers=[] if disabled == "None" else [disabled], capacity_scale=max(0.1, 1.0 - disruption / 100.0) * (1.0 + recovery / 100.0 * 0.25), allow_late_routes=allow_late)
+        baseline_model = solve_transport_allocation(suppliers, demands, allow_late_routes=allow_late)
         st.session_state["akdt_supply_routes_df"] = model["routes"].copy(deep=True)
         st.session_state["akdt_supply_shortages_df"] = model["shortages"].copy(deep=True)
         comparison = pd.DataFrame([
-            {"Metric": "Service level (%)", "Baseline": float(baseline_model["metrics"].get("service_level_pct", 0.0)), "Current scenario": float(model["metrics"].get("service_level_pct", 0.0))},
-            {"Metric": "Unmet demand (units)", "Baseline": float(baseline_model["metrics"].get("unmet_demand", 0.0)), "Current scenario": float(model["metrics"].get("unmet_demand", 0.0))},
-            {"Metric": "Direct modeled cost", "Baseline": float(baseline_model["metrics"].get("modeled_cost", 0.0)), "Current scenario": float(model["metrics"].get("modeled_cost", 0.0))},
+            {"Metric": label, "Baseline": baseline_model["metrics"][key], "Current scenario": model["metrics"][key]}
+            for label, key in (
+                ("On-time service (%)", "service_level_pct"), ("Delivered in total (%)", "delivered_pct"),
+                ("Delivered late (units)", "late_units"), ("Not delivered (units)", "unmet_demand"),
+                ("Direct modeled cost", "modeled_cost"),
+            )
         ])
         st.markdown("### Baseline vs disrupted industrial scenario")
         c1, c2 = st.columns(2)
         with c1:
-            chart = pd.DataFrame({"Case": ["Baseline", "Disrupted"], "Service (%)": [baseline_model["metrics"].get("service_level_pct", 0.0), model["metrics"].get("service_level_pct", 0.0)]})
-            st.plotly_chart(px.bar(chart, x="Case", y="Service (%)", title="Modeled service retention", template="plotly_white"), use_container_width=True)
+            chart = pd.DataFrame({"Case": ["Baseline", "Disrupted"], "On-time service (%)": [baseline_model["metrics"]["service_level_pct"], model["metrics"]["service_level_pct"]]})
+            st.plotly_chart(px.bar(chart, x="Case", y="On-time service (%)", title="Modeled on-time service", template="plotly_white"), use_container_width=True)
         with c2:
-            chart = pd.DataFrame({"Case": ["Baseline", "Disrupted"], "Unmet units": [baseline_model["metrics"].get("unmet_demand", 0.0), model["metrics"].get("unmet_demand", 0.0)]})
+            chart = pd.DataFrame({"Case": ["Baseline", "Disrupted"], "Unmet units": [baseline_model["metrics"]["unmet_demand"], model["metrics"]["unmet_demand"]]})
             st.plotly_chart(px.bar(chart, x="Case", y="Unmet units", title="Visible unmet industrial demand", template="plotly_white"), use_container_width=True)
         st.dataframe(comparison, use_container_width=True, hide_index=True)
         _render_transport_results(st, px, go, module, model, prefix="AKDT")
         _render_snapshot_actions(st, module, username, {"assets": assets, "suppliers": suppliers, "demands": demands}, {"asset_results": asset_results, "routes": model["routes"], "shortages": model["shortages"], "baseline_comparison": comparison})
         with st.expander("Method, limits and integration readiness"):
-            st.write("This is a synthetic industrial digital-twin prototype. Risk scores are transparent heuristics, not trained failure-time models. Edge/cloud is a scenario label, not an active decentralized network.")
+            st.write("This is a synthetic industrial digital-twin prototype. The alarm check compares each vibration and temperature reading with its limit. The index is a fixed weighting (vibration 30%, temperature 25%, load 20%, lost availability 25%), not a trained failure model, and it is given only when all four readings are present. Edge/cloud is a scenario label, not an active decentralized network.")
+            st.write("A supplier serves a destination on time when its lead days are no more than the due days. Late units are never counted as service.")
             st.write("Future data integration should require explicit connector configuration, validation, audit logging and an approval gate before any production system could act.")
         return
 
@@ -759,6 +1048,7 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
     with col4:
         carbon_weight = st.slider("Carbon importance", 0.0, 5.0, 0.3, 0.1, key=_state_key(module, "carbon_weight"))
 
+    allow_late = _late_choice(st, module)
     disabled_default = "None"
     labels = ["None"] + suppliers.get("Supplier", pd.Series(dtype=str)).astype(str).tolist()
     with st.expander("Additional scenario controls", expanded=False):
@@ -773,33 +1063,36 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
         suppliers, demands, disabled_suppliers=[] if disabled == disabled_default else [disabled],
         capacity_scale=1.0 - capacity_loss / 100.0, demand_scale=max(0.0, 1.0 + demand_shock / 100.0),
         cost_weight=cost_weight, lead_weight=lead_weight, risk_weight=risk_weight, carbon_weight=carbon_weight,
-        local_content_weight=local_weight, integer_units=not allow_fractional,
+        local_content_weight=local_weight, integer_units=not allow_fractional, allow_late_routes=allow_late,
     )
     baseline_model = solve_transport_allocation(
         suppliers, demands, cost_weight=cost_weight, lead_weight=lead_weight, risk_weight=risk_weight,
         carbon_weight=carbon_weight, local_content_weight=local_weight, integer_units=not allow_fractional,
+        allow_late_routes=allow_late,
     )
     impact_rows = []
     for metric, label, unit in (
-        ("service_level_pct", "Service level", "%"),
-        ("unmet_demand", "Unmet demand", "units"),
+        ("service_level_pct", "On-time service", "%"),
+        ("delivered_pct", "Delivered in total", "%"),
+        ("late_units", "Delivered late", "units"),
+        ("unmet_demand", "Not delivered", "units"),
         ("modeled_cost", "Direct cost", "user currency"),
         ("carbon_proxy_kg", "Carbon proxy", "kg"),
     ):
-        baseline_value = float(baseline_model["metrics"].get(metric, 0.0))
-        scenario_value = float(model["metrics"].get(metric, 0.0))
+        baseline_value = baseline_model["metrics"][metric]
+        scenario_value = model["metrics"][metric]
         impact_rows.append({"Metric": label, "Unit": unit, "Baseline": baseline_value, "Current scenario": scenario_value, "Delta": scenario_value - baseline_value})
     scenario_comparison = pd.DataFrame(impact_rows)
     st.markdown("### Baseline vs current scenario")
     graph_cols = st.columns(3)
     for target, metric_key, title, y_title in (
-        (graph_cols[0], "service_level_pct", "Service level comparison", "Service (%)"),
+        (graph_cols[0], "service_level_pct", "On-time service comparison", "On-time service (%)"),
         (graph_cols[1], "unmet_demand", "Shortage comparison", "Unmet units"),
         (graph_cols[2], "modeled_cost", "Direct cost comparison", "User currency"),
     ):
         chart_df = pd.DataFrame({
             "Case": ["Baseline", "Current scenario"],
-            "Value": [float(baseline_model["metrics"].get(metric_key, 0.0)), float(model["metrics"].get(metric_key, 0.0))],
+            "Value": [baseline_model["metrics"][metric_key], model["metrics"][metric_key]],
         })
         with target:
             import plotly.express as px
@@ -824,18 +1117,21 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
             seed = st.number_input("Reproducible random seed", min_value=0, max_value=999999, value=17, step=1, key=_state_key(module, "mc_seed"))
         with right:
             if st.button("Run stress test", type="primary", key=_state_key(module, "mc_run")):
-                sim = simulate_disruption_scenarios(suppliers, demands, iterations=int(reps), seed=int(seed), outage_probability=outage_p, demand_cv=demand_cv, integer_units=not allow_fractional, local_content_weight=local_weight)
+                sim = simulate_disruption_scenarios(suppliers, demands, iterations=int(reps), seed=int(seed), outage_probability=outage_p, demand_cv=demand_cv, integer_units=not allow_fractional, local_content_weight=local_weight, allow_late_routes=allow_late)
                 st.session_state[_state_key(module, "mc_results")] = sim
             sim = st.session_state.get(_state_key(module, "mc_results"))
             if isinstance(sim, pd.DataFrame) and not sim.empty:
-                st.metric("Median modeled service", f"{sim['Service %'].median():.1f}%")
-                st.metric("10th percentile service", f"{sim['Service %'].quantile(0.10):.1f}%")
-                st.plotly_chart(px.histogram(sim, x="Service %", nbins=20, title="Modeled service under random shocks", template="plotly_white"), use_container_width=True)
-                st.download_button("Download stress-test CSV", sim.to_csv(index=False).encode("utf-8"), file_name="resilience_stress_test.csv", mime="text/csv", key=_state_key(module, "mc_csv"))
+                st.metric("Median on-time service", _pct(sim["Service %"].median()))
+                st.metric("10th percentile on-time service", _pct(sim["Service %"].quantile(0.10)))
+                unknown = int(sim["Service %"].isna().sum())
+                if unknown:
+                    st.warning(f"{unknown} of {len(sim)} trials have no service figure and are left out. Check the solver status column in the download.")
+                st.plotly_chart(px.histogram(sim, x="Service %", nbins=20, title="On-time service under random shocks", template="plotly_white"), use_container_width=True)
+                st.download_button("Download stress-test CSV", safe_csv(sim, index=False).encode("utf-8"), file_name="resilience_stress_test.csv", mime="text/csv", key=_state_key(module, "mc_csv"))
             else:
                 st.caption("Run the stress test to create a reproducible uncertainty distribution.")
     with method_tab:
-        st.write("The default is a mixed-integer transportation model with supply-capacity limits, destination demand balance and explicit shortage variables. It allocates whole units; fractional mode switches to a linear program. Route scores blend user-weighted cost, lead days, supplier risk and a carbon-intensity proxy.")
+        st.write("The default is a mixed-integer transportation model with supply-capacity limits, destination demand balance and explicit shortage variables. It allocates whole units; fractional mode switches to a linear program. A route is on time when the supplier's lead days are no more than the destination's due days. Late routes are used only if you allow them, and late units never count as service. Route scores blend user-weighted cost, lead days, supplier risk and a carbon-intensity proxy.")
         st.write("Monte Carlo trials vary demand and available capacity and may disable suppliers. They are synthetic sensitivity tests; they do not represent a calibrated forecast, live availability or a guarantee that all demand can be fulfilled.")
         if humanitarian:
             st.warning("Humanitarian aid quantities and urgency weights must be validated with qualified local coordinators. This screen does not determine real deployment routes or replace safety and access assessments.")
@@ -844,20 +1140,25 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
 
 def _render_transport_results(st: Any, px: Any, go: Any, module: str, model: Mapping[str, Any], prefix: str) -> None:
     metrics = model.get("metrics", {})
+    _allocation_notes(st, model)
     _metric(st, [
-        ("Modeled service", f"{float(metrics.get('service_level_pct', 0.0)):.1f}%"),
-        ("Unmet demand", _to_num(metrics.get("unmet_demand", 0.0), 1)),
-        ("Modeled direct cost", _to_num(metrics.get("modeled_cost", 0.0), 0)),
-        ("Carbon proxy", f"{_to_num(metrics.get('carbon_proxy_kg', 0.0), 0)} kg"),
+        ("On-time service", _pct(metrics.get("service_level_pct"))),
+        ("Delivered in total", _pct(metrics.get("delivered_pct"))),
+        ("Delivered late", f"{_to_num(metrics.get('late_units'), 1)} units"),
+        ("Not delivered", f"{_to_num(metrics.get('unmet_demand'), 1)} units"),
     ])
-    st.caption(f"Solver: {model.get('status', 'Unknown')}. Model outputs are estimates from the editable assumptions, not verified operating outcomes.")
+    _metric(st, [
+        ("Modeled direct cost", _to_num(metrics.get("modeled_cost"), 0)),
+        ("Carbon proxy", f"{_to_num(metrics.get('carbon_proxy_kg'), 0)} kg"),
+    ])
+    st.caption(f"Solver: {model.get('status', 'Unknown')}. {model.get('message', '')} Model outputs are estimates from the editable assumptions, not verified operating outcomes.")
     routes = model.get("routes", pd.DataFrame())
     shortages = model.get("shortages", pd.DataFrame())
     utilization = model.get("supplier_summary", pd.DataFrame())
     tab_a, tab_b, tab_c = st.tabs(["Allocation flow", "Capacity & service", "Detailed results"])
     with tab_a:
         if routes.empty:
-            st.warning("No positive allocations were returned. Check capacity, demand and table values.")
+            st.warning("Nothing was allocated. Check capacity, demand, and whether any supplier can arrive by the due date.")
         else:
             fig = px.bar(routes, x="Destination", y="Allocated units", color="Supplier", barmode="group", title=f"{prefix}: allocation by destination", template="plotly_white")
             st.plotly_chart(fig, use_container_width=True)
@@ -881,16 +1182,16 @@ def _render_transport_results(st: Any, px: Any, go: Any, module: str, model: Map
                 st.plotly_chart(px.bar(utilization, x="Supplier", y="Utilization %", color="Status" if "Status" in utilization else None, title="Supplier utilization", template="plotly_white"), use_container_width=True)
             with c2:
                 if not shortages.empty:
-                    st.plotly_chart(px.bar(shortages, x="Destination", y=["Fulfilled", "Shortage"], barmode="stack", title="Demand fulfilment and visible shortfall", template="plotly_white"), use_container_width=True)
+                    st.plotly_chart(px.bar(shortages, x="Destination", y=["On time", "Late", "Shortage"], barmode="stack", title="Units on time, late and not delivered", template="plotly_white"), use_container_width=True)
             st.dataframe(utilization, use_container_width=True, hide_index=True)
         if not shortages.empty:
             st.dataframe(shortages, use_container_width=True, hide_index=True)
     with tab_c:
         st.markdown("**Allocated route ledger**")
         st.dataframe(routes, use_container_width=True, hide_index=True)
-        st.download_button("Download allocation CSV", routes.to_csv(index=False).encode("utf-8"), file_name="resilience_allocations.csv", mime="text/csv", key=_state_key(module, "allocation_csv"))
-        st.download_button("Download demand / shortage CSV", shortages.to_csv(index=False).encode("utf-8"), file_name="resilience_demand_status.csv", mime="text/csv", key=_state_key(module, "shortage_csv"))
-        st.download_button("Download supplier summary CSV", utilization.to_csv(index=False).encode("utf-8"), file_name="resilience_supplier_summary.csv", mime="text/csv", key=_state_key(module, "capacity_csv"))
+        st.download_button("Download allocation CSV", safe_csv(routes, index=False).encode("utf-8"), file_name="resilience_allocations.csv", mime="text/csv", key=_state_key(module, "allocation_csv"))
+        st.download_button("Download demand / shortage CSV", safe_csv(shortages, index=False).encode("utf-8"), file_name="resilience_demand_status.csv", mime="text/csv", key=_state_key(module, "shortage_csv"))
+        st.download_button("Download supplier summary CSV", safe_csv(utilization, index=False).encode("utf-8"), file_name="resilience_supplier_summary.csv", mime="text/csv", key=_state_key(module, "capacity_csv"))
 
 
 def _render_closed_loop(module: str, username: str) -> None:
@@ -941,7 +1242,7 @@ def _render_closed_loop(module: str, username: str) -> None:
             st.plotly_chart(fig, use_container_width=True)
     with tabs[1]:
         st.dataframe(analysis["results"], use_container_width=True, hide_index=True)
-        st.download_button("Download circularity ledger", analysis["results"].to_csv(index=False).encode("utf-8"), file_name="industrial_symbiosis_ledger.csv", mime="text/csv", key=_state_key(module, "ledger_csv"))
+        st.download_button("Download circularity ledger", safe_csv(analysis["results"], index=False).encode("utf-8"), file_name="industrial_symbiosis_ledger.csv", mime="text/csv", key=_state_key(module, "ledger_csv"))
     with tabs[2]:
         st.write("Per process, reusable material is the smaller of waste multiplied by capture efficiency and downstream reuse demand. Captured heat and water are scenario estimates, not measured energy or water balances.")
         st.write("The economic estimate is a simple gross opportunity based on the rates you provide. It is not net savings, because treatment costs, contamination, transport, capital costs, yield loss and quality approvals have not been modeled.")
@@ -966,7 +1267,7 @@ def _render_urban_mobility(module: str, username: str) -> None:
     m, result = analysis["metrics"], analysis["results"]
     st.session_state["urban_mobility_result_df"] = result.copy(deep=True)
     _metric(st, [
-        ("Demand served", f"{m['served_demand_pct']:.1f}%"),
+        ("Demand served", _pct(m["served_demand_pct"])),
         ("Average modeled delay", f"{m['average_delay_min']:.1f} min"),
         ("Peak road utilization", f"{m['maximum_road_utilization_pct']:.1f}%"),
         ("Emissions proxy", f"{m['modeled_emissions_kg_hr']:,.0f} kg/hr"),
@@ -987,8 +1288,8 @@ def _render_urban_mobility(module: str, username: str) -> None:
             st.plotly_chart(px.bar(result, x="Junction", y="Modeled emissions kg/hr", title="Modeled emissions proxy by corridor", template="plotly_white"), use_container_width=True)
     with tabs[2]:
         st.dataframe(result, use_container_width=True, hide_index=True)
-        st.download_button("Download mobility scenario CSV", result.to_csv(index=False).encode("utf-8"), file_name="urban_mobility_scenario.csv", mime="text/csv", key=_state_key(module, "mobility_csv"))
-        st.write("The model splits observed synthetic passenger demand using the chosen mode share, estimates road and transit utilization, and applies simple capacity-sensitive delay and emissions proxies. Calibration against local traffic, signal timing and transit data is required before policy decisions.")
+        st.download_button("Download mobility scenario CSV", safe_csv(result, index=False).encode("utf-8"), file_name="urban_mobility_scenario.csv", mime="text/csv", key=_state_key(module, "mobility_csv"))
+        st.write(f"The model splits observed synthetic passenger demand using the chosen mode share, estimates road and transit utilization, and applies a simple capacity-sensitive delay factor. Emissions scale with car trips, served or queued, against today's demand at a {REFERENCE_CAR_SHARE_PCT:g}% car share, so the emissions you enter should match that share. Extra idling in queues is not modelled. Calibration against local traffic, signal timing and transit data is required before policy decisions.")
     _render_snapshot_actions(st, module, username, {"junctions": junctions}, {"results": result, "metrics": m})
 
 
@@ -1013,25 +1314,31 @@ def _render_l_sims(module: str, username: str) -> None:
     with c4:
         local_weight = st.slider("Local-content preference", 0.0, 2.0, 1.0, 0.1, key=_state_key(module, "lsims_local_content_weight"))
     excluded = suppliers.loc[_number(suppliers, "Qualification confidence %") < conf_floor, "Supplier"].astype(str).tolist() if "Qualification confidence %" in suppliers else []
-    analysis = analyze_local_capability(suppliers, demands, disabled_suppliers=excluded, capacity_scale=capacity_scale, demand_scale=demand_scale, local_content_weight=local_weight)
-    baseline_analysis = analyze_local_capability(suppliers, demands, local_content_weight=local_weight)
+    allow_late = _late_choice(st, module)
+    analysis = analyze_local_capability(suppliers, demands, disabled_suppliers=excluded, capacity_scale=capacity_scale, demand_scale=demand_scale, local_content_weight=local_weight, allow_late_routes=allow_late)
+    baseline_analysis = analyze_local_capability(suppliers, demands, local_content_weight=local_weight, allow_late_routes=allow_late)
     st.session_state["lsims_local_allocations_df"] = analysis["routes"].copy(deep=True)
     st.session_state["lsims_local_gaps_df"] = analysis["shortages"].copy(deep=True)
     st.session_state["lsims_supplier_capacity_df"] = analysis["supplier_summary"].copy(deep=True)
     m = analysis["metrics"]
     base_m = baseline_analysis["metrics"]
     local_comparison = pd.DataFrame([
-        {"Metric": "Demand fulfilled (%)", "Baseline": base_m["demand_fulfilled_pct"], "Current scenario": m["demand_fulfilled_pct"]},
+        {"Metric": "Demand fulfilled on time (%)", "Baseline": base_m["demand_fulfilled_pct"], "Current scenario": m["demand_fulfilled_pct"]},
+        {"Metric": "Delivered in total (%)", "Baseline": base_m["delivered_pct"], "Current scenario": m["delivered_pct"]},
+        {"Metric": "Delivered late (units)", "Baseline": base_m["late_units"], "Current scenario": m["late_units"]},
         {"Metric": "Unmet industrial demand", "Baseline": base_m["monthly_unmet_demand"], "Current scenario": m["monthly_unmet_demand"]},
         {"Metric": "Local-content proxy (%)", "Baseline": base_m["local_content_proxy_pct"], "Current scenario": m["local_content_proxy_pct"]},
         {"Metric": "Repair capacity / month", "Baseline": base_m["monthly_repair_capacity"], "Current scenario": m["monthly_repair_capacity"]},
     ])
+    _allocation_notes(st, analysis)
     _metric(st, [
-        ("Monthly industrial demand fulfilled", f"{m['demand_fulfilled_pct']:.1f}%"),
-        ("Unmet industrial demand", f"{m['monthly_unmet_demand']:,.1f} units"),
+        ("Monthly demand fulfilled on time", _pct(m["demand_fulfilled_pct"])),
+        ("Not delivered", f"{_to_num(m['monthly_unmet_demand'], 1)} units"),
         ("Local-content proxy", f"{m['local_content_proxy_pct']:.1f}%"),
         ("Repair capacity / month", f"{m['monthly_repair_capacity']:,.0f} units"),
     ])
+    if m["late_units"] > 0:
+        st.warning(f"{m['late_units']:,.0f} units arrive after the due date. They are not counted as fulfilled.")
     st.caption("Research/planning sandbox for aggregated domestic industrial spare-part families and repair capability. It does not recommend operational deployment actions.")
     tabs = st.tabs(["Capability allocation", "Baseline comparison", "Supplier confidence & capacity", "Data & assumptions"])
     with tabs[0]:
@@ -1046,8 +1353,8 @@ def _render_l_sims(module: str, username: str) -> None:
     with tabs[1]:
         comparison_cols = st.columns(2)
         with comparison_cols[0]:
-            chart = pd.DataFrame({"Case": ["Baseline", "Current scenario"], "Demand fulfilled (%)": [base_m["demand_fulfilled_pct"], m["demand_fulfilled_pct"]]})
-            st.plotly_chart(px.bar(chart, x="Case", y="Demand fulfilled (%)", title="Local industrial demand coverage", template="plotly_white"), use_container_width=True)
+            chart = pd.DataFrame({"Case": ["Baseline", "Current scenario"], "Fulfilled on time (%)": [base_m["demand_fulfilled_pct"], m["demand_fulfilled_pct"]]})
+            st.plotly_chart(px.bar(chart, x="Case", y="Fulfilled on time (%)", title="Local industrial demand met on time", template="plotly_white"), use_container_width=True)
         with comparison_cols[1]:
             chart = pd.DataFrame({"Case": ["Baseline", "Current scenario"], "Unmet demand": [base_m["monthly_unmet_demand"], m["monthly_unmet_demand"]]})
             st.plotly_chart(px.bar(chart, x="Case", y="Unmet demand", title="Industrial capability gap", template="plotly_white"), use_container_width=True)
@@ -1057,10 +1364,10 @@ def _render_l_sims(module: str, username: str) -> None:
         if "Qualification confidence %" in suppliers:
             st.plotly_chart(px.bar(suppliers, x="Supplier", y="Qualification confidence %", title="User-entered qualification confidence", template="plotly_white"), use_container_width=True)
     with tabs[3]:
-        st.write("Demand is matched by the editable, generic industrial spare-part family. A supplier from a different family cannot fill that demand in this model. Capacity, cost, confidence and local-content values are user inputs and require evidence.")
+        st.write("Demand is matched by the editable, generic industrial spare-part family. A supplier from a different family cannot fill that demand in this model. A supplier is on time when its lead days are no more than the due days; late units never count as fulfilled. Capacity, cost, confidence and local-content values are user inputs and require evidence.")
         st.dataframe(analysis["supplier_summary"], use_container_width=True, hide_index=True)
-        st.download_button("Download local capability allocation CSV", analysis["routes"].to_csv(index=False).encode("utf-8"), file_name="lsims_local_capability.csv", mime="text/csv", key=_state_key(module, "lsims_routes_csv"))
-        st.download_button("Download capability gap CSV", analysis["shortages"].to_csv(index=False).encode("utf-8"), file_name="lsims_capability_gaps.csv", mime="text/csv", key=_state_key(module, "lsims_gaps_csv"))
+        st.download_button("Download local capability allocation CSV", safe_csv(analysis["routes"], index=False).encode("utf-8"), file_name="lsims_local_capability.csv", mime="text/csv", key=_state_key(module, "lsims_routes_csv"))
+        st.download_button("Download capability gap CSV", safe_csv(analysis["shortages"], index=False).encode("utf-8"), file_name="lsims_capability_gaps.csv", mime="text/csv", key=_state_key(module, "lsims_gaps_csv"))
     _render_snapshot_actions(st, module, username, {"suppliers": suppliers, "demands": demands}, {"routes": analysis["routes"], "shortages": analysis["shortages"], "supplier_summary": analysis["supplier_summary"], "scenario_comparison": local_comparison})
 
 
@@ -1073,7 +1380,7 @@ def _render_snapshot_actions(st: Any, module: str, username: str, inputs: Mappin
         if st.button("Save scenario snapshot", type="primary", key=_state_key(module, "save_snapshot")):
             try:
                 frames = {k: v for k, v in results.items() if isinstance(v, pd.DataFrame)}
-                values = {k: v for k, v in results.items() if not isinstance(v, pd.DataFrame)}
+                values = {k: _json_value(v) for k, v in results.items() if not isinstance(v, pd.DataFrame)}
                 record = persist_resilience_run(module, username, inputs, {**frames, "metrics": values.get("metrics", values)})
                 st.session_state[_state_key(module, "last_saved_run")] = record
                 st.success(f"Saved run {record['run_id'][:12]} · SHA-256 {record['input_sha256'][:16]}…")
@@ -1082,7 +1389,7 @@ def _render_snapshot_actions(st: Any, module: str, username: str, inputs: Mappin
         last = st.session_state.get(_state_key(module, "last_saved_run"))
         if isinstance(last, dict):
             st.code(f"Run ID: {last['run_id']}\nInput SHA-256: {last['input_sha256']}\nCreated: {last['created_at']}")
-        export_payload = {"module": module, "username": str(username or "unknown"), "assumptions": "Editable synthetic scenario; not a verified outcome.", "inputs": {k: _json_records(v) for k, v in inputs.items()}, "results": {k: _json_records(v) if isinstance(v, pd.DataFrame) else v for k, v in results.items()}}
+        export_payload = {"module": module, "username": str(username or "unknown"), "assumptions": "Editable synthetic scenario; not a verified outcome.", "inputs": {k: _json_records(v) for k, v in inputs.items()}, "results": {k: _json_records(v) if isinstance(v, pd.DataFrame) else _json_value(v) for k, v in results.items()}}
         data = json.dumps(export_payload, indent=2, default=str, allow_nan=False).encode("utf-8")
         st.download_button("Download full run bundle (JSON)", data=data, file_name=f"{_state_key(module, 'run')}.json", mime="application/json", key=_state_key(module, "run_json"))
         primary_frame = next((v for v in results.values() if isinstance(v, pd.DataFrame)), pd.DataFrame())
@@ -1098,7 +1405,7 @@ def _render_snapshot_actions(st: Any, module: str, username: str, inputs: Mappin
                 st.info("No saved snapshots for this module and user yet.")
             else:
                 st.dataframe(history, use_container_width=True, hide_index=True)
-                st.download_button("Download saved-run index", history.to_csv(index=False).encode("utf-8"), file_name="resilience_saved_runs.csv", mime="text/csv", key=_state_key(module, "history_csv"))
+                st.download_button("Download saved-run index", safe_csv(history, index=False).encode("utf-8"), file_name="resilience_saved_runs.csv", mime="text/csv", key=_state_key(module, "history_csv"))
                 selected_run = st.selectbox("Snapshot to inspect", history["run_id"].astype(str).tolist(), format_func=lambda value: value[:12], key=_state_key(module, "inspect_run_id"))
                 if st.button("Inspect selected snapshot", key=_state_key(module, "inspect_run_button")):
                     snapshot = load_resilience_run(selected_run, module, username)

@@ -22,6 +22,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_records import connect_records
+from shoir_safe_export import safe_csv
 
 
 def _now() -> str:
@@ -164,9 +165,16 @@ def run_twin_what_if(
     battery_drain: float = 2.0,
     ticks: int = 24,
 ) -> pd.DataFrame:
-    """Replay a deterministic what-if scenario from current twin state."""
-    q = _df(queue_df)
-    b = _df(buffer_df)
+    """Replay a deterministic what-if scenario from current twin state.
+
+    Each queue is simulated on its own, because spare capacity at one queue cannot clear
+    another. "Utilization %" is the most loaded queue. One tick is one unit of the rates'
+    time, for example one hour when the rates are per hour. Stock in a buffer starts at the
+    queue it feeds ("to_ws" equal to the queue's "station"); other stock is held unchanged.
+    A queue with a missing rate is named in "Queues Not Simulated". Queue capacity is not applied.
+    """
+    q = _df(queue_df).reset_index(drop=True)
+    b = _df(buffer_df).reset_index(drop=True)
     agv = _df(agv_df)
     if q.empty and b.empty and agv.empty:
         return pd.DataFrame()
@@ -177,38 +185,68 @@ def run_twin_what_if(
     battery_drain = max(0.0, float(battery_drain))
     ticks = max(1, min(240, int(ticks)))
 
-    rows: list[dict[str, Any]] = []
-    total_wip0 = float(_numeric(b.get("current_wip", [])).fillna(0).sum()) if "current_wip" in b.columns else 0.0
+    def rates(column: str) -> np.ndarray:
+        values = _numeric(q[column]).to_numpy(dtype=float) if column in q.columns else np.full(len(q), np.nan)
+        return np.where(np.isfinite(values) & (values >= 0), values, np.nan)
+
+    arrival_rate, service_rate = rates("arrival_rate"), rates("service_rate")
+    name_column = next((c for c in ("queue_id", "station", "name", "id") if c in q.columns), None)
+    names = [str(q.at[i, name_column]) if name_column else f"Queue {i + 1}" for i in range(len(q))]
+    names = [name if names.count(name) == 1 else f"{name} ({i + 1})" for i, name in enumerate(names)]
+    usable = [i for i in range(len(q)) if np.isfinite(arrival_rate[i]) and np.isfinite(service_rate[i])]
+    skipped = ", ".join(names[i] for i in range(len(q)) if i not in usable)
+
+    queue_wip = {i: 0.0 for i in usable}
+    held_wip = 0.0
+    stations = {str(q.at[i, "station"]).strip().casefold(): i for i in usable} if "station" in q.columns else {}
+    stock = _numeric(b["current_wip"]).fillna(0).clip(lower=0) if "current_wip" in b.columns else pd.Series(0.0, index=b.index)
+    for row, amount in stock.items():
+        target = stations.get(str(b.at[row, "to_ws"]).strip().casefold()) if "to_ws" in b.columns else None
+        if target is None and "to_ws" not in b.columns and len(q) == 1 and usable:
+            target = usable[0]
+        if target is None:
+            held_wip += float(amount)
+        else:
+            queue_wip[target] += float(amount)
+
     active_agv0 = int((agv.get("status", pd.Series(dtype=object)).astype(str).str.lower().isin(["moving", "active", "navigating", "picking"])).sum()) if not agv.empty else 0
     battery_values = _numeric(agv.get("battery", [])).dropna() if "battery" in agv.columns and not agv.empty else pd.Series(dtype=float)
-    battery0 = float(battery_values.mean()) if not battery_values.empty else np.nan
+    battery = float(battery_values.mean()) if not battery_values.empty else np.nan
 
-    wip = total_wip0
-    battery = battery0
-    base_arrival = float(_numeric(q.get("arrival_rate", [])).fillna(0).sum()) if "arrival_rate" in q.columns else 0.0
-    base_service = float(_numeric(q.get("service_rate", [])).fillna(0).sum()) if "service_rate" in q.columns else 0.0
+    arrivals = {i: arrival_rate[i] * arrival_multiplier for i in usable}
+    planned = {i: service_rate[i] * service_multiplier for i in usable}
+    load = {i: arrivals[i] / planned[i] if planned[i] > 0 else (np.inf if arrivals[i] > 0 else 0.0) for i in usable}
+    bottleneck = max(usable, key=lambda i: load[i]) if usable else None
 
+    rows: list[dict[str, Any]] = []
     rng = np.random.default_rng(1708)
     for tick in range(1, ticks + 1):
         disruptions = 1.0 if rng.random() < downtime_rate else 0.0
-        effective_service = base_service * service_multiplier * (1.0 - disruptions)
-        arrivals = base_arrival * arrival_multiplier
-        flow_delta = arrivals - effective_service
-        wip = max(0.0, wip + flow_delta)
+        for i in usable:
+            queue_wip[i] = max(0.0, queue_wip[i] + arrivals[i] - planned[i] * (1.0 - disruptions))
         if np.isfinite(battery):
             battery = max(0.0, battery - battery_drain * max(0.0, 1.0 - disruptions))
-        util = 100.0 * arrivals / effective_service if effective_service > 0 else np.nan
-        rows.append({
+        # Nothing is served in a downtime tick, so there is no utilisation to report.
+        running = disruptions == 0.0
+        row = {
             "Tick": tick,
             "Scenario": "What-if",
-            "Arrivals": arrivals,
-            "Effective Service": effective_service,
-            "Utilization %": util,
-            "WIP": wip,
+            "Arrivals": sum(arrivals.values()) if usable else np.nan,
+            "Effective Service": sum(planned.values()) * (1.0 - disruptions) if usable else np.nan,
+            "Utilization %": 100.0 * load[bottleneck] if usable and running and np.isfinite(load[bottleneck]) else np.nan,
+            "Bottleneck Queue": names[bottleneck] if usable else "",
+            "WIP": sum(queue_wip.values()) + held_wip,
+            "WIP Outside Simulated Queues": held_wip,
+            "Queues Not Simulated": skipped,
             "AGV Avg Battery %": battery,
             "Active AGVs": active_agv0,
             "Downtime Shock": bool(disruptions),
-        })
+        }
+        if len(usable) > 1:
+            for i in usable:
+                row[f"WIP · {names[i]}"] = queue_wip[i]
+                row[f"Utilization % · {names[i]}"] = 100.0 * load[i] if running and np.isfinite(load[i]) else np.nan
+        rows.append(row)
     return pd.DataFrame(rows)
 
 
@@ -242,52 +280,98 @@ def render_digital_twin_extension(username: str = "unknown") -> None:
             st.success("What-if replay completed from the current twin state.")
         result = st.session_state.get("digital_twin_replay_df", pd.DataFrame())
         if isinstance(result, pd.DataFrame) and not result.empty:
+            if "Bottleneck Queue" in result.columns:
+                last = result.iloc[-1]
+                if last["Queues Not Simulated"]:
+                    st.warning(f"Not simulated, because an arrival or service rate is missing: {last['Queues Not Simulated']}. The totals leave these queues out.")
+                peak = result["Utilization %"].max()
+                if pd.notna(peak) and peak >= 100:
+                    st.error(f"{last['Bottleneck Queue']} is loaded to {peak:.0f}% of its service rate, so its queue does not settle.")
+                st.caption(
+                    "Utilization is that of the most loaded queue. One tick is one unit of the rates' time, for example one hour. "
+                    "A downtime shock stops every queue for that tick. Queue capacity limits are not applied."
+                )
             st.dataframe(result, use_container_width=True, hide_index=True)
             fig = px.line(result, x="Tick", y=["WIP", "Utilization %"], title="Digital Twin Scenario Replay")
             st.plotly_chart(fig, use_container_width=True)
-            st.download_button("📥 Download replay evidence", result.to_csv(index=False).encode(), "shoir_ie_twin_replay.csv", "text/csv", use_container_width=True)
+            st.download_button("📥 Download replay evidence", safe_csv(result, index=False).encode(), "shoir_ie_twin_replay.csv", "text/csv", use_container_width=True)
 
 
 # ---------------------------------------------------------------------------
 # Control Tower
 # ---------------------------------------------------------------------------
 
+NO_HEALTH_DATA = "No health data"
+
+
+def _stated_conditions(frame: pd.DataFrame, extra_healthy: Sequence[str] = ()) -> list[str]:
+    """Worst condition written in each row's status columns. Rows that state none are left out."""
+    from shoir_enterprise_layer import recorded_health_state
+
+    names = {"status", "state", "condition", "health status", "alarm", "alarm state"}
+    columns = [c for c in frame.columns if str(c).strip().casefold().replace("_", " ") in names]
+    stated: list[str] = []
+    for _, row in frame[columns].iterrows():
+        levels = {recorded_health_state(value, extra_healthy) for value in row if isinstance(value, str)}
+        worst = next((level for level in ("Attention", "Review", "Healthy") if level in levels), None)
+        if worst:
+            stated.append(worst)
+    return stated
+
+
 def build_control_tower_health(state: Mapping[str, Any]) -> pd.DataFrame:
+    """Summarise the module tables. An area gets a figure only when its table measures or states its condition."""
     frames: list[dict[str, Any]] = []
 
-    def add(area: str, value: float | None, status: str, signal: str):
+    def add(area: str, value: float | None, status: str, signal: str, stated: Sequence[str] = ()):
+        # A measure outside 0-100, or a blank one, is not a percentage that can be shown as health.
+        if value is not None and not (np.isfinite(value) and 0.0 <= value <= 100.0):
+            value = None
+        if value is None and status == "Observed":
+            status = NO_HEALTH_DATA
+        faults = list(stated).count("Attention")
+        if faults:
+            status = "Attention"
+            signal = f"{faults} record(s) state a fault. {signal}"
         frames.append({"Area": area, "Health %": value, "Status": status, "Signal": signal})
 
     ws = _df(state.get("workstations"))
     if not ws.empty and "status" in ws.columns:
-        counts = ws["status"].astype(str).str.lower()
-        health = float(counts.isin(["running", "active", "operating", "healthy", "optimal"]).mean() * 100)
-        add("Production", health, "Observed", f"{len(ws):,} workstation(s)")
+        stated = _stated_conditions(ws, ("active",))
+        health = stated.count("Healthy") * 100.0 / len(stated) if stated else None
+        add("Production", health, "Observed", f"{stated.count('Healthy')} of {len(stated)} workstation(s) with a stated condition are running; {len(ws) - len(stated)} state none", stated)
 
     supply = _df(state.get("supply"))
     if not supply.empty:
         util_col = next((c for c in supply.columns if "util" in str(c).lower()), None)
         if util_col:
             util = float(_numeric(supply[util_col]).mean())
-            add("Supply", max(0.0, min(100.0, 100.0 - max(0.0, util - 80.0) * 3.0)), "Observed", f"Mean utilization {util:.1f}%")
+            if np.isfinite(util):
+                add("Supply", max(0.0, min(100.0, 100.0 - max(0.0, util - 80.0) * 3.0)), "Observed", f"Mean utilization {util:.1f}%. Scored 100 up to 80%, then 3 points less for each point above.", _stated_conditions(supply))
+            else:
+                add("Supply", None, "Observed", "The utilization column has no readings.", _stated_conditions(supply))
         else:
             add("Supply", None, "Review", f"{len(supply):,} facility record(s); no measurable health/utilization signal mapped.")
 
     inv = _df(state.get("inventory"))
     if not inv.empty:
-        stock = next((c for c in inv.columns if any(x in str(c).lower() for x in ("stock", "inventory"))), None)
         threshold = next((c for c in inv.columns if any(x in str(c).lower() for x in ("threshold", "safety", "reorder"))), None)
+        # "Safety stock" is a threshold. Taken as the stock too, it was compared with itself and always passed.
+        stock = next((c for c in inv.columns if c != threshold and any(x in str(c).lower() for x in ("stock", "inventory")) and "safety" not in str(c).lower()), None)
         if stock and threshold:
             s = _numeric(inv[stock]); t = _numeric(inv[threshold])
-            ratio = float((s >= t).mean() * 100) if len(inv) else None
-            add("Inventory", ratio, "Observed", "Stock vs safety threshold")
+            both = s.notna() & t.notna()
+            ratio = float((s[both] >= t[both]).mean() * 100) if both.any() else None
+            add("Inventory", ratio, "Observed", f"Items at or above their threshold; {int((~both).sum())} of {len(inv)} have a missing figure")
+        else:
+            add("Inventory", None, NO_HEALTH_DATA, f"{len(inv)} inventory record(s) without both a stock level and a threshold to compare")
 
     quality = _df(state.get("quality"))
     if not quality.empty:
         numeric = quality.select_dtypes(include=np.number)
         if not numeric.empty:
             missing = float(numeric.isna().mean().mean() * 100)
-            add("Quality", max(0.0, 100.0 - missing * 2.0), "Observed", f"{len(numeric.columns)} numeric quality measure(s)")
+            add("Quality", None, NO_HEALTH_DATA, f"{len(numeric.columns)} numeric quality measure(s), {missing:.0f}% of values missing. The numbers alone do not say whether quality is acceptable.", _stated_conditions(quality))
 
     maint = _df(state.get("maintenance"))
     if not maint.empty:
@@ -298,13 +382,14 @@ def build_control_tower_health(state: Mapping[str, Any]) -> pd.DataFrame:
                 score = float(100.0 - vals.mean()) if len(vals) else None
             else:
                 score = float(vals.mean()) if len(vals) else None
-            add("Maintenance", score, "Observed", str(health_col))
+            stated = _stated_conditions(maint)
+            add("Maintenance", score, "Observed", f"Mean of {health_col} over {len(vals)} of {len(maint)} asset(s)", stated)
 
     transport = _df(state.get("transport"))
     if not transport.empty:
         battery = next((c for c in transport.columns if "battery" in str(c).lower()), None)
         if battery:
-            add("Transport", float(_numeric(transport[battery]).mean()), "Observed", "Fleet battery signal")
+            add("Transport", float(_numeric(transport[battery]).mean()), "Observed", "Mean battery charge, not vehicle condition", _stated_conditions(transport))
         else:
             add("Transport", None, "Review", f"{len(transport):,} transport record(s); no measurable health/battery signal mapped.")
 
@@ -312,23 +397,20 @@ def build_control_tower_health(state: Mapping[str, Any]) -> pd.DataFrame:
     if not workforce.empty:
         productivity = next((c for c in workforce.columns if any(x in str(c).lower() for x in ("productive", "utilization", "capacity", "efficiency"))), None)
         score = float(_numeric(workforce[productivity]).mean()) if productivity else None
-        add("Workforce", score, "Observed" if score is not None else "Review", "Workforce utilization/capacity signal")
+        add("Workforce", score, "Observed" if score is not None else "Review", f"Mean of {productivity}" if productivity else "No workforce measure is mapped.")
 
     energy = _df(state.get("energy"))
     if not energy.empty:
-        numeric = energy.select_dtypes(include=np.number)
-        if not numeric.empty:
-            vals = numeric.mean(axis=1).dropna()
-            score = None if vals.empty else float(max(0.0, min(100.0, 100.0 - (vals.mean() / max(vals.max(), 1e-9)) * 50.0)))
-            add("Energy", score, "Observed", "Relative energy intensity signal")
+        used = next((c for c in energy.columns if any(x in str(c).lower() for x in ("kwh", "energy", "consumption"))), None)
+        vals = _numeric(energy[used]).dropna() if used else pd.Series(dtype=float)
+        add("Energy", None, NO_HEALTH_DATA, (f"{used}: total {vals.sum():,.1f} over {len(vals)} record(s). " if len(vals) else "") + "No target is recorded, so this is not a health figure.", _stated_conditions(energy))
 
     carbon = _df(state.get("carbon"))
     if not carbon.empty:
         emissions = next((c for c in carbon.columns if any(x in str(c).lower() for x in ("co2", "carbon", "emission"))), None)
         if emissions:
             vals = _numeric(carbon[emissions]).dropna()
-            score = None if vals.empty else float(max(0.0, min(100.0, 100.0 - (vals.mean() / max(vals.max(), 1e-9)) * 50.0)))
-            add("Carbon", score, "Observed", "Relative emissions signal")
+            add("Carbon", None, NO_HEALTH_DATA, (f"{emissions}: total {vals.sum():,.1f} over {len(vals)} record(s). " if len(vals) else "") + "No target is recorded, so this is not a health figure.", _stated_conditions(carbon))
 
     expected_areas = [
         "Production", "Supply", "Inventory", "Quality", "Maintenance",
@@ -337,9 +419,19 @@ def build_control_tower_health(state: Mapping[str, Any]) -> pd.DataFrame:
     present = {row["Area"] for row in frames}
     for area in expected_areas:
         if area not in present:
-            add(area, None, "No data", "No source dataset or measurable KPI signal is currently mapped.")
+            add(area, None, "No Data", "No source dataset or measurable KPI signal is currently mapped.")
 
     return pd.DataFrame(frames)
+
+
+def control_tower_operator_status(health: pd.DataFrame, attention_threshold: float) -> pd.Series:
+    """Status against the operator's threshold. A blank figure is "No health data", and a recorded fault always wins."""
+    score = _numeric(health["Health %"])
+    recorded = health["Status"].astype(str)
+    return pd.Series(np.select(
+        [recorded.eq("No Data"), recorded.eq("Attention") | (score < attention_threshold), score.isna(), recorded.eq("Review")],
+        ["No Data", "Attention", NO_HEALTH_DATA, "Review"], default="Healthy",
+    ), index=health.index)
 
 
 def ensure_control_tower_schema() -> None:
@@ -400,8 +492,9 @@ def render_control_tower_extension() -> None:
     # Operator controls: filters and configurable attention thresholds are durable
     # within the workspace session and make the tower actionable instead of read-only.
     c1,c2,c3=st.columns(3)
+    status_options=["Healthy","Review","Attention",NO_HEALTH_DATA,"No Data"]
     status_filter=c1.multiselect(
-        "Status filter", ["Healthy","Attention","No Data"], default=["Healthy","Attention","No Data"],
+        "Status filter", status_options, default=status_options,
         key="ct_status_filter"
     )
     attention_threshold=c2.slider(
@@ -411,16 +504,16 @@ def render_control_tower_extension() -> None:
 
     view=health.copy(deep=True)
     if "Health %" in view.columns:
-        view["Operator Status"]=np.where(
-            pd.to_numeric(view["Health %"],errors="coerce").fillna(0) < attention_threshold,
-            "Attention","Healthy"
-        )
-        view.loc[view["Status"].astype(str).eq("No Data"),"Operator Status"]="No Data"
+        view["Operator Status"]=control_tower_operator_status(view,attention_threshold)
     if status_filter:
         view=view[view["Operator Status"].isin(status_filter)]
     if not show_no_data:
         view=view[view["Operator Status"].ne("No Data")]
     st.dataframe(view, use_container_width=True, hide_index=True)
+    st.caption(
+        "Health is given only where a condition is recorded or measured. \"No health data\" means that records exist but none says how the area is doing."
+        + (f" {len(health)-len(view)} area(s) are hidden by the filters." if len(view)<len(health) else "")
+    )
 
     if "Health %" in view.columns:
         fig=px.bar(view,x="Area",y="Health %",color="Operator Status",range_y=[0,100],title="Industrial domain health")
@@ -1335,26 +1428,87 @@ def render_jobs_extension(username: str = "unknown", module: str = "Industrial S
 
 
 
-def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None) -> pd.DataFrame:
+ANOMALY_MIN_READINGS = 10
+ANOMALY_LIMIT = 3.5
+_SERIES_COLUMNS = (
+    {"asset", "asset id", "machine", "machine id", "equipment", "equipment id", "sensor", "sensor id", "device", "device id"},
+    {"metric", "type", "measure", "parameter", "signal", "tag"},
+)
+
+
+def _column_name(column: Any) -> str:
+    return re.sub(r"[\s_]+", " ", str(column)).strip().casefold()
+
+
+def _reading_columns(d: pd.DataFrame) -> list[str]:
+    """Columns that can hold readings, the most likely one first."""
+    skip = set().union(*_SERIES_COLUMNS) | {"id", "threshold", "limit", "alarm limit"}
+    usable = [
+        c for c in d.columns
+        if _column_name(c) not in skip and not pd.api.types.is_bool_dtype(d[c])
+        and not pd.api.types.is_datetime64_any_dtype(d[c]) and _numeric(d[c]).notna().any()
+    ]
+    named = [c for c in usable if any(x in str(c).lower() for x in ("value", "reading", "measurement", "vibration", "temperature", "pressure"))]
+    return named + [c for c in usable if c not in named and pd.api.types.is_numeric_dtype(d[c])]
+
+
+def robust_z_scores(values: pd.Series) -> pd.Series:
+    """Modified z-score of Iglewicz and Hoaglin: distance from the median in robust standard deviations.
+
+    An ordinary z-score cannot exceed (n-1)/sqrt(n), so with 10 readings or fewer it never
+    reaches 3, and one extreme reading inflates the spread that it is judged against. When
+    more than half of the readings are equal, the mean absolute deviation sets the scale.
+    """
+    distance = values - values.median()
+    spread = distance.abs().median()
+    if spread > 0:
+        return 0.6745 * distance / spread
+    mean_spread = distance.abs().mean()
+    return distance / (1.253314 * mean_spread) if mean_spread > 0 else distance
+
+
+def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, value_col: str | None = None) -> pd.DataFrame:
+    """Compare each reading with the median of the same asset and metric, and with its limit.
+
+    A series needs ``ANOMALY_MIN_READINGS`` readings before it is assessed for anomalies.
+    ``threshold`` applies to every row; without it, the table's own threshold column is used.
+    """
     d = _df(df)
     if d.empty:
         return pd.DataFrame()
     d = d.copy()
     time_col = next((c for c in d.columns if any(x in str(c).lower() for x in ("timestamp", "time", "date"))), None)
-    value_col = next((c for c in d.columns if pd.api.types.is_numeric_dtype(d[c]) and any(x in str(c).lower() for x in ("value", "reading", "measurement", "vibration", "temperature", "pressure"))), None)
+    if value_col is None or value_col not in d.columns:
+        candidates = [c for c in _reading_columns(d) if c != time_col]
+        value_col = candidates[0] if candidates else None
     if value_col is None:
-        nums = [c for c in d.columns if pd.api.types.is_numeric_dtype(d[c])]
-        value_col = nums[0] if nums else None
-    if value_col is None:
+        d["Anomaly"] = False
+        d["Anomaly Status"] = "No reading"
         return d
-    values = _numeric(d[value_col])
-    mean = float(values.mean()) if values.notna().any() else np.nan
-    sd = float(values.std(ddof=1)) if values.notna().sum() > 1 else 0.0
-    d["Z-Score"] = (values - mean) / max(sd, 1e-9)
-    d["Anomaly"] = d["Z-Score"].abs() >= 3.0
+    values = _numeric(d[value_col]).replace([np.inf, -np.inf], np.nan)
+    values.index = d.index
+    groups = [d[c].astype(str) for names in _SERIES_COLUMNS for c in d.columns if _column_name(c) in names and c != value_col]
+    grouped = values.groupby(groups if groups else np.zeros(len(d)), sort=False)
+    readings = grouped.transform("count")
+    enough = readings >= ANOMALY_MIN_READINGS
+    d["Robust Z-Score"] = grouped.transform(robust_z_scores).where(enough)
+    d["Anomaly"] = d["Robust Z-Score"].abs() > ANOMALY_LIMIT
+    d["Anomaly Status"] = np.select(
+        [values.isna(), ~enough, d["Anomaly"]],
+        ["No reading", "Insufficient data (" + readings.astype(int).astype(str) + f" of {ANOMALY_MIN_READINGS} readings)", "Anomaly"],
+        default="Within range",
+    )
+    limit = None
     if threshold is not None:
         d["Threshold"] = float(threshold)
-        d["Threshold Breach"] = values > float(threshold)
+        limit = d["Threshold"]
+    else:
+        own = next((c for c in d.columns if _column_name(c) in {"threshold", "limit", "alarm limit"}), None)
+        if own is not None:
+            limit = _numeric(d[own])
+    if limit is not None:
+        # Blank when there is no reading or no limit: neither can be called within limits.
+        d["Threshold Breach"] = (values > limit).astype("boolean").where(values.notna() & limit.notna())
     if time_col:
         d[time_col] = pd.to_datetime(d[time_col], errors="coerce")
         d = d.sort_values(time_col)
@@ -1387,25 +1541,39 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
     if monitor.empty:
         st.info("No telemetry stream is available yet.")
         return
-    numeric = [c for c in monitor.columns if pd.api.types.is_numeric_dtype(monitor[c])]
-    metric = st.selectbox("Telemetry measure", numeric, key=f"rt_metric_{module}")
-    threshold = st.number_input("Optional alert threshold", value=float(_numeric(monitor[metric]).median()) if monitor[metric].notna().any() else 0.0, key=f"rt_threshold_{module}")
+    measures = [c for c in _reading_columns(source) if not pd.api.types.is_datetime64_any_dtype(monitor[c])]
+    if not measures:
+        st.warning("The telemetry table has no column of numeric readings, so nothing was checked.")
+        st.dataframe(monitor, use_container_width=True, hide_index=True)
+        return
+    metric = st.selectbox("Telemetry measure", measures, key=f"rt_metric_{module}")
+    threshold = st.number_input(
+        "Alert threshold for every row (optional)", value=None, key=f"rt_threshold_{module}",
+        help="Leave blank to use each row's own threshold, if the table has one.",
+    )
     if st.button("↻ Refresh persisted telemetry", use_container_width=True, key=f"rt_refresh_{module}"):
         refreshed = _load_persisted_telemetry()
         if not refreshed.empty:
             source = refreshed
-    updated = build_realtime_monitoring(source, threshold)
+    updated = build_realtime_monitoring(source, threshold, metric if metric in source.columns else None)
     st.session_state[f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}"] = updated
     anomalies = int(updated.get("Anomaly", pd.Series(dtype=bool)).sum()) if "Anomaly" in updated.columns else 0
     breaches = int(updated.get("Threshold Breach", pd.Series(dtype=bool)).sum()) if "Threshold Breach" in updated.columns else 0
-    c1, c2, c3 = st.columns(3)
+    unassessed = int((~updated["Anomaly Status"].isin(["Anomaly", "Within range"])).sum())
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("Samples", f"{len(updated):,}")
-    c2.metric("3σ anomalies", f"{anomalies:,}")
-    c3.metric("Threshold breaches", f"{breaches:,}")
+    c2.metric("Anomalies", f"{anomalies:,}" if unassessed < len(updated) else "n/a")
+    c3.metric("Not assessed for anomalies", f"{unassessed:,}")
+    c4.metric("Threshold breaches", f"{breaches:,}" if "Threshold Breach" in updated.columns else "No limit set")
+    st.caption(
+        f"An anomaly is a reading more than {ANOMALY_LIMIT} robust standard deviations from the median of the same asset and metric. "
+        f"A series needs at least {ANOMALY_MIN_READINGS} readings. A reading within range has not been shown to be acceptable for the machine; set a limit for that."
+    )
     st.dataframe(updated, use_container_width=True, hide_index=True)
     if metric in updated.columns:
         time_col = next((c for c in updated.columns if pd.api.types.is_datetime64_any_dtype(updated[c])), None)
-        fig = px.line(updated, x=time_col if time_col else updated.index, y=metric, title=f"{module} · Live Monitoring")
+        series = next((c for names in _SERIES_COLUMNS for c in updated.columns if _column_name(c) in names), None)
+        fig = px.line(updated, x=time_col if time_col else updated.index, y=metric, color=series, markers=True, title=f"{module} · Telemetry readings")
         st.plotly_chart(fig, use_container_width=True)
     _render_universal_viz(module, f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}")
 
@@ -1539,6 +1707,47 @@ def render_human_factors_extension(username: str = "unknown") -> None:
     st.caption("These outputs are engineering workload measures, not medical or clinical assessments.")
 
 
+def freight_options(nodes: pd.DataFrame, markets: pd.DataFrame, rate_per_ton_km: float, multiplier: float = 1.0) -> tuple[pd.DataFrame, list[str]]:
+    """Yearly freight cost of serving each market entirely from each facility.
+
+    Cost = great-circle km × tons per year × $ per ton-km × multiplier. The rows are
+    alternatives, so their sum is not a network cost. Places with unusable coordinates are
+    returned by name, and a missing demand leaves the cost blank.
+    """
+    from shoir_app_calculations import haversine_km
+
+    if not all(np.isfinite(x) and x > 0 for x in (rate_per_ton_km, multiplier)):
+        raise ValueError("The freight rate and the multiplier must be greater than zero.")
+    rows: list[dict[str, Any]] = []
+    skipped: list[str] = []
+
+    def located(frame: pd.DataFrame, names: Sequence[str], fallback: str) -> list[tuple[str, float, float, pd.Series]]:
+        places = []
+        for _, record in frame.iterrows():
+            name = str(next((record[c] for c in names if c in record.index), fallback))
+            try:
+                lat, lon = float(record["lat"]), float(record["lon"])
+                haversine_km(lat, lon, lat, lon)
+            except (KeyError, TypeError, ValueError):
+                skipped.append(name)
+                continue
+            places.append((name, lat, lon, record))
+        return places
+
+    destinations = located(_df(markets), ("market", "name"), "Market")
+    for origin, lat, lon, _ in located(_df(nodes), ("name", "id"), "Facility"):
+        for destination, m_lat, m_lon, market in destinations:
+            distance = haversine_km(lat, lon, m_lat, m_lon)
+            demand = float(_numeric([market.get("demand_tons_yr")]).iloc[0])
+            demand = demand if np.isfinite(demand) and demand >= 0 else np.nan
+            rows.append({
+                "Origin": origin, "Destination": destination, "Distance km": distance, "Demand tons/yr": demand,
+                "Rate $/ton-km": rate_per_ton_km * multiplier,
+                "Scenario Freight Cost": distance * demand * rate_per_ton_km * multiplier,
+            })
+    return pd.DataFrame(rows), skipped
+
+
 def render_geospatial_extension(username: str = "unknown") -> None:
     st.markdown("### 🗺️ Geospatial Network Intelligence")
     nodes = _df(st.session_state.get("supply_nodes", []))
@@ -1546,26 +1755,18 @@ def render_geospatial_extension(username: str = "unknown") -> None:
     if nodes.empty or markets.empty:
         st.info("Provide both facility and demand-market coordinates to build the network intelligence view.")
         return
-    rows = []
-    rate = float(st.number_input("Scenario freight-rate multiplier", 0.5, 2.0, 1.0, 0.05, key="geo_ext_rate"))
-    for _, n in nodes.iterrows():
-        for _, m in markets.iterrows():
-            if not {"lat", "lon"} <= set(n.index) or not {"lat", "lon"} <= set(m.index):
-                continue
-            dist = float(np.hypot(float(n["lat"]) - float(m["lat"]), float(n["lon"]) - float(m["lon"])) * 111.0)
-            demand = float(_numeric([m.get("demand_tons_yr", 0)]).fillna(0).iloc[0])
-            rows.append({
-                "Origin": str(n.get("name", n.get("id", "Facility"))),
-                "Destination": str(m.get("market", "Market")),
-                "Distance km": dist,
-                "Demand tons/yr": demand,
-                "Scenario Freight Cost": dist * demand * rate,
-            })
-    routes = pd.DataFrame(rows)
+    left, right = st.columns(2)
+    saved_rate = float(_numeric([st.session_state.get("freight_rate_per_ton_km", 0.18)]).fillna(0.18).iloc[0])
+    freight_rate = float(left.number_input("Freight rate ($ per ton-km)", 0.001, 100.0, min(100.0, max(0.001, saved_rate)), 0.01, format="%.3f", key="geo_ext_freight_rate", help="0.18 is a sample value. Enter your own contract rate."))
+    rate = float(right.number_input("Scenario freight-rate multiplier", 0.5, 2.0, 1.0, 0.05, key="geo_ext_rate"))
+    routes, skipped = freight_options(nodes, markets, freight_rate, rate)
+    if skipped:
+        st.warning("Left out because the latitude or longitude is missing or invalid: " + ", ".join(skipped) + ".")
     st.session_state["geospatial_network_routes_df"] = routes
     st.dataframe(routes.head(100), use_container_width=True, hide_index=True)
-    if not routes.empty:
-        st.plotly_chart(px.scatter(routes, x="Distance km", y="Scenario Freight Cost", size="Demand tons/yr", hover_data=["Origin","Destination"], title="Geospatial Route / Cost Surface"), use_container_width=True)
+    st.caption("Cost = straight-line distance × tons per year × rate. Road distance is longer. Each row serves the whole market from one facility, so the rows are alternatives and do not add up to a network cost.")
+    if not routes.empty and routes["Scenario Freight Cost"].notna().any():
+        st.plotly_chart(px.scatter(routes.dropna(subset=["Scenario Freight Cost"]), x="Distance km", y="Scenario Freight Cost", size="Demand tons/yr", hover_data=["Origin","Destination"], title="Geospatial Route / Cost Surface"), use_container_width=True)
 
 
 def render_artifact_journal_for_tables(module: str, tables: Sequence[tuple[str, pd.DataFrame]], username: str) -> None:

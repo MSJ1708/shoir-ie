@@ -36,6 +36,7 @@ import numpy as np
 import pandas as pd
 import pulp
 from scipy.stats import f, nct, norm, t
+from shoir_safe_export import safe_csv
 
 
 def _finite_number(value: Any, field: str) -> float:
@@ -46,6 +47,25 @@ def _finite_number(value: Any, field: str) -> float:
     if not math.isfinite(result):
         raise ValueError(f"{field} must be a finite number.")
     return result
+
+
+def _solver_outcome(model: pulp.LpProblem) -> str:
+    """Say what the solver proved about the answer that PuLP returned.
+
+    PuLP sets ``status`` to "Optimal" even when CBC stops at its time limit with a
+    usable answer. Only ``sol_status`` separates a proven optimum from the best
+    answer found so far.
+    """
+    if model.status == pulp.LpStatusInfeasible:
+        return "INFEASIBLE"
+    if model.status == pulp.LpStatusUnbounded:
+        return "UNBOUNDED"
+    if model.status == pulp.LpStatusOptimal:
+        if model.sol_status == pulp.LpSolutionOptimal:
+            return "PROVEN_OPTIMAL"
+        if model.sol_status == pulp.LpSolutionIntegerFeasible:
+            return "BEST_FOUND"
+    return "NO_SOLUTION"
 
 
 def solve_cutting_stock(
@@ -173,7 +193,26 @@ def solve_cutting_stock(
         raise RuntimeError(f"Cutting-stock solver failed to execute: {type(exc).__name__}.") from exc
 
     solver_status = str(pulp.LpStatus.get(model.status, "Undefined")).upper().replace(" ", "_")
-    if solver_status != "OPTIMAL":
+    outcome = _solver_outcome(model)
+    # No plan can use fewer stocks than the total length needed divided by one stock.
+    stock_lower_bound = max(1, math.ceil((physical_total + kerf_total) / stock - 1e-9))
+
+    bin_patterns = [
+        tuple(int(round(pulp.value(allocation[(i, b)]) or 0)) for i in choices)
+        for b in bins
+        if (pulp.value(used[b]) or 0) >= 0.5
+    ] if outcome in {"PROVEN_OPTIMAL", "BEST_FOUND"} else []
+    plan_checked = bool(bin_patterns) and all(
+        sum(pattern[i] for pattern in bin_patterns) == normalized[i]["quantity"] for i in choices
+    ) and all(
+        sum(normalized[i]["effective_length"] * qty for i, qty in enumerate(pattern)) <= stock * (1 + 1e-6)
+        for pattern in bin_patterns
+    )
+    if not plan_checked:
+        if outcome in {"PROVEN_OPTIMAL", "BEST_FOUND"}:
+            solver_status = "NO_VERIFIED_FEASIBLE_SOLUTION"
+        elif solver_status == "OPTIMAL":
+            solver_status = "NOT_SOLVED"
         return {
             "status": solver_status,
             "method": "1-D integer bin-packing MILP; kerf is charged per produced piece",
@@ -181,6 +220,9 @@ def solve_cutting_stock(
             "kerf_per_piece": kerf_value,
             "total_items": total_items,
             "stock_count": None,
+            "stock_count_lower_bound": stock_lower_bound,
+            "optimality_proven": False,
+            "time_limit_seconds": time_limit_seconds,
             "physical_length_total": physical_total,
             "kerf_allowance_total": kerf_total,
             "total_stock_length": None,
@@ -188,17 +230,12 @@ def solve_cutting_stock(
             "waste_length": None,
             "issues": [],
             "cut_plan": pd.DataFrame(),
-            "message": "No proven optimal cutting plan was returned; inspect solver status before acting.",
+            "message": "The solver returned no cutting plan that passes the length and quantity checks. Raise the time limit or reduce the problem.",
         }
 
+    proven = outcome == "PROVEN_OPTIMAL"
     patterns: dict[tuple[int, ...], int] = {}
-    for b in bins:
-        if (pulp.value(used[b]) or 0) < 0.5:
-            continue
-        pattern = tuple(
-            int(round(pulp.value(allocation[(i, b)]) or 0))
-            for i in choices
-        )
+    for pattern in bin_patterns:
         if sum(pattern) > 0:
             patterns[pattern] = patterns.get(pattern, 0) + 1
 
@@ -227,7 +264,11 @@ def solve_cutting_stock(
         })
 
     return {
-        "status": "OPTIMAL",
+        "status": "OPTIMAL" if proven else "FEASIBLE_NOT_PROVEN_OPTIMAL",
+        "solution_status": str(pulp.LpSolution.get(model.sol_status, "Unknown")),
+        "optimality_proven": proven,
+        "time_limit_seconds": time_limit_seconds,
+        "stock_count_lower_bound": stock_lower_bound,
         "method": "1-D integer bin-packing MILP; kerf is charged per produced piece",
         "stock_length": stock,
         "kerf_per_piece": kerf_value,
@@ -240,7 +281,13 @@ def solve_cutting_stock(
         "waste_length": max(0.0, waste),
         "issues": [],
         "cut_plan": pd.DataFrame(plan_rows),
-        "message": "Optimality was reported by the configured CBC solver; validate material and saw conventions before production use.",
+        "message": (
+            "Optimality was reported by the configured CBC solver; validate material and saw conventions before production use."
+            if proven else
+            f"Best plan found within the {time_limit_seconds}-second time limit: {int(stock_count)} stock pieces. "
+            f"It is not proven optimal. At least {stock_lower_bound} are needed, so a better plan may exist. "
+            "The plan meets every quantity and stock length."
+        ),
     }
 
 
@@ -4519,12 +4566,15 @@ def optimize_supply_chain_network(
     status = str(pulp.LpStatus.get(model.status, "Unknown"))
     if status not in {"Optimal", "Not Solved", "Undefined", "Infeasible", "Unbounded"}:
         status = "Unknown"
-    if status != "Optimal":
+    outcome = _solver_outcome(model)
+    if outcome not in {"PROVEN_OPTIMAL", "BEST_FOUND"}:
         return {
-            "status": status.upper().replace(" ", "_"),
+            "status": status.upper().replace(" ", "_") if status != "Optimal" else "NOT_SOLVED",
             "solver_status": status,
-            "warning": "A proven optimal solution was not returned; inspect solver availability, model size and time limits before using any plan.",
+            "optimality_proven": False,
+            "warning": "The solver returned no usable plan. Check solver availability, model size and time limit.",
         }
+    proven = outcome == "PROVEN_OPTIMAL"
     shipment_rows = []
     for key, variable in shipment_vars.items():
         amount = max(0.0, float(variable.value() or 0.0))
@@ -4549,9 +4599,29 @@ def optimize_supply_chain_network(
     shipments = pd.DataFrame(shipment_rows)
     site_frame = pd.DataFrame(site_rows)
     supplier_frame = pd.DataFrame(supplier_rows)
+    if not proven:
+        # A linear program stopped at its time limit can still break its own limits.
+        def _over(amount: float, limit_value: float) -> bool:
+            return amount > limit_value + 1e-6 * max(1.0, abs(limit_value))
+
+        broken = any(
+            _over(row["Units shipped"], row["Route capacity"] if row["Route available"] else 0.0) for row in shipment_rows
+        ) or any(
+            _over(row["Units shipped"], row["Supply capacity"]) for row in supplier_rows
+        ) or any(_over(row["Units supplied"], row["Demand"]) for row in site_rows)
+        if broken:
+            return {
+                "status": "NO_VERIFIED_FEASIBLE_SOLUTION",
+                "solver_status": status,
+                "optimality_proven": False,
+                "warning": f"The solver stopped at the {time_limit:g}-second time limit and its plan breaks a capacity or demand limit. No plan is shown.",
+            }
     return {
-        "status": "OPTIMAL",
+        "status": "OPTIMAL" if proven else "FEASIBLE_NOT_PROVEN_OPTIMAL",
         "solver_status": status,
+        "solution_status": str(pulp.LpSolution.get(model.sol_status, "Unknown")),
+        "optimality_proven": proven,
+        "time_limit_seconds": time_limit,
         "transport_cost": float(shipments["Transport cost"].sum()) if not shipments.empty else 0.0,
         "total_unmet_demand": float(site_frame["Unmet demand"].sum()),
         "unmet_demand_penalty_per_unit": penalty,
@@ -4563,7 +4633,8 @@ def optimize_supply_chain_network(
         "site_service": site_frame,
         "supplier_utilization": supplier_frame,
         "method": "Single-period capacitated transportation LP; route availability is a scenario input and unmet demand receives an explicit penalty.",
-        "warning": "This is a single-period transport optimization, not a multi-echelon or time-phased network design model. Verify route capacity, transport unit costs, sourcing restrictions, delivery times, emissions and supplier risks before commitment.",
+        "warning": ("" if proven else f"Best plan found within the {time_limit:g}-second time limit. It is not proven optimal, so a cheaper plan may exist. ")
+        + "This is a single-period transport optimization, not a multi-echelon or time-phased network design model. Verify route capacity, transport unit costs, sourcing restrictions, delivery times, emissions and supplier risks before commitment.",
     }
 
 
@@ -5026,12 +5097,12 @@ def run_solver_diagnostics(
         interpretation_status = "UNBOUNDED"
         warnings = ["The solver reported an unbounded objective; review missing bounds, sign conventions and formulation before using the model."]
         objective_value = None
-    elif solver_status == "Optimal" and complete_feasible_candidate and objective_value is not None:
+    elif _solver_outcome(problem) == "PROVEN_OPTIMAL" and complete_feasible_candidate and objective_value is not None:
         interpretation_status = "OPTIMAL_FEASIBLE"
         warnings = []
     elif complete_feasible_candidate and solver_status not in {"Infeasible", "Unbounded", "Undefined"}:
         interpretation_status = "FEASIBLE_NOT_PROVEN_OPTIMAL"
-        warnings = ["A feasible candidate exists, but optimality has not been proven by the solver status."]
+        warnings = [f"This is the best answer found within the {time_limit:g}-second time limit. It meets every constraint, but it is not proven optimal."]
     else:
         interpretation_status = "NO_VERIFIED_FEASIBLE_SOLUTION"
         warnings = ["No independently verified feasible candidate was found; inspect solver status and listed violations."]
@@ -5056,7 +5127,7 @@ def run_solver_diagnostics(
         "limitations": [
             "Only a linear objective and linear constraints are supported; variable categories are Continuous, Integer and Binary.",
             "An infeasibility explanation/IIS is not generated. The returned residual checks validate a candidate but do not prove model correctness or completeness.",
-            "A time-limited feasible incumbent is explicitly not labeled optimal unless the solver reports Optimal.",
+            "An answer found when the time limit ran out is labelled as best found, not optimal. Only a proven optimum is called optimal.",
         ],
         "data_provenance": "USER_ENTERED_UNVERIFIED",
     }
@@ -5170,7 +5241,7 @@ def build_reproducibility_pack(
                         safe_frame[col] = "[REDACTED]"
                         redacted_columns.append(col)
                 table_name = "tables/" + (re.sub(r"[^A-Za-z0-9_-]+", "_", prefix).strip("_") or "result")[:100] + ".csv"
-                payload = safe_frame.to_csv(index=False).encode("utf-8")
+                payload = safe_csv(safe_frame, index=False).encode("utf-8")
                 if len(payload) > max_payload_bytes:
                     raise ValueError(f"Table {prefix} exceeds the configured {max_payload_bytes:,}-byte payload limit.")
                 if table_name in files:
@@ -5466,12 +5537,14 @@ def optimize_facility_location_flow(
         }
 
     solver_status = str(pulp.LpStatus.get(model.status, model.status))
-    if model.status != pulp.LpStatusOptimal:
-        status = "INFEASIBLE" if model.status == pulp.LpStatusInfeasible else "SOLVER_LIMIT_OR_ERROR"
+    outcome = _solver_outcome(model)
+    proven = outcome == "PROVEN_OPTIMAL"
+    if outcome not in {"PROVEN_OPTIMAL", "BEST_FOUND"}:
+        status = "INFEASIBLE" if outcome == "INFEASIBLE" else "SOLVER_LIMIT_OR_ERROR"
         warning = (
             "No allocation satisfies every demand and facility/route capacity constraint."
             if status == "INFEASIBLE"
-            else "The solver did not prove an optimal allocation within the available limits. Do not use this result as a plan."
+            else "The solver found no allocation within the time limit. Raise the limit or reduce the problem."
         )
         return {
             "status": status,
@@ -5534,9 +5607,16 @@ def optimize_facility_location_flow(
     if abs(objective_value - solver_objective) > max(tol, abs(solver_objective) * tol):
         violations.append("Independent objective recomputation does not match the solver objective.")
     independent_ok = not violations
+    if proven:
+        status = "OPTIMAL_FEASIBLE" if independent_ok else "OPTIMAL_SOLUTION_FAILED_AUDIT"
+    else:
+        status = "FEASIBLE_NOT_PROVEN_OPTIMAL" if independent_ok else "NO_VERIFIED_FEASIBLE_SOLUTION"
     return {
-        "status": "OPTIMAL_FEASIBLE" if independent_ok else "OPTIMAL_SOLUTION_FAILED_AUDIT",
+        "status": status,
         "solver_status": solver_status,
+        "solution_status": str(pulp.LpSolution.get(model.sol_status, "Unknown")),
+        "optimality_proven": bool(proven and independent_ok),
+        "time_limit_seconds": limit,
         "objective_value": objective_value if independent_ok else None,
         "solver_objective_value": solver_objective,
         "fixed_opening_cost": fixed_cost_total,
@@ -5551,7 +5631,8 @@ def optimize_facility_location_flow(
         "facility_table": pd.DataFrame(facility_rows),
         "customer_balance": pd.DataFrame(customer_rows),
         "assumptions": "Single-period deterministic demand; candidate facilities have fixed opening costs and capacity; each enabled route has a unit cost and capacity; every customer demand must be met exactly.",
-        "warning": "This is a modelled plan from user-declared data, not a live logistics optimization or guaranteed real-world cost.",
+        "warning": ("" if proven else f"Best plan found within the {limit:g}-second time limit. It is not proven optimal, so a cheaper plan may exist. ")
+        + "This is a modelled plan from user-declared data, not a live logistics optimization or guaranteed real-world cost.",
         "limitations": [
             "No multi-period inventory, intermediate transshipment, variable production cost, uncertainty, carbon objective or demand forecast.",
             "Binary facility opening choices and continuous shipment quantities are optimized for the supplied one-period problem only.",

@@ -26,6 +26,7 @@ import streamlit as st
 
 from industrial_experience import ensure_experience_db
 from shoir_value_evidence import render_value_evidence_engine
+from shoir_safe_export import safe_csv
 
 DB_PATH = "enterprise_full_workspace.db"
 PILOT_STAGES = ["Discovery", "Baseline", "Pilot Setup", "Deployment", "Measurement", "Customer Feedback", "Decision"]
@@ -260,32 +261,56 @@ def value_calculation(row: pd.Series | dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def quality_evidence_calculation(row: pd.Series | dict[str, Any]) -> dict[str, float]:
+def _shown(value: Any, pattern: str = "{:,.2f}") -> str:
+    """Format a figure, or say n/a when it is not known."""
+    number = _optional_float(value)
+    return "n/a" if number is None or not np.isfinite(number) else pattern.format(number)
+
+
+def quality_evidence_calculation(row: pd.Series | dict[str, Any]) -> dict[str, Any]:
+    """Detection rate = true errors that were detected / all true errors found by the full check.
+
+    This is recall. It says nothing about false alarms, because the number of wrongly
+    flagged issues is not recorded. A figure that cannot be worked out is NaN.
+    """
     d = row.to_dict() if isinstance(row, pd.Series) else dict(row)
     detected_raw = _optional_float(d.get("issues_detected", d.get("Issues detected")))
     confirmed_raw = _optional_float(d.get("issues_confirmed", d.get("Issues confirmed")))
     baseline = _optional_float(d.get("baseline_rework_hours", d.get("Baseline rework hours")))
     post = _optional_float(d.get("post_rework_hours", d.get("Post rework hours")))
-    detected = max(0.0, detected_raw if detected_raw is not None else 0.0)
-    confirmed = max(0.0, confirmed_raw if confirmed_raw is not None else 0.0)
-    rate = (detected / confirmed * 100.0) if confirmed > 0 else 0.0
-    avoided = (baseline - post) if baseline is not None and post is not None else 0.0
+    rate, note = np.nan, ""
+    if detected_raw is None or confirmed_raw is None:
+        note = "Enter both issue counts to get a detection rate."
+    elif detected_raw < 0 or confirmed_raw < 0:
+        note = "Issue counts cannot be negative."
+    elif confirmed_raw == 0:
+        note = "The full check found no true errors, so there is no detection rate."
+    elif detected_raw > confirmed_raw:
+        note = "More true errors were detected than exist in total. Check both counts."
+    else:
+        rate = detected_raw / confirmed_raw * 100.0
+    avoided = (baseline - post) if baseline is not None and post is not None else np.nan
     return {
         "error_detection_rate_percent": rate,
+        "error_detection_note": note,
         "rework_avoided_hours": avoided,
     }
 
 
 def value_summary(values: pd.DataFrame) -> dict[str, Any]:
-    """Summarize measured value and block silent aggregation of mixed currencies."""
+    """Summarize measured value and block silent aggregation of mixed currencies.
+
+    ROI and payback are NaN when they cannot be worked out. ROI needs a priced benefit in one
+    currency and a cost above zero. Payback also needs a benefit above zero.
+    """
     empty = {
         "measured_rows": 0.0,
         "priced_rows": 0.0,
         "annualized_benefit": 0.0,
         "implementation_cost": 0.0,
         "net_value": 0.0,
-        "roi_percent": 0.0,
-        "payback_months": 0.0,
+        "roi_percent": np.nan,
+        "payback_months": np.nan,
         "currency": "",
         "mixed_currency": 0.0,
         "currency_missing": 0.0,
@@ -317,8 +342,9 @@ def value_summary(values: pd.DataFrame) -> dict[str, Any]:
     benefit = 0.0 if mixed_currency else float(priced["economic_value"].sum())
     implementation = float(valid["implementation_cost"].max()) if not valid.empty else 0.0
     net = benefit - implementation
-    roi = (net / implementation * 100.0) if implementation > 0 and benefit != 0 and not mixed_currency else 0.0
-    payback = (implementation / (benefit / 12.0)) if benefit > 0 and implementation > 0 and not mixed_currency else 0.0
+    known = implementation > 0 and not priced.empty and not mixed_currency
+    roi = (net / implementation * 100.0) if known else np.nan
+    payback = (implementation / (benefit / 12.0)) if known and benefit > 0 else np.nan
     currency = "MIXED" if mixed_currency else (currencies[0] if currencies else "")
 
     return {
@@ -798,9 +824,13 @@ def _render_value_evidence(owner: str) -> None:
             c5.metric("Payback", "N/A")
         else:
             currency_label = s["currency"] or "currency"
-            c3.metric(f"Annualized benefit · {currency_label}", f"{s['annualized_benefit']:,.2f}")
-            c4.metric("Pilot ROI", f"{s['roi_percent']:,.1f}%" if s["implementation_cost"] > 0 and s["annualized_benefit"] != 0 else "N/A")
-            c5.metric("Payback", f"{s['payback_months']:,.1f} months" if s["payback_months"] else "N/A")
+            c3.metric(f"Annualized benefit · {currency_label}", _shown(s["annualized_benefit"]) if s["priced_rows"] else "n/a")
+            c4.metric("Pilot ROI", _shown(s["roi_percent"], "{:,.1f}%"))
+            c5.metric("Payback", _shown(s["payback_months"], "{:,.1f} months"))
+            if not s["priced_rows"]:
+                st.caption("Enter a baseline, a post value and a unit value to get a benefit.")
+            elif s["implementation_cost"] <= 0:
+                st.caption("Enter the implementation cost to get ROI and payback.")
         valid_plot=norm.copy()
         valid_plot["baseline_value"]=pd.to_numeric(valid_plot["baseline_value"],errors="coerce")
         valid_plot["post_value"]=pd.to_numeric(valid_plot["post_value"],errors="coerce")
@@ -809,7 +839,7 @@ def _render_value_evidence(owner: str) -> None:
             melted=valid_plot[["Metric","baseline_value","post_value"]].melt(id_vars="Metric",var_name="Stage",value_name="Value")
             melted["Stage"]=melted["Stage"].map({"baseline_value":"Baseline","post_value":"Post"})
             _show_fig(px.bar(melted,x="Metric",y="Value",color="Stage",barmode="group"),360,"Baseline vs post-deployment")
-        if s["implementation_cost"] > 0:
+        if s["implementation_cost"] > 0 and s["priced_rows"] and not s["mixed_currency"]:
             wf=go.Figure(go.Waterfall(orientation="h",measure=["relative","total"],y=["Measured annualized benefit","Net value"],x=[s["annualized_benefit"],s["net_value"]],text=[f"{s['annualized_benefit']:,.0f}",f"{s['net_value']:,.0f}"],textposition="outside"))
             _show_fig(wf,300,"Value bridge")
     if st.button("💾 Save value evidence set",type="primary",use_container_width=True,key="venture_value_save"):
@@ -838,7 +868,7 @@ def _render_value_evidence(owner: str) -> None:
         msg="Customer-specific value evidence saved."
         if skipped: msg += f" {skipped} incomplete rows were not stored because baseline/post and source reference are required."
         st.success(msg); st.rerun()
-    st.markdown('<div class="venture-note">ROI = (verified annualized economic benefit − implementation cost) / implementation cost. Payback uses the same measured annualized benefit. Mixed currencies are blocked. Replace every input with pilot data before presenting ROI.</div>',unsafe_allow_html=True)
+    st.markdown('<div class="venture-note">ROI = (measured annualized economic benefit − implementation cost) / implementation cost. Payback uses the same measured annualized benefit. Mixed currencies are blocked. Replace every input with pilot data before presenting ROI.</div>',unsafe_allow_html=True)
 
 
     st.markdown("#### 🧪 Error detection & rework evidence")
@@ -847,20 +877,22 @@ def _render_value_evidence(owner: str) -> None:
         qrow=quality.iloc[0]
         qcalc=quality_evidence_calculation(qrow)
         qc1,qc2=st.columns(2)
-        qc1.metric("Error Detection Rate",f"{qcalc['error_detection_rate_percent']:.1f}%" if qrow['issues_confirmed'] else "N/A")
-        qc2.metric("Rework avoided",f"{qcalc['rework_avoided_hours']:.1f} h" if pd.notna(qrow['baseline_rework_hours']) and pd.notna(qrow['post_rework_hours']) else "N/A")
-        qplot=pd.DataFrame({"Measure":["Issues detected","Issues confirmed"],"Value":[qrow['issues_detected'] or 0,qrow['issues_confirmed'] or 0]})
-        _show_fig(px.bar(qplot,x="Measure",y="Value",text="Value"),280,"Data-quality issues detected vs ground truth")
+        qc1.metric("Error detection rate",_shown(qcalc["error_detection_rate_percent"],"{:.1f}%"))
+        qc2.metric("Rework avoided",_shown(qcalc["rework_avoided_hours"],"{:.1f} h"))
+        if qcalc["error_detection_note"]: st.warning(qcalc["error_detection_note"])
+        st.caption("Detection rate = true errors detected / all true errors. It does not count false alarms.")
+        qplot=pd.DataFrame({"Measure":["True errors detected","All true errors"],"Value":[qrow['issues_detected'],qrow['issues_confirmed']]})
+        if qplot["Value"].notna().all(): _show_fig(px.bar(qplot,x="Measure",y="Value",text="Value"),280,"True errors detected and all true errors")
         rqplot=pd.DataFrame({"Stage":["Baseline","Post"],"Hours":[qrow['baseline_rework_hours'],qrow['post_rework_hours']]})
         if rqplot['Hours'].notna().all(): _show_fig(px.bar(rqplot,x="Stage",y="Hours",text="Hours"),280,"Rework hours before vs after")
     else:
         st.info("Enter confirmed issue counts and rework hours to activate the controlled quality-value metrics.")
     with st.form("venture_quality_metrics_form"):
         q1,q2,q3=st.columns(3)
-        issues_detected=q1.number_input("Confirmed issues detected",min_value=0.0,value=float(quality.iloc[0]['issues_detected']) if not quality.empty and pd.notna(quality.iloc[0]['issues_detected']) else 0.0,step=1.0)
-        issues_confirmed=q2.number_input("Issues confirmed in ground truth",min_value=0.0,value=float(quality.iloc[0]['issues_confirmed']) if not quality.empty and pd.notna(quality.iloc[0]['issues_confirmed']) else 0.0,step=1.0)
-        baseline_rework=q3.number_input("Baseline rework hours",min_value=0.0,value=float(quality.iloc[0]['baseline_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['baseline_rework_hours']) else 0.0,step=0.5)
-        post_rework=st.number_input("Post-deployment rework hours",min_value=0.0,value=float(quality.iloc[0]['post_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['post_rework_hours']) else 0.0,step=0.5)
+        issues_detected=q1.number_input("True errors detected by the tool",min_value=0.0,value=float(quality.iloc[0]['issues_detected']) if not quality.empty and pd.notna(quality.iloc[0]['issues_detected']) else None,step=1.0,help="Count only detections that a person confirmed as real errors.")
+        issues_confirmed=q2.number_input("All true errors found by a full check",min_value=0.0,value=float(quality.iloc[0]['issues_confirmed']) if not quality.empty and pd.notna(quality.iloc[0]['issues_confirmed']) else None,step=1.0,help="Every real error in the same data, including the ones that the tool missed.")
+        baseline_rework=q3.number_input("Baseline rework hours",min_value=0.0,value=float(quality.iloc[0]['baseline_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['baseline_rework_hours']) else None,step=0.5)
+        post_rework=st.number_input("Post-deployment rework hours",min_value=0.0,value=float(quality.iloc[0]['post_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['post_rework_hours']) else None,step=0.5)
         qref,qdate,qconf=st.columns(3)
         q_source=qref.text_input("Quality evidence source reference",value=str(quality.iloc[0]['source_ref']) if not quality.empty else "")
         q_date=qdate.text_input("Quality evidence source date",value=str(quality.iloc[0]['source_date']) if not quality.empty else "")
@@ -869,6 +901,7 @@ def _render_value_evidence(owner: str) -> None:
         qsave=st.form_submit_button("💾 Save quality evidence",type="primary",use_container_width=True)
     if qsave:
         if not q_source.strip(): st.error("A source reference is required for quality evidence.")
+        elif issues_detected is not None and issues_confirmed is not None and issues_detected>issues_confirmed: st.error("More true errors were detected than exist in total. Check both counts. Nothing was saved.")
         else:
             stamp=_now()
             with _db() as conn:
@@ -930,11 +963,11 @@ def _room_export(owner:str)->bytes:
     manifest={"generated_at":_now(),"owner":owner,"evidence_policy":"Keep source/date/confidence metadata attached; DEMO data is synthetic.","artifact_categories":ARTIFACT_CATEGORIES}
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
-        for name,frame in frames.items(): z.writestr(name,frame.to_csv(index=False).encode("utf-8"))
+        for name,frame in frames.items(): z.writestr(name,safe_csv(frame, index=False).encode("utf-8"))
         detailed=_query("SELECT artifact_id,category,title,content,source_url,source_date,confidence,version,checksum,updated_at FROM venture_artifacts WHERE owner=? ORDER BY category,title",(owner,))
         versions=_query("SELECT * FROM venture_artifact_versions WHERE artifact_id IN (SELECT artifact_id FROM venture_artifacts WHERE owner=?) ORDER BY artifact_id,version",(owner,))
         z.writestr("artifact_content.json",json.dumps(detailed.to_dict("records"),indent=2,default=str).encode("utf-8"))
-        z.writestr("artifact_versions.csv",versions.to_csv(index=False).encode("utf-8"))
+        z.writestr("artifact_versions.csv",safe_csv(versions, index=False).encode("utf-8"))
         z.writestr("manifest.json",json.dumps(manifest,indent=2).encode("utf-8"))
     return buf.getvalue()
 
@@ -1051,7 +1084,7 @@ def _render_pilot_comparison(owner: str) -> None:
         summary=value_summary(values)
         ev_count=int(_scalar("SELECT COUNT(*) FROM venture_evidence WHERE owner=? AND linked_object_type='Pilot' AND linked_object_id=?",(owner,pilot_id)))
         qdf=_query("SELECT * FROM venture_quality_metrics WHERE owner=? AND pilot_id=? ORDER BY updated_at DESC LIMIT 1",(owner,pilot_id))
-        qcalc=quality_evidence_calculation(qdf.iloc[0]) if not qdf.empty else {"error_detection_rate_percent":0.0,"rework_avoided_hours":0.0}
+        qcalc=quality_evidence_calculation(qdf.iloc[0]) if not qdf.empty else {"error_detection_rate_percent":np.nan,"rework_avoided_hours":np.nan}
         rows.append({
             "Pilot":str(pilot.get("title") or pilot_id),
             "Stage":str(pilot.get("stage") or ""),
@@ -1059,16 +1092,16 @@ def _render_pilot_comparison(owner: str) -> None:
             "Evidence":ev_count,
             "Measured rows":summary["measured_rows"],
             "Priced rows":summary["priced_rows"],
-            "Annualized benefit":summary["annualized_benefit"],
+            "Annualized benefit":summary["annualized_benefit"] if summary["priced_rows"] and not summary["mixed_currency"] else np.nan,
             "Currency":summary["currency"] if not summary["mixed_currency"] else "MIXED",
-            "ROI %":summary["roi_percent"] if not summary["mixed_currency"] else np.nan,
-            "Error detection %":qcalc["error_detection_rate_percent"] if not qdf.empty else np.nan,
-            "Rework avoided h":qcalc["rework_avoided_hours"] if not qdf.empty else np.nan,
+            "ROI %":summary["roi_percent"],
+            "Error detection %":qcalc["error_detection_rate_percent"],
+            "Rework avoided h":qcalc["rework_avoided_hours"],
         })
     frame=pd.DataFrame(rows)
     st.dataframe(frame,use_container_width=True,hide_index=True)
     c1,c2=st.columns(2)
-    priced=frame[frame["Annualized benefit"]!=0].copy()
+    priced=frame[frame["Annualized benefit"].fillna(0)!=0].copy()
     with c1:
         if not priced.empty:
             _show_fig(px.bar(priced,x="Annualized benefit",y="Pilot",orientation="h",text="Annualized benefit"),320,"Measured annualized benefit by pilot")
@@ -1181,7 +1214,7 @@ def _demo_report(data:dict[str,Any])->bytes:
         "## Industrial question","Can a connected workflow reduce planning and analysis friction while preserving a reproducible evidence trail?","",
         "## Evidence chain","Raw Excel → Data Quality → Industrial Workbook → Facility / Flow → Engineering Analysis → Scenario Comparison → Decision → Value → Executive output","",
         "## Data quality",f"- Source rows: {q['rows']}",f"- Missing cells detected: {q['missing_cells']}",f"- Duplicate rows detected: {q['duplicate_rows']}","",
-        "## Scenario comparison",data["scenarios"].to_csv(index=False),"",
+        "## Scenario comparison",safe_csv(data["scenarios"], index=False),"",
         "## Illustrative value calculation",
         f"- Baseline effort: {r['Baseline hours / study']:.1f} h/study",
         f"- Shoir-IE effort: {r['Shoir-IE hours / study']:.1f} h/study",
@@ -1311,6 +1344,7 @@ def _render_case_study(owner:str)->None:
     customer=_customer_record(owner,str(pilot.get("customer_id","")))
     quote=st.text_area("Customer quote / approval text (optional; enter only approved wording)")
     title=st.text_input("Case study title",value=f"{pilot.get('title','Industrial Pilot')} · Proof of Value")
+    benefit_known=bool(summary["priced_rows"]) and not summary["mixed_currency"]
     content=f"""# {title}
 
 ## Customer / context
@@ -1334,11 +1368,11 @@ def _render_case_study(owner:str)->None:
 {pilot.get('customer_feedback','')}
 
 ## Value evidence
-- Annualized measured economic benefit: {summary.get('annualized_benefit',0):,.2f}
-- Implementation cost: {summary.get('implementation_cost',0):,.2f}
-- Net value: {summary.get('net_value',0):,.2f}
-- ROI: {summary.get('roi_percent',0):,.1f}%
-- Payback: {summary.get('payback_months',0):,.1f} months
+- Annualized measured economic benefit: {_shown(summary["annualized_benefit"]) if benefit_known else "n/a"}
+- Implementation cost: {_shown(summary["implementation_cost"])}
+- Net value: {_shown(summary["net_value"]) if benefit_known else "n/a"}
+- ROI: {_shown(summary["roi_percent"], "{:,.1f}%")}
+- Payback: {_shown(summary["payback_months"], "{:,.1f} months")}
 
 ## Approved customer wording
 {quote}

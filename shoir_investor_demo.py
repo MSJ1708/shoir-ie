@@ -2,7 +2,7 @@
 
 This module deliberately keeps the incubator story in one place:
 Plant Risk -> Digital Thread -> Predictive Maintenance -> Simulation
--> Multi-Objective Optimization -> Decision -> ROI -> Verification.
+-> Multi-Objective Optimization -> Decision -> ROI -> Simulated outcome.
 
 The scenario is synthetic/demo data. It is designed to demonstrate workflow,
 evidence traceability and business impact without pretending that live plant
@@ -40,8 +40,11 @@ STAGES = [
     ("optimization", "⚖️", "Optimization"),
     ("decision", "🎯", "Decision"),
     ("impact", "💰", "ROI / Impact"),
-    ("verification", "✅", "Verified Result"),
+    ("verification", "🔎", "Simulated Outcome"),
 ]
+# The cost, actions and benefits of the demo story belong to this plan, whatever the optimizer picks.
+DEMO_PLAN = "Preventive Rescue"
+SERVICE_TARGET_PCT = 95.0
 
 
 def _state(key: str, default: Any = None) -> Any:
@@ -260,7 +263,7 @@ def _thread_figure() -> go.Figure:
     labels = [
         "Facility", "Line 2", "Compressor C-204", "Bearing Material",
         "72h Order", "Quality Signal", "Supplier", "Workforce",
-        "Energy", "Production Plan", "Decision", "Verified Outcome"
+        "Energy", "Production Plan", "Decision", "Simulated Outcome"
     ]
     source = [0, 1, 2, 3, 4, 5, 6, 7, 2, 1, 9]
     target = [1, 2, 10, 2, 10, 10, 4, 10, 8, 9, 11]
@@ -429,7 +432,7 @@ def _optimization(inputs: dict[str, float] | None = None) -> Dict[str, Any]:
         ],
         columns=["Alternative", "Cost SAR", "Carbon kg", "Risk", "Service %", "Intervention"],
     )
-    feasible = alternatives[alternatives["Service %"] >= 95].copy()
+    feasible = alternatives[alternatives["Service %"] >= SERVICE_TARGET_PCT].copy()
     if feasible.empty:
         feasible = alternatives.sort_values("Service %", ascending=False).head(1).copy()
     # The optimization layer is intentionally fail-safe: a numerical/solver/
@@ -474,7 +477,9 @@ def _decision() -> Dict[str, Any]:
     rescue = _state("rescue_case", _rescue_case())
     decision = {
         "title": "72-Hour Factory Rescue",
-        "recommendation": "Preventive Rescue" if str(_state("active_preset", "")) == "Flagship 72-hour crisis" else str(choice["Alternative"]),
+        "recommendation": DEMO_PLAN,
+        "recommendation_basis": "Scripted demo plan",
+        "optimizer_choice": str(choice["Alternative"]),
         "why": "Protect the customer order while reducing maintenance risk, quality loss, overtime and energy exposure without buying permanent capacity.",
         "baseline_otif": float(base["OTIF %"]),
         "expected_otif": float(inter["OTIF %"]),
@@ -509,9 +514,8 @@ def _impact(decision: Dict[str, Any]) -> Dict[str, float]:
     }
 
 
-def _verify(decision: Dict[str, Any]) -> pd.DataFrame:
-    # A deterministic post-decision verification realization, not a claim of
-    # real plant performance.
+def _simulated_outcome(decision: Dict[str, Any]) -> pd.DataFrame:
+    """Expected values with fixed demo offsets. Nothing here was measured, so it verifies nothing."""
     expected = {
         "Throughput": decision["expected_throughput"],
         "OTIF %": decision["expected_otif"],
@@ -541,12 +545,13 @@ def _verify(decision: Dict[str, Any]) -> pd.DataFrame:
                 value,
                 target,
                 direction,
-                "PASS" if passed else "REVIEW",
+                tolerance,
+                "Within tolerance" if passed else "Outside tolerance",
             ]
         )
     return pd.DataFrame(
         rows,
-        columns=["KPI", "Expected", "Verified", "Target", "Rule", "Status"],
+        columns=["KPI", "Expected", "Simulated outcome", "Target", "Rule", "Tolerance", "Against target"],
     )
 
 
@@ -573,6 +578,7 @@ def _persist_twin(username: str) -> None:
             parent_name="Live",
             notes="Investor demo scenario; synthetic data only.",
         )
+        _set("twin_persistence_warning", None)
     except Exception as exc:
         _set("twin_persistence_warning", f"{type(exc).__name__}: {exc}")
 
@@ -582,6 +588,8 @@ def _persist_decision(username: str, decision: Dict[str, Any]) -> None:
         payload = {
             "title": decision["title"],
             "recommendation": decision["recommendation"],
+            "recommendation_basis": decision["recommendation_basis"],
+            "optimizer_choice": decision["optimizer_choice"],
             "expected_otif": round(decision["expected_otif"], 2),
             "expected_throughput": round(decision["expected_throughput"], 1),
             "intervention_cost": round(decision["intervention_cost"], 2),
@@ -603,7 +611,9 @@ def _persist_decision(username: str, decision: Dict[str, Any]) -> None:
             notes="Decision record created by the investor demonstration flow.",
         )
         _set("decision_persisted", True)
+        _set("decision_persistence_warning", None)
     except Exception as exc:
+        _set("decision_persisted", False)
         _set("decision_persistence_warning", f"{type(exc).__name__}: {exc}")
 
 
@@ -641,7 +651,7 @@ def _run_all(username: str) -> None:
     _mark("decision")
     _set("impact", _impact(_state("decision")))
     _mark("impact")
-    _set("verification", _verify(_state("decision")))
+    _set("verification", _simulated_outcome(_state("decision")))
     _mark("verification")
 
 
@@ -687,7 +697,7 @@ def _run_single(stage: str) -> None:
         _set("impact", _impact(_state("decision")))
         _mark("impact")
     elif stage == "verification":
-        _set("verification", _verify(_state("decision")))
+        _set("verification", _simulated_outcome(_state("decision")))
         _mark("verification")
 
 
@@ -713,7 +723,7 @@ def _render_plant_controls(username: str) -> None:
     st.markdown("### 🎛️ Change Plant Situation")
     st.caption(
         "Edit the synthetic operating conditions below. Shoir-IE will recalculate risk, "
-        "maintenance, simulation, optimization, ROI and verification from the new state."
+        "maintenance, simulation, optimization, ROI and the simulated outcome from the new state."
     )
 
     p1, p2, p3 = st.columns(3)
@@ -851,7 +861,7 @@ def _render_header() -> None:
           </div>
           <div style="font-size:15px;opacity:.82;margin-top:8px;max-width:900px;">
             Give Shoir-IE an industrial situation. It finds the risk, connects the evidence,
-            tests the future, selects the intervention, quantifies impact and verifies the outcome.
+            tests the future, selects the intervention, estimates the impact and simulates the outcome.
           </div>
           <div style="font-size:12px;opacity:.6;margin-top:9px;">
             DEMO SCENARIO · Al Noor Advanced Manufacturing · Synthetic data · Seed 2026-10-04
@@ -924,7 +934,7 @@ def _render_thread() -> None:
     c1, c2, c3 = st.columns(3)
     c1.metric("Entities connected", "12", "facility → outcome")
     c2.metric("Relationships", "11", "explicit links")
-    c3.metric("Twin snapshot", "Saved", "replayable")
+    c3.metric("Twin snapshot", "Not recorded" if _state("twin_persistence_warning") else "Recorded")
     a, b = st.columns([1, 1.2])
     with a:
         st.dataframe(_state("thread"), use_container_width=True, hide_index=True)
@@ -1012,7 +1022,7 @@ def _render_optimization() -> None:
     opt = _state("optimization")
     choice = opt["choice"]
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Recommended", choice["Alternative"])
+    c1.metric("Optimizer's choice", choice["Alternative"])
     c2.metric("Service", f"{choice['Service %']:.0f}%")
     c3.metric("Risk", f"{choice['Risk']:.0f}", "index")
     c4.metric("Intervention", _format_sar(choice["Cost SAR"]))
@@ -1029,10 +1039,18 @@ def _render_optimization() -> None:
         title="Trade-off surface · cost × risk × service",
     )
     st.plotly_chart(fig, use_container_width=True)
-    if str(_state("active_preset", "")) == "Flagship 72-hour crisis":
-        st.success("Optimizer recommendation: **Preventive Rescue** — protects the 72-hour customer order while reducing downtime, scrap, overtime and energy exposure.")
+    if float(choice["Service %"]) >= SERVICE_TARGET_PCT:
+        st.success(
+            f"Optimizer's choice: **{choice['Alternative']}**. It has the best weighted score for cost, risk and carbon "
+            f"among the alternatives with at least {SERVICE_TARGET_PCT:.0f}% modelled service."
+        )
     else:
-        st.success(f"Optimizer recommendation: **{choice['Alternative']}** — best feasible composite under the demo policy weights.")
+        st.warning(
+            f"No alternative reaches {SERVICE_TARGET_PCT:.0f}% modelled service. The optimizer's choice, **{choice['Alternative']}**, "
+            f"has the highest: {float(choice['Service %']):.1f}%."
+        )
+    if choice["Alternative"] != DEMO_PLAN:
+        st.info(f"The demo continues with its scripted plan, **{DEMO_PLAN}**. The optimizer did not choose that plan.")
 
 
 def _render_decision() -> None:
@@ -1047,7 +1065,8 @@ def _render_decision() -> None:
     c4.metric("Risk reduction", f"{d['risk_before']-d['risk_after']:.0f} pts")
     st.markdown(
         f"""
-        **Recommendation:** {d['recommendation']}  
+        **Demo plan (scripted):** {d['recommendation']}  
+        **Optimizer's choice:** {_state('optimization')['choice']['Alternative']}  
         **Why:** {d['why']}  
         **Intervention cost:** {_format_sar(d['intervention_cost'])}
         """
@@ -1055,9 +1074,9 @@ def _render_decision() -> None:
     evidence = pd.DataFrame(
         [
             ["Plant risk", f"{len(_state('risk', pd.DataFrame()))} cross-domain risk signals", "Traceable"],
-            ["Digital Thread", "12 entities / 11 links", "Persisted"],
+            ["Digital Thread", "12 entities / 11 links", "Not recorded" if _state("twin_persistence_warning") else "Recorded"],
             ["Simulation", f"{_state('simulation')['reps']:,} replications", "Reproducible"],
-            ["Optimization", d["recommendation"], "Governed"],
+            ["Optimization", str(_state("optimization")["choice"]["Alternative"]), "Calculated"],
         ],
         columns=["Evidence", "Result", "State"],
     )
@@ -1070,7 +1089,9 @@ def _render_decision() -> None:
     )
     st.dataframe(action_df, use_container_width=True, hide_index=True)
     if _state("decision_persisted"):
-        st.success("Decision artifact persisted to the enterprise workspace.")
+        st.success("The demo decision was recorded in the enterprise workspace.")
+    elif _state("decision_persistence_warning"):
+        st.warning("The demo decision was not recorded.")
 
 
 def _render_impact() -> None:
@@ -1086,7 +1107,8 @@ def _render_impact() -> None:
     c2.metric("Intervention cost", _format_sar(rescue["intervention_cost"]))
     c3.metric("Net modelled value", _format_sar(impact["net_value"]))
     c4.metric("Modelled ROI", f"{impact['roi']:.0f}%")
-    st.markdown("#### 🆚 Business result")
+    st.caption(f"Demo figures for the {DEMO_PLAN} plan. They are set by the scenario script and were not measured in a plant.")
+    st.markdown("#### 🆚 Modelled business effect")
     result_df = pd.DataFrame({
         "Metric": [
             "Customer delivery", "Production shortfall", "Unplanned downtime",
@@ -1121,34 +1143,33 @@ def _render_impact() -> None:
     )
 
 
-def _render_verification() -> None:
+def _render_simulated_outcome() -> None:
     if not _is_done("verification"):
         return
-    st.markdown("### ✅ 08 · Verified Result")
-    ver = _state("verification")
-    pass_count = int(ver["Status"].eq("PASS").sum())
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Verification", "PASS" if pass_count == len(ver) else "REVIEW")
-    c2.metric("KPIs checked", f"{len(ver)}")
-    c3.metric("Passed", f"{pass_count}/{len(ver)}")
-    st.dataframe(ver.round(2), use_container_width=True, hide_index=True)
-    st.success(
-        "The demonstration closes the loop: the chosen intervention has explicit targets, "
-        "a verification record and a traceable outcome."
+    st.markdown("### 🔎 08 · Simulated Outcome")
+    outcome = _simulated_outcome(_state("decision"))
+    met = int(outcome["Against target"].eq("Within tolerance").sum())
+    c1, c2 = st.columns(2)
+    c1.metric("Simulated KPIs within tolerance of target", f"{met} of {len(outcome)}")
+    c2.metric("Measured KPIs", "None")
+    st.dataframe(outcome.round(2), use_container_width=True, hide_index=True)
+    st.info(
+        "Nothing was measured or verified. These are the expected values with fixed demo offsets: throughput × 0.998, "
+        "OTIF − 0.25 points, downtime + 0.18 h and maintenance risk + 0.8 points. In a real project, this step compares the plan with plant measurements."
     )
     try:
         username = str(st.session_state.get("current_user") or "demo_user")
-        digest = hashlib.sha256(ver.to_csv(index=False).encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(outcome.to_csv(index=False).encode("utf-8")).hexdigest()
         save_twin_scenario(
             username,
-            "72-Hour Factory Rescue · Verified",
-            {"verification_sha256": digest, "status": "PASS" if pass_count == len(ver) else "REVIEW"},
+            "72-Hour Factory Rescue · Simulated outcome",
+            {"outcome_sha256": digest, "kpis_within_tolerance": met, "kpis": len(outcome), "measured": False},
             parent_name="72-Hour Factory Rescue · Approved",
-            notes="Verification record generated by investor demo.",
+            notes="Simulated outcome from the investor demo. No plant measurement.",
         )
-        st.caption(f"Verification evidence hash: {digest[:16]}…")
+        st.caption(f"Hash of this table: {digest[:16]}…")
     except Exception as exc:
-        st.caption(f"Verification persistence note: {type(exc).__name__}")
+        st.caption(f"The simulated outcome was not recorded: {type(exc).__name__}")
 
 
 def render_investor_control_center(tier: str, username: str) -> None:
@@ -1184,7 +1205,7 @@ def render_investor_control_center(tier: str, username: str) -> None:
     _render_optimization()
     _render_decision()
     _render_impact()
-    _render_verification()
+    _render_simulated_outcome()
 
     if not _is_done("verification"):
         current = next((x for x, _, _ in STAGES if not _is_done(x)), "risk")
@@ -1198,7 +1219,7 @@ def render_investor_control_center(tier: str, username: str) -> None:
             "optimization": "⚖️ Optimize intervention",
             "decision": "🎯 Create decision",
             "impact": "💰 Quantify ROI",
-            "verification": "✅ Verify outcome",
+            "verification": "🔎 Simulate outcome",
         }
         if st.button(labels[current], type="primary", use_container_width=True, key=f"{DEMO_KEY}_next"):
             _run_single(current)

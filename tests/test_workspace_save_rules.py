@@ -9,6 +9,7 @@ import streamlit as st
 
 import durable_account_store as store
 import workspace_persistence as wp
+from workspace_snapshot import reopen_kept
 from fake_edge import FakeEdge
 
 
@@ -117,7 +118,11 @@ def test_items_this_release_cannot_read_survive_the_next_save(tmp_path):
     assert wp.save_user_workspace("tenant-a", state, path)
     with sqlite3.connect(path) as conn:
         saved = json.loads(conn.execute("SELECT state_json FROM workspace_states").fetchone()[0])
-    assert saved["new kind"] == future and saved["note"] == "edited"
+    assert saved["note"] == "edited"
+    # It is stored under a reserved name, so that a new value called "new kind" cannot replace it.
+    reopened, still_kept = reopen_kept(saved)
+    assert reopened["new kind"] == future and not still_kept
+    assert wp.restore_user_workspace("tenant-a", {}, path).unread == ("new kind",)
 
 
 def test_nothing_stored_is_not_a_failure(tmp_path):
