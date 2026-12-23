@@ -1,0 +1,49 @@
+id,prompt_section,requirement,specification_disposition,implementation_status,evidence_or_deliverable,limits
+REQ-001,0.1-0.3,"Verify model, effort, repository and environment before work",COVERED,Partially complete,Environment recorded in SESSION_HANDOFF.md,Model and effort are the session's; no claim beyond that.
+REQ-002,0.4,Continue from prior chat and sessions,COVERED,Partially complete,"CLAUDE.md, docs/enterprise/SESSION_HANDOFF.md",No prior-session files were supplied; the repository history was the only source.
+REQ-003,0.5,"Persistent instructions, agents, skills, hooks",COVERED,Partially complete,".claude/agents (18), .claude/skills (13), .claude/rules, CLAUDE.md",No hooks were added. Agent profiles are files; see AGENT_RESPONSIBILITY_MATRIX.md for what ran.
+REQ-004,1,Product mission and non-negotiables,COVERED,Partially complete,CLAUDE.md rules; gap register,Rules applied in each commit; no complete rule-by-rule audit.
+REQ-005,1.3,"Subscription rules: cumulative tiers, Research Pack scoped, no browser-trusted plan or price",COVERED,Partially complete,SEC/MOD entries; tests/test_plan_rules.py; MODULE_REGISTRY_AND_ENTITLEMENT_MATRIX.csv,"Owner decisions open: legacy pack accounts, pack dependencies, six Mid-Tier modules."
+REQ-006,2,Authorisation and change control,COVERED,Implemented; external verification pending,"No deploy, merge, migration or production call was made; only the session branch was pushed",Edge function and migrations need the owner.
+REQ-007,2.3-2.4,Preserve work; safe test environments,COVERED,Implemented; external verification pending,Backups in scratchpad; FakeEdge and disposable PostgreSQL only,Nothing run against the live service.
+REQ-008,3.1,Gap register with all fields,COVERED,Implemented; external verification pending,ENTERPRISE_GAP_REGISTER.csv (146 entries) and .md,Status words follow the prompt; none INDEPENDENTLY_VALIDATED yet.
+REQ-009,3.2,"Historical reports reproduced, not assumed",COVERED,Partially complete,HIST-01 to HIST-08,"71% lifting case and the 53% Gage R&R reference could not be checked against source data; the 22/258/1,036 counts are unverified."
+REQ-010,4,"CEO-led organisation, 18 positions, honest orchestration",COVERED,Partially complete,AGENT_RESPONSIBILITY_MATRIX.md,Profiles for 12 of 18 positions never ran as agents.
+REQ-011,5,Skills and resource acquisition; 50 repositories,COVERED,Partially complete,SKILLS_AND_RESOURCES_REGISTRY.csv; .claude/skills/PROVENANCE.md,"50 reviewed, 8 installed or adapted; effectiveness not measured."
+REQ-012,6,First-party engineering knowledge library,COVERED,Partially complete,ENGINEERING_METHODOLOGY_REGISTER.csv (54 methods),"Reference values for NIOSH, AIAG and Longley were typed from memory."
+REQ-013,7.1,Multi-tenant security and access control,COVERED,Implemented; external verification pending,TENANT_SECURITY_AND_ACCESS_REPORT.md; SEC entries; tests,Edge function changes not deployed; SEC-33 open; no external penetration test.
+REQ-014,7.2,Durable persistence and recovery,COVERED,Implemented; external verification pending,PERSISTENCE_AND_RECOVERY_REPORT.md,Not tested against the live service; N9 documented limit; backup and restore of the server store not exercised.
+REQ-015,7.3,Engineering accuracy and safety,COVERED,Partially complete,ENG entries; tests; independent re-validation under way,Primary standards not available to compare.
+REQ-016,7.4,"Module registry, discovery, tier entitlements",COVERED,Partially complete,MODULE_REGISTRY_AND_ENTITLEMENT_MATRIX.csv; shoir_search.py,MOD-20 dead code and owner decisions open.
+REQ-017,7.5,Workbench and end-to-end workflows; lineage,COVERED,Partially complete,WORKBENCH_AND_DATA_LINEAGE.md; shoir_lineage.py,Not every module records lineage.
+REQ-018,7.6,"ERP/MES, API and interoperability",COVERED,Not implemented,API_ERP_MES_READINESS.md (assessment only),No connector or API was built or tested against a vendor system; write-back was not attempted.
+REQ-019,7.7,AI governance and trustworthy Copilot,COVERED,Partially complete,AI_GOVERNANCE_AND_EVALUATION.md; shoir_ai_client.py,The AI service is off by default; no live evaluation was run (needs a paid key).
+REQ-020,7.8,Architecture and technical debt,COVERED,Partially complete,ARCHITECTURE_ASSESSMENT.md; ARC entries,"ARC-05, 08, 09, 10 open."
+REQ-021,8,Testing and release assurance,COVERED,Partially complete,TEST_EVIDENCE_INDEX.md,"Full suite and PostgreSQL files pass; no browser, load or live-smoke test yet."
+REQ-022,9,Enterprise experience and design system,COVERED,Not implemented,INTERNATIONALISATION_ACCESSIBILITY_REPORT.md (assessment only),"No redesign was done and no screen was checked in a real browser; keyboard, contrast and mobile checks pending."
+REQ-023,9.4,Internationalisation,COVERED,Not implemented,INTERNATIONALISATION_ACCESSIBILITY_REPORT.md,Arabic text round-trips in saved workspaces; no right-to-left layout work.
+REQ-024,9.5,"Customer lifecycle: onboarding, export, deletion",COVERED,Not implemented,CUSTOMER_TRUST_AND_LIFECYCLE.md,No account-deletion feature exists.
+REQ-025,10.1,Quality frameworks and control mapping,COVERED,Partially complete,QUALITY_COMPLIANCE_READINESS_MATRIX.csv,Mapping only; no certification is claimed.
+REQ-026,10.2-10.3,"Data governance, contracts, identity and organisation",COVERED,Partially complete,CUSTOMER_TRUST_AND_LIFECYCLE.md,"No SSO, SCIM or organisation hierarchy exists."
+REQ-027,10.4-10.6,"Service management, residency, reliability, continuity",COVERED,Not implemented,OPERATIONS_INCIDENT_AND_RECOVERY_RUNBOOK.md,Runbook is a proposal; no restore drill or measured RPO and RTO.
+REQ-028,10.7,FinOps,COVERED,Not implemented,FINOPS_AND_PERFORMANCE_REPORT.md,No cost data available.
+REQ-029,10.8,Supply-chain and release governance,COVERED,Partially complete,pip-audit and bandit run; DEP-01; ARC-09,Requirements unpinned; no SBOM produced.
+REQ-030,11,"API, ERP/MES and roadmap governance",COVERED,Not implemented,API_ERP_MES_READINESS.md,Assessment only.
+REQ-031,12,Phases 0 to 10 with checkpoints,COVERED,Partially complete,SESSION_HANDOFF.md,Phases 0 to 5 largely done; 6 to 9 partly; 10 started (independent reviews).
+REQ-032,13,Required deliverables,COVERED,Partially complete,docs/enterprise/ (this set),Each file states its limits.
+REQ-033,14,Acceptance gates and 16-category scorecard,COVERED,Partially complete,FINAL_REPORT.md,Scorecard given with the open Critical/High reasons.
+REQ-034,15,Final report format,COVERED,Partially complete,FINAL_REPORT.md,
+REQ-035,16.1,Requirements traceability and customer acceptance,COVERED,Partially complete,This file,No customer acceptance testing took place.
+REQ-036,16.2,Transaction integrity and concurrency,COVERED,Partially complete,Persistence entries; PostgreSQL tests (3 files),Two-tab and late-save cases tested; no load test.
+REQ-037,16.3,Application security and abuse resistance,COVERED,Partially complete,SEC entries; bandit; independent security review under way,46 B608 and 45 B324 bandit findings not triaged.
+REQ-038,16.4,Privacy engineering and legal review,COVERED,Blocked,CUSTOMER_TRUST_AND_LIFECYCLE.md,Legal and privacy texts must not change without the owner.
+REQ-039,16.5,Advanced engineering assurance and safety governance,COVERED,Partially complete,Methodology register class column,No external engineering review.
+REQ-040,16.6,"Data ingestion, transformation and export assurance",COVERED,Partially complete,shoir_safe_export.py; tests/test_safe_exports.py; lineage,Formula neutralisation tested; Streamlit's own table download does not neutralise formulas.
+REQ-041,16.7,Performance and tenant fairness,COVERED,Partially complete,"Memory and time limits (N3, N8); FINOPS_AND_PERFORMANCE_REPORT.md",No load test; app starts slowly (not measured).
+REQ-042,16.8,"Release engineering, migrations, feature lifecycle",COVERED,Partially complete,RELEASE_AND_CHANGE_LOG.md,Migrations are for review only.
+REQ-043,16.9,Billing and entitlement integrity,COVERED,Partially complete,SEC/MOD entries; plan tests,Payment proofs saved locally with no reader and no deletion (open).
+REQ-044,16.10,Agent and long-running execution governance,COVERED,Partially complete,AGENT_RESPONSIBILITY_MATRIX.md,No hooks or permission policy were added.
+REQ-045,16.11-16.12,Evidence quality; completion boundary,COVERED,Partially complete,Gap register evidence labels,No item is INDEPENDENTLY_VALIDATED or PRODUCTION_VERIFIED.
+REQ-046,16.13-16.14,Truthful orchestration; harness and permissions,COVERED,Partially complete,AGENT_RESPONSIBILITY_MATRIX.md,No global settings were changed.
+REQ-047,17,Additional gates; 50-repository inventory,COVERED,Partially complete,SKILLS_AND_RESOURCES_REGISTRY.csv,"Dispositions: 5 install, 3 adapt, 12 reference, 8 defer, 22 reject."
+REQ-048,18,Start now and continue safely,COVERED,Partially complete,Work continues; SESSION_HANDOFF.md,Programme not finished.

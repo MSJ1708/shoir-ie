@@ -1,0 +1,30 @@
+# Release and change log
+
+Dated 2026-12-23. All work is on branch `claude/fervent-carson-02vil5`, pushed to origin. `main` (e253c67) is untouched; there is no pull request, merge or deployment. Approvals: the owner approved committing and pushing only this branch. Nothing needs approval to roll back here except a deployment, which has not happened: roll back by not merging.
+
+| Commit | Change | Verification |
+|---|---|---|
+| d6837cc | Customer SQL, secrets and outbound requests isolated | connector tests |
+| 40fe111 | Lifting limit and Gage R&R corrected; two invented results removed | validation tests |
+| 416e488 | CLAUDE.md, path rules, 18 agent profiles, 13 skills | none (documents) |
+| b8d89cd | Saved workspaces safe across sign-out, failed loads, other devices; edge function revision (not deployed) | durability tests; Deno tests |
+| 4b9f35b | Separate record file per customer; records kept across restarts | customer-record tests |
+| f33574b | Approvals, snapshots, "Log a run", honest saved messages | tests |
+| f025c82 | 17 platform calculations corrected; unusable input refused | calculation tests |
+| 1f4a044 | Fifteen review findings; sign-in server side. Committed with one failing older test, corrected in the next commit | independent QA: accept with follow-ups |
+| 5b2859b | Safety and monitoring screens report only what the inputs support | tests |
+| cc31fa6 | Plan rules, calculations, exports, search, AI client, lineage, merge fixes (QA-N1 to N8), bounded SQL functions, stable table order | full suite 2,248 passed; PostgreSQL files pass; independent review of this commit under way |
+
+## Changes customers will see (owner to confirm before release)
+
+- Saved workbooks with NPV, CAPEX_NPV, CPK or OEE formulas, `-x^2`, `a^b^c`, and AVERAGE, COUNT or MIN over blanks now evaluate differently.
+- Maintenance scores stay blank until limits are entered; Cp/Cpk and Pp/Ppk are named correctly; IRR is omitted when the signs change several times; footprint, FMEA, MRP and currency tables refuse blanks.
+- Disruption capacity formula changed; stale results are dropped when inputs change; Operating System scenario figures are demand and capacity based; Gage R&R shows an extra pooled figure.
+- "N/A"-type text in Excel files is blanked by the cleaning step and logged.
+- Mid-Tier users lose six Professional modules in the Workbench. The Research Pack no longer opens Enterprise modules.
+- Reworded catalogue, plan and approval-email text (needs owner review).
+- Rows changed in two places are combined; deleted rows can come back; earlier versions are listed on the account page.
+
+## Not deployed (needs the owner)
+
+Edge function `supabase/functions/shoir-persistence/` changes, and the new migration files (for review only). Check stored plan labels before deploying (unknown labels become Starter).

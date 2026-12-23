@@ -1,0 +1,35 @@
+# Operations, incident and recovery runbook (proposal)
+
+Dated 2026-12-23. This is a proposal for the owner. **It describes no measured service level.** No monitoring, alerting, backup or restore drill exists in the repository, and no recovery point or time was measured, so none is stated.
+
+## Service level objectives
+
+None are set. Before promising any to customers (which needs the owner's approval), measure: sign-in success rate, workspace save success rate, and time to first screen. The save status line already records saved or failed per session; it is not collected centrally.
+
+## Incident process
+
+1. **Detect:** a customer report, a failed health check, or a spike of "failed" save statuses. Nothing detects these automatically today.
+2. **Contain:** if tenant isolation is in doubt, take the app down first; do not edit customer data. Rotate the admin credential and any session tokens (edge function sessions can be ended by the owner in Supabase).
+3. **Assess:** which accounts, which tables, what time. The security log (`security_events`) and audit table hold sign-in and admin actions.
+4. **Recover:** see below.
+5. **Tell:** the privacy policy and local law decide who must be told and when. Counsel decides; this document does not.
+6. **Review:** add a test that fails without the fix, record it in the gap register.
+
+## Backup and restore
+
+- **Supabase:** the owner should confirm whether point-in-time recovery is on for the project and test a restore into a disposable project. Not done here (no access, and no change to settings without approval).
+- **Customer records:** rebuilt from each customer's last saved workspace at their next sign-in. If the workspace itself is lost, the records are lost.
+- **Local files:** temporary. Never restore from them.
+
+## Deploying and rolling back
+
+- Deploy only with the owner's approval. The edge function and the new migration files are not deployed; apply migrations to a disposable project first.
+- After a rollback to an older app release use a fresh deployment, not the old disk (QA-N9).
+- Check the stored plan labels before deploying: unknown labels become Starter.
+
+## Routine checks the owner can run
+
+```bash
+PYTHONPATH=. python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal
+pip-audit -r requirements.txt
+```
