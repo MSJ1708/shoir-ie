@@ -38,7 +38,8 @@ from scipy.optimize import brentq
 from shoir_table_checks import duplicated_rows
 from shoir_records import connect_records
 
-from shoir_target_engines import analyze_crossed_gage_rr
+from shoir_optimization import pareto_mask
+from shoir_target_engines import analyze_crossed_gage_rr, analyze_process_capability, analyze_spc_individuals
 
 CANONICAL_TIERS = [
     {
@@ -404,31 +405,60 @@ def impact_analysis(entity_id: str, max_hops: int = 3,
                 frontier.append((target,hops+1,new_path))
     return pd.DataFrame(out)
 
+def read_schedule_orders(orders: pd.DataFrame) -> pd.DataFrame:
+    """Check an order table and work out how long each order takes, in dispatch order.
+
+    ``ProcessingMin`` is the run time for the whole order, whatever its quantity. A value in the
+    optional ``MinutesPerUnit`` column replaces it with quantity x minutes per unit.
+    """
+    d = orders.dropna(how="all").copy()
+    d["DueDate"] = pd.to_datetime(d["DueDate"], errors="coerce")
+    for column, default in {"SetupMin": 0.0, "Priority": 0.0, "MinutesPerUnit": np.nan}.items():
+        d[column] = pd.to_numeric(d[column], errors="coerce") if column in d.columns else default
+    d["SetupMin"] = d["SetupMin"].fillna(0.0)
+    d["Priority"] = d["Priority"].fillna(0.0)
+    d["Qty"] = pd.to_numeric(d["Qty"], errors="coerce")
+    d["ProcessingMin"] = (d["Qty"] * d["MinutesPerUnit"]).where(d["MinutesPerUnit"].notna(), pd.to_numeric(d["ProcessingMin"], errors="coerce"))
+    for column, label in {"Qty": "a quantity", "ProcessingMin": "a processing time"}.items():
+        bad = d.loc[~(np.isfinite(d[column]) & (d[column] > 0)), "Order"]
+        if len(bad):
+            raise ValueError(f"Enter {label} above zero for: {', '.join(map(str, bad))}.")
+    if (d["SetupMin"] < 0).any():
+        raise ValueError("Setup time cannot be negative.")
+    return d.sort_values(["Priority", "DueDate"], ascending=[False, True], kind="stable").reset_index(drop=True)
+
+
+SCHEDULE_COLUMNS = ["Order", "Product", "Qty", "Machine", "Start", "Finish", "DueDate", "ProcessingMin", "SetupMin", "LateMin", "OnTime"]
+
+
 def constrained_schedule(orders: pd.DataFrame,
                          maintenance: pd.DataFrame | None = None,
                          labor: Mapping[str,float] | None = None,
                          materials: Mapping[str,float] | None = None,
                          setup_matrix: Mapping[Tuple[str,str],float] | None = None,
                          start_time: datetime | None = None) -> tuple[pd.DataFrame,dict]:
+    """Dispatch orders by priority, then due date, within labor hours, material and maintenance limits.
+
+    ``labor`` is the total labor hours available on each machine for this plan; each order uses its
+    setup and processing time. The plan is feasible only if every order is scheduled and none is late.
+    This is one dispatch sequence, not an optimum: another sequence may do better.
+    """
     req = {"Order","Product","Qty","DueDate","ProcessingMin","Machine"}
     missing = req - set(orders.columns)
     if missing:
         raise ValueError(f"Scheduling requires {sorted(missing)}")
-    d = orders.copy()
-    d["DueDate"] = pd.to_datetime(d["DueDate"], errors="coerce")
-    for c in ["Qty","ProcessingMin"]:
-        d[c] = pd.to_numeric(d[c], errors="coerce").fillna(0)
-    d["SetupMin"] = pd.to_numeric(d.get("SetupMin",0), errors="coerce").fillna(0)
-    d["Priority"] = pd.to_numeric(d.get("Priority",0), errors="coerce").fillna(0)
-    d["MaterialReady"] = pd.to_datetime(d.get("MaterialReady", pd.NaT), errors="coerce")
-    d = d.sort_values(["Priority","DueDate"], ascending=[False,True]).reset_index(drop=True)
+    d = read_schedule_orders(orders)
+    d["MaterialReady"] = pd.to_datetime(d["MaterialReady"], errors="coerce") if "MaterialReady" in d.columns else pd.NaT
     maint = maintenance.copy() if maintenance is not None else pd.DataFrame(columns=["Machine","Start","End"])
     if not maint.empty:
         maint["Start"] = pd.to_datetime(maint["Start"], errors="coerce")
         maint["End"] = pd.to_datetime(maint["End"], errors="coerce")
     avail = {m: (start_time or datetime.now()) for m in d["Machine"].astype(str).unique()}
     previous_product: Dict[str,str] = {}
-    material_remaining = dict(materials or {})
+    material_remaining = {str(k): float(v) for k, v in (materials or {}).items()}
+    labor_remaining = {str(k): float(v) for k, v in (labor or {}).items()}
+    if not all(math.isfinite(v) and v >= 0 for v in [*material_remaining.values(), *labor_remaining.values()]):
+        raise ValueError("Labor hours and available material must be numbers of zero or more.")
     rows = []
     blocked = []
     for r in d.itertuples(index=False):
@@ -459,80 +489,131 @@ def constrained_schedule(orders: pd.DataFrame,
                     ready = max(ready, me.to_pydatetime())
                     finish = ready + timedelta(minutes=max(.1,float(r.ProcessingMin)+setup))
                     changed = True
-        if labor:
-            cap = float(labor.get(machine, math.inf))
-            if cap <= 0:
-                blocked.append({"Order":r.Order,"Reason":"No available labor capacity for machine"})
-                continue
-        due = r.DueDate.to_pydatetime() if pd.notna(r.DueDate) else finish
-        late = max(0.0,(finish-due).total_seconds()/60)
+        hours = max(.1,float(r.ProcessingMin)+setup)/60
+        hours_left = labor_remaining.get(machine, math.inf)
+        if hours > hours_left + 1e-9:
+            blocked.append({"Order":r.Order,"Reason":f"Labor shortfall on {machine}: need {hours:.2f} h, {hours_left:.2f} h left"})
+            continue
+        due = r.DueDate.to_pydatetime() if pd.notna(r.DueDate) else None
+        late = max(0.0,(finish-due).total_seconds()/60) if due else None
         rows.append({
             "Order":r.Order,"Product":r.Product,"Qty":qty,"Machine":machine,
-            "Start":ready,"Finish":finish,"DueDate":due,"SetupMin":setup,
-            "LateMin":round(late,2),"OnTime":late<=0,
+            "Start":ready,"Finish":finish,"DueDate":due,"ProcessingMin":float(r.ProcessingMin),"SetupMin":setup,
+            "LateMin":round(late,2) if due else np.nan,"OnTime":late<=0 if due else None,
         })
+        if machine in labor_remaining:
+            labor_remaining[machine] = hours_left - hours
         avail[machine] = finish
         previous_product[machine] = str(r.Product)
         if str(r.Product) in material_remaining:
             material_remaining[str(r.Product)] -= qty
-    out = pd.DataFrame(rows)
+    out = pd.DataFrame(rows, columns=SCHEDULE_COLUMNS)
+    late_orders = int((out["LateMin"] > 0).sum())
+    dated = int(d["DueDate"].notna().sum())
+    undated = [str(r.Order) for r in d.itertuples(index=False) if pd.isna(r.DueDate)]
+    status = "INFEASIBLE_FOR_THIS_SEQUENCE" if blocked or late_orders else "ATTENTION_DUE_DATES_MISSING" if undated else "FEASIBLE"
+    assumed = [f"no labor limit for {m}" for m in avail if labor and m not in labor_remaining]
+    assumed += [f"no material limit for {p}" for p in sorted(set(d["Product"].astype(str))) if materials and p not in material_remaining]
     diagnostics = {
+        "status": status,
         "scheduled_orders": len(out),
         "blocked_orders": len(blocked),
+        "late_orders": late_orders,
         "blocked": blocked,
+        "orders_without_due_date": undated,
         "total_late_min": float(out["LateMin"].sum()) if not out.empty else 0.0,
-        "on_time_rate": float(out["OnTime"].mean()*100) if not out.empty else 0.0,
-        "feasible": len(blocked) == 0,
+        # An order that could not be scheduled is not on time.
+        "on_time_rate": float((out["LateMin"] == 0).sum()/dated*100) if dated else None,
+        "capacity_feasible": not blocked,
+        "due_dates_met": None if undated else not blocked and not late_orders,
+        "feasible": status == "FEASIBLE",
+        "labor_hours_left": labor_remaining,
+        "method": "Highest priority first, then earliest due date. One dispatch sequence, not an optimised plan; another sequence may do better.",
+        "assumptions": "Labor hours are the total for the plan. ProcessingMin is the time for the whole order." + (f" Not entered, so treated as unlimited: {'; '.join(assumed)}." if assumed else ""),
     }
     return out, diagnostics
 
+def numeric_readings(values: Sequence[Any]) -> list[float]:
+    """Return readings in the order given. Blank cells are skipped; text and infinities are refused."""
+    entered = [v for v in list(values) if not (v is None or v is pd.NaT or (isinstance(v, float) and math.isnan(v)) or str(v).strip() == "")]
+    numbers = pd.to_numeric(pd.Series(entered, dtype=object), errors="coerce").to_numpy(dtype=float)
+    if not np.isfinite(numbers).all():
+        raise ValueError("Every reading must be a number.")
+    if len(numbers) < 3:
+        raise ValueError("Enter at least three readings.")
+    if np.ptp(numbers) == 0:
+        raise ValueError("All readings are the same, so there is no variation to work with. Check the gauge resolution.")
+    return numbers.tolist()
+
 def control_chart(data: Sequence[float], chart: str = "I-MR", sigma: float = 3.0) -> pd.DataFrame:
-    x = pd.to_numeric(pd.Series(data), errors="coerce").dropna().astype(float).reset_index(drop=True)
+    """Individuals chart limits from the average moving range (MR-bar / 1.128), in time order."""
+    if chart.upper() not in {"I-MR", "INDIVIDUALS"}:
+        raise ValueError("Choose I-MR or Individuals for measurements, p or u for counts.")
+    x = numeric_readings(data)
     if len(x) < 4:
         raise ValueError("At least four observations are required.")
-    mean = x.mean()
-    sd = x.std(ddof=1)
-    z = (x-mean)/max(sd,1e-12)
-    if chart.upper() == "I-MR":
-        moving = x.diff().abs()
-        mr_bar = moving.dropna().mean()
-        sigma_i = mr_bar/1.128 if pd.notna(mr_bar) and mr_bar>0 else sd
-        ucl = mean + sigma*sigma_i
-        lcl = mean - sigma*sigma_i
-    else:
-        ucl, lcl = mean + sigma*sd, mean - sigma*sd
-    result = pd.DataFrame({"Observation":np.arange(1,len(x)+1),"Value":x,"Z":z,"UCL":ucl,"LCL":lcl})
+    limits = analyze_spc_individuals(x)
+    mean, sigma_i = limits["mean"], limits["estimated_within_sigma"]
+    ucl, lcl = mean + sigma*sigma_i, mean - sigma*sigma_i
+    result = pd.DataFrame({"Observation":np.arange(1,len(x)+1),"Value":x,"Z":(np.array(x)-mean)/sigma_i,"Center":mean,"UCL":ucl,"LCL":lcl})
     result["OutOfControl"] = (result["Value"]>ucl)|(result["Value"]<lcl)
+    result["MovingRange"] = result["Value"].diff().abs()
+    result["MR UCL"] = limits["moving_range_ucl"]
+    result["MR OutOfControl"] = result["MovingRange"] > limits["moving_range_ucl"]
     return result
 
 def proportion_chart(counts: Sequence[int], samples: Sequence[int], chart: str="p") -> pd.DataFrame:
-    c = pd.to_numeric(pd.Series(counts), errors="coerce").fillna(0)
-    n = pd.to_numeric(pd.Series(samples), errors="coerce").clip(lower=1)
-    p = c/n
-    pbar = float(c.sum()/n.sum())
-    if chart.lower() == "u":
-        mean = pbar
-        limits = np.sqrt(np.maximum(mean/n,0))
-        ucl, lcl = mean + 3*limits, np.maximum(0,mean-3*limits)
-    else:
-        se = np.sqrt(np.maximum(pbar*(1-pbar)/n,0))
-        ucl, lcl = pbar + 3*se, np.maximum(0,pbar-3*se)
-    return pd.DataFrame({"Sample":np.arange(1,len(p)+1),"Rate":p,"UCL":ucl,"LCL":lcl,"OutOfControl":(p>ucl)|(p<lcl)})
+    """p chart (share of units defective) or u chart (defects per unit) with limits for each sample size."""
+    kind = chart.lower()
+    if kind not in {"p", "u"}:
+        raise ValueError("Choose a p chart or a u chart.")
+    c = pd.to_numeric(pd.Series(list(counts), dtype=object), errors="coerce").to_numpy(dtype=float)
+    n = pd.to_numeric(pd.Series(list(samples), dtype=object), errors="coerce").to_numpy(dtype=float)
+    if len(c) != len(n):
+        raise ValueError(f"Enter one sample size for each count: there are {len(c)} counts and {len(n)} sample sizes.")
+    if len(c) < 2:
+        raise ValueError("Enter at least two samples.")
+    if not (np.isfinite(c).all() and (c >= 0).all() and (c == np.floor(c)).all()):
+        raise ValueError("Counts must be whole numbers of zero or more.")
+    if not (np.isfinite(n).all() and (n > 0).all()):
+        raise ValueError("Every sample size must be above zero.")
+    if kind == "p" and ((c > n).any() or (n != np.floor(n)).any()):
+        raise ValueError("A p chart counts defective units, so each count must be no more than a whole-number sample size. Use a u chart for defects per unit.")
+    rate = c/n
+    center = float(c.sum()/n.sum())
+    se = np.sqrt(center/n) if kind == "u" else np.sqrt(center*(1-center)/n)
+    ucl, lcl = center + 3*se, np.maximum(0,center-3*se)
+    if kind == "p":
+        ucl = np.minimum(1, ucl)
+    return pd.DataFrame({"Sample":np.arange(1,len(rate)+1),"Count":c,"Sample size":n,"Rate":rate,"Center":center,"UCL":ucl,"LCL":lcl,"OutOfControl":(rate>ucl)|(rate<lcl)})
 
-def capability_extended(values: Sequence[float], lsl: float, usl: float, target: float | None=None) -> dict:
-    x = pd.to_numeric(pd.Series(values), errors="coerce").dropna().astype(float)
-    if len(x) < 3 or usl <= lsl:
-        raise ValueError("Need >=3 measurements and USL > LSL.")
-    sd = float(x.std(ddof=1))
-    mean = float(x.mean())
-    if sd <= 0:
-        return {"Mean":mean,"Std":0.0,"Cp":math.inf,"Cpk":math.inf,"Cpu":math.inf,"Cpl":math.inf,"Pp":math.inf,"Ppk":math.inf,"Zbench":math.inf}
-    cp = (usl-lsl)/(6*sd)
-    cpu, cpl = (usl-mean)/(3*sd), (mean-lsl)/(3*sd)
-    pp = (usl-lsl)/(6*sd)
-    ppk = min(cpu,cpl)
-    zbench = 3*ppk
-    out = {"Mean":mean,"Std":sd,"Cp":cp,"Cpk":min(cpu,cpl),"Cpu":cpu,"Cpl":cpl,"Pp":pp,"Ppk":ppk,"Zbench":zbench}
+def capability_extended(values: Sequence[float], lsl: float, usl: float, target: float | None=None, subgroup_size: int=1) -> dict:
+    """Cp/Cpk from within-subgroup variation and Pp/Ppk from overall variation.
+
+    Readings must be in time order. With ``subgroup_size`` 1 the within variation is the average
+    moving range / 1.128; otherwise it is pooled over consecutive subgroups of that size.
+    """
+    lsl, usl = float(lsl), float(usl)
+    if not (math.isfinite(lsl) and math.isfinite(usl) and usl > lsl):
+        raise ValueError("The upper specification limit must be above the lower one.")
+    x = numeric_readings(values)
+    if int(subgroup_size) == 1:
+        within = analyze_spc_individuals(x)["estimated_within_sigma"]
+        basis = "average moving range / 1.128"
+    else:
+        within = analyze_process_capability(x, lsl, usl, subgroup_size=int(subgroup_size))["within_sigma"]
+        basis = f"pooled within consecutive subgroups of {int(subgroup_size)}"
+    mean, sd = float(np.mean(x)), float(np.std(x, ddof=1))
+    cpu, cpl = (usl-mean)/(3*within), (mean-lsl)/(3*within)
+    ppu, ppl = (usl-mean)/(3*sd), (mean-lsl)/(3*sd)
+    # Z bench: the one-sided z value with the same total fraction outside both limits.
+    outside = float(stats.norm.sf(3*ppu) + stats.norm.sf(3*ppl))
+    out = {
+        "Cp":(usl-lsl)/(6*within),"Cpk":min(cpu,cpl),"Pp":(usl-lsl)/(6*sd),"Ppk":min(ppu,ppl),
+        "Mean":mean,"Std":sd,"Within Std":within,"Cpu":cpu,"Cpl":cpl,"Ppu":ppu,"Ppl":ppl,
+        "Zbench":float(stats.norm.isf(outside)) if outside > 0 else 3*min(ppu,ppl),"Readings":len(x),
+        "Method":f"Cp and Cpk use within-subgroup variation ({basis}). Pp, Ppk and Zbench use the overall standard deviation. All assume a stable process and normally distributed readings in time order.",
+    }
     if target is not None:
         out["Target"] = float(target)
         out["Cpm"] = (usl-lsl)/(6*math.sqrt(sd**2+(mean-target)**2))
@@ -605,14 +686,52 @@ def doe_2level_effects(df: pd.DataFrame, response: str, factors: Sequence[str]) 
     return pd.DataFrame(rows).sort_values("Effect",key=lambda s:s.abs(),ascending=False)
 
 def reliability_summary(times: Sequence[float], censor: Sequence[bool] | None=None) -> dict:
-    x=pd.to_numeric(pd.Series(times),errors="coerce").dropna().astype(float)
-    if len(x)<3 or (x<=0).any():
-        raise ValueError("Need at least three positive times.")
-    shape, loc, scale = stats.weibull_min.fit(x, floc=0)
-    b10=float(scale*(-math.log(.9))**(1/shape))
-    median=float(scale*(math.log(2))**(1/shape))
-    return {"Beta":float(shape),"Eta":float(scale),"B10":b10,"Median Life":median,
-            "MTTF":float(scale*math.gamma(1+1/shape))}
+    """Two-parameter Weibull fit by maximum likelihood, with units that have not failed yet.
+
+    ``censor[i]`` is True when unit i was still running at ``times[i]`` (right-censored). Each failure
+    contributes the density and each running unit the probability of surviving to its time.
+    """
+    t = pd.to_numeric(pd.Series(list(times), dtype=object), errors="coerce").to_numpy(dtype=float)
+    if not (np.isfinite(t).all() and (t > 0).all()):
+        raise ValueError("Every time must be a number above zero.")
+    flags = [False]*len(t) if censor is None else list(censor)
+    if len(flags) != len(t):
+        raise ValueError(f"Enter one running/failed flag for each time: there are {len(t)} times and {len(flags)} flags.")
+    if any(pd.isna(f) or f not in (0, 1) for f in flags):
+        raise ValueError("Mark every unit as failed or still running.")
+    running = np.array([bool(f) for f in flags])
+    failed = t[~running]
+    if len(failed) < 3 or len(np.unique(failed)) < 2:
+        raise ValueError(f"Enter at least three failures at two or more different times; there are {len(failed)}. Running units help the fit but cannot replace failures.")
+    # Maximum likelihood: solve d(log L)/d(beta) = 0, with eta written in terms of beta.
+    # The left side rises steadily with beta, so there is exactly one root.
+    longest = t.max()
+    z = t/longest
+    log_z, mean_log_failed = np.log(z), float(np.log(failed/longest).mean())
+
+    def score(beta: float) -> float:
+        weight = z**beta
+        return float(weight @ log_z/weight.sum()) - 1/beta - mean_log_failed
+
+    low, high = 1.0, 1.0
+    while score(low) > 0:
+        low /= 2
+    while score(high) < 0:
+        high *= 2
+    shape = float(brentq(score, low, high, xtol=1e-12)) if low < high else low
+    scale = float(longest*((z**shape).sum()/len(failed))**(1/shape))
+    b10, median = scale*(-math.log(.9))**(1/shape), scale*math.log(2)**(1/shape)
+    notes = []
+    if len(failed) < 10:
+        notes.append(f"Only {len(failed)} failures: beta is uncertain and tends to be too high.")
+    if b10 < failed.min():
+        notes.append("B10 is earlier than the first failure, so it is an extrapolation.")
+    return {"Beta":shape,"Eta":scale,"B10":float(b10),"Median Life":float(median),
+            "MTTF":float(scale*math.exp(math.lgamma(1+1/shape))) if shape > 0.01 else None,
+            "Failures":int(len(failed)),"Still running":int(running.sum()),
+            "method":"Two-parameter Weibull, maximum likelihood, location fixed at zero. Units still running are right-censored.",
+            "assumptions":"One failure mode, independent units, and running units that were not removed because they were about to fail.",
+            "warning":" ".join(notes + ["This fit is not a maintenance guarantee."])}
 
 def simulation_statistics(replication_df: pd.DataFrame, metric: str) -> dict:
     if metric not in replication_df.columns:
@@ -676,25 +795,10 @@ def flow_distance(layout: pd.DataFrame, sequence: Sequence[str]) -> dict:
     return {"Total Distance":total,"Legs":pd.DataFrame(legs)}
 
 def pareto_frontier_v2(df: pd.DataFrame, objectives: Sequence[str], minimize: Sequence[bool]) -> pd.DataFrame:
-    if len(objectives)!=len(minimize): raise ValueError("Objectives and minimize must match.")
-    arr=df[list(objectives)].apply(pd.to_numeric,errors="coerce").to_numpy()
-    keep=np.ones(len(arr),dtype=bool)
-    for i in range(len(arr)):
-        for j in range(len(arr)):
-            if i==j: continue
-            dominates=True; strict=False
-            for k in range(len(objectives)):
-                if np.isnan(arr[j,k]) or np.isnan(arr[i,k]):
-                    dominates=False; break
-                if minimize[k]:
-                    if arr[j,k] > arr[i,k]: dominates=False; break
-                    strict |= arr[j,k] < arr[i,k]
-                else:
-                    if arr[j,k] < arr[i,k]: dominates=False; break
-                    strict |= arr[j,k] > arr[i,k]
-            if dominates and strict:
-                keep[i]=False; break
-    return df.loc[keep].reset_index(drop=True)
+    keep,complete=pareto_mask(df[list(objectives)],minimize)
+    front=df.loc[keep].reset_index(drop=True)
+    front.attrs["incomplete_rows"]=int((~complete).sum())  # Rows with a missing objective are left out.
+    return front
 
 def robust_scenarios(base: Mapping[str,float], scenarios: pd.DataFrame, simulations: int=5000, seed: int=42) -> pd.DataFrame:
     rng=np.random.default_rng(seed)

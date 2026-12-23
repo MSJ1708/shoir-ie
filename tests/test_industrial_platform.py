@@ -91,8 +91,10 @@ def test_forecast_maintenance_currency_and_scenarios(tmp_path):
     forecast,metrics=ml_demand_forecast(hist,"Date","Demand",["Promotion","Weather"],6)
     assert len(forecast)==6 and forecast["Forecast"].notna().all()
     assert "R2" in metrics
-    maint=predictive_maintenance_score(pd.DataFrame({"Asset":["A","B"],"Temperature":[60,90],"Vibration":[1,5],"RuntimeHours":[100,5000]}))
-    assert maint.iloc[0]["Risk Score"]>=maint.iloc[1]["Risk Score"] or maint["Risk Score"].nunique()>1
+    # The score is measured against limits entered for the asset class. It used to be relative to the table's own median.
+    limits=pd.DataFrame({"AssetClass":["Pump"],"Temperature Alert":[70],"Temperature Action":[100],"Vibration Alert":[3],"Vibration Action":[10],"Service Hours":[8000]})
+    maint=predictive_maintenance_score(pd.DataFrame({"Asset":["A","B"],"AssetClass":["Pump","Pump"],"Temperature":[60,90],"Vibration":[1,5],"RuntimeHours":[100,5000]}),limits)
+    assert maint["Asset"].tolist()==["B","A"] and maint["Risk Score"].tolist()==[90,60]
     converted=currency_convert(pd.DataFrame({"Amount":[100],"Currency":["EUR"]}),"Amount","Currency","USD",{"USD":1,"EUR":0.92})
     assert abs(converted.iloc[0]["Base Amount"]-(100/0.92))<1e-9
     db=str(tmp_path/"scenario.db")

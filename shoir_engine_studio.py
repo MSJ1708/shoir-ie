@@ -18,8 +18,11 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from scipy import stats
-from scipy.optimize import minimize, linprog
+from scipy.optimize import linprog
 import pulp
+
+from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band
+from shoir_optimization import pareto_mask, solve_quadratic_program
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +132,11 @@ def analyze_factorial(
     factor_names: Sequence[str],
     max_interaction_order: int = 2,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Any]]:
-    """Fit a coded factorial model and return coefficient/effect/residual evidence."""
+    """Fit a coded factorial model and return coefficient/effect/residual evidence.
+
+    Standard errors, p-values and intervals need more runs than model terms. With exactly as many
+    runs as terms the effects are returned without them; with fewer, the analysis is refused.
+    """
     if response_col not in design_with_response.columns:
         raise ValueError(f"Response column '{response_col}' is missing.")
     d = design_with_response.copy()
@@ -144,27 +151,37 @@ def analyze_factorial(
     x = x.loc[d.index]
     matrix = x.to_numpy(dtype=float)
     response = y.to_numpy(dtype=float)
-    coef, *_ = np.linalg.lstsq(matrix, response, rcond=None)
+    if not np.isfinite(matrix).all():
+        raise ValueError("Every run needs a coded level for each factor.")
+    n, p = matrix.shape
+    if n < p:
+        raise ValueError(f"The model has {p} terms but only {n} runs have a response. Enter at least {p + 1} responses or use fewer factors.")
+    coef, _, rank, _ = np.linalg.lstsq(matrix, response, rcond=None)
+    if rank < p:
+        raise ValueError("The completed runs cannot separate all the effects. Complete more of the factor combinations.")
     fitted = matrix @ coef
     residuals = response - fitted
-    n, p = matrix.shape
-    df_resid = max(1, n - p)
+    df_resid = n - p
     sse = float(np.sum(residuals ** 2))
-    mse = sse / df_resid
+    mse = sse / df_resid if df_resid else float("nan")
     try:
         cov = mse * np.linalg.pinv(matrix.T @ matrix)
         se = np.sqrt(np.maximum(np.diag(cov), 0.0))
     except Exception:
         se = np.full(len(coef), np.nan)
+    if not df_resid:
+        se = np.full(p, np.nan)
     tvals = np.divide(coef, se, out=np.full_like(coef, np.nan), where=se > 0)
-    pvals = 2 * stats.t.sf(np.abs(tvals), df_resid)
+    pvals = 2 * stats.t.sf(np.abs(tvals), df_resid) if df_resid else np.full(p, np.nan)
     ybar = float(np.mean(response))
     sst = float(np.sum((response - ybar) ** 2))
-    r2 = 1.0 - sse / sst if sst > 0 else 0.0
-    adj_r2 = 1.0 - (1.0 - r2) * (n - 1) / max(1, n - p)
+    # With no spare runs the model passes through every point, so R2 = 1 would say nothing about fit.
+    r2 = 1.0 - sse / sst if sst > 0 and df_resid else None
+    adj_r2 = 1.0 - (1.0 - r2) * (n - 1) / df_resid if r2 is not None else None
     effect = 2.0 * coef
-    ci_low = coef - stats.t.ppf(0.975, df_resid) * se
-    ci_high = coef + stats.t.ppf(0.975, df_resid) * se
+    effect[0] = np.nan  # The intercept is the mean response at the centre, not an effect.
+    margin = stats.t.ppf(0.975, df_resid) * se if df_resid else np.full(p, np.nan)
+    ci_low, ci_high = coef - margin, coef + margin
     effects = pd.DataFrame({
         "Term": terms,
         "Coefficient": coef,
@@ -183,9 +200,10 @@ def analyze_factorial(
         "Parameters": int(p),
         "Residual DF": int(df_resid),
         "SSE": sse,
-        "RMSE": float(math.sqrt(max(mse, 0.0))),
-        "R2": float(r2),
-        "Adjusted R2": float(adj_r2),
+        "RMSE": float(math.sqrt(mse)) if df_resid else None,
+        "R2": r2,
+        "Adjusted R2": adj_r2,
+        "Inference": f"p-values and 95% intervals use {df_resid} spare run(s)." if df_resid else f"All {n} runs are used by the {p} model terms, so there is no error estimate: no p-values, intervals or R2. Add runs.",
         "Response Mean": ybar,
         "Response Std": float(np.std(response, ddof=1)) if n > 1 else 0.0,
         "Model Terms": terms,
@@ -378,18 +396,6 @@ def sensitivity_screen(
 # Forecasting
 # ---------------------------------------------------------------------------
 
-def _forecast_features(dates: pd.Series, start_index: int, external: Mapping[str, Sequence[float]] | None = None) -> pd.DataFrame:
-    dates = pd.to_datetime(dates)
-    x = pd.DataFrame(index=np.arange(len(dates)))
-    x["trend"] = np.arange(start_index, start_index + len(dates), dtype=float)
-    month = pd.Series(pd.DatetimeIndex(dates).month, index=np.arange(len(dates))).to_numpy()
-    x["sin_month"] = np.sin(2 * np.pi * month / 12)
-    x["cos_month"] = np.cos(2 * np.pi * month / 12)
-    for name, values in (external or {}).items():
-        x[name] = np.asarray(values, dtype=float)
-    return x
-
-
 def forecast_series(
     df: pd.DataFrame,
     date_col: str,
@@ -409,34 +415,31 @@ def forecast_series(
     ext = []
     for c in external_cols:
         if c in d.columns and pd.to_numeric(d[c], errors="coerce").notna().sum() >= max(5, len(d) // 2):
-            d[c] = pd.to_numeric(d[c], errors="coerce").fillna(pd.to_numeric(d[c], errors="coerce").median())
+            d[c] = pd.to_numeric(d[c], errors="coerce").ffill().bfill()
             ext.append(c)
 
     holdout = max(2, min(len(d) // 3, int(round(len(d) * float(holdout_fraction)))))
     train = d.iloc[:-holdout].copy()
     test = d.iloc[-holdout:].copy()
-    train_external = {c: train[c].to_numpy(dtype=float) for c in ext}
-    x_train = _forecast_features(train[date_col], 0, train_external)
+    seasonal = has_full_year(train[date_col])
+    x_train = design_matrix(train[date_col], 0, train[ext].to_numpy(float), seasonal)
     from sklearn.linear_model import LinearRegression
     from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
     model = LinearRegression().fit(x_train, train[target_col].to_numpy(dtype=float))
-    test_external = {c: test[c].to_numpy(dtype=float) for c in ext}
-    x_test = _forecast_features(test[date_col], len(train), test_external)
-    test_pred = np.maximum(0, model.predict(x_test))
+    # A KPI that has never been negative is not forecast below zero.
+    floor = 0.0 if (d[target_col] >= 0).all() else -np.inf
+    x_test = design_matrix(test[date_col], len(train), test[ext].to_numpy(float), seasonal)
+    test_pred = np.maximum(floor, model.predict(x_test))
     y_test = test[target_col].to_numpy(dtype=float)
-    residuals = y_test - test_pred
-    sigma = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else float(np.std(train[target_col] - model.predict(x_train)))
-    future_dates = pd.date_range(d[date_col].iloc[-1], periods=int(horizon) + 1, freq=pd.infer_freq(d[date_col]) or "D")[1:]
-    future_external = {c: np.repeat(float(d[c].iloc[-1]), int(horizon)) for c in ext}
-    x_future = _forecast_features(future_dates, len(d), future_external)
-    forecast = np.maximum(0, model.predict(x_future))
-    z = 1.96
+    future_dates = next_dates(d[date_col], int(horizon))
+    band = prediction_band(d[date_col], d[target_col], future_dates, d[ext].to_numpy(float))
+    forecast, half_width = band["forecast"], band["half_width"]
     result = pd.DataFrame({
         "Date": future_dates,
-        "Forecast": forecast,
-        "Lower 95%": np.maximum(0, forecast - z * sigma),
-        "Upper 95%": forecast + z * sigma,
-        "Model": "Trend + Seasonality + External Drivers",
+        "Forecast": np.maximum(floor, forecast),
+        "Lower 95%": np.maximum(floor, forecast - half_width),
+        "Upper 95%": np.maximum(floor, forecast + half_width),
+        "Model": "Trend" + (" + Seasonality" if band["seasonal"] else "") + (" + External Drivers" if ext else ""),
     })
     history = d[[date_col, target_col]].rename(columns={date_col: "Date", target_col: "Actual"}).copy()
     combined = pd.concat([history, result], ignore_index=True, sort=False)
@@ -445,7 +448,10 @@ def forecast_series(
         "Validation R2": float(r2_score(y_test, test_pred)) if len(np.unique(y_test)) > 1 else 0.0,
         "Validation MAE": float(mean_absolute_error(y_test, test_pred)),
         "Validation RMSE": float(math.sqrt(mean_squared_error(y_test, test_pred))),
-        "Residual Std": sigma,
+        "Residual Std": band["residual_sd"],
+        **measured_coverage(d[date_col], d[target_col], len(test), d[ext].to_numpy(float)),
+        "Band": BAND_NOTE,
+        "Yearly Pattern": "Included" if band["seasonal"] else "Not included: the records do not cover all 12 months.",
         "External Drivers": ext,
         "Future Driver Assumption": "Last observed driver value held constant.",
         "Horizon": int(horizon),
@@ -543,8 +549,8 @@ def solve_lp_or_milp(
                 prob += expr == rhs, cname
         status_code = prob.solve(pulp.COIN_CMD(msg=False))
         status = pulp.LpStatus.get(status_code, "Unknown")
-        if status != "Optimal":
-            raise ValueError(f"MILP solver status: {status}")
+        if status != "Optimal" or prob.sol_status != pulp.LpSolutionOptimal:
+            raise ValueError(f"No proven optimal answer. MILP solver status: {status}")
         solution = pd.DataFrame({"Variable": names, "Value": [float(pulp.value(vars_[v])) for v in names]})
         objective_value = float(pulp.value(prob.objective))
         return solution, {"Method": "MILP", "Status": status, "Objective": objective_value, "Variables": len(names), "Constraints": len(cons)}
@@ -581,34 +587,38 @@ def solve_nonlinear_quadratic(
     required = {"Variable", "Linear Coef", "Quadratic Coef", "Lower", "Upper"}
     if not required <= set(variables.columns):
         raise ValueError("Nonlinear variable table requires Variable, Linear Coef, Quadratic Coef, Lower and Upper.")
-    d = variables.copy()
+    d = variables.dropna(how="all").copy()
     for c in ["Linear Coef", "Quadratic Coef", "Lower", "Upper"]:
         d[c] = pd.to_numeric(d[c], errors="coerce")
+    if d.empty or d[["Linear Coef", "Quadratic Coef", "Lower", "Upper"]].isna().any().any():
+        raise ValueError("Every variable needs a numeric linear coefficient, quadratic coefficient, lower bound and upper bound.")
+    if (d["Upper"] < d["Lower"]).any():
+        raise ValueError("Every upper bound must be >= lower bound.")
     names = d["Variable"].astype(str).tolist()
-    bounds = list(zip(d["Lower"], d["Upper"]))
-    cons = _constraint_system(constraints, names)
-    sign = 1.0 if str(objective_sense).lower() == "min" else -1.0
-
-    def obj(x: np.ndarray) -> float:
-        return sign * float(np.sum(d["Linear Coef"].to_numpy() * x + 0.5 * d["Quadratic Coef"].to_numpy() * x * x))
-
-    scipy_cons = []
-    for _, csense, rhs, coeffs in cons:
-        a = np.array([coeffs[v] for v in names], dtype=float)
+    a_ub, b_ub, a_eq, b_eq = [], [], [], []
+    for _, csense, rhs, coeffs in _constraint_system(constraints, names):
+        row = [coeffs[v] for v in names]
         if csense == "<=":
-            scipy_cons.append({"type": "ineq", "fun": lambda x, a=a, rhs=rhs: rhs - np.dot(a, x)})
+            a_ub.append(row); b_ub.append(rhs)
         elif csense == ">=":
-            scipy_cons.append({"type": "ineq", "fun": lambda x, a=a, rhs=rhs: np.dot(a, x) - rhs})
+            a_ub.append([-x for x in row]); b_ub.append(-rhs)
         else:
-            scipy_cons.append({"type": "eq", "fun": lambda x, a=a, rhs=rhs: np.dot(a, x) - rhs})
-    x0 = np.array([(lo + hi) / 2 for lo, hi in bounds], dtype=float)
-    res = minimize(obj, x0, method="SLSQP", bounds=bounds, constraints=scipy_cons,
-                   options={"maxiter": 2000, "ftol": 1e-9})
-    if not res.success:
-        raise ValueError(f"Nonlinear solver failed: {res.message}")
-    actual_obj = float(-res.fun if sign < 0 else res.fun)
-    return pd.DataFrame({"Variable": names, "Value": res.x}), {
-        "Method": "Nonlinear Quadratic", "Status": "Converged", "Objective": actual_obj, "Iterations": int(res.nit)
+            a_eq.append(row); b_eq.append(rhs)
+    sign = 1.0 if str(objective_sense).lower() == "min" else -1.0
+    res = solve_quadratic_program(
+        sign * d["Linear Coef"].to_numpy(float), np.diag(sign * d["Quadratic Coef"].to_numpy(float)),
+        A_ub=a_ub or None, b_ub=b_ub or None, A_eq=a_eq or None, b_eq=b_eq or None,
+        bounds=list(zip(d["Lower"], d["Upper"])),
+    )
+    if not res["success"]:
+        raise ValueError(f"No answer: {res['status'].lower()}. {res['message']}")
+    return pd.DataFrame({"Variable": names, "Value": res["variables"]}), {
+        "Method": "Nonlinear Quadratic", "Status": "Converged" if res["proven_optimal"] else res["status"],
+        "Proven optimal": res["proven_optimal"],
+        "Optimality": "The best possible answer for this model, within a tolerance of one part in a million." if res["proven_optimal"] else
+        "Local solution. The objective is not convex, so a better answer may exist." if not res["convex"] else
+        f"Best answer found. It could be improved by up to {res['optimality_gap']:.3g}.",
+        "Objective": sign * res["objective"], "Iterations": res["iterations"],
     }
 
 
@@ -666,39 +676,11 @@ def _minmax(series: pd.Series, minimize_flag: bool) -> pd.Series:
 
 
 def pareto_candidates(df: pd.DataFrame, objectives: Mapping[str, bool]) -> pd.DataFrame:
-    """Return non-dominated candidate decisions for a configurable objective set."""
-    cols = list(objectives)
-    d = df.copy()
-    arr = d[cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
-    if len(arr) == 0:
-        return d
-    mask = np.ones(len(arr), dtype=bool)
-    for i in range(len(arr)):
-        if not np.isfinite(arr[i]).all():
-            mask[i] = False
-            continue
-        for j in range(len(arr)):
-            if i == j or not np.isfinite(arr[j]).all():
-                continue
-            better_or_equal = True
-            strict = False
-            for k, col in enumerate(cols):
-                if objectives[col]:
-                    if arr[j, k] > arr[i, k]:
-                        better_or_equal = False
-                        break
-                    if arr[j, k] < arr[i, k]:
-                        strict = True
-                else:
-                    if arr[j, k] < arr[i, k]:
-                        better_or_equal = False
-                        break
-                    if arr[j, k] > arr[i, k]:
-                        strict = True
-            if better_or_equal and strict:
-                mask[i] = False
-                break
-    return d.loc[mask].reset_index(drop=True)
+    """Return non-dominated candidate decisions; a candidate with a missing objective is left out."""
+    keep, complete = pareto_mask(df[list(objectives)], list(objectives.values()))
+    front = df.loc[keep].reset_index(drop=True)
+    front.attrs["incomplete_rows"] = int((~complete).sum())
+    return front
 
 
 # ---------------------------------------------------------------------------
@@ -787,8 +769,12 @@ def render_experiment_engine(tier: str, username: str) -> None:
                         username,
                     )
                     st.session_state["experiment_engine_run_id"] = run_id
-                    st.success("Factorial model fitted; coefficients, effects, p-values and confidence intervals are ready.")
+                    if summary["Residual DF"]:
+                        st.success("Factorial model fitted; coefficients, effects, p-values and confidence intervals are ready.")
+                    else:
+                        st.warning(summary["Inference"])
                 except Exception as exc:
+                    st.session_state.pop("experiment_engine_effects_df", None)
                     st.error(f"Factorial analysis failed safely: {exc}")
         if isinstance(st.session_state.get("experiment_engine_effects_df"), pd.DataFrame):
             st.dataframe(st.session_state["experiment_engine_effects_df"], use_container_width=True, hide_index=True)
@@ -947,10 +933,15 @@ def render_forecasting_studio(tier: str, username: str) -> None:
             st.session_state["forecast_universal_metrics"] = metrics
             st.success(f"Forecast generated for {target_col}.")
         except Exception as exc:
+            st.session_state.pop("forecast_universal_result", None)
             st.error(f"Forecast failed safely: {exc}")
     if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame):
+        forecast_metrics = st.session_state.get("forecast_universal_metrics", {})
+        if forecast_metrics.get("Band"):
+            measured = forecast_metrics.get("Held-back Points Inside Band")
+            st.caption(forecast_metrics["Band"] + (f" On this series, {measured} held-back points fell inside it." if measured else ""))
         st.dataframe(st.session_state["forecast_universal_result"], use_container_width=True, hide_index=True)
-        st.json(st.session_state.get("forecast_universal_metrics", {}))
+        st.json(forecast_metrics)
         _df_download(st.session_state["forecast_universal_result"], "shoir_ie_forecast_evidence.csv")
 
 
@@ -991,6 +982,7 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 st.session_state["optimization_solution_summary"] = summary
                 st.success(f"{summary['Method']} solved successfully.")
             except Exception as exc:
+                st.session_state.pop("optimization_solution_df", None)
                 st.error(f"Optimization failed safely: {exc}")
         if isinstance(st.session_state.get("optimization_solution_df"), pd.DataFrame):
             st.dataframe(st.session_state["optimization_solution_df"], use_container_width=True, hide_index=True)
@@ -1024,8 +1016,9 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 sol, summary = solve_nonlinear_quadratic(nl_vars, nl_cons, nl_sense)
                 st.session_state["optimization_nonlinear_solution_df"] = sol
                 st.session_state["optimization_nonlinear_summary"] = summary
-                st.success("Nonlinear optimization converged.")
+                (st.success if summary["Proven optimal"] else st.warning)(summary["Optimality"])
             except Exception as exc:
+                st.session_state.pop("optimization_nonlinear_solution_df", None)
                 st.error(f"Nonlinear optimization failed safely: {exc}")
         if isinstance(st.session_state.get("optimization_nonlinear_solution_df"), pd.DataFrame):
             st.dataframe(st.session_state["optimization_nonlinear_solution_df"], use_container_width=True, hide_index=True)
@@ -1056,7 +1049,10 @@ def render_optimization_studio(tier: str, username: str) -> None:
                     pareto = pareto_candidates(candidates, minimize_flags)
                     st.session_state["optimization_pareto_df"] = pareto
                     st.success(f"Pareto frontier generated with {len(pareto)} non-dominated candidates.")
+                    if pareto.attrs["incomplete_rows"]:
+                        st.warning(f"{pareto.attrs['incomplete_rows']} candidate(s) left out: an objective value is missing.")
                 except Exception as exc:
+                    st.session_state.pop("optimization_pareto_df", None)
                     st.error(f"Pareto analysis failed safely: {exc}")
             if isinstance(st.session_state.get("optimization_pareto_df"), pd.DataFrame):
                 st.dataframe(st.session_state["optimization_pareto_df"], use_container_width=True, hide_index=True)

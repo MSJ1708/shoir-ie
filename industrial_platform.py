@@ -30,6 +30,7 @@ from industrial_experience import (
 from shoir_enterprise_services import record_workspace_artifact
 from shoir_upgrade import align_imported_table
 from shoir_forecasting import engineering_forecast, infer_forecast_target, FORECAST_TARGETS
+from shoir_target_engines import analyze_spc_individuals, balance_production_line
 from shoir_optimization import (
     solve_linear_program, solve_quadratic_program, solve_robust_linear_program,
     solve_stochastic_linear_program, pareto_weight_sweep,
@@ -40,7 +41,7 @@ from shoir_engine_studio import (
 )
 from shoir_investor_demo import render_investor_control_center
 from shoir_connector_guard import CONNECTION_ERRORS, ConnectorBlocked, guarded_get, query_isolated_tables
-from industrial_platform_excellence import gage_rr_extended
+from industrial_platform_excellence import capability_extended, gage_rr_extended, numeric_readings, pareto_frontier_v2, read_schedule_orders, reliability_summary
 from shoir_workspace_rbac import list_workspace_members, save_workspace_members, WORKSPACE_ROLES
 
 PLATFORM_CATALOG = [
@@ -210,6 +211,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 def log_security_event(username: str, event_type: str, details: str="", db_path: str="enterprise_full_workspace.db"):
+    """Add to the application's security log, which administrators read. It is not a customer record."""
     try:
         with connect_shared(db_path) as c:
             c.execute(SECURITY_LOG_SQL)
@@ -337,24 +339,25 @@ def mes_execution_summary(db_path: str="enterprise_full_workspace.db") -> pd.Dat
 
 
 def finite_schedule(orders: pd.DataFrame, machine_capacity: Optional[dict]=None, start_time: Optional[datetime]=None) -> pd.DataFrame:
+    """One order at a time on each machine: highest priority first, then earliest due date.
+
+    ProcessingMin is the time for the whole order. An optional MinutesPerUnit value is
+    multiplied by the quantity instead. Shifts, labor and material are not considered.
+    """
     req={"Order","Product","Qty","DueDate","ProcessingMin"}
     missing=req-set(orders.columns)
     if missing: raise ValueError(f"Missing scheduling columns: {sorted(missing)}")
-    d=orders.copy()
-    d["DueDate"]=pd.to_datetime(d["DueDate"],errors="coerce")
-    d["Qty"]=pd.to_numeric(d["Qty"],errors="coerce").fillna(0)
-    d["ProcessingMin"]=pd.to_numeric(d["ProcessingMin"],errors="coerce").fillna(0)
-    d["SetupMin"]=pd.to_numeric(d.get("SetupMin",0),errors="coerce").fillna(0)
-    d["Machine"]=d.get("Machine","M-01").astype(str)
-    d["Priority"]=pd.to_numeric(d.get("Priority",0),errors="coerce").fillna(0)
-    d=d.sort_values(["Priority","DueDate"],ascending=[False,True]).reset_index(drop=True)
+    if machine_capacity: raise ValueError("This schedule has no machine capacity limits. Use the constrained schedule in the Industrial Engineering Workbench.")
+    d=read_schedule_orders(orders)
+    d["Machine"]=(d["Machine"] if "Machine" in d.columns else pd.Series("M-01",index=d.index)).fillna("M-01").astype(str)
     avail={m:(start_time or datetime.now()) for m in d["Machine"].unique()}
     rows=[]
     for r in d.itertuples(index=False):
         m=str(r.Machine); ready=avail[m]; duration=max(0.1,float(r.ProcessingMin)+float(r.SetupMin))
         finish=ready+timedelta(minutes=duration)
-        due=r.DueDate.to_pydatetime() if pd.notna(r.DueDate) else finish
-        rows.append({"Order":r.Order,"Product":r.Product,"Qty":r.Qty,"Machine":m,"Start":ready,"Finish":finish,"DueDate":due,"LateMin":max(0,(finish-due).total_seconds()/60)})
+        # Without a due date lateness is unknown, not zero.
+        due=r.DueDate.to_pydatetime() if pd.notna(r.DueDate) else None
+        rows.append({"Order":r.Order,"Product":r.Product,"Qty":r.Qty,"Machine":m,"Start":ready,"Finish":finish,"DueDate":due,"ProcessingMin":float(r.ProcessingMin),"SetupMin":float(r.SetupMin),"LateMin":max(0.0,(finish-due).total_seconds()/60) if due else np.nan})
         avail[m]=finish
     return pd.DataFrame(rows)
 
@@ -372,30 +375,47 @@ def mrp_explode(demand: pd.DataFrame, bom: pd.DataFrame, lead_times: Optional[pd
     return res
 
 def calculate_oee(availability: float, performance: float, quality: float) -> dict:
-    a=max(0,min(100,float(availability))); p=max(0,min(100,float(performance))); q=max(0,min(100,float(quality)))
-    oee=a*p*q/10000
-    return {"Availability %":a,"Performance %":p,"Quality %":q,"OEE %":oee}
+    """OEE from three percentages. Performance above 100% is kept: it means the ideal cycle time is too slow."""
+    a,p,q=float(availability),float(performance),float(quality)
+    if not (0<=a<=100 and 0<=q<=100 and p>=0 and math.isfinite(p)): raise ValueError("Availability and quality must be from 0 to 100%, and performance zero or more.")
+    return {"Availability %":a,"Performance %":p,"Quality %":q,"OEE %":a*p*q/10000}
 
 def oee_from_events(events: pd.DataFrame) -> dict:
+    """OEE over several production runs, each with its own ideal cycle time."""
     req={"PlannedMin","DowntimeMin","IdealCycleSec","TotalCount","GoodCount"}
     if not req<=set(events.columns): raise ValueError(f"OEE events require {sorted(req)}")
-    r=events.sum(numeric_only=True)
-    planned=max(1,float(r.PlannedMin)); run=max(0,planned-float(r.DowntimeMin))
-    avail=run/planned*100; perf=((float(r.TotalCount)*float(r.IdealCycleSec))/60)/max(run,1)*100; qual=float(r.GoodCount)/max(float(r.TotalCount),1)*100
-    return calculate_oee(avail,perf,qual)
+    ev=events.dropna(how="all")
+    if ev.empty: raise ValueError("Enter at least one production run.")
+    d=ev[sorted(req)].apply(pd.to_numeric,errors="coerce")
+    checks=[
+        (~np.isfinite(d).all(axis=1),"has an empty or non-numeric cell"),
+        ((d["PlannedMin"]<=0)|(d["IdealCycleSec"]<=0)|(d["DowntimeMin"]<0)|(d["TotalCount"]<0)|(d["GoodCount"]<0),"needs planned time and ideal cycle above zero, and no negative values"),
+        (d["DowntimeMin"]>d["PlannedMin"],"has more downtime than planned time"),
+        (d["GoodCount"]>d["TotalCount"],"has more good units than total units"),
+        ((d["DowntimeMin"]==d["PlannedMin"])&(d["TotalCount"]>0),"has output but no run time"),
+    ]
+    for bad,reason in checks:
+        if bad.any(): raise ValueError(f"Row {int(np.flatnonzero(bad)[0])+1} {reason}.")
+    planned=float(d["PlannedMin"].sum()); run=planned-float(d["DowntimeMin"].sum()); total=float(d["TotalCount"].sum())
+    if run<=0 or total<=0: raise ValueError("OEE needs some run time and at least one unit produced.")
+    # Each row keeps its own ideal cycle time; a sum of cycle times times a sum of counts would mix products.
+    ideal_total=float((d["TotalCount"]*d["IdealCycleSec"]).sum())/60; ideal_good=float((d["GoodCount"]*d["IdealCycleSec"]).sum())/60
+    out=calculate_oee(run/planned*100,ideal_total/run*100,ideal_good/ideal_total*100)
+    out["Good units %"]=float(d["GoodCount"].sum())/total*100
+    out["Note"]="Quality is weighted by ideal cycle time, so OEE equals ideal minutes of good output divided by planned minutes."
+    if out["Performance %"]>100: out["Warning"]="Performance is above 100%. The ideal cycle time is set slower than the line really runs, or a count or downtime is wrong, so OEE is overstated."
+    return out
 
 def spc_limits(values: Sequence[float], sigma: float=3.0) -> dict:
-    x=pd.to_numeric(pd.Series(values),errors="coerce").dropna().astype(float)
-    if len(x)<2: raise ValueError("At least two observations are required.")
-    mean=float(x.mean()); sd=float(x.std(ddof=1))
-    return {"mean":mean,"ucl":mean+sigma*sd,"lcl":mean-sigma*sd,"sigma":sd}
+    """Individuals (I-MR) limits from the average moving range. Readings must be in time order."""
+    x=numeric_readings(values); r=analyze_spc_individuals(x); mean,within=r["mean"],r["estimated_within_sigma"]
+    ucl,lcl=mean+sigma*within,mean-sigma*within
+    return {"mean":mean,"ucl":ucl,"lcl":lcl,"sigma":within,"overall_std":float(np.std(x,ddof=1)),"mr_bar":r["moving_range_average"],"mr_ucl":r["moving_range_ucl"],"out_of_control":sum(v>ucl or v<lcl for v in x)}
 
 def capability(values: Sequence[float], lsl: float, usl: float) -> dict:
-    x=pd.to_numeric(pd.Series(values),errors="coerce").dropna().astype(float)
-    if len(x)<2 or usl<=lsl: raise ValueError("Need at least two values and USL > LSL.")
-    sd=float(x.std(ddof=1)); mean=float(x.mean())
-    cp=(usl-lsl)/(6*sd) if sd else math.inf; cpu=(usl-mean)/(3*sd) if sd else math.inf; cpl=(mean-lsl)/(3*sd) if sd else math.inf
-    return {"mean":mean,"std":sd,"Cp":cp,"Cpk":min(cpu,cpl)}
+    """Cp/Cpk from within variation (average moving range) and Pp/Ppk from the overall standard deviation."""
+    r=capability_extended(values,lsl,usl)
+    return {"mean":r["Mean"],"std":r["Std"],"within_std":r["Within Std"],"Cp":r["Cp"],"Cpk":r["Cpk"],"Pp":r["Pp"],"Ppk":r["Ppk"]}
 
 def pareto_counts(values: Sequence[Any]) -> pd.DataFrame:
     s=pd.Series(values).astype(str); out=s.value_counts().rename_axis("Category").reset_index(name="Count"); out["Cumulative %"]=out["Count"].cumsum()/max(1,out["Count"].sum())*100; return out
@@ -473,11 +493,20 @@ def fmea_score(df: pd.DataFrame, severity="Severity", occurrence="Occurrence", d
     d["RPN"]=d[severity]*d[occurrence]*d[detection]
     return d.sort_values("RPN",ascending=False)
 
-def weibull_analysis(failures: Sequence[float]) -> dict:
-    x=pd.to_numeric(pd.Series(failures),errors="coerce").dropna().values
-    if len(x)<3 or np.any(x<=0): raise ValueError("Need at least three positive failure times.")
-    shape,loc,scale=stats.weibull_min.fit(x,floc=0)
-    return {"Shape (Beta)":float(shape),"Scale (Eta)":float(scale),"B10 Life":float(scale*(-math.log(0.9))**(1/shape))}
+def _failed_flags(values: Iterable[Any]) -> list[bool]:
+    """Turn a Failed column into "still running" flags. Empty means still running; unclear text is refused."""
+    running=[]
+    for value in values:
+        word="" if pd.isna(value) else str(value).strip().casefold()
+        if word in {"true","yes","y","1","1.0","failed"}: running.append(False)
+        elif word in {"","false","no","n","0","0.0","running"}: running.append(True)
+        else: raise ValueError(f"Failed must be yes or no, not '{value}'.")
+    return running
+
+def weibull_analysis(failures: Sequence[float], running: Optional[Sequence[bool]]=None) -> dict:
+    """Weibull fit to times in service. ``running`` marks units that had not failed at their time."""
+    r=reliability_summary(failures,running)
+    return {"Shape (Beta)":r["Beta"],"Scale (Eta)":r["Eta"],"B10 Life":r["B10"],"Mean Life":r["MTTF"],"Failures":r["Failures"],"Still Running":r["Still running"],"Note":r["warning"]}
 
 def full_factorial_2level(factors: Sequence[str]) -> pd.DataFrame:
     rows=[]
@@ -486,18 +515,18 @@ def full_factorial_2level(factors: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 def queue_simulation(arrival_rate: float, service_rate: float, servers: int=1, duration_min: float=1440, replications: int=10, seed: int=42) -> pd.DataFrame:
+    """First-come, first-served queue with random (exponential) arrivals and service, starting empty."""
     if min(arrival_rate,service_rate,servers,duration_min,replications)<=0: raise ValueError("Rates, servers, duration and replications must be positive.")
+    if arrival_rate>=servers*service_rate: raise ValueError(f"The queue never settles: {arrival_rate:g} arrivals per hour is at or above the capacity of {servers*service_rate:g} per hour, so waiting time keeps growing. Add servers or speed up service.")
     rows=[]; rng=np.random.default_rng(seed)
     for rep in range(replications):
-        t=0.; arrivals=[]; n=int(max(1,duration_min*arrival_rate/60*1.25))
-        for _ in range(n):
-            t += rng.exponential(60/arrival_rate); 
-            if t<=duration_min: arrivals.append(t)
+        arrivals=[]; t=rng.exponential(60/arrival_rate)
+        while t<=duration_min: arrivals.append(t); t+=rng.exponential(60/arrival_rate)
         servers_heap=[0.0]*servers; heapq.heapify(servers_heap); waits=[]
         for a in arrivals:
             available=heapq.heappop(servers_heap); start=max(a,available); waits.append(start-a)
             finish=start+rng.exponential(60/service_rate); heapq.heappush(servers_heap,finish)
-        rows.append({"Replication":rep+1,"Arrivals":len(arrivals),"Mean Wait Min":float(np.mean(waits) if waits else 0),"P95 Wait Min":float(np.percentile(waits,95) if waits else 0),"Utilization":float(min(1.0, len(arrivals)/(max(1,servers)*max(1,duration_min*service_rate/60))))})
+        rows.append({"Replication":rep+1,"Arrivals":len(arrivals),"Mean Wait Min":float(np.mean(waits)) if waits else np.nan,"P95 Wait Min":float(np.percentile(waits,95)) if waits else np.nan,"Utilization":float(min(1.0, len(arrivals)/(max(1,servers)*max(1,duration_min*service_rate/60))))})
     return pd.DataFrame(rows)
 
 def agent_simulation(agents: int=20, steps: int=100, step_size: float=1.0, seed: int=42) -> pd.DataFrame:
@@ -516,23 +545,9 @@ def system_dynamics_inventory(initial_inventory: float, demand_per_day: float, r
     return pd.DataFrame(rows)
 
 def pareto_frontier(df: pd.DataFrame, objectives: Sequence[str], minimize: Optional[Sequence[bool]]=None) -> pd.DataFrame:
+    """Non-dominated rows. A row with a missing objective cannot be compared and is left out."""
     if not objectives: return df.copy()
-    d=df.copy(); mins=list(minimize or [True]*len(objectives))
-    mask=np.ones(len(d),dtype=bool)
-    arr=d[list(objectives)].apply(pd.to_numeric,errors="coerce").to_numpy()
-    for i in range(len(arr)):
-        for j in range(len(arr)):
-            if i==j: continue
-            better_or_equal=True; strictly=False
-            for k in range(len(objectives)):
-                if mins[k]:
-                    if arr[j,k] > arr[i,k]: better_or_equal=False; break
-                    if arr[j,k] < arr[i,k]: strictly=True
-                else:
-                    if arr[j,k] < arr[i,k]: better_or_equal=False; break
-                    if arr[j,k] > arr[i,k]: strictly=True
-            if better_or_equal and strictly: mask[i]=False; break
-    return d.loc[mask].reset_index(drop=True)
+    return pareto_frontier_v2(df,objectives,list(minimize or [True]*len(objectives)))
 
 def robust_risk_analysis(demand_mean: float, demand_std: float, capacity: float, lead_time_mean: float, lead_time_std: float, disruption_probability: float=0.0, disruption_capacity_multiplier: float=0.6, simulations: int=5000, seed: int=42) -> dict:
     rng=np.random.default_rng(seed); demand=np.maximum(0,rng.normal(demand_mean,max(demand_std,1e-9),simulations)); lead=np.maximum(0,rng.normal(lead_time_mean,max(lead_time_std,1e-9),simulations)); shock=rng.random(simulations)<max(0,min(1,disruption_probability)); effective=np.maximum(0,capacity*np.where(shock,disruption_capacity_multiplier,1.0)); service=(demand<=effective).astype(float); exposure=np.maximum(0,demand-effective)*(1+np.maximum(0,lead-lead_time_mean)/max(lead_time_mean,1e-9))
@@ -570,17 +585,38 @@ def capital_metrics(initial_investment: float, cash_flows: Sequence[float], disc
     return {"NPV":npv,"IRR":irr,"Payback Period":payback}
 
 def line_balance(elements: pd.DataFrame, takt_min: float, element_col="Element", time_col="TimeMin") -> Tuple[pd.DataFrame,dict]:
-    if takt_min<=0: raise ValueError("Takt must be positive.")
-    d=elements.copy(); d[time_col]=pd.to_numeric(d[time_col],errors="coerce").fillna(0); d=d.sort_values(time_col,ascending=False)
+    """Group work elements into stations within takt.
+
+    With a ``Predecessors`` column (element names separated by commas) the work order is respected.
+    Without one, elements are treated as free to go anywhere and the metrics say so.
+    """
+    if not takt_min>0: raise ValueError("Takt must be positive.")
+    d=elements.dropna(how="all").copy(); d[time_col]=pd.to_numeric(d[time_col],errors="coerce")
+    names=d[element_col].fillna("").astype(str).str.strip()
+    if d.empty or names.eq("").any() or names.duplicated().any(): raise ValueError("Give each work element its own name.")
+    d[element_col]=names
+    bad=names[~(np.isfinite(d[time_col])&(d[time_col]>0))]
+    if len(bad): raise ValueError(f"Enter a time above zero for: {', '.join(bad)}.")
+    too_long=names[d[time_col]>takt_min+1e-9]
+    base={"Stations":None,"Balance Efficiency %":None,"Idle Min":None,"Theoretical minimum stations":max(1,math.ceil(float(d[time_col].sum())/takt_min-1e-9))}
+    if len(too_long):
+        return pd.DataFrame(columns=["Station","Load Min","Utilization %","Elements"]),{**base,"Status":"NOT FEASIBLE","Method":f"Longer than takt: {', '.join(too_long)}. Split the element, add a parallel station or raise takt."}
+    if "Predecessors" in d.columns:
+        before=[[p.strip() for p in str(v).split(",") if p.strip()] if pd.notna(v) else [] for v in d["Predecessors"]]
+        r=balance_production_line([{"task_id":n,"duration":float(t),"predecessors":p} for n,t,p in zip(names,d[time_col],before)],float(takt_min),time_unit="minutes")
+        s=r["station_summary"]
+        table=pd.DataFrame({"Station":"S"+s["Station"].astype(str),"Load Min":s["Work content (minutes)"],"Utilization %":s["Station utilization (%)"],"Elements":s["Tasks"]})
+        return table,{**base,"Stations":r["station_count"],"Balance Efficiency %":r["efficiency_pct"],"Idle Min":float(s["Idle time (minutes)"].sum()),"Status":"FEASIBLE","Method":"Respects the listed predecessors. A rule of thumb, so fewer stations may be possible."}
+    d=d.sort_values(time_col,ascending=False,kind="stable")
     stations=[]; loads=[]
     for r in d.itertuples(index=False):
-        idx=next((i for i,l in enumerate(loads) if l+float(getattr(r,time_col))<=takt_min),None)
+        idx=next((i for i,l in enumerate(loads) if l+float(getattr(r,time_col))<=takt_min+1e-9),None)
         if idx is None: loads.append(0.0); stations.append([]); idx=len(loads)-1
         stations[idx].append({"Element":getattr(r,element_col),"TimeMin":float(getattr(r,time_col))}); loads[idx]+=float(getattr(r,time_col))
     out=[]; 
     for i,(items,load) in enumerate(zip(stations,loads),1):
         out.append({"Station":f"S{i}","Load Min":load,"Utilization %":load/takt_min*100,"Elements":", ".join(x["Element"] for x in items)})
-    return pd.DataFrame(out),{"Stations":len(out),"Balance Efficiency %":sum(loads)/(len(loads)*takt_min)*100,"Idle Min":sum(len(loads)*[takt_min][0]-sum(loads) for _ in [0])}
+    return pd.DataFrame(out),{"Stations":len(out),"Balance Efficiency %":sum(loads)/(len(loads)*takt_min)*100,"Idle Min":len(loads)*takt_min-sum(loads),"Theoretical minimum stations":base["Theoretical minimum stations"],"Status":"FEASIBLE","Method":"Work order was not entered, so every element is assumed free to go anywhere. Add predecessors for a real line."}
 
 def staffing_capacity(staff: int, minutes_per_shift: float, productive_pct: float, days: int=1) -> dict:
     productive=max(0,min(100,float(productive_pct))); capacity=max(0,int(staff))*minutes_per_shift*(productive/100)*days
@@ -887,7 +923,7 @@ MODULE_TABLE_KEYS = {
     "Industrial Data Model & Digital Thread":["thread_df","thread_rel"],
     "Advanced Planning & Scheduling":["aps_demand","aps_bom","aps_orders"],
     "Manufacturing Execution System":["mes_wo_df","mes_events_df","mes_oee_df"],
-    "Quality Engineering & Reliability":["quality_df","msa_df","anova_df","fmea_df"],
+    "Quality Engineering & Reliability":["quality_df","msa_df","anova_df","fmea_df","weibull_df"],
     "Industrial Simulation Lab":[],
     "3D Factory Designer":["factory3d_df"],
     "Industrial Connectivity Hub":["conn_df"],
@@ -901,6 +937,7 @@ MODULE_TABLE_KEYS = {
     "Industrial Sustainability & LCA":["sustain_df"],
     "Benchmarking & Engineering Standards":["benchmark_actual","benchmark_targets"],
     "Live Industrial Digital Twin":["twin_tel"],
+    "Predictive Maintenance Digital Twin":["maint_df","maint_limits_df"],
     "Enterprise Security & Governance":["security_roles"],
 }
 
@@ -1015,6 +1052,7 @@ def ml_demand_forecast(
     # Preserve the legacy R2 key while exposing the richer in-sample/holdout metrics.
     if "R2" not in metrics and "R2 (in-sample)" in metrics:
         metrics["R2"] = metrics["R2 (in-sample)"]
+    metrics.setdefault("MAE", metrics["MAE (in-sample)"])  # Read by the Copilot reply in app.py.
     return out.drop(columns=["Series"], errors="ignore"), metrics
 
 
@@ -1060,11 +1098,33 @@ def predictive_maintenance_score(df: pd.DataFrame, limits: Optional[pd.DataFrame
     """
     req={"Asset","Temperature","Vibration","RuntimeHours"}
     if not req<=set(df.columns): raise ValueError(f"Maintenance scoring requires {sorted(req)}")
-    d=df.copy()
-    for col in ["Temperature","Vibration","RuntimeHours"]: d[col]=pd.to_numeric(d[col],errors="coerce").fillna(0)
-    d["Risk Score"]=0.35*(d["Temperature"]/(d["Temperature"].abs().median()+1e-9)).clip(0,2)*50 + 0.45*(d["Vibration"]/(d["Vibration"].abs().median()+1e-9)).clip(0,2)*50 + 0.20*(d["RuntimeHours"]/(d["RuntimeHours"].abs().median()+1e-9)).clip(0,2)*50
-    d["Risk Score"]=d["Risk Score"].clip(0,100); d["Maintenance Action"]=np.select([d["Risk Score"]>=75,d["Risk Score"]>=50],["Inspect / schedule maintenance","Monitor closely"],default="Normal monitoring")
-    return d.sort_values("Risk Score",ascending=False)
+    d=df.dropna(how="all").reset_index(drop=True)
+    if d.empty: raise ValueError("Enter at least one asset.")
+    known=_maintenance_limits(limits); readings=list(MAINTENANCE_LIMITS)
+    for col in readings: d[col]=pd.to_numeric(d[col],errors="coerce").replace([np.inf,-np.inf],np.nan)
+    for col in ("Vibration","RuntimeHours"): d[col]=d[col].where(d[col]>=0)  # A negative value is a sensor fault.
+    if "AssetClass" not in d.columns: d.insert(1,"AssetClass","")
+    d["AssetClass"]=d["AssetClass"].fillna("").astype(str).str.strip()
+    rows=[]
+    for r in d.to_dict("records"):
+        own=known.get(r["AssetClass"].casefold(),{})
+        acted=[c for c in readings if pd.notna(r[c]) and MAINTENANCE_LIMITS[c][1] in own and r[c]>=own[MAINTENANCE_LIMITS[c][1]]]
+        alerted=[c for c in readings if pd.notna(r[c]) and MAINTENANCE_LIMITS[c][0] in own and r[c]>=own[MAINTENANCE_LIMITS[c][0]]]
+        absent=[c for c in readings if pd.isna(r[c])]
+        unset=[x for c in readings for x in dict.fromkeys(MAINTENANCE_LIMITS[c]) if x not in own]
+        # A reading at its action limit is reported even when another reading is missing.
+        if acted: condition,reason=MAINTENANCE_CONDITIONS[0],f"{', '.join(acted)} at or above the action limit."
+        elif absent: condition,reason=MAINTENANCE_CONDITIONS[1],f"No valid reading for {', '.join(absent)}."
+        elif unset: condition,reason=MAINTENANCE_CONDITIONS[2],f"No {', '.join(unset)} limit for asset class '{r['AssetClass'] or 'not given'}'."
+        elif alerted: condition,reason=MAINTENANCE_CONDITIONS[3],f"{', '.join(alerted)} at or above the alert limit."
+        else: condition,reason=MAINTENANCE_CONDITIONS[4],"Every reading is below its entered limits. This does not prove the asset is sound."
+        score=np.nan if absent or unset else max(r[c]/own[MAINTENANCE_LIMITS[c][1]]*100 for c in readings)
+        rows.append({"Condition":condition,"Risk Score":score,"Maintenance Action":_MAINTENANCE_ACTIONS[condition],"Reason":reason})
+    out=pd.concat([d,pd.DataFrame(rows)],axis=1)
+    # Average rank of the three readings within this table: 1 is the highest. It says nothing about condition.
+    out["Highest Readings Rank"]=d[readings].rank(ascending=False,na_option="keep").mean(axis=1,skipna=False).rank(method="min")
+    order=out["Condition"].map({c:i for i,c in enumerate(MAINTENANCE_CONDITIONS)})
+    return out.assign(_order=order).sort_values(["_order","Risk Score"],ascending=[True,False],kind="stable").drop(columns="_order")
 
 def currency_convert(df: pd.DataFrame, amount_col: str, currency_col: str, base_currency: str, rates: dict) -> pd.DataFrame:
     if amount_col not in df.columns or currency_col not in df.columns: raise ValueError("Currency conversion requires amount and currency columns.")
@@ -1323,8 +1383,13 @@ def render_module(module: str, tier: str, username: str):
             if "aps_mrp_result" in st.session_state: st.dataframe(st.session_state["aps_mrp_result"],use_container_width=True)
         with tabs[1]:
             orders=st.data_editor(st.session_state.setdefault("aps_orders",pd.DataFrame({"Order":["WO-001","WO-002","WO-003"],"Product":["P-100","P-200","P-100"],"Qty":[100,200,150],"DueDate":[datetime.now()+timedelta(hours=8),datetime.now()+timedelta(hours=10),datetime.now()+timedelta(hours=12)],"ProcessingMin":[30,40,25],"SetupMin":[5,10,5],"Machine":["M-01","M-01","M-02"],"Priority":[2,1,3]})),num_rows="dynamic",use_container_width=True,key="aps_orders_editor")
-            if st.button("📅 Build Finite Schedule",type="primary",use_container_width=True,key="aps_schedule"): st.session_state["aps_schedule_result"]=finite_schedule(orders)
+            st.caption("ProcessingMin is the time for the whole order, not for one unit. To use a time per unit, add a MinutesPerUnit column when you import your orders.")
+            if st.button("📅 Build Finite Schedule",type="primary",use_container_width=True,key="aps_schedule"):
+                try: st.session_state["aps_schedule_result"]=finite_schedule(orders)
+                except Exception as exc: st.session_state.pop("aps_schedule_result",None); st.error(f"The schedule was not built. {exc}")
             if "aps_schedule_result" in st.session_state:
+                _undated=st.session_state["aps_schedule_result"]["DueDate"].isna().sum()
+                if _undated: st.warning(f"{_undated} order(s) have no due date, so their lateness is not known.")
                 sch=st.session_state["aps_schedule_result"]; st.dataframe(sch,use_container_width=True); fig=px.timeline(sch,x_start="Start",x_end="Finish",y="Machine",color="Product",hover_data=["Order","LateMin"]); st.plotly_chart(fig,use_container_width=True)
         with tabs[2]:
             st.info("Dispatch uses the validated finite schedule as the release list. Export it as Excel/PDF/PPT from the panel below.")
@@ -1421,11 +1486,13 @@ def render_module(module: str, tier: str, username: str):
             st.session_state["mes_oee_df"]=oe.copy(deep=True)
             if st.button("📊 Calculate OEE",type="primary",use_container_width=True,key="mes_oee_run_v2"):
                 try: st.session_state["mes_oee_result"]=oee_from_events(oe)
-                except Exception as exc: st.error(f"OEE calculation failed safely: {exc}")
+                except Exception as exc: st.session_state.pop("mes_oee_result",None); st.error(f"OEE was not calculated. {exc}")
             res=st.session_state.get("mes_oee_result")
             if isinstance(res,dict):
                 a,b,c2,d2=st.columns(4)
                 a.metric("Availability",f"{float(res.get('Availability %',0)):.1f}%"); b.metric("Performance",f"{float(res.get('Performance %',0)):.1f}%"); c2.metric("Quality",f"{float(res.get('Quality %',0)):.1f}%"); d2.metric("OEE",f"{float(res.get('OEE %',0)):.1f}%")
+                if res.get("Warning"): st.warning(res["Warning"])
+                if res.get("Note"): st.caption(res["Note"])
             st.markdown("#### Live execution summary")
             st.dataframe(summary,use_container_width=True,hide_index=True)
         with tabs[4]:
@@ -1468,20 +1535,22 @@ def render_module(module: str, tier: str, username: str):
         tabs=st.tabs(["SPC & Capability","MSA","DOE / ANOVA / Regression","FMEA & Reliability"])
         with tabs[0]:
             qc=st.data_editor(st.session_state.setdefault("quality_df",pd.DataFrame({"Sample":range(1,21),"Measurement":np.random.default_rng(1).normal(10,0.2,20)})),num_rows="dynamic",use_container_width=True,key="quality_editor")
+            st.caption("Sample readings. Replace them with your own, one row per reading in the order they were measured.")
             lsl=st.number_input("LSL",value=9.0,key="quality_lsl"); usl=st.number_input("USL",value=11.0,key="quality_usl")
             if st.button("📈 Analyze SPC & Capability",type="primary",use_container_width=True,key="quality_spc_run"):
                 try:
                     st.session_state["quality_spc_result"] = capability(qc["Measurement"], lsl, usl)
                     st.session_state["quality_limits_result"] = spc_limits(qc["Measurement"])
                 except Exception as exc:
-                    st.error(f"Quality analysis failed safely: {exc}")
+                    st.session_state.pop("quality_spc_result",None); st.session_state.pop("quality_limits_result",None)
+                    st.error(f"Quality analysis was not run. {exc}")
             if "quality_spc_result" in st.session_state:
                 _qr = {**dict(st.session_state.get("quality_spc_result", {})), **dict(st.session_state.get("quality_limits_result", {}))}
-                q1,q2,q3,q4=st.columns(4)
-                q1.metric("Cpk", f"{_qr.get('Cpk', float('nan')):.3f}")
-                q2.metric("Cp", f"{_qr.get('Cp', float('nan')):.3f}")
-                q3.metric("Mean", f"{_qr.get('mean', float('nan')):.3f}")
-                q4.metric("σ", f"{_qr.get('sigma', float('nan')):.3f}")
+                _shown=[("Cp","Cp"),("Cpk","Cpk"),("Pp","Pp"),("Ppk","Ppk"),("Mean","mean"),("σ within","within_std"),("σ overall","std"),("Lower control limit","lcl"),("Upper control limit","ucl")]
+                for _row in (_shown[:4],_shown[4:]):
+                    for _col,(_label,_key) in zip(st.columns(len(_row)),_row): _col.metric(_label,f"{_qr.get(_key,float('nan')):.3f}")
+                st.caption("Cp, Cpk and the control limits use short-term variation (average moving range / 1.128). Pp and Ppk use all the variation in the data. If Ppk is well below Cpk, the process moves over time.")
+                if _qr.get("out_of_control"): st.warning(f"{_qr['out_of_control']} reading(s) fall outside the control limits. The process is not stable, so do not use the capability values until the cause is found.")
                 st.json(_qr)
         with tabs[1]:
             msa=st.data_editor(st.session_state.setdefault("msa_df",pd.DataFrame({"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3,"Measurement":[10.1,10.12,10.2,10.17,11.0,10.97,10.9,10.93,9.9,9.93,10.0,9.98]})),num_rows="dynamic",use_container_width=True,key="msa_editor")
@@ -1505,10 +1574,21 @@ def render_module(module: str, tier: str, username: str):
             fmea=st.data_editor(st.session_state.setdefault("fmea_df",pd.DataFrame({"Failure Mode":["Bearing wear","Loose fastener"],"Severity":[8,6],"Occurrence":[5,4],"Detection":[3,5]})),num_rows="dynamic",use_container_width=True,key="fmea_editor")
             if st.button("⚠️ Calculate RPN",use_container_width=True,key="fmea_run"): st.session_state["fmea_result"]=fmea_score(fmea)
             if "fmea_result" in st.session_state: st.dataframe(st.session_state["fmea_result"],use_container_width=True)
-            failures=st.number_input("Weibull sample count",1,1000,20,key="weibull_n")
-            sample=np.maximum(.1,np.random.default_rng(2).weibull(2,failures)*100)
-            if st.button("📉 Fit Weibull",use_container_width=True,key="weibull_run"): st.json(weibull_analysis(sample))
-        render_export_bar(module,[("Quality Data",qc),("MSA",msa),("ANOVA",anova),("FMEA",fmea)],tier,username)
+            st.markdown("#### Weibull life analysis")
+            st.caption("Sample data. Replace it with your own: one row per unit, its time in service, and whether it failed. Leave Failed empty for a unit that is still running.")
+            life=st.data_editor(st.session_state.setdefault("weibull_df",pd.DataFrame({"Hours":[120.0,210.0,260.0,340.0,410.0,480.0,560.0,600.0,600.0,600.0],"Failed":[True]*7+[False]*3})),num_rows="dynamic",use_container_width=True,key="weibull_editor")
+            if st.button("📉 Fit Weibull",use_container_width=True,key="weibull_run"):
+                try:
+                    if not {"Hours","Failed"}<=set(life.columns): raise ValueError("The table needs the columns Hours and Failed.")
+                    _units=life.dropna(how="all")
+                    st.session_state["weibull_result"]=weibull_analysis(_units["Hours"],_failed_flags(_units["Failed"]))
+                except Exception as exc:
+                    st.session_state.pop("weibull_result",None); st.error(f"Weibull analysis was not run. {exc}")
+            if "weibull_result" in st.session_state:
+                _w=st.session_state["weibull_result"]
+                for _col,(_label,_value) in zip(st.columns(5),[("Shape (beta)",f"{_w['Shape (Beta)']:.3g}"),("Scale (eta), hours",f"{_w['Scale (Eta)']:.4g}"),("B10 life, hours",f"{_w['B10 Life']:.4g}"),("Failures",str(_w["Failures"])),("Still running",str(_w["Still Running"]))]): _col.metric(_label,_value)
+                st.caption(_w["Note"])
+        render_export_bar(module,[("Quality Data",qc),("MSA",msa),("ANOVA",anova),("FMEA",fmea),("Weibull Life Data",life)],tier,username)
     elif module=="Industrial Simulation Lab":
         tabs=st.tabs(["Discrete Event","Agent Based","System Dynamics"])
         with tabs[0]:
@@ -1517,10 +1597,11 @@ def render_module(module: str, tier: str, username: str):
                 try:
                     st.session_state["sim_des_result"] = queue_simulation(ar,sr,servers)
                 except Exception as exc:
-                    st.error(f"DES simulation failed safely: {exc}")
+                    st.session_state.pop("sim_des_result",None); st.error(f"The simulation was not run. {exc}")
             _sim_des_result = _safe_df(st.session_state.get("sim_des_result"))
             if not _sim_des_result.empty:
                 st.dataframe(_sim_des_result,use_container_width=True)
+                st.caption("Each row is a separate 24-hour run that starts with an empty queue, with random arrivals and service times. Close to capacity, one day is too short to reach the long-run waiting time.")
         with tabs[1]:
             agents=st.slider("Agents",5,200,30,key="sim_agents"); steps=st.slider("Steps",20,500,100,key="sim_steps")
             if st.button("🤖 Run Agent Simulation",use_container_width=True,key="sim_agent_run"):
@@ -1602,7 +1683,7 @@ def render_module(module: str, tier: str, username: str):
             if st.button("⚖️ Calculate Trade-offs & Pareto Frontier",type="primary",use_container_width=True,key="multiobj_run"):
                 try:
                     st.session_state["multiobj_result"]=multiobjective_score(df,weights,{"Service":False,"Cost":True,"Carbon":True,"Risk":True})
-                    st.session_state["pareto"]=pareto_frontier(df,["Cost","Carbon","Risk"],[True,True,True])
+                    st.session_state["pareto"]=pareto_frontier(df,["Cost","Carbon","Risk","Service"],[True,True,True,False])
                     st.session_state["optimization_pareto_df"]=pareto_weight_sweep(df,["Cost","Carbon","Risk"],weights=[weights["Cost"],weights["Carbon"],weights["Risk"]],minimize=[True,True,True])
                 except Exception as exc: st.error(f"Multi-objective analysis failed safely: {exc}")
             result=st.session_state.get("multiobj_result",df); st.dataframe(result,use_container_width=True,hide_index=True)
@@ -1801,10 +1882,17 @@ def render_module(module: str, tier: str, username: str):
     elif module=="Workforce Engineering":
         tabs=st.tabs(["Balance & Takt","Staffing","Skills / Ergonomics"])
         with tabs[0]:
-            elems=st.data_editor(st.session_state.setdefault("work_elements",pd.DataFrame({"Element":["Pick","Assemble","Inspect","Pack"],"TimeMin":[2.5,3.5,1.5,2.0]})),num_rows="dynamic",use_container_width=True,key="work_editor")
+            elems=st.data_editor(st.session_state.setdefault("work_elements",pd.DataFrame({"Element":["Pick","Assemble","Inspect","Pack"],"TimeMin":[2.5,3.5,1.5,2.0],"Predecessors":["","Pick","Assemble","Inspect"]})),num_rows="dynamic",use_container_width=True,key="work_editor")
+            st.caption("Sample data. In Predecessors, list the elements that must be finished first, separated by commas.")
             takt=st.number_input("Takt time (min)",0.1,120.0,5.0,key="takt")
-            if st.button("⚖️ Balance Line",type="primary",use_container_width=True,key="balance_run"): st.session_state["balance_result"],st.session_state["balance_metrics"]=line_balance(elems,takt)
-            if "balance_result" in st.session_state: st.dataframe(st.session_state["balance_result"],use_container_width=True); st.json(st.session_state["balance_metrics"])
+            if st.button("⚖️ Balance Line",type="primary",use_container_width=True,key="balance_run"):
+                try: st.session_state["balance_result"],st.session_state["balance_metrics"]=line_balance(elems,takt)
+                except Exception as exc: st.session_state.pop("balance_result",None); st.session_state.pop("balance_metrics",None); st.error(f"The line was not balanced. {exc}")
+            if "balance_result" in st.session_state:
+                _balance=st.session_state.get("balance_metrics",{})
+                if _balance.get("Status")!="NOT FEASIBLE": st.dataframe(st.session_state["balance_result"],use_container_width=True); st.caption(_balance.get("Method",""))
+                else: st.error(f"Not feasible at this takt. {_balance['Method']}")
+                st.json(_balance)
         with tabs[1]:
             staff=st.number_input("Staff",1,500,10,key="staff"); mins=st.number_input("Minutes/shift",60.0,1440.0,480.0,key="staff_mins"); prod=st.slider("Productive %",10,100,85,key="staff_prod")
             st.json(staffing_capacity(staff,mins,prod))
@@ -2050,11 +2138,17 @@ def render_module(module: str, tier: str, username: str):
         render_export_bar(module,[("Executive KPIs",report)],[("Executive KPI Chart",fig)],tier,username)
     elif module=="Predictive Maintenance Digital Twin":
         st.subheader("🛠️ Predictive Maintenance")
-        maint=st.data_editor(st.session_state.setdefault("maint_df",pd.DataFrame({"Asset":["CNC-01","Press-02","Packing-01"],"Temperature":[65,82,71],"Vibration":[1.1,3.8,2.2],"RuntimeHours":[1200,3200,2100]})),num_rows="dynamic",use_container_width=True,key="maint_editor")
+        st.caption("Sample readings. Temperature is in °C, vibration in mm/s RMS. Use the same units for the limits.")
+        maint=st.data_editor(st.session_state.setdefault("maint_df",pd.DataFrame({"Asset":["CNC-01","Press-02","Packing-01"],"AssetClass":["CNC machine","Press","Packing line"],"Temperature":[65,82,71],"Vibration":[1.1,3.8,2.2],"RuntimeHours":[1200,3200,2100]})),num_rows="dynamic",use_container_width=True,key="maint_editor")
+        st.markdown("#### Limits for each asset class")
+        st.caption("Enter your own limits. Take them from the maker's manual, your baseline readings, or a vibration standard such as ISO 20816 for the machine type. Without limits an asset gets no score.")
+        maint_limits=st.data_editor(st.session_state.setdefault("maint_limits_df",pd.DataFrame({"AssetClass":["CNC machine","Press","Packing line"],**{c:pd.Series([np.nan]*3,dtype=float) for c in MAINTENANCE_LIMIT_COLUMNS[1:]}})),num_rows="dynamic",use_container_width=True,key="maint_limits_editor")
         if st.button("🔮 Score Maintenance Risk",type="primary",use_container_width=True,key="maint_run"):
-            try: st.session_state["maint_result"]=predictive_maintenance_score(maint)
-            except Exception as exc: st.error(f"Maintenance analysis failed safely: {exc}")
-        if "maint_result" in st.session_state: st.dataframe(st.session_state["maint_result"],use_container_width=True)
+            try: st.session_state["maint_result"]=predictive_maintenance_score(maint,maint_limits)
+            except Exception as exc: st.session_state.pop("maint_result",None); st.error(f"Maintenance analysis was not run. {exc}")
+        if "maint_result" in st.session_state:
+            st.dataframe(st.session_state["maint_result"],use_container_width=True,hide_index=True)
+            st.caption("Risk Score is the reading closest to its action limit, as a percentage of that limit. It is not a probability of failure. Highest Readings Rank only orders the assets in this table.")
         render_export_bar(module,[("Telemetry Features",maint),("Maintenance Risk",st.session_state.get("maint_result",pd.DataFrame()))],tier,username)
     elif module=="Localization & Multi-Currency":
         st.subheader("🌍 Localization & Multi-Currency")

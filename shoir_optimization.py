@@ -44,6 +44,10 @@ def solve_linear_program(
     }
 
 
+FEASIBILITY_TOLERANCE = 1e-6
+OPTIMALITY_TOLERANCE = 1e-6
+
+
 def solve_quadratic_program(
     linear: Sequence[float],
     quadratic: Sequence[Sequence[float]],
@@ -55,35 +59,130 @@ def solve_quadratic_program(
     bounds: Sequence[tuple[float | None, float | None]] | None = None,
     x0: Sequence[float] | None = None,
 ) -> dict[str, Any]:
+    """Minimise c'x + 0.5 x'Qx over linear constraints and bounds.
+
+    "Optimal" is reported only for a convex objective (Q positive semidefinite)
+    whose optimality gap has been closed: a linear program gives a lower bound
+    on every feasible point, and the answer must reach it. A non-convex problem
+    returns the best of several local searches and says so.
+    """
     c = np.asarray(linear, dtype=float)
     Q = np.asarray(quadratic, dtype=float)
-    if Q.shape != (len(c), len(c)):
+    n = c.size
+    if c.ndim != 1 or n == 0:
+        raise ValueError("Objective coefficients must be a non-empty vector.")
+    if Q.shape != (n, n):
         raise ValueError("Quadratic matrix shape must match the objective vector.")
-    if bounds is None:
-        bounds = [(0.0, None)] * len(c)
-    x_init = np.asarray(x0 if x0 is not None else [max(0.0, float((lo or 0.0))) for lo, _ in bounds], dtype=float)
-    if len(x_init) != len(c):
-        x_init = np.zeros(len(c))
+    if not (np.isfinite(c).all() and np.isfinite(Q).all()):
+        raise ValueError("Every objective coefficient must be a finite number.")
+    Q = (Q + Q.T) / 2.0  # x'Qx depends only on the symmetric part of Q.
+    limits = [(None if lo is None or lo == -np.inf else float(lo), None if hi is None or hi == np.inf else float(hi))
+              for lo, hi in (bounds if bounds is not None else [(0.0, None)] * n)]
+    region: dict[str, Any] = {"bounds": limits}
     constraints = []
-    if A_ub is not None and b_ub is not None:
-        constraints.append(LinearConstraint(np.asarray(A_ub,float), -np.inf, np.asarray(b_ub,float)))
-    if A_eq is not None and b_eq is not None:
-        beq=np.asarray(b_eq,float)
-        constraints.append(LinearConstraint(np.asarray(A_eq,float), beq, beq))
-    def objective(x: np.ndarray) -> float:
+    if A_ub is not None and b_ub is not None and len(b_ub):
+        region.update(A_ub=np.asarray(A_ub, float), b_ub=np.asarray(b_ub, float))
+        constraints.append(LinearConstraint(region["A_ub"], -np.inf, region["b_ub"]))
+    if A_eq is not None and b_eq is not None and len(b_eq):
+        region.update(A_eq=np.asarray(A_eq, float), b_eq=np.asarray(b_eq, float))
+        constraints.append(LinearConstraint(region["A_eq"], region["b_eq"], region["b_eq"]))
+    lower = np.asarray([-np.inf if lo is None else lo for lo, _ in limits], float)
+    upper = np.asarray([np.inf if hi is None else hi for _, hi in limits], float)
+
+    def linear_minimum(cost: np.ndarray):
+        return linprog(cost, method="highs", **region)
+
+    def outcome(status: str, *, success: bool, x: np.ndarray | None = None, message: str = "", iterations: int = 0, gap: float = float("nan"), convex: bool) -> dict[str, Any]:
+        return {
+            "status": status, "success": success, "proven_optimal": status == "Optimal", "convex": convex,
+            "objective": float(c @ x + 0.5 * x @ Q @ x) if x is not None else float("nan"),
+            "variables": x if x is not None else np.full(n, np.nan),
+            "optimality_gap": gap, "message": message or status, "iterations": iterations,
+        }
+
+    eigenvalues = np.linalg.eigvalsh(Q)
+    convex = bool(eigenvalues.min() >= -1e-9 * np.abs(eigenvalues).max())
+    first = linear_minimum(np.zeros(n))
+    if first.x is None:
+        return outcome("Infeasible", success=False, convex=convex, message="No values satisfy every constraint and bound.")
+
+    starts = [np.asarray(first.x, float)]
+    if x0 is not None and len(x0) == n:
+        starts.insert(0, np.clip(np.asarray(x0, float), lower, upper))
+    if convex:
+        # The objective falls without limit along a direction the constraints allow if and only if
+        # the quadratic part is flat there (Qd = 0) and the linear part decreases.
+        flat = [Q] + ([region["A_eq"]] if "A_eq" in region else [])
+        ray = linprog(
+            c, A_ub=region.get("A_ub"), b_ub=np.zeros(len(region["b_ub"])) if "b_ub" in region else None,
+            A_eq=np.vstack(flat), b_eq=np.zeros(sum(len(block) for block in flat)),
+            bounds=[(0.0 if np.isfinite(lo) else -1.0, 0.0 if np.isfinite(hi) else 1.0) for lo, hi in zip(lower, upper)],
+            method="highs",
+        )
+        if ray.success and ray.fun < -1e-9 * max(1.0, np.abs(c).max()):
+            return outcome("Unbounded", success=False, convex=True, message="The objective can be improved without limit. Add an upper bound or a constraint.")
+    else:
+        rng = np.random.default_rng(0)
+        for direction in [*np.eye(n), *-np.eye(n), c, *rng.normal(size=(20, n))]:
+            corner = linear_minimum(direction)
+            if corner.x is None:
+                raise ValueError(
+                    "The objective is not convex and at least one variable has no limit, so a best answer may not exist. "
+                    "Enter an upper bound for every variable."
+                )
+            starts.append(np.asarray(corner.x, float))
+
+    best: np.ndarray | None = None
+    iterations = 0
+    scale = max(float(np.abs(c).max()), float(np.abs(Q).max())) or 1.0
+
+    def value(x: np.ndarray) -> float:
         return float(c @ x + 0.5 * x @ Q @ x)
-    result = minimize(objective, x_init, method="SLSQP", bounds=Bounds(
-        np.asarray([(-np.inf if lo is None else lo) for lo,_ in bounds],float),
-        np.asarray([(np.inf if hi is None else hi) for _,hi in bounds],float),
-    ), constraints=constraints, options={"maxiter":2000,"ftol":1e-9})
-    return {
-        "status": "Optimal" if bool(result.success) else str(result.message),
-        "success": bool(result.success),
-        "objective": float(result.fun),
-        "variables": np.asarray(result.x, dtype=float),
-        "message": str(result.message),
-        "iterations": int(getattr(result,"nit",0) or 0),
-    }
+
+    def search(start: np.ndarray) -> None:
+        nonlocal best, iterations
+        result = minimize(lambda x: value(x) / scale, start, jac=lambda x: (c + Q @ x) / scale, method="SLSQP",
+                          bounds=Bounds(lower, upper), constraints=constraints, options={"maxiter": 2000, "ftol": 1e-14})
+        iterations += int(getattr(result, "nit", 0) or 0)
+        for x in (np.clip(np.asarray(result.x, float), lower, upper), start):
+            if np.isfinite(x).all() and _constraint_violation(x, region, lower, upper) <= FEASIBILITY_TOLERANCE and (best is None or value(x) < value(best)):
+                best = x
+
+    for start in starts:
+        search(start)
+    if best is None:
+        return outcome("Not solved", success=False, convex=convex, iterations=iterations, message="The search did not reach a point that satisfies the constraints.")
+    if not convex:
+        return outcome("Local solution, not proven best", success=True, x=best, convex=False, iterations=iterations,
+                       message="The objective is not convex. This is the best of several searches; a better answer may exist.")
+    # A convex objective lies above its tangent, so the tangent's minimum over the feasible points
+    # around the answer limits how much better any of them can be. The box is ten times the answer's size.
+    gap = float("inf")
+    for _ in range(25):
+        slope = c + Q @ best
+        reach = 10.0 * (1.0 + float(np.abs(best).max()))
+        region["bounds"] = list(zip(np.maximum(lower, best - reach), np.minimum(upper, best + reach)))
+        bound = linear_minimum(slope)
+        if not bound.success:
+            break
+        gap = max(0.0, float(slope @ (best - bound.x)))
+        if gap <= OPTIMALITY_TOLERANCE * max(1.0, abs(value(best))):
+            return outcome("Optimal", success=True, x=best, convex=True, iterations=iterations, gap=gap)
+        # Not closed: take the best step towards the point that gave the bound, then search again.
+        step = bound.x - best
+        curvature = float(step @ Q @ step)
+        search(best + step * min(1.0, gap / curvature if curvature > 0 else 1.0))
+    return outcome("Best found, not proven optimal", success=True, x=best, convex=True, iterations=iterations, gap=gap)
+
+
+def _constraint_violation(x: np.ndarray, region: Mapping[str, Any], lower: np.ndarray, upper: np.ndarray) -> float:
+    """Largest amount by which x breaks a constraint or bound, relative to the size of its limit."""
+    worst = max(float(np.max(lower - x, initial=0.0)), float(np.max(x - upper, initial=0.0)))
+    if "A_ub" in region:
+        worst = max(worst, float(np.max((region["A_ub"] @ x - region["b_ub"]) / np.maximum(1.0, np.abs(region["b_ub"])), initial=0.0)))
+    if "A_eq" in region:
+        worst = max(worst, float(np.max(np.abs(region["A_eq"] @ x - region["b_eq"]) / np.maximum(1.0, np.abs(region["b_eq"])), initial=0.0)))
+    return worst
 
 
 def solve_robust_linear_program(
@@ -149,6 +248,24 @@ def solve_stochastic_linear_program(
     return result
 
 
+def pareto_mask(values: Any, minimize: Sequence[bool]) -> tuple[np.ndarray, np.ndarray]:
+    """Return (non-dominated, complete) row masks for a table of objective values.
+
+    A row with a missing or non-numeric objective cannot be compared, so it is
+    not on the frontier and it cannot remove another row from it.
+    """
+    frame = pd.DataFrame(values).apply(pd.to_numeric, errors="coerce")
+    if frame.shape[1] != len(minimize):
+        raise ValueError("Say for each objective whether it is minimised or maximised.")
+    costs = frame.to_numpy(dtype=float) * np.where(np.asarray(minimize, bool), 1.0, -1.0)
+    complete = np.isfinite(costs).all(axis=1)
+    usable = costs[complete]
+    keep = complete.copy()
+    for i in np.flatnonzero(complete):
+        keep[i] = not ((usable <= costs[i]).all(axis=1) & (usable < costs[i]).any(axis=1)).any()
+    return keep, complete
+
+
 def pareto_weight_sweep(
     objectives: pd.DataFrame,
     objective_columns: Sequence[str],
@@ -161,31 +278,18 @@ def pareto_weight_sweep(
     d=objectives.copy()
     mins=list(minimize if minimize is not None else [True]*len(cols))
     if len(mins)!=len(cols): raise ValueError("minimize must match objective count.")
+    keep,complete=pareto_mask(d[cols],mins)
     normalized={}
     for c,mn in zip(cols,mins):
-        x=pd.to_numeric(d[c],errors="coerce")
+        x=pd.to_numeric(d[c],errors="coerce").where(complete)
         lo,hi=x.min(),x.max()
-        norm=(x-lo)/(hi-lo) if hi>lo else pd.Series(np.zeros(len(x)),index=x.index)
-        normalized[c]=(norm if mn else 1-norm).fillna(1.0)
+        norm=(x-lo)/(hi-lo) if hi>lo else x*0.0
+        normalized[c]=norm if mn else 1-norm
     if weights is None: weights=[1.0/len(cols)]*len(cols)
     w=np.asarray(weights,float)
-    if len(w)!=len(cols) or w.sum()<=0: raise ValueError("weights must match objectives and sum positive.")
+    if len(w)!=len(cols) or (w<0).any() or w.sum()<=0: raise ValueError("weights must match objectives, be zero or more, and sum positive.")
     w=w/w.sum()
     d["Composite Score"]=sum(float(wi)*normalized[c] for wi,c in zip(w,cols))
-    d["Pareto Candidate"]=True
-    values=d[cols].to_numpy(dtype=float)
-    for i in range(len(d)):
-        for j in range(len(d)):
-            if i==j: continue
-            better=True; strict=False
-            for k in range(len(cols)):
-                if mins[k]:
-                    if values[j,k] > values[i,k]: better=False; break
-                    if values[j,k] < values[i,k]: strict=True
-                else:
-                    if values[j,k] < values[i,k]: better=False; break
-                    if values[j,k] > values[i,k]: strict=True
-            if better and strict:
-                d.loc[d.index[i],"Pareto Candidate"]=False
-                break
+    # A row with a missing objective has no score and is never a candidate.
+    d["Pareto Candidate"]=keep
     return d.sort_values(["Pareto Candidate","Composite Score"],ascending=[False,True]).reset_index(drop=True)

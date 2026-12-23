@@ -170,9 +170,17 @@ def _formula_number(value: Any, name: str) -> float:
     return number
 
 
-def _formula_fraction(value: Any) -> float:
-    number = _formula_number(value, "Percentage")
-    return number / 100.0 if abs(number) > 1.0 else number
+def _formula_oee(availability: float, performance: float, quality: float) -> float:
+    """OEE as a fraction, from three fractions or three percentages; a mixture is refused.
+
+    Performance can exceed 100% when the ideal cycle time is set too slow, so it is read
+    as a fraction up to 2 (200%). Zero reads the same either way.
+    """
+    if availability <= 1 and quality <= 1 and performance <= 2 and min(availability, performance, quality) >= 0:
+        return availability * performance * quality
+    if all(v == 0 or 1 < v <= 100 for v in (availability, quality)) and (performance == 0 or performance > 2):
+        return availability * performance * quality / 1_000_000.0
+    raise ValueError("OEE needs all three values as fractions (0.90) or all three as percentages (90). Availability and quality cannot exceed 100%.")
 
 
 def _engineering_formula(name: str, args: list[Any]) -> Any:
@@ -182,7 +190,7 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
 
     if name == "OEE":
         if len(args) != 3: raise ValueError("OEE requires Availability, Performance and Quality.")
-        return _formula_fraction(args[0]) * _formula_fraction(args[1]) * _formula_fraction(args[2])
+        return _formula_oee(*[_formula_number(x, "OEE") for x in args])
     if name == "TAKT_TIME":
         if len(args) != 2: raise ValueError("TAKT_TIME requires available time and demand.")
         demand = _formula_number(args[1], "Demand")
@@ -215,27 +223,30 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
     if name == "NPV":
         if len(args) < 2: raise ValueError("NPV requires discount rate and at least one cash-flow.")
         rate = _formula_number(args[0], "Discount rate")
-        cashflows = nums(args[1:])
+        # Text is refused: skipping it would move every later cash flow one period earlier.
+        cashflows = [0.0 if x in (None, "") else _formula_number(x, "NPV cash flow") for x in _flatten(args[1:])]
         if rate <= -1.0: raise ValueError("NPV discount rate must be greater than -100%.")
-        return sum(cf / ((1.0 + rate) ** period) for period, cf in enumerate(cashflows))
+        # Excel convention: the first value falls at the end of period 1.
+        return sum(cf / ((1.0 + rate) ** period) for period, cf in enumerate(cashflows, start=1))
     if name == "CAPEX_NPV":
         if len(args) < 3: raise ValueError("CAPEX_NPV requires capex, discount rate and cash-flow values.")
         capex = _formula_number(args[0], "CAPEX")
+        if capex < 0: raise ValueError("CAPEX_NPV takes the investment as a positive amount paid now.")
         result = _engineering_formula("NPV", args[1:])
         return result - capex
     if name == "FORECAST_DEMAND":
         if not args: raise ValueError("FORECAST_DEMAND requires historical demand values.")
         periods = 1
         history_args = list(args)
-        if len(history_args) >= 2:
-            tail = history_args[-1]
-            try:
-                tail_n = _formula_number(tail, "Forecast periods")
-                if float(tail_n).is_integer() and 1 <= tail_n <= 24:
-                    periods = int(tail_n)
-                    history_args = history_args[:-1]
-            except ValueError:
-                pass
+        ranges = [isinstance(x, (list, tuple)) for x in args]
+        if len(args) == 2 and ranges == [True, False]:
+            # Only a single value after a range is a horizon; a list of single values is all history.
+            tail_n = _formula_number(args[1], "FORECAST_DEMAND periods")
+            if not tail_n.is_integer() or not 1 <= tail_n <= 24:
+                raise ValueError("FORECAST_DEMAND periods must be a whole number from 1 to 24.")
+            periods, history_args = int(tail_n), history_args[:1]
+        elif any(ranges) and not all(ranges):
+            raise ValueError("FORECAST_DEMAND takes the history as one range, then the number of periods.")
         history = nums(history_args)
         if len(history) < 2: raise ValueError("FORECAST_DEMAND needs at least two historical observations.")
         x = np.arange(1, len(history) + 1, dtype=float)
@@ -396,7 +407,7 @@ class SafeFormulaEngine:
                 s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
                 return self._range(None if s is None or s == "None" else str(s), ref)
             if name not in _ALLOWED_FUNCS: raise ValueError(f"Function is not allowed: {name}")
-            shared_names = {"OEE","TAKTTIME","LITTLELAW","PPK","EOQ","SAFETYSTOCK","CO2E","CONVERT","MTBF","MTTR","UTILIZATION","FPY","DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
+            shared_names = {"TAKTTIME","LITTLELAW","PPK","EOQ","SAFETYSTOCK","CO2E","CONVERT","MTBF","MTTR","UTILIZATION","FPY","DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
             if name == "CPK" and len(node.args) == 3:
                 shared_names.add("CPK")
             if name in shared_names:
@@ -1596,17 +1607,17 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             {"Function":"ABS","Example":"=ABS(B2)","Purpose":"Absolute value"},
             {"Function":"SQRT","Example":"=SQRT(B2)","Purpose":"Square root"},
             {"Function":"POWER","Example":"=POWER(B2,2)","Purpose":"Exponentiation"},
-            {"Function":"OEE","Example":"=OEE(B2,C2,D2)","Purpose":"Availability × Performance × Quality"},
+            {"Function":"OEE","Example":"=OEE(B2,C2,D2)","Purpose":"Availability × Performance × Quality, as a fraction. Enter all three as fractions or all three as percentages"},
             {"Function":"TAKT_TIME","Example":"=TAKT_TIME(B2,C2)","Purpose":"Available time ÷ demand"},
             {"Function":"LITTLE_LAW","Example":"=LITTLE_LAW(B2,C2)","Purpose":"Flow rate × flow time"},
-            {"Function":"CPK","Example":"=CPK(B2,C2,D2,E2)","Purpose":"Process capability"},
+            {"Function":"CPK","Example":"=CPK(B2,C2,D2,E2)","Purpose":"Capability from mean, standard deviation, LSL and USL. Use the within-subgroup standard deviation; the overall one gives Ppk"},
             {"Function":"EOQ","Example":"=EOQ(B2,C2,D2)","Purpose":"Economic order quantity"},
             {"Function":"SERVICE_LEVEL","Example":"=SERVICE_LEVEL(B2,C2)","Purpose":"On-time ÷ total"},
             {"Function":"CO2E","Example":"=CO2E(B2,C2)","Purpose":"Activity × emission factor"},
             {"Function":"CONVERT","Example":'=CONVERT(B2,"min","h")',"Purpose":"Dimension-checked unit conversion"},
-            {"Function":"NPV","Example":"=NPV(B2,C2:C6)","Purpose":"Discounted cash-flow value"},
-            {"Function":"CAPEX_NPV","Example":"=CAPEX_NPV(B2,C2,C3:C7)","Purpose":"NPV minus upfront CAPEX"},
-            {"Function":"FORECAST_DEMAND","Example":"=FORECAST_DEMAND(B2:B13,1)","Purpose":"Deterministic trend forecast"},
+            {"Function":"NPV","Example":"=NPV(B2,C2:C6)","Purpose":"Present value, as in Excel: the first cash flow is one period from now. Add an amount paid today separately"},
+            {"Function":"CAPEX_NPV","Example":"=CAPEX_NPV(B2,C2,C3:C7)","Purpose":"NPV of the later cash flows minus the CAPEX paid today"},
+            {"Function":"FORECAST_DEMAND","Example":"=FORECAST_DEMAND(B2:B13,1)","Purpose":"Straight-line trend forecast. The second value is the number of periods ahead (1 to 24)"},
             {"Function":"CAPACITY_GAP","Example":"=CAPACITY_GAP(B2,C2)","Purpose":"Capacity minus demand"},
         ]),use_container_width=True,hide_index=True)
         try:

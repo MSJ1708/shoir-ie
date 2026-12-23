@@ -35,6 +35,29 @@ def full_factorial_design(factors: Mapping[str, Sequence[Any]]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+LOW_HIGH_WORDS = (
+    ("low", "high"), ("off", "on"), ("no", "yes"), ("false", "true"), ("-", "+"), ("min", "max"),
+    ("minimum", "maximum"), ("small", "large"), ("slow", "fast"), ("cold", "hot"), ("old", "new"), ("before", "after"),
+)
+
+
+def order_levels(values: Sequence[Any]) -> list[Any]:
+    """Put the two levels of a factor in low, high order by value, whatever order the runs are in.
+
+    Numbers are ordered by size and common pairs such as Low/High by meaning. Any other text is
+    ordered alphabetically; the result table names both levels so the sign can be read.
+    """
+    vals = list(values)
+    numbers = pd.to_numeric(pd.Series(vals, dtype=object), errors="coerce")
+    if numbers.notna().all():
+        return [vals[i] for i in np.argsort(numbers.to_numpy(float), kind="stable")]
+    words = [str(v).strip().casefold() for v in vals]
+    for pair in LOW_HIGH_WORDS:
+        if set(words) == set(pair):
+            return [vals[words.index(word)] for word in pair]
+    return sorted(vals, key=lambda v: str(v).strip().casefold())
+
+
 def _coded_factor(series: pd.Series, levels: Sequence[Any]) -> pd.Series:
     vals = list(levels)
     if len(vals) != 2:
@@ -60,7 +83,10 @@ def factorial_effects(
     seed: int = 42,
     confidence: float = 0.95,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Estimate main and two-factor interaction effects for a 2-level design."""
+    """Estimate main and two-factor interaction effects for a 2-level design.
+
+    A main effect is the change in the mean response from the low level to the high level.
+    """
     if not isinstance(design, pd.DataFrame) or design.empty:
         raise ValueError("A non-empty design table is required.")
     factors = [str(x) for x in factors]
@@ -79,6 +105,7 @@ def factorial_effects(
         vals = list(pd.unique(d[f].dropna()))
         if len(vals) != 2:
             raise ValueError(f"Factor '{f}' must contain exactly two observed levels.")
+        vals = order_levels(vals)
         levels[f] = vals
         coded[f] = _coded_factor(d[f], vals)
     coded_df = pd.DataFrame(coded, index=d.index)
@@ -99,7 +126,9 @@ def factorial_effects(
 
     X = np.column_stack(columns)
     y = d[response].to_numpy(dtype=float)
-    beta, *_ = np.linalg.lstsq(X, y, rcond=None)
+    beta, _, rank, _ = np.linalg.lstsq(X, y, rcond=None)
+    if rank < X.shape[1]:
+        raise ValueError(f"The {len(y)} completed runs cannot separate all {X.shape[1]} terms. Complete more of the factor combinations.")
     fitted = X @ beta
     residual = y - fitted
     df_resid = max(0, len(y) - X.shape[1])
@@ -136,6 +165,8 @@ def factorial_effects(
 
         records.append({
             "Term": label,
+            "Low level": str(levels[label][0]) if label in levels else "",
+            "High level": str(levels[label][1]) if label in levels else "",
             "Effect": effect,
             "Coefficient": coefficient,
             "Std Error": se,
@@ -154,7 +185,9 @@ def factorial_effects(
             xb = X[idxs]
             yb = y[idxs]
             try:
-                bb, *_ = np.linalg.lstsq(xb, yb, rcond=None)
+                bb, _, boot_rank, _ = np.linalg.lstsq(xb, yb, rcond=None)
+                if boot_rank < X.shape[1]:
+                    continue  # This resample lost a factor combination, so its effects are not defined.
                 for j, (label, _) in enumerate(terms):
                     if label != "Intercept":
                         boot_effects[label].append(float(2 * bb[j]))
@@ -165,8 +198,9 @@ def factorial_effects(
         for label in effects["Term"]:
             vals = np.asarray(boot_effects.get(label, []), dtype=float)
             vals = vals[np.isfinite(vals)]
-            lows.append(float(np.quantile(vals, alpha)) if len(vals) else float("nan"))
-            highs.append(float(np.quantile(vals, 1.0 - alpha)) if len(vals) else float("nan"))
+            enough = len(vals) >= int(bootstrap) / 2
+            lows.append(float(np.quantile(vals, alpha)) if enough else float("nan"))
+            highs.append(float(np.quantile(vals, 1.0 - alpha)) if enough else float("nan"))
         effects["Bootstrap CI Low"] = lows
         effects["Bootstrap CI High"] = highs
 
@@ -178,7 +212,8 @@ def factorial_effects(
         "residual_df": int(df_resid),
         "SSE": sse,
         "RMSE": float(math.sqrt(mse)) if np.isfinite(mse) and mse >= 0 else float("nan"),
-        "R2": float(1.0 - sse / max(np.sum((y - y.mean()) ** 2), 1e-12)),
+        # With no spare runs the model passes through every point, so R2 would always be 1.
+        "R2": float(1.0 - sse / max(np.sum((y - y.mean()) ** 2), 1e-12)) if df_resid > 0 else float("nan"),
         "confidence": float(confidence),
         "bootstrap_replicates": int(bootstrap),
         "seed": int(seed),
@@ -383,6 +418,8 @@ def sensitivity_table(df: pd.DataFrame, outcome: str, inputs: Sequence[str]) -> 
 
 def _experiment_source_df(module: str) -> pd.DataFrame:
     """Use the same canonical imported/validated dataset as Module Parity when available."""
+    import streamlit as st
+
     try:
         from shoir_module_parity import parity_keys
         candidate = st.session_state.get(parity_keys(module)["data"])
@@ -390,7 +427,7 @@ def _experiment_source_df(module: str) -> pd.DataFrame:
             return candidate.copy(deep=True)
     except Exception:
         pass
-    candidate = st.session_state.get("experiment_engine_data", _experiment_source_df(module))
+    candidate = st.session_state.get("experiment_engine_data")
     return candidate.copy(deep=True) if isinstance(candidate, pd.DataFrame) else pd.DataFrame()
 
 
@@ -453,9 +490,11 @@ def render_experiment_engine(module: str, username: str, protocol: Mapping[str, 
                     st.session_state["experiment_factorial_effects"] = effects
                     st.session_state["experiment_factorial_summary"] = summary
                 except Exception as exc:
+                    st.session_state.pop("experiment_factorial_effects", None)
                     st.error(f"Factorial analysis failed safely: {exc}")
             if "experiment_factorial_effects" in st.session_state:
                 eff = st.session_state["experiment_factorial_effects"]
+                st.caption("A main effect is the change in the mean response from the low level to the high level shown in the table.")
                 st.dataframe(eff, use_container_width=True, hide_index=True)
                 fig = px.bar(eff.sort_values("Effect"), x="Effect", y="Term", orientation="h", error_x=None, title="Factorial Effects")
                 st.plotly_chart(fig, use_container_width=True)
