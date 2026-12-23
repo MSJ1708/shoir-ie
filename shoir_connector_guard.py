@@ -6,7 +6,7 @@ hosting network. The rules are enforced here rather than in each screen:
 
 * SQL runs in a private in-memory database that holds only the tables passed in.
 * A server-side token is released only to a named owner, for its approved host.
-* Outbound HTTPS and PostgreSQL connections go to a validated public address, and
+* Outbound HTTPS, PostgreSQL, MQTT and OPC UA connections go to a validated public address, and
   the validated address is the one that is connected to (no second DNS lookup).
 """
 from __future__ import annotations
@@ -33,6 +33,8 @@ from shoir_rest_connector import (
 )
 
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+MAX_CELL_BYTES = 1_000_000
+MAX_RESULT_BYTES = 50_000_000
 MAX_TIMEOUT_SECONDS = 60.0
 _SECRET_REFERENCE = re.compile(r"(?:env:)?(SHOIR_CONNECTOR_[A-Z0-9_]+)_TOKEN")
 _POSTGRES_TLS_MODES = {"require", "verify-ca", "verify-full"}
@@ -64,6 +66,7 @@ def query_isolated_tables(
         raise ConnectorBlocked("Enter a SELECT query.")
     conn = sqlite3.connect(":memory:")
     try:
+        conn.execute("PRAGMA temp_store=FILE")  # Large sorts use the disk, not the memory shared with other customers.
         for name, frame in tables.items():
             prepared = frame.copy()
             prepared.columns = [str(column) for column in prepared.columns]
@@ -72,7 +75,8 @@ def query_isolated_tables(
                     lambda value: value if value is None or isinstance(value, (str, int, float)) else str(value))
             prepared.to_sql(str(name), conn, index=False)
         conn.commit()
-        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 10_000_000)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_CELL_BYTES)
+        conn.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, max([200, *(frame.shape[1] + 20 for frame in tables.values())]))
         conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         conn.set_authorizer(_authorize_read_only)
         deadline = time.monotonic() + float(timeout)
@@ -81,7 +85,14 @@ def query_isolated_tables(
             cursor = conn.execute(statement)
             if cursor.description is None:
                 raise ConnectorBlocked("Only a single SELECT query is allowed.")
-            rows = cursor.fetchmany(max(1, int(limit)))
+            rows, size = [], 0
+            for row in cursor:
+                size += sum(len(cell) if isinstance(cell, (str, bytes)) else 8 for cell in row)
+                if size > MAX_RESULT_BYTES:
+                    raise ConnectorBlocked("The result is larger than 50 MB. Select fewer rows or columns.")
+                rows.append(row)
+                if len(rows) >= max(1, int(limit)):
+                    break
         except (sqlite3.Error, sqlite3.Warning) as exc:
             if "interrupted" in str(exc):
                 raise ConnectorBlocked("The query exceeded its time limit. Narrow it and try again.") from exc
@@ -199,6 +210,32 @@ def guarded_get(
     if 300 <= status < 400:
         raise ConnectorBlocked("The endpoint answered with a redirect, which is not followed. Use the final URL.")
     return GuardedResponse(status, content_type, body)
+
+
+def pinned_opcua_endpoint(endpoint: str, *, resolver: Callable[..., Any] | None = None) -> str:
+    """Return the endpoint with its host name replaced by the validated address."""
+    try:
+        parts = urlsplit(str(endpoint or "").strip())
+        host, port = parts.hostname or "", parts.port or 4840
+    except ValueError as exc:
+        raise ConnectorBlocked("The OPC UA endpoint is not a valid address.") from exc
+    if parts.scheme.lower() != "opc.tcp" or not host:
+        raise ConnectorBlocked("Use an endpoint such as opc.tcp://plc.example.com:4840.")
+    address = public_address(host, port, resolver)
+    return f"opc.tcp://{f'[{address}]' if ':' in address else address}:{port}{parts.path}"
+
+
+def pinned_mqtt_client(host: str, port: int, *, timeout: float = 8.0, resolver: Callable[..., Any] | None = None):
+    """Return an MQTT client that connects to the validated address. TLS still checks the certificate against ``host``."""
+    import paho.mqtt.client as mqtt
+
+    address = public_address(host, port, resolver)
+
+    class PinnedClient(mqtt.Client):
+        def _create_socket_connection(self) -> socket.socket:
+            return socket.create_connection((address, port), timeout=min(MAX_TIMEOUT_SECONDS, max(1.0, float(timeout))))
+
+    return PinnedClient(mqtt.CallbackAPIVersion.VERSION2)
 
 
 CONNECTION_ERRORS = (OSError, http.client.HTTPException, socket.timeout)

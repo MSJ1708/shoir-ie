@@ -8,15 +8,22 @@ Two rules matter more than the rest:
   and reported by name.
 
 Frames keep the "split" JSON layout that earlier releases wrote, so an older
-release can still open a newer snapshot after a rollback.
+release can still open a newer snapshot after a rollback. That release keeps
+only the ``value`` of a type it does not know, so ``value`` holds all that is
+needed to read such an item again later.
+
+A customer can write anything into their own stored workspace, and one server
+serves everybody. Reading may therefore not use much more memory than the text.
 """
 from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import json
 import math
 import re
+from contextvars import ContextVar
 from io import StringIO
 from typing import Any, Iterable, MutableMapping
 
@@ -24,7 +31,11 @@ import numpy as np
 import pandas as pd
 
 VERSION_KEY = "__snapshot_version__"
-SNAPSHOT_VERSION = 2
+# An earlier release saves this again as a plain 2, which tells its snapshots from ours.
+SNAPSHOT_VERSION = {"__type__": "snapshot_version", "value": 2}
+# Items that could not be opened are stored under this prefix, beside whatever now has their name.
+KEPT_PREFIX = "kept:"
+_MIN_TEXT_WIDTH = 16
 
 # Set only by sign-in. A saved copy is stale at best and forged at worst.
 IDENTITY_KEYS = frozenset({
@@ -42,6 +53,10 @@ _SECRET_NAME = re.compile(
 # Bookkeeping flags that are safe to restore from a snapshot written before
 # buttons were told apart from tick boxes.
 _LEGACY_TRUE_FLAGS = frozenset({"onboarded", "sample_data_loaded"})
+
+
+# Dictionary entries left out of the value being packed, because their name looks like a credential.
+_left_out: ContextVar[list[str] | None] = ContextVar("shoir_snapshot_left_out", default=None)
 
 
 class Unsupported(TypeError):
@@ -63,6 +78,13 @@ def is_secret(name: Any, value: Any) -> bool:
         return False
     text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(name)).lower()
     return bool(_SECRET_NAME.search(re.sub(r"[^a-z0-9]+", "_", text)))
+
+
+def _is_empty(value: Any) -> bool:
+    try:
+        return len(value) == 0
+    except TypeError:
+        return False
 
 
 def is_widget_event(value: Any) -> bool:
@@ -136,6 +158,8 @@ def pack(value: Any) -> Any:
     if isinstance(value, dt.timedelta):
         return {"__type__": "timedelta", "value": pd.Timedelta(value).value}
     if isinstance(value, np.ndarray):
+        if value.dtype.kind == "U" and value.dtype.itemsize // 4 > _text_width(value.ravel().tolist()):
+            raise Unsupported("array of short texts in wide cells")
         if value.dtype.kind in "biufU":
             return {"__type__": "ndarray", "value": [pack(item) for item in value.ravel().tolist()],
                     "dtype": str(value.dtype), "shape": list(value.shape)}
@@ -144,6 +168,9 @@ def pack(value: Any) -> Any:
         return {"__type__": "bytes", "value": base64.b64encode(bytes(value)).decode("ascii")}
     if isinstance(value, dict):
         kept = {key: item for key, item in value.items() if not is_secret(key, item)}
+        omitted = _left_out.get()
+        if omitted is not None:
+            omitted += [str(key) for key, item in value.items() if key not in kept and not _is_empty(item)]
         if all(isinstance(key, str) for key in kept):
             return {"__type__": "dict", "value": {key: pack(item) for key, item in kept.items()}}
         return {"__type__": "mapping", "value": [[pack(key), pack(item)] for key, item in kept.items()]}
@@ -151,6 +178,22 @@ def pack(value: Any) -> Any:
         if isinstance(value, kind):
             return {"__type__": name, "value": [pack(item) for item in value]}
     raise Unsupported(type(value).__name__)
+
+
+def _text_width(items: list[str]) -> int:
+    """The widest cells allowed for these texts. NumPy reserves the full width for every cell."""
+    return max([_MIN_TEXT_WIDTH, *map(len, items)])
+
+
+def _data_type(text: str) -> str:
+    """Refuse a stored type name that reserves memory by itself, such as text of a fixed width."""
+    try:
+        parsed = np.dtype(text)
+    except TypeError:
+        return text  # One of pandas' own types.
+    if parsed.kind in "SUV" and parsed.itemsize:
+        raise ValueError(f"The stored type {text[:40]!r} is not supported.")
+    return text
 
 
 def unpack(value: Any) -> Any:
@@ -184,7 +227,11 @@ def unpack(value: Any) -> Any:
     if kind == "timedelta":
         return pd.Timedelta(payload).to_pytimedelta()
     if kind == "ndarray":
-        return np.array([unpack(item) for item in payload], dtype=value["dtype"]).reshape(value["shape"])
+        items = [unpack(item) for item in payload]
+        kind = np.dtype(value["dtype"])
+        if kind.kind not in "biufU" or kind.kind == "U" and kind.itemsize // 4 > _text_width(items):
+            raise ValueError("The stored array type is not supported.")
+        return np.array(items, dtype=kind).reshape(value["shape"])
     if kind == "bytes":
         return base64.b64decode(payload)
     if kind == "dict":
@@ -269,7 +316,7 @@ def _pack_frame(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def _column(values: Iterable[Any], dtype: str, categories: dict[str, Any] | None = None) -> pd.Series:
-    cells = [unpack(item) for item in values]
+    cells, dtype = [unpack(item) for item in values], _data_type(dtype)
     if categories is not None:
         kind = pd.CategoricalDtype([unpack(item) for item in categories["values"]], ordered=categories["ordered"])
         return pd.Series(pd.Categorical(cells, dtype=kind))
@@ -314,7 +361,7 @@ def _unpack_legacy_frame(value: dict[str, Any]) -> pd.DataFrame:
     if isinstance(saved, list) and len(saved) == len(frame.columns):
         for column, dtype in zip(frame.columns, saved):
             try:
-                frame[column] = frame[column].astype(dtype)
+                frame[column] = frame[column].astype(_data_type(dtype))
             except (TypeError, ValueError, OverflowError):
                 import warnings
 
@@ -328,10 +375,19 @@ def _unpack_legacy_frame(value: dict[str, Any]) -> pd.DataFrame:
 
 # --- whole session -----------------------------------------------------------
 
+def _to_json(value: Any) -> str:
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:  # Half of a character pair, from a badly decoded file. JSON can hold it as an escape.
+        return json.dumps(value, separators=(",", ":"), allow_nan=False)
+
+
 def build_snapshot(
     session_state: MutableMapping[str, Any], excluded, max_bytes: int, ready: dict[str, Any] | None = None,
-) -> tuple[str, list[str], list[str]]:
-    """Return ``(json_text, too_large, unsupported)``. ``ready`` holds items that are already in stored form.
+) -> tuple[str, list[str], list[str], list[str]]:
+    """Return ``(json_text, too_large, unsupported, secret)``. ``ready`` holds items that are already in stored form.
 
     When the workspace is over ``max_bytes``, the largest items are left out
     until the rest fits, so one big table cannot stop everything else saving.
@@ -339,16 +395,26 @@ def build_snapshot(
     pressed = pressed_widget_keys(session_state)
     parts: dict[str, str] = {}
     unsupported: list[str] = []
+    secret: list[str] = []
     for key, value in list(session_state.items()):
         key = str(key)
-        if excluded(key) or key in pressed or is_secret(key, value) or is_widget_event(value):
+        if excluded(key) or key in pressed or is_widget_event(value):
             continue
+        if is_secret(key, value):
+            if not _is_empty(value):
+                secret.append(key)
+            continue
+        omitted: list[str] = []
+        token = _left_out.set(omitted)
         try:
-            parts[key] = json.dumps(pack(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            parts[key] = _to_json(pack(value))
+            secret += [f"{key} › {name}" for name in omitted]
         except (Unsupported, TypeError, ValueError, OverflowError, RecursionError):
             unsupported.append(key)
+        finally:
+            _left_out.reset(token)
     for key, stored in (ready or {}).items():
-        parts[key] = json.dumps(stored, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        parts[key] = _to_json(stored)
 
     sizes = {key: len(json.dumps(key)) + len(text.encode("utf-8")) + 2 for key, text in parts.items()}
     total = sum(sizes.values()) + 64
@@ -359,14 +425,37 @@ def build_snapshot(
         total -= sizes[key]
         too_large.append(key)
         del parts[key]
-    body = [f"{json.dumps(VERSION_KEY)}:{SNAPSHOT_VERSION}"]
-    body += [f"{json.dumps(key, ensure_ascii=False)}:{text}" for key, text in parts.items()]
-    return "{" + ",".join(body) + "}", sorted(too_large), sorted(unsupported)
+    body = [f"{_to_json(key)}:{text}" for key, text in {VERSION_KEY: _to_json(SNAPSHOT_VERSION), **parts}.items()]
+    return "{" + ",".join(body) + "}", sorted(too_large), sorted(unsupported), sorted(set(secret))
+
+
+def keep_unread(items: dict[str, Any]) -> dict[str, Any]:
+    """Give items that could not be opened their own names, so that new values with the old names do not replace them."""
+    kept = {}
+    for key, stored in items.items():
+        text = _to_json(stored)
+        kept[f"{KEPT_PREFIX}{key}#{hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}"] = {"__type__": "kept", "value": text}
+    return kept
+
+
+def reopen_kept(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return ``(payload, kept)``. A kept item goes back under its own name unless something else has that name now."""
+    kept = {key: stored for key, stored in payload.items() if str(key).startswith(KEPT_PREFIX)}
+    payload = {key: stored for key, stored in payload.items() if key not in kept}
+    for key, stored in list(kept.items()):
+        name = key.removeprefix(KEPT_PREFIX).rpartition("#")[0]
+        if name and name not in payload:
+            try:
+                payload[name] = json.loads(stored["value"] if isinstance(stored, dict) else stored)
+                del kept[key]
+            except (KeyError, TypeError, ValueError):
+                pass
+    return payload, kept
 
 
 def read_snapshot(payload: dict[str, Any], excluded) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return ``(values, unread)``; ``unread`` keeps the stored form of items that failed to open."""
-    current = isinstance(payload.get(VERSION_KEY), int) and payload[VERSION_KEY] >= 2
+    current = payload.get(VERSION_KEY) == SNAPSHOT_VERSION
     values: dict[str, Any] = {}
     unread: dict[str, Any] = {}
     for key, stored in payload.items():
@@ -380,7 +469,8 @@ def read_snapshot(payload: dict[str, Any], excluded) -> tuple[dict[str, Any], di
         try:
             value = unpack(stored)
         except Exception:
-            unread[key] = stored
+            if not is_secret(key, stored):
+                unread[key] = stored
             continue
         if is_secret(key, value) or is_widget_event(value):
             continue

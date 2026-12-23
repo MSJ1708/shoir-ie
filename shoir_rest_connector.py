@@ -40,6 +40,7 @@ _BLOCKED_IPS = {
     ipaddress.ip_address("169.254.169.254"),
     ipaddress.ip_address("100.100.100.200"),
     ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("168.63.129.16"),  # Azure platform services, on a public address.
     ipaddress.ip_address("fd00:ec2::254"),
 }
 _BLOCKED_NETWORKS = tuple(
@@ -192,6 +193,7 @@ def _ip_permitted(address: Any, approved_private_networks: tuple[Any, ...]) -> b
         or address.is_link_local
         or address.is_multicast
         or address.is_reserved
+        or (address.version == 6 and address.is_site_local)
     ):
         return False
     if address.is_global:

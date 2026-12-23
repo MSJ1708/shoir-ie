@@ -1161,10 +1161,9 @@ def _connector_mqtt_test(endpoint: str, username: str = "", password: str = "", 
         parsed = urlparse(target if "://" in target else "mqtt://" + target)
         host = parsed.hostname or ""
         port = parsed.port or (8883 if parsed.scheme == "mqtts" else 1883)
-        connector_guard.public_address(host, port)
         if username and parsed.scheme != "mqtts":
             raise connector_guard.ConnectorBlocked("Use mqtts:// so the credential is sent over TLS.")
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        client = connector_guard.pinned_mqtt_client(host, port, timeout=timeout)
         if parsed.scheme == "mqtts":
             client.tls_set()
         if username:
@@ -1196,8 +1195,7 @@ def _connector_opcua_test(endpoint: str, timeout: float = 8.0) -> tuple[str, flo
         return "Dependency Missing", 0.0, "Install opcua to enable live OPC-UA adapter tests.", 0
     client = None
     try:
-        connector_guard.public_address(*_connector_target("OPC-UA", endpoint))
-        client = Client(str(endpoint), timeout=max(1.0, float(timeout)))
+        client = Client(connector_guard.pinned_opcua_endpoint(endpoint), timeout=max(1.0, float(timeout)))
         client.connect()
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
         return "Healthy", elapsed, "OPC-UA session handshake validated.", 1

@@ -18,7 +18,10 @@ def require_sign_in() -> str:
     user = str(state.get("current_user") or "").strip()
     if state.get("authenticated") is not True or not user:
         _stop("Sign in to open this page.")
-    if account_is_expired(state.get("subscription_expires_at")):
+    ends = state.get("subscription_expires_at")
+    if user.lower() != "sho" and not ends:
+        _stop("The end date of your subscription is not known. Sign in again to open this page.")
+    if account_is_expired(ends):
         _stop("Your subscription has ended. Sign in again to renew it.")
     return user
 

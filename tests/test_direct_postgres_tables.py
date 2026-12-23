@@ -1,0 +1,73 @@
+"""The tables that the app creates itself when it uses PostgreSQL directly. Runs only against a disposable database."""
+from __future__ import annotations
+
+import os
+from urllib.parse import urlparse
+
+import pytest
+
+import durable_account_store as store
+
+DATABASE_URL = os.environ.get("SHOIR_TEST_POSTGRES_URL", "")
+pytestmark = pytest.mark.skipif(
+    not DATABASE_URL or store.psycopg2 is None, reason="needs a disposable PostgreSQL in SHOIR_TEST_POSTGRES_URL",
+)
+TABLES = (
+    "shoir_accounts", "shoir_subscription_requests", "shoir_referrals", "shoir_workspace_states",
+    "shoir_research_studies", "shoir_research_runs",
+)
+
+
+@pytest.fixture
+def database(monkeypatch):
+    parsed = urlparse(DATABASE_URL)
+    assert parsed.hostname in {"localhost", "127.0.0.1", "::1"} and parsed.path == "/shoir_test", "not a disposable database"
+    admin = store.psycopg2.connect(DATABASE_URL, connect_timeout=5)
+    admin.autocommit = True
+    # A schema of its own, so that other database tests are not disturbed.
+    with admin.cursor() as cur:
+        cur.execute("DROP SCHEMA IF EXISTS direct_test CASCADE; CREATE SCHEMA direct_test")
+        for role in ("anon", "authenticated"):
+            cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,))
+            if not cur.fetchone():
+                cur.execute(f"CREATE ROLE {role} NOLOGIN")
+            cur.execute(f"GRANT USAGE ON SCHEMA direct_test TO {role}")
+            # What a Supabase project does for every new table.
+            cur.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA direct_test GRANT ALL ON TABLES TO {role}")
+    monkeypatch.setattr(store, "postgres_backend_configured", lambda: True)
+    monkeypatch.setattr(store, "_pg_connect", lambda: store.psycopg2.connect(DATABASE_URL, options="-c search_path=direct_test"))
+    yield admin
+    with admin.cursor() as cur:
+        cur.execute("DROP SCHEMA direct_test CASCADE")
+    admin.close()
+
+
+def test_public_api_roles_cannot_read_or_change_the_tables(database):
+    store.ensure_remote_schema()
+    store.ensure_remote_research_schema()
+    with database.cursor() as cur:
+        for table in TABLES:
+            cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid = %s::regclass", (f"direct_test.{table}",))
+            assert cur.fetchone() == (True,), table
+            for role in ("anon", "authenticated"):
+                for right in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"):
+                    cur.execute("SELECT has_table_privilege(%s, %s, %s)", (role, f"direct_test.{table}", right))
+                    assert cur.fetchone() == (False,), (table, role, right)
+
+
+def test_a_research_run_can_be_changed_only_by_its_owner(database):
+    run = {"run_id": "RUN-1", "study_id": "ST-1", "research_id": "R-1", "experiment_code": "E1", "results_csv": "a"}
+    store.upsert_remote_research_run({**run, "owner": "Tenant-A"})
+    store.upsert_remote_research_run({**run, "owner": "tenant-a", "results_csv": "changed"})
+    with pytest.raises(PermissionError):
+        store.upsert_remote_research_run({**run, "owner": "tenant-b", "results_csv": "taken over"})
+    assert [row["results_csv"] for row in store.remote_research_runs("tenant-a")] == ["changed"]
+    assert store.remote_research_runs("tenant-b") == []
+
+
+def test_a_workspace_is_stored_and_read_back(database, monkeypatch):
+    monkeypatch.setattr(store, "edge_backend_configured", lambda: False)
+    monkeypatch.setattr(store, "durable_backend_configured", lambda: True)
+    assert store.load_remote_workspace("tenant-a") is None
+    assert store.save_remote_workspace("Tenant-A", '{"note": 1}') and store.save_remote_workspace("tenant-a", '{"note": 2}')
+    assert store.load_remote_workspace("TENANT-A") == '{"note": 2}' and store.load_remote_workspace("tenant-b") is None

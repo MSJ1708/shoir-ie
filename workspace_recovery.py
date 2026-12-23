@@ -68,7 +68,14 @@ def restore_after_sign_in(username: str) -> None:
             state[RESTORE_FAILED] = True
         elif result.unread:
             st.warning(
-                "Some saved items could not be opened and are kept as they were: " + ", ".join(result.unread) + "."
+                "Some saved items could not be opened: " + ", ".join(result.unread) + ". "
+                "They stay in your saved workspace, but the app starts without them."
+            )
+        if result.replaced:
+            st.warning(
+                "These records were changed both here and in your saved workspace: " + ", ".join(result.replaced) + ". "
+                "Where both changed the same record, you see the saved one. The other is kept in your saved workspace; "
+                "ask support if you need it."
             )
     if state.get(RESTORE_FAILED) and not state.get(_CONTINUE_UNSAVED) and not state.get(_SIGN_OUT):
         st.error(

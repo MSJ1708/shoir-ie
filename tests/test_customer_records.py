@@ -4,10 +4,16 @@ The screen tests drive the real ``app.py`` and pages. No storage service is cont
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
 import shutil
 import sqlite3
+import threading
+import time
+import tracemalloc
+import zlib
 from pathlib import Path
 
 import pytest
@@ -19,6 +25,7 @@ from fake_edge import FakeEdge
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENARIOS = "Scenario Versioning & Comparison"
+NEVER = "2099-01-01T00:00:00+00:00"
 
 
 @pytest.fixture
@@ -60,6 +67,7 @@ def page(name: str, user: str | None, tier: str = "Enterprise Plus Tier ($399)")
         at.session_state["authenticated"] = True
         at.session_state["current_user"] = user
         at.session_state["user_tier"] = tier
+        at.session_state["subscription_expires_at"] = NEVER
     return at.run()
 
 
@@ -197,9 +205,18 @@ def test_a_page_closes_when_the_subscription_has_ended(edge, name):
     assert "has ended" in at.info[0].value and not at.metric
 
 
+@pytest.mark.parametrize("ends", [None, "", "soon", "01/01/2020"])
+def test_a_page_stays_closed_when_the_end_date_is_not_known(edge, ends):
+    at = AppTest.from_file(str(ROOT / "pages" / PAGES[0]), default_timeout=90)
+    at.session_state["authenticated"], at.session_state["current_user"] = True, "tenant-a"
+    at.session_state["subscription_expires_at"] = ends
+    at.run()
+    assert at.info and not at.metric and not at.tabs
+
+
 def test_the_research_page_needs_the_research_pack(edge):
     assert "Research Pack" in page("Research_Quality_Center.py", "tenant-a", "Enterprise Tier ($199)").info[0].value
-    allowed = page("Research_Quality_Center.py", "tenant-a", "Research Pack ($30 add-on)")
+    allowed = page("Research_Quality_Center.py", "tenant-a", "Starter Tier ($29) + Research Pack ($30 add-on)")
     assert not allowed.exception and allowed.tabs
 
 
@@ -225,7 +242,6 @@ def test_a_deleted_record_stays_deleted_after_a_restart(edge):
     with records.acting_for("tenant-a"), records.connect_records() as conn:
         conn.execute("DELETE FROM platform_scenarios")
     at.run()
-    assert "records:platform_scenarios" not in edge.state("tenant-a")
     wipe_disk()
     sign_in("tenant-a")
     with sqlite3.connect(records.records_path_for("tenant-a")) as conn:
@@ -248,17 +264,88 @@ def test_records_a_release_cannot_read_are_kept(edge):
     at.run()
     stored, revision = edge.stored["tenant-a"]
     body = json.loads(stored)
-    future = {"__type__": "records", "rows": 1, "sha256": "x", "value": "eA=="}
+    future = {"__type__": "records-v9", "value": "eA=="}
     body["records:table_of_a_newer_release"] = future
     edge.stored["tenant-a"] = (json.dumps(body), revision)
-    wipe_disk()
+    for note in ("later work", "and later"):
+        wipe_disk()
+        at = sign_in("tenant-a")
+        assert any("table_of_a_newer_release" in item.value for item in at.warning)
+        at.session_state["my_note"] = note
+        at.run()
+        after = edge.state("tenant-a")
+        assert after["my_note"] == note and "records:platform_scenarios" in after
+        kept = {key: item for key, item in after.items() if key.startswith("kept:")}
+        assert [json.loads(item["value"]) for item in kept.values()] == [future], "kept once, whatever has its name now"
+
+
+def test_an_unreadable_value_outlives_the_default_that_takes_its_name(edge):
+    sign_in("tenant-a")
+    stored, revision = edge.stored["tenant-a"]
+    future = {"__type__": "dataframe-v9", "value": "work"}
+    edge.stored["tenant-a"] = (json.dumps({**json.loads(stored), "dt_workstations": future}), revision)
     at = sign_in("tenant-a")
-    at.session_state["my_note"] = "later work"
+    at.session_state["dt_workstations"] = [{"Station": "typed again"}]
     at.run()
     after = edge.state("tenant-a")
-    assert after["my_note"] == "later work"
-    assert after["records:table_of_a_newer_release"] == future
-    assert after["records:platform_scenarios"]["rows"] == 1
+    assert "typed again" in json.dumps(after["dt_workstations"])
+    assert [json.loads(item["value"]) for key, item in after.items() if key.startswith("kept:dt_workstations#")] == [future]
+
+
+def earlier_release(stored: str) -> str:
+    """What the release of October 2026 writes back after it opened a workspace: only the value of a type it does not know."""
+    known = {"dataframe", "series", "datetime", "dict", "list", "tuple", "set"}
+    return json.dumps({
+        key: item.get("value") if isinstance(item, dict) and item.get("__type__") not in known else item
+        for key, item in json.loads(stored).items()
+    })
+
+
+def test_records_survive_a_return_to_the_earlier_release(edge):
+    at = sign_in("tenant-a")
+    add_records("tenant-a", "Plan of tenant A")
+    at.run()
+    stored, revision = edge.stored["tenant-a"]
+    edge.stored["tenant-a"] = (
+        earlier_release(json.dumps({**json.loads(stored), "btn_approve_order": True, "kept:x#1": {"__type__": "kept", "value": "[1]"}})),
+        revision,
+    )
+    wipe_disk()
+    at = sign_in("tenant-a")
+    assert not [item.value for item in at.warning if "could not be opened" in item.value]
+    assert "btn_approve_order" not in at.session_state and at.session_state["x"] == [1]
+    assert "Plan of tenant A" in shown(page("Industrial_Platform_Command_Center.py", "tenant-a"))
+
+
+def test_records_survive_a_disk_that_is_wiped_during_a_session(edge):
+    at = sign_in("tenant-a")
+    add_records("tenant-a", "Plan of tenant A")
+    at.run()
+    wipe_disk()
+    at.session_state["my_note"] = "still working"
+    at.run()
+    assert not at.exception
+    assert "records:platform_scenarios" in edge.state("tenant-a") and edge.state("tenant-a")["my_note"] == "still working"
+    assert "Plan of tenant A" in shown(page("Industrial_Platform_Command_Center.py", "tenant-a"))
+
+
+def test_an_edit_made_after_a_save_without_an_answer_is_not_undone(edge):
+    at = sign_in("tenant-a")
+    add_records("tenant-a", "First")
+    edge.lose_answer.add("workspace_save")
+    at.run()
+    assert "records:platform_scenarios" in edge.state("tenant-a"), "the save arrived"
+    with records.acting_for("tenant-a"), records.connect_records() as conn:
+        conn.execute("UPDATE platform_scenarios SET name='Edited later'")
+    edge.lose_answer.clear()
+    at = sign_in("tenant-a")
+    assert "Edited later" in shown(page("Industrial_Platform_Command_Center.py", "tenant-a"))
+    before = edge.state("tenant-a")["records:platform_scenarios"]
+    at.run()
+    assert edge.state("tenant-a")["records:platform_scenarios"] == before
+    wipe_disk()
+    sign_in("tenant-a")
+    assert "Edited later" in shown(page("Industrial_Platform_Command_Center.py", "tenant-a"))
 
 
 # --- the stored form -----------------------------------------------------------------
@@ -287,57 +374,169 @@ def insert(*values):
         conn.executemany("INSERT OR REPLACE INTO facility_departments VALUES(?,?,?)", values)
 
 
+def exported(user="tenant-a"):
+    return records.export_records(user)[0]
+
+
+def store(tables=None):
+    """What a confirmed save does. Returns the stored tables."""
+    tables = exported() if tables is None else tables
+    records.mark_stored("tenant-a", records.digests(tables), records.digests(tables))
+    return tables
+
+
+def bring_in(stored):
+    return records.import_records("tenant-a", stored)
+
+
 def test_every_kind_of_cell_comes_back_unchanged(table):
-    cells = [("a", 1, "x\ny"), ("b", 0.1 + 0.2, None), ("c", b"\x00\xff", "نص"), ("d", float("inf"), ""), ("e", 2**62, "'\"")]
+    cells = [("a", 1, "x\ny"), ("b", 0.1 + 0.2, None), ("c", b"\x00\xff", "نص"), ("d", float("inf"), ""), ("e", 2**62, "'\"\\"),
+             ("f", "\x01b:not base64", "\x01"), ("g", -1.5e-300, "\u2028[1, 2]")]
     insert(*cells)
-    stored = records.export_records("tenant-a")
+    stored = json.loads(json.dumps(exported()))
     shutil.rmtree(records.RECORDS_DIR)
-    assert records.import_records("tenant-a", stored) == {}
+    assert bring_in(stored) == ({}, {})
     assert rows() == cells
-    assert records.digest(records.export_records("tenant-a")) == records.digest(stored)
+    assert exported() == stored
 
 
 def test_work_not_yet_stored_is_kept_when_older_records_are_loaded(table):
     insert(("a", 1, "stored"))
-    stored = records.export_records("tenant-a")
-    records.mark_stored("tenant-a", records.digest(stored), records.digest(stored))
+    stored = store()
     insert(("a", 2, "newer"))
-    assert records.import_records("tenant-a", stored) == {}
+    assert bring_in(stored) == ({}, {})
     assert rows() == [("a", 2, "newer")]
+
+
+def test_a_save_whose_answer_was_lost_does_not_undo_later_edits(table):
+    insert(("a", 1, "x"), ("b", 1, "x"))
+    store()
+    insert(("a", 10, "sent"))
+    sent = exported()
+    records.note_sent("tenant-a", records.digests(sent), records.digests(sent))
+    insert(("a", 999, "edited later"))
+    with sqlite3.connect(records.records_path_for("tenant-a")) as conn:
+        conn.execute("DELETE FROM facility_departments WHERE id='b'")
+    later = exported()
+    records.note_sent("tenant-a", records.digests(later), records.digests(later))  # This one never arrived.
+    assert bring_in(sent) == ({}, {})
+    assert rows() == [("a", 999, "edited later")]
+    assert records.stored_version("tenant-a")["exported"] != records.digests(exported()), "the edit still has to be saved"
 
 
 def test_a_newer_stored_version_replaces_a_file_with_nothing_unsaved(table):
     insert(("a", 1, "old"), ("b", 1, "deleted elsewhere"))
-    old = records.digest(records.export_records("tenant-a"))
-    records.mark_stored("tenant-a", old, old)
+    store()
     newer = {table: records._pack_table(["id", "value", "note"], [("a", 2, "new")])}
-    assert records.import_records("tenant-a", newer) == {}
+    assert bring_in(newer) == ({}, {})
     assert rows() == [("a", 2, "new")]
+    assert records.stored_version("tenant-a")["exported"] == records.digests(exported()), "nothing has to be saved"
 
 
-@pytest.mark.parametrize("damage", [
-    {"value": "not base64"}, {"sha256": "0" * 64}, {"value": None},
-])
-def test_damaged_records_are_reported_and_change_nothing(table, damage):
+def test_rows_changed_in_two_places_are_reported_and_both_kept(table):
+    insert(("a", 1, "both"), ("b", 1, "same"))
+    store()
+    insert(("a", 2, "changed here"), ("c", 1, "new here"))
+    here = exported()
+    elsewhere = {table: records._pack_table(["id", "value", "note"], [("a", 3, "changed there"), ("b", 1, "same")])}
+    assert bring_in(elsewhere) == ({}, here)
+    assert rows() == [("a", 3, "changed there"), ("b", 1, "same"), ("c", 1, "new here")]
+
+
+def test_a_table_that_was_left_out_of_the_stored_workspace_is_not_emptied(table):
     insert(("a", 1, "x"))
-    item = {**records.export_records("tenant-a")[table], **damage}
+    store()
+    assert bring_in({}) == ({}, {}) and rows() == [("a", 1, "x")]
+
+
+def test_an_emptied_table_is_stored_as_empty(table):
+    insert(("a", 1, "x"))
+    first = store()
+    with sqlite3.connect(records.records_path_for("tenant-a")) as conn:
+        conn.execute("DELETE FROM facility_departments")
+    emptied = exported()
+    assert set(emptied) == {table}
     shutil.rmtree(records.RECORDS_DIR)
-    assert records.import_records("tenant-a", {table: item, "other": "text"}) == {table: item, "other": "text"}
-    assert rows() == []
+    assert bring_in(first) == ({}, {}) and rows() == [("a", 1, "x")]
+    assert bring_in(emptied) == ({}, {}) and rows() == []
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["empty disk", "disk intact"])
+@pytest.mark.parametrize("damage", [
+    "not base64", None, "0" * 64 + ":", 7, {"__type__": "from-the-future"}, "another digest", "nested cells",
+])
+def test_damaged_records_are_reported_and_change_nothing(table, damage, local):
+    insert(("a", 1, "x"))
+    item = store()[table]
+    if damage == "another digest":
+        damage = "0" * 64 + item["value"][64:]
+    if damage == "nested cells":
+        raw = b'["id", "value", "note"]\n[["a"], 1, "x"]'
+        damage = f"{hashlib.sha256(raw).hexdigest()}:{base64.b64encode(zlib.compress(raw)).decode()}"
+    if not local:
+        shutil.rmtree(records.RECORDS_DIR)
+    stored = {table: {**item, "value": damage}, "other": "text"}
+    assert bring_in(stored) == (stored, {})
+    assert rows() == ([("a", 1, "x")] if local else [])
 
 
 def test_a_stored_table_name_cannot_carry_sql(table):
     item = records._pack_table(["id"], [("a",)])
     names = ['facility_departments"; DROP TABLE facility_departments; --', "users", "sqlite_master", "_records_sync"]
-    stored = {name: item for name in names}
-    assert set(records.import_records("tenant-a", stored)) == set(names)
+    assert set(bring_in({name: item for name in names})[0]) == set(names)
     assert rows() == []
 
 
-def test_stored_records_cannot_exhaust_memory(table, monkeypatch):
+def test_tables_over_the_limit_are_named_and_never_stored(table, monkeypatch):
+    insert(("a", 1, "x" * 5000))
+    item = exported()[table]
     monkeypatch.setattr(records, "_MAX_UNPACKED_BYTES", 1000)
-    item = records._pack_table(["id", "value", "note"], [("a", 1, "x" * 5000)])
-    assert set(records.import_records("tenant-a", {table: item})) == {table}
+    assert records.export_records("tenant-a") == ({}, [table])
+    shutil.rmtree(records.RECORDS_DIR)
+    assert bring_in({table: item}) == ({table: item}, {})
+
+
+def test_a_forged_table_does_not_use_more_memory_than_its_text(table):
+    raw = b'["id", "value", "note"]\n' + b"[" + b"[], " * 2_000_000 + b"[]]"
+    forged = f"{hashlib.sha256(raw).hexdigest()}:{base64.b64encode(zlib.compress(raw)).decode()}"
+    assert len(forged) < 40_000
+    tracemalloc.start()
+    assert bring_in({table: forged})[0] == {table: forged}
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 6 * len(raw)
+
+
+def test_two_tabs_do_not_see_each_others_half_done_restore(table):
+    """The second tab saves while the first one brings in the stored records."""
+    insert(*((f"r{number}", number, "x") for number in range(300)))
+    stored = store()
+    shutil.rmtree(records.RECORDS_DIR)
+    seen, problems, stop = set(), [], threading.Event()
+
+    def second_tab():
+        while not stop.is_set():
+            try:
+                with records.account_lock("tenant-a"):
+                    if records.stored_version("tenant-a"):
+                        seen.add(len(rows()))
+            except Exception as exc:
+                problems.append(exc)
+
+    other = threading.Thread(target=second_tab)
+    other.start()
+    try:
+        for _ in range(5):
+            bring_in(stored)
+            insert(("mine", 1, "new"))
+            bring_in(stored)
+            time.sleep(0.01)
+            with records.account_lock("tenant-a"):
+                shutil.rmtree(records.RECORDS_DIR)
+    finally:
+        stop.set()
+        other.join()
+    assert not problems and seen <= {300, 301} and 301 in seen
 
 
 # --- tables ---------------------------------------------------------------------------
@@ -366,15 +565,30 @@ def test_rows_from_earlier_releases_go_only_to_the_owner_they_name(monkeypatch, 
             CREATE TABLE control_tower_actions(action_id TEXT PRIMARY KEY, owner TEXT, created_by TEXT);
             CREATE TABLE mes_work_orders(work_order TEXT PRIMARY KEY, product TEXT);
             CREATE TABLE users(username TEXT, password TEXT);
-            INSERT INTO os160_projects VALUES('P1','A plan','Tenant-A'),('P2','B plan','tenant-b');
-            INSERT INTO os160_project_snapshots VALUES(1,'P1',1),(2,'P2',1);
+            INSERT INTO os160_projects VALUES('PRJ-0A1B2C3D4E5F','A plan','Tenant-A'),('PRJ-111122223333','B plan','tenant-b'),('LINE-1','A typed ID','tenant-a');
+            INSERT INTO os160_project_snapshots VALUES(1,'PRJ-0A1B2C3D4E5F',1),(2,'PRJ-111122223333',1),(3,'LINE-1',1);
             INSERT INTO control_tower_actions VALUES('X','tenant-a','tenant-b');
             INSERT INTO mes_work_orders VALUES('WO-1','names nobody');
+            CREATE TABLE commercial_studies(study_id TEXT PRIMARY KEY, owner TEXT);
+            CREATE TABLE commercial_scenarios(scenario_id TEXT PRIMARY KEY, study_id TEXT);
+            CREATE TABLE commercial_tasks(task_id TEXT PRIMARY KEY, study_id TEXT, owner TEXT);
+            CREATE TABLE os_improvement_projects(project_id TEXT PRIMARY KEY, owner TEXT);
+            CREATE TABLE os_scenarios(scenario_id TEXT PRIMARY KEY, created_by TEXT);
+            INSERT INTO os_scenarios VALUES('SCN-AAAABBBBCCCC','tenant-a');
+            INSERT INTO commercial_studies VALUES('ST-AAAAAAAAAA','tenant-a'),('ST-BBBBBBBBBB','tenant-b');
+            INSERT INTO commercial_scenarios VALUES('CS-1','ST-AAAAAAAAAA'),('CS-2','ST-BBBBBBBBBB');
+            INSERT INTO commercial_tasks VALUES('T-1','ST-AAAAAAAAAA','Omar'),('T-2','ST-BBBBBBBBBB','tenant-a');
+            INSERT INTO os_improvement_projects VALUES('IMP-0123456789','tenant-a');
             INSERT INTO users VALUES('tenant-a','hash');
         """)
     with records.acting_for("tenant-a"), records.connect_records() as conn:
-        assert records._tables(conn) == ["os160_project_snapshots", "os160_projects"]
-        assert conn.execute("SELECT project_id FROM os160_projects").fetchall() == [("P1",)]
-        assert conn.execute("SELECT project_id FROM os160_project_snapshots").fetchall() == [("P1",)]
+        assert records._tables(conn) == [
+            "commercial_scenarios", "commercial_studies", "commercial_tasks", "os160_project_snapshots", "os160_projects", "os_scenarios",
+        ]
+        assert conn.execute("SELECT project_id FROM os160_projects ORDER BY 1").fetchall() == [("LINE-1",), ("PRJ-0A1B2C3D4E5F",)]
+        assert conn.execute("SELECT project_id FROM os160_project_snapshots").fetchall() == [("PRJ-0A1B2C3D4E5F",)]
+        assert conn.execute("SELECT scenario_id FROM commercial_scenarios").fetchall() == [("CS-1",)]
+        # Somebody typed "tenant-a" as the owner of another customer's task and project.
+        assert conn.execute("SELECT task_id FROM commercial_tasks").fetchall() == [("T-1",)]
     with sqlite3.connect(records.SHARED_DB) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM os160_projects").fetchone() == (2,), "the old file is not changed"
+        assert conn.execute("SELECT COUNT(*) FROM os160_projects").fetchone() == (3,), "the old file is not changed"

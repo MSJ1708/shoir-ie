@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import tracemalloc
 
 import numpy as np
 import pandas as pd
@@ -77,7 +78,7 @@ def test_arrays_series_and_nan():
 
 
 def build(state, limit=10**6):
-    text, too_large, unsupported = snapshot.build_snapshot(state, snapshot.is_identity_key, limit)
+    text, too_large, unsupported, _ = snapshot.build_snapshot(state, snapshot.is_identity_key, limit)
     return json.loads(text), too_large, unsupported
 
 
@@ -118,7 +119,9 @@ def test_a_pressed_button_in_an_old_snapshot_is_not_pressed_again():
     values, _ = restore({"approve_order": True, "include_scrap": False, "onboarded": True})
     assert values == {"include_scrap": False, "onboarded": True}
     # Ticked boxes in a new snapshot are restored: buttons were left out when it was written.
-    assert restore({snapshot.VERSION_KEY: 2, "include_scrap": True})[0] == {"include_scrap": True}
+    assert restore({snapshot.VERSION_KEY: snapshot.SNAPSHOT_VERSION, "include_scrap": True})[0] == {"include_scrap": True}
+    # An earlier release opened a new snapshot and saved it again, with its pressed buttons.
+    assert restore({snapshot.VERSION_KEY: 2, "approve_order": True})[0] == {}
 
 
 def test_one_value_that_cannot_be_stored_does_not_stop_the_others():
@@ -130,7 +133,7 @@ def test_one_value_that_cannot_be_stored_does_not_stop_the_others():
 def test_only_the_largest_item_is_left_out_when_the_workspace_is_too_big():
     payload, too_large, _ = build({"huge": "x" * 5000, "medium": "y" * 800, "note": "kept"}, limit=1500)
     assert too_large == ["huge"] and set(payload) >= {"medium", "note"}
-    text, _, _ = snapshot.build_snapshot({"a": "ع" * 400, "b": "z"}, snapshot.is_identity_key, 500)
+    text, *_ = snapshot.build_snapshot({"a": "ع" * 400, "b": "z"}, snapshot.is_identity_key, 500)
     assert len(text.encode("utf-8")) <= 500
 
 
@@ -138,6 +141,58 @@ def test_an_item_that_cannot_be_read_is_reported_and_the_rest_is_restored():
     broken = {"__type__": "from-the-future", "value": 1}
     values, unread = restore({"broken": broken, "note": "kept"})
     assert values == {"note": "kept"} and unread == {"broken": broken}
+
+
+def test_what_is_left_out_is_named():
+    state = {"api_password": "pw", "empty_token": "", "connector": {"name": "WMS", "tokens": ["t"], "secret": ""}, "note": "kept"}
+    _, _, _, secret = snapshot.build_snapshot(state, snapshot.is_identity_key, 10**6)
+    assert secret == ["api_password", "connector › tokens"]
+
+
+def test_a_badly_decoded_text_does_not_stop_saving():
+    payload, *_ = build({"import": "caf\ud83d", "\udc00": 1, "note": "كاف"})
+    assert payload["import"] == "caf\ud83d" and payload["note"] == "كاف"
+    text = snapshot.build_snapshot({"import": "caf\ud83d", "note": "كاف"}, snapshot.is_identity_key, 10**6)[0]
+    assert "كاف".encode() in text.encode("utf-8")
+
+
+def test_items_kept_from_another_release_count_towards_the_limit():
+    kept = snapshot.keep_unread({"plan": {"__type__": "from-the-future", "value": "x" * 5000}})
+    text, too_large, *_ = snapshot.build_snapshot({"note": "kept"}, snapshot.is_identity_key, 1000, kept)
+    assert len(text.encode()) <= 1000 and too_large == list(kept)
+
+
+def test_a_kept_item_returns_to_its_own_name_when_that_is_free():
+    plan, other = {"__type__": "dict", "value": {"a": 1}}, {"__type__": "from-the-future"}
+    kept = snapshot.keep_unread({"plan": plan, "other": other})
+    assert snapshot.reopen_kept({**kept, "other": 5}) == ({"plan": plan, "other": 5}, {k: v for k, v in kept.items() if "other" in k})
+    assert snapshot.reopen_kept({"kept:": 1, "kept:x#1": "not json", "note": 2}) == ({"note": 2}, {"kept:": 1, "kept:x#1": "not json"})
+
+
+def frame_item(dtype, **more):
+    return {**snapshot.pack(pd.DataFrame({"a": ["x"] * 300})), "dtypes": [dtype], **more}
+
+
+@pytest.mark.parametrize("item", [
+    frame_item("<U1000000"), frame_item("S1000000"), frame_item("V1000000"),
+    {**snapshot.pack(pd.Series(["x"] * 300)), "frame": frame_item("<U1000000")},
+    {**snapshot.pack(np.array(["x"] * 300)), "dtype": "<U1000000"},
+    {**snapshot.pack(np.array([1.0] * 300)), "dtype": "V1000000"},
+    {**snapshot.pack(np.array([1.0] * 300)), "dtype": "f8,(1000000,)f8"},
+], ids=str)
+def test_a_forged_type_name_cannot_reserve_memory(item):
+    tracemalloc.start()
+    values, unread = restore({"forged": item})
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 5_000_000
+    assert not values and unread == {"forged": item}
+
+
+def test_texts_in_arrays_come_back():
+    array = np.array(["short", "a much longer text than the others"])
+    restored = round_trip(array)
+    assert restored.dtype == array.dtype and (restored == array).all()
 
 
 def test_an_earlier_release_can_open_a_new_snapshot():

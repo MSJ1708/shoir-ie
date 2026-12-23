@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import socket
 import sqlite3
+import tracemalloc
 from pathlib import Path
 
 import pandas as pd
@@ -71,6 +72,20 @@ def test_isolated_query_is_bounded_in_rows_and_time():
     endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT count(*) FROM c"
     with pytest.raises(guard.ConnectorBlocked, match="time limit"):
         guard.query_isolated_tables({"t": frame}, endless, timeout=0.2)
+
+
+@pytest.mark.parametrize("sql", [
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 200) SELECT zeroblob(9999999) FROM c",
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c LIMIT 200) SELECT zeroblob(999999) FROM c",
+    "SELECT " + ", ".join(["a"] * 500) + " FROM t",
+])
+def test_isolated_query_is_bounded_in_memory(sql):
+    tracemalloc.start()
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.query_isolated_tables({"t": pd.DataFrame({"a": [1]})}, sql)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 80_000_000
 
 
 @pytest.mark.parametrize("dsn", [
@@ -205,3 +220,46 @@ def test_postgres_guard_pins_host_and_requires_tls():
     args = guard.postgres_connect_arguments("postgresql://u:p%40ss@db.example.com:6543/plant", resolver=_resolver(PUBLIC_IP))
     assert args["hostaddr"] == PUBLIC_IP and args["host"] == "db.example.com" and args["port"] == 6543
     assert args["password"] == "p@ss" and args["dbname"] == "plant" and args["sslmode"] == "require"
+
+
+# --- MQTT and OPC UA use the address that was checked ------------------------
+
+def _rebinding(monkeypatch):
+    """A host name that points at a public address when it is checked and inside the network afterwards."""
+    answers = iter([PUBLIC_IP])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *a, **k: _resolver(next(answers, "10.0.0.5"))(host, port))
+
+
+@pytest.mark.parametrize("endpoint, port", [("mqtts://broker.example", 8883), ("mqtt://broker.example:1884", 1884)])
+def test_mqtt_connects_to_the_address_that_was_checked(monkeypatch, endpoint, port):
+    _rebinding(monkeypatch)
+    used = []
+
+    def connect(address, *args, **kwargs):
+        used.append(address)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(socket, "create_connection", connect)
+    assert ent._connector_mqtt_test(endpoint)[0] == "Offline"
+    assert used == [(PUBLIC_IP, port)]
+
+
+def test_mqtt_to_an_address_inside_the_network_is_refused(monkeypatch):
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("connected"))
+    assert ent._connector_mqtt_test("mqtt://127.0.0.1")[0] == "Configuration Error"
+
+
+def test_opcua_endpoint_carries_the_address_that_was_checked():
+    pinned = guard.pinned_opcua_endpoint("opc.tcp://plc.example/line/1", resolver=_resolver(PUBLIC_IP))
+    assert pinned == f"opc.tcp://{PUBLIC_IP}:4840/line/1"
+    for endpoint in ("opc.tcp://10.0.0.5:4840", "https://plc.example", "opc.tcp://", "opc.tcp://host:port", ""):
+        with pytest.raises(guard.ConnectorBlocked):
+            guard.pinned_opcua_endpoint(endpoint, resolver=_resolver("10.0.0.5"))
+
+
+@pytest.mark.parametrize("address", [
+    "fec0::1", "168.63.129.16", "::ffff:168.63.129.16", "169.254.169.254", "::1", "0.0.0.0", "100.64.0.1", "fd00::1",
+])
+def test_addresses_inside_a_hosting_network_are_refused(address):
+    with pytest.raises(guard.ConnectorBlocked):
+        guard.public_address("host.example", 443, _resolver(address))

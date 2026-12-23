@@ -1,6 +1,10 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import {
+  type AttemptLimit,
+  attemptLimits,
+  isPlanOnSale,
+  namedVisitor,
   normalizeWorkspaceStateJson,
   parseBaseRevision,
   publicErrorFor,
@@ -12,6 +16,9 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
 const ITERATIONS = 200_000;
+// Set to the same value here and in the application server's secrets. Optional.
+const APP_SERVER_SECRET = Deno.env.get("SHOIR_APP_SERVER_SECRET") || "";
+const UNUSED_PASSWORD_HASH = "00".repeat(16) + "$" + "00".repeat(32);
 const PAYMENT_PROOF_BUCKET = "subscription-payment-proofs";
 const MAX_PAYMENT_PROOF_BYTES = 512 * 1024;
 const TERMS_VERSION = "2026-10-21-beta-v1";
@@ -125,12 +132,9 @@ async function storePaymentProof(
 function response(data: unknown, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: {
-      "Content-Type": "application/json",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers":
-        "authorization, x-client-info, apikey, content-type",
-    },
+    // Only the application server calls this function. Without cross-origin
+    // headers, a web page cannot read its answers.
+    headers: { "Content-Type": "application/json" },
   });
 }
 function hexToBytes(hex: string) {
@@ -206,9 +210,7 @@ async function createSession(
   const b = new Uint8Array(32);
   crypto.getRandomValues(b);
   const token = bytesToHex(b);
-  const h = bytesToHex(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
-  );
+  const h = await hashToken(token);
   const { error } = await supabase.from("shoir_sessions").insert({
     token_hash: h,
     username_lc: usernameLc,
@@ -218,14 +220,25 @@ async function createSession(
   if (error) throw error;
   return token;
 }
+async function hashToken(token: string) {
+  return bytesToHex(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+  );
+}
+/** Housekeeping: a failure must not stop the sign-in that triggered it. */
+async function removeEndedSessions(usernameLc: string) {
+  const { error } = await supabase.from("shoir_sessions").delete()
+    .eq("username_lc", usernameLc).lt("expires_at", new Date().toISOString());
+  if (error) {
+    console.error("Ended sessions were not removed.", error.code || "unknown");
+  }
+}
 async function getSession(
   token: string,
   username?: string,
   requiredScope: "workspace" | "renewal" | "either" = "workspace",
 ) {
-  const h = bytesToHex(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
-  );
+  const h = await hashToken(token);
   const { data, error } = await supabase.from("shoir_sessions").select(
     "username_lc,expires_at,scope",
   ).eq("token_hash", h).maybeSingle();
@@ -289,27 +302,32 @@ async function checkLoginThrottle(
   const result = data as { blocked?: boolean } | null;
   return Boolean(result?.blocked);
 }
-async function loginThrottleBuckets(usernameLc: string, req: Request) {
-  const keys: Array<
-    { key_hash: string; max_attempts: number; reset_on_success: boolean }
-  > = [
-    {
-      key_hash: await loginThrottleKey("user:" + usernameLc),
-      max_attempts: 8,
-      reset_on_success: true,
-    },
-  ];
-  // Trust only the reverse-proxy-populated Cloudflare IP header; never accept a
-  // client-controlled X-Forwarded-For value as the source of an IP limit.
-  const clientIp = String(req.headers.get("cf-connecting-ip") || "").trim();
-  if (clientIp && clientIp.length <= 128) {
-    keys.push({
-      key_hash: await loginThrottleKey("ip:" + clientIp),
-      max_attempts: 30,
-      reset_on_success: false,
-    });
+/** Count one attempt against each limit. Returns a refusal, or null to continue. */
+async function refuseTooManyAttempts(limits: AttemptLimit[], message: string) {
+  let blocked = false;
+  try {
+    for (const limit of limits) {
+      const key = await loginThrottleKey(limit.key);
+      if (await checkLoginThrottle(key, limit.maxAttempts, "attempt")) {
+        blocked = true;
+      }
+    }
+  } catch {
+    return protectionUnavailable();
   }
-  return keys;
+  return blocked ? response({ error: message }, 429) : null;
+}
+function protectionUnavailable() {
+  return response({
+    error:
+      "Authentication protection is temporarily unavailable. Please retry shortly.",
+  }, 503);
+}
+// Trust only the address set by the reverse proxy; never accept a
+// client-controlled X-Forwarded-For value as the source of a limit.
+function serverAddress(req: Request) {
+  const address = String(req.headers.get("cf-connecting-ip") || "").trim();
+  return address.length <= 128 ? address : "";
 }
 
 Deno.serve(async (req) => {
@@ -322,55 +340,41 @@ Deno.serve(async (req) => {
       const username = String(body.username || "").trim(),
         password = String(body.password || "");
       const usernameLc = username.toLowerCase();
-      let throttleBuckets: Array<
-        { key_hash: string; max_attempts: number; reset_on_success: boolean }
-      >;
-      let blocked = false;
-      try {
-        throttleBuckets = await loginThrottleBuckets(usernameLc, req);
-        for (const bucket of throttleBuckets) {
-          if (
-            await checkLoginThrottle(
-              bucket.key_hash,
-              bucket.max_attempts,
-              "attempt",
-            )
-          ) blocked = true;
-        }
-      } catch {
-        return response({
-          error:
-            "Authentication protection is temporarily unavailable. Please retry shortly.",
-        }, 503);
-      }
-      if (blocked) {
-        return response({
-          error: "Too many sign-in attempts. Please wait and try again.",
-        }, 429);
-      }
+      const limits = attemptLimits(
+        "login",
+        usernameLc,
+        serverAddress(req),
+        await namedVisitor(req.headers, APP_SERVER_SECRET),
+      );
+      const refusal = await refuseTooManyAttempts(
+        limits,
+        "Too many sign-in attempts. Please wait and try again.",
+      );
+      if (refusal) return refusal;
       const row = await getAccount(username);
-      if (
-        !row || row.active === false ||
-        !await verifyPassword(row.password_hash, password)
-      ) {
+      // The same work is done for a name that does not exist, so that the time
+      // taken does not show which names are in use.
+      const passwordMatches = await verifyPassword(
+        row?.password_hash || UNUSED_PASSWORD_HASH,
+        password,
+      );
+      if (!row || row.active === false || !passwordMatches) {
         return response({ error: "Invalid username or password." }, 401);
       }
       try {
-        for (const bucket of throttleBuckets) {
-          if (bucket.reset_on_success) {
+        for (const limit of limits) {
+          if (limit.resetOnSuccess) {
             await checkLoginThrottle(
-              bucket.key_hash,
-              bucket.max_attempts,
+              await loginThrottleKey(limit.key),
+              limit.maxAttempts,
               "clear",
             );
           }
         }
       } catch {
-        return response({
-          error:
-            "Authentication protection is temporarily unavailable. Please retry shortly.",
-        }, 503);
+        return protectionUnavailable();
       }
+      await removeEndedSessions(row.username_lc);
       // The canonical master-admin identity receives Enterprise Plus, while its
       // existing password, role, email, account identity and expiry remain intact.
       const isMasterAdmin = row.username_lc === "sho" &&
@@ -481,6 +485,16 @@ Deno.serve(async (req) => {
     if (action === "register_request") {
       const username = String(body.username || "").trim();
       const usernameLc = username.toLowerCase();
+      const refusal = await refuseTooManyAttempts(
+        attemptLimits(
+          "register",
+          usernameLc,
+          serverAddress(req),
+          await namedVisitor(req.headers, APP_SERVER_SECRET),
+        ),
+        "Too many registration requests. Please wait and try again.",
+      );
+      if (refusal) return refusal;
       const password = String(body.password || "");
       const email = String(body.email || "").trim();
       const tier = String(body.tier || "Starter Tier ($29)").trim();
@@ -534,15 +548,6 @@ Deno.serve(async (req) => {
           }, 409);
         }
       }
-      const allowedTiers = new Set([
-        "Starter Tier ($29)",
-        "Mid-Tier Pro ($79)",
-        "Professional Tier ($129)",
-        "Enterprise Tier ($199)",
-        "Enterprise Plus Tier ($399)",
-        "Research Pack ($30 add-on)",
-      ]);
-
       if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) {
         return response({
           error:
@@ -568,7 +573,8 @@ Deno.serve(async (req) => {
       ) {
         return response({ error: "Enter a valid email address." }, 400);
       }
-      if (!allowedTiers.has(tier)) {
+      // The Research Pack is added to an active account, through a renewal request.
+      if (!isPlanOnSale(tier) || tier.includes("Research Pack")) {
         return response({ error: "Select a valid subscription tier." }, 400);
       }
       if (paymentMethod !== "STC Pay (QR)") {
@@ -804,6 +810,37 @@ Deno.serve(async (req) => {
       if (error) throw error;
       return response({ ok: true, updated_at: data.updated_at });
     }
+    if (action === "change_password") {
+      const token = String(body.token || "");
+      const row = await getSession(token, String(body.username || ""));
+      const newPassword = String(body.new_password || "");
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        return response({
+          error: "Password must be between 8 and 128 characters.",
+        }, 400);
+      }
+      const refusal = await refuseTooManyAttempts(
+        attemptLimits("password", row.username_lc, "", null),
+        "Too many attempts. Please wait and try again.",
+      );
+      if (refusal) return refusal;
+      if (
+        !await verifyPassword(row.password_hash, String(body.password || ""))
+      ) {
+        return response({ error: "The current password is not correct." }, 403);
+      }
+      const { error } = await supabase.from("shoir_accounts").update({
+        password_hash: await hashPassword(newPassword),
+        updated_at: new Date().toISOString(),
+      }).eq("username_lc", row.username_lc);
+      if (error) throw error;
+      // Someone who knew the old password must not stay signed in elsewhere.
+      const { error: sessionError } = await supabase.from("shoir_sessions")
+        .delete().eq("username_lc", row.username_lc)
+        .neq("token_hash", await hashToken(token));
+      return response({ ok: true, other_sessions_ended: !sessionError });
+    }
+
     if (action === "renew_request") {
       const row = await getSession(
         String(body.token),
@@ -823,15 +860,32 @@ Deno.serve(async (req) => {
             "A transaction/payment reference is required for renewal review.",
         }, 400);
       }
+      const requestedPlan = body.tier || row.tier;
+      if (!isPlanOnSale(requestedPlan)) {
+        return response({
+          error: "Select a base plan, with or without the Research Pack.",
+        }, 400);
+      }
+      const paymentMethod = String(body.payment_method || "").trim();
+      if (paymentMethod !== "STC Pay (QR)" || transactionId.length > 128) {
+        return response({
+          error: "The payment method or payment reference is not valid.",
+        }, 400);
+      }
+      const refusal = await refuseTooManyAttempts(
+        attemptLimits("renew", row.username_lc, "", null),
+        "Too many renewal requests. Please wait and try again.",
+      );
+      if (refusal) return refusal;
       const proofPath = await storePaymentProof(body);
       const pending = await supabase.from("shoir_subscription_requests").insert(
         {
           username: row.username,
           username_lc: row.username_lc,
           email: row.email,
-          tier: body.tier || row.tier,
+          tier: requestedPlan,
           request_type: "Renewal",
-          payment_method: body.payment_method || "",
+          payment_method: paymentMethod,
           transaction_id: transactionId,
           screenshot_path: proofPath,
           status: "Pending",

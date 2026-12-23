@@ -92,6 +92,98 @@ export async function readBoundedJsonObject(
   return parsed as Record<string, unknown>;
 }
 
+const BASE_PLANS = [
+  "Starter Tier ($29)",
+  "Mid-Tier Pro ($79)",
+  "Professional Tier ($129)",
+  "Enterprise Tier ($199)",
+  "Enterprise Plus Tier ($399)",
+];
+const RESEARCH_PACK = "Research Pack ($30 add-on)";
+
+/**
+ * True for a plan that can be requested: a base plan, or a base plan with the
+ * Research Pack. The pack on its own is an add-on and not a plan. Keep these
+ * names equal to PLAN_LABELS in shoir_tier_capabilities.py.
+ */
+export function isPlanOnSale(label: unknown): label is string {
+  return BASE_PLANS.some((plan) =>
+    label === plan || label === `${plan} + ${RESEARCH_PACK}`
+  );
+}
+
+export type AttemptLimit = {
+  key: string;
+  maxAttempts: number;
+  resetOnSuccess: boolean;
+};
+
+/**
+ * Limits for ten minutes of attempts at one action.
+ *
+ * Every customer reaches this function through the same application server, so
+ * the caller's address says nothing about the visitor. Its limit only bounds the
+ * total load. When the application server proves who it is, it also names the
+ * visitor. Then a visitor who guesses passwords is stopped without locking the
+ * account for its owner.
+ */
+export function attemptLimits(
+  action: "login" | "register" | "renew" | "password",
+  usernameLc: string,
+  serverAddress: string,
+  visitor: string | null,
+): AttemptLimit[] {
+  const limits: AttemptLimit[] = [];
+  const add = (key: string, maxAttempts: number, resetOnSuccess = false) => {
+    limits.push({ key, maxAttempts, resetOnSuccess });
+  };
+  if (action === "login") {
+    if (visitor) {
+      add(`user:${usernameLc}|visitor:${visitor}`, 8, true);
+      add(`user-total:${usernameLc}`, 60);
+      add(`visitor:${visitor}`, 60);
+    } else {
+      add(`user:${usernameLc}`, 8, true);
+    }
+    if (serverAddress) add(`ip:${serverAddress}`, 600);
+  } else if (action === "register") {
+    if (visitor) add(`register-visitor:${visitor}`, 10);
+    add(`register-ip:${serverAddress}`, 60);
+  } else {
+    // The caller already holds a session for this account.
+    add(`${action}:${usernameLc}`, action === "renew" ? 6 : 8);
+  }
+  return limits;
+}
+
+/**
+ * The visitor named by the application server, or null. The name counts only
+ * when the request carries the secret that both sides hold, because anyone can
+ * call this function directly.
+ */
+export async function namedVisitor(
+  headers: Headers,
+  expectedSecret: string,
+): Promise<string | null> {
+  const visitor = headers.get("x-shoir-visitor") || "";
+  if (expectedSecret.length < 32 || !/^[0-9a-f]{64}$/.test(visitor)) {
+    return null;
+  }
+  const digest = async (text: string) =>
+    new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+    );
+  const [given, expected] = await Promise.all([
+    digest(headers.get("x-shoir-app-secret") || ""),
+    digest(expectedSecret),
+  ]);
+  let difference = 0;
+  for (let i = 0; i < expected.length; i++) {
+    difference |= given[i] ^ expected[i];
+  }
+  return difference === 0 ? visitor : null;
+}
+
 /** Validate saved workspace JSON before replacing the prior persisted state. */
 export function normalizeWorkspaceStateJson(
   value: unknown,

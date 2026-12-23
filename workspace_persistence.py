@@ -10,6 +10,7 @@ because the screen shows defaults and saving them would replace the user's work.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -24,10 +25,21 @@ from durable_account_store import (
     WorkspaceConflict,
     durable_backend_configured,
     load_remote_workspace,
+    peek_remote_workspace,
     save_remote_workspace,
 )
-from shoir_records import SNAPSHOT_PREFIX, digest, export_records, file_version, import_records, last_stored, mark_stored
-from workspace_snapshot import build_snapshot, is_identity_key, read_snapshot, unpack
+from shoir_records import (
+    SNAPSHOT_PREFIX,
+    account_lock,
+    digests,
+    export_records,
+    file_version,
+    import_records,
+    mark_stored,
+    note_sent,
+    stored_version,
+)
+from workspace_snapshot import build_snapshot, is_identity_key, keep_unread, read_snapshot, reopen_kept
 
 # The edge function refuses more than 8 MiB. Stay below it so that an oversized
 # table is left out and named here, not rejected together with everything else.
@@ -43,6 +55,7 @@ _RECORDS = "_workspace_records"
 class RestoreResult:
     status: str  # "loaded", "empty" or "failed"
     unread: tuple[str, ...] = field(default=())
+    replaced: tuple[str, ...] = field(default=())  # Record tables changed both here and in the stored workspace.
 
 
 _STATE_TABLE_SQL = """
@@ -81,6 +94,7 @@ _PREFIX_EXCLUDE = (
     "signin_",
     "reg_",
     "payment_",
+    "change_password_",
     # Renewal form widgets are Streamlit-owned state, not durable workspace data.
     "active_renewal_",
     # Chat discovery selectors/text inputs are transient widget state.
@@ -293,6 +307,11 @@ def _workspace_change_signature(session_state: MutableMapping[str, Any]) -> str:
                 parts.append(f"V|{key}|{type(value).__name__}")
     return hashlib.sha1("\n".join(sorted(parts)).encode("utf-8", errors="replace")).hexdigest()
 
+def _names(keys: list[str]) -> str:
+    names = [key.removeprefix(SNAPSHOT_PREFIX) for key in keys]
+    return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+
+
 def _record_status(session_state: MutableMapping[str, Any], state: str, message: str = "", left_out: Any = ()) -> None:
     previous = session_state.get(SAVE_STATUS) or {}
     now = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
@@ -304,8 +323,8 @@ def _record_status(session_state: MutableMapping[str, Any], state: str, message:
     }
 
 
-def _current_records(username: str, session_state: MutableMapping[str, Any]) -> dict[str, Any]:
-    """The account's records, read again only when its file has changed."""
+def _current_records(username: str, session_state: MutableMapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """The account's records and the names of tables that are too large. Read again only when its file has changed."""
     version = file_version(username)
     cached = session_state.get(_RECORDS)
     if cached and cached[0] == version:
@@ -315,14 +334,17 @@ def _current_records(username: str, session_state: MutableMapping[str, Any]) -> 
     return records
 
 
-def _stored_records(payload: dict[str, Any]) -> dict[str, Any]:
-    found = {}
-    for key, stored in payload.items():
-        if str(key).startswith(SNAPSHOT_PREFIX):
-            if isinstance(stored, dict) and stored.get("__type__") != "records":
-                stored = unpack(stored)  # An older release read this entry and saved it again as a plain value.
-            found[key[len(SNAPSHOT_PREFIX):]] = stored
-    return found
+def _open_payload(username: str, stored: str | None) -> tuple[dict[str, Any], dict[str, Any], list[str], list[str]]:
+    """Bring the stored records into the account's file. Return the payload, kept items, unread tables and replaced tables."""
+    payload = json.loads(stored) if stored else {}
+    if not isinstance(payload, dict):
+        raise ValueError("The saved workspace is not a JSON object.")
+    payload, kept = reopen_kept(payload)
+    unread, replaced = import_records(username, {
+        key[len(SNAPSHOT_PREFIX):]: item for key, item in payload.items() if key.startswith(SNAPSHOT_PREFIX)
+    })
+    kept.update(keep_unread({SNAPSHOT_PREFIX + table: item for table, item in {**unread, **replaced}.items()}))
+    return payload, kept, sorted(unread), sorted(replaced)
 
 
 def _failure_message(exc: Exception) -> str:
@@ -357,33 +379,40 @@ def save_user_workspace(
     if remote_mode and session_state.get("authenticated") and session_state.get(LOADED_FOR) != username:
         # The session still holds defaults, or another account's work.
         return False
+    # Two tabs of one account take turns, so that neither stores the records half replaced.
+    with account_lock(username) if remote_mode else contextlib.nullcontext():
+        return _save(username, session_state, db_path, remote_mode)
+
+
+def _save(username: str, session_state: MutableMapping[str, Any], db_path: str, remote_mode: bool) -> bool:
     try:
         # Most Streamlit interactions rerun the script without changing the
         # durable workspace. Avoid serializing large Excel-backed DataFrames on
         # those no-op reruns (chart filters, tab switches, UI interactions).
         change_signature = _workspace_change_signature(session_state)
-        records = _current_records(username, session_state) if remote_mode else {}
-        records_digest = digest(records)
-        records_stored = not remote_mode or records_digest == last_stored(username)[0]
+        records, records_too_large = {}, []
+        if remote_mode:
+            if stored_version(username) is None:
+                # The account's file disappeared after sign-in. Saving now would remove the stored records.
+                _, kept, _, _ = _open_payload(username, peek_remote_workspace(username))
+                session_state[UNREAD_ITEMS] = {**(session_state.get(UNREAD_ITEMS) or {}), **kept}
+            records, records_too_large = _current_records(username, session_state)
+        exported = digests(records)
+        records_stored = not remote_mode or exported == stored_version(username)["exported"]
         if records_stored and session_state.get("_shoir_persist_change_signature") == change_signature:
             return True
-        payload, too_large, unsupported = build_snapshot(
+        payload, too_large, unsupported, secret = build_snapshot(
             session_state, _excluded, MAX_SNAPSHOT_BYTES,
-            {SNAPSHOT_PREFIX + table: stored for table, stored in records.items()},
+            {**{SNAPSHOT_PREFIX + table: item for table, item in records.items()}, **(session_state.get(UNREAD_ITEMS) or {})},
         )
-        unread = {
-            key: stored for key, stored in (session_state.get(UNREAD_ITEMS) or {}).items()
-            if key not in session_state and key.removeprefix(SNAPSHOT_PREFIX) not in records
-        }
-        if unread:
-            # Keep what this release could not read, so that saving does not delete it.
-            payload = json.dumps({**json.loads(payload), **unread}, ensure_ascii=False, separators=(",", ":"))
         if remote_mode:
             # In durable mode, never silently persist to shared/ephemeral SQLite.
             # A failed cloud write must stay a failed cloud write.
+            sent = {table: name for table, name in exported.items() if SNAPSHOT_PREFIX + table not in too_large}
+            note_sent(username, exported, sent)
             if not save_remote_workspace(username, payload):
                 raise RuntimeError("The storage service did not confirm the save.")
-            mark_stored(username, records_digest, digest(_stored_records(json.loads(payload))))
+            mark_stored(username, exported, sent)
         else:
             # Local development fallback only. A deployed Streamlit instance should
             # configure a managed database because local files are ephemeral.
@@ -402,11 +431,13 @@ def save_user_workspace(
                 )
                 conn.commit()
         session_state["_shoir_persist_change_signature"] = change_signature
-        _record_status(
-            session_state, "saved",
-            "Too large to save: " + ", ".join(too_large) + ". Export these before you leave." if too_large else "",
-            [*too_large, *unsupported],
-        )
+        too_large += [SNAPSHOT_PREFIX + table for table in records_too_large]
+        message = " ".join(text for text in (
+            f"Too large to save: {_names(too_large)}. Export these before you leave." if too_large else "",
+            f"Not saved because the name suggests a password or key: {_names(secret)}." if secret else "",
+            f"Not saved because the app cannot store this kind of value: {_names(unsupported)}." if unsupported else "",
+        ) if text)
+        _record_status(session_state, "saved", message, [*too_large, *secret, *unsupported])
         return True
     except WorkspaceConflict:
         _record_status(
@@ -444,23 +475,26 @@ def restore_user_workspace(
                 ).fetchone()
             stored = row[0] if row else None
         if not stored:
+            if remote_mode:
+                _open_payload(username, None)
             return RestoreResult("empty")
-        payload = json.loads(stored)
-        if not isinstance(payload, dict):
-            raise ValueError("The saved workspace is not a JSON object.")
-        values, unread = read_snapshot(payload, _excluded)
+        replaced: list[str] = []
+        lost_tables: list[str] = []
         if remote_mode:
-            lost = import_records(username, _stored_records(payload))
-            unread.update({SNAPSHOT_PREFIX + table: stored for table, stored in lost.items()})
+            payload, kept, lost_tables, replaced = _open_payload(username, stored)
+        else:
+            payload, kept = reopen_kept(json.loads(stored))
+        values, unread = read_snapshot(payload, _excluded)
+        kept.update(keep_unread(unread))
     except Exception:
         return RestoreResult("failed")
     for key, value in values.items():
         # Load persisted workspace values before module widgets are rendered.
         # This intentionally replaces initial defaults on first login.
         session_state[key] = value
-    if unread:
-        session_state[UNREAD_ITEMS] = unread
-    return RestoreResult("loaded", tuple(sorted(unread)))
+    if kept:
+        session_state[UNREAD_ITEMS] = kept
+    return RestoreResult("loaded", tuple(sorted([*unread, *lost_tables])), tuple(replaced))
 
 
 def load_user_workspace(

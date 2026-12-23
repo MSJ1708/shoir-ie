@@ -181,6 +181,22 @@ def test_two_devices_do_not_overwrite_each_other_silently(edge):
     assert edge.state("tenant-a")["my_note"] == "second device again"
 
 
+def test_a_lost_answer_and_then_a_lost_request_are_not_a_conflict(edge):
+    at = sign_in("tenant-a")
+    edge.lose_answer.add("workspace_save")
+    at.session_state["my_note"] = "arrived"
+    at.run()
+    edge.lose_answer.clear()
+    edge.fail.add("workspace_save")
+    at.session_state["my_note"] = "never arrived"
+    at.run()
+    edge.fail.clear()
+    at.session_state["my_note"] = "third"
+    at.run()
+    assert edge.state("tenant-a")["my_note"] == "third"
+    assert at.session_state["_workspace_save_status"]["state"] == "saved"
+
+
 def test_the_next_account_in_the_same_browser_sees_nothing_of_the_last(edge):
     at = edit(sign_in("tenant-a"), "confidential")
     for key in ("authenticated", "current_user", "user_role", "user_tier", "user_email",
