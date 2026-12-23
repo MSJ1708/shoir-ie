@@ -17,7 +17,8 @@ from workspace_persistence import (
     LOADED_FOR,
     RESTORE_FAILED,
     SAVE_STATUS,
-    earlier_versions,
+    earlier_version_names,
+    open_earlier_version,
     remove_earlier_version,
     restore_user_workspace,
     save_user_workspace,
@@ -29,6 +30,10 @@ _LEAVE_UNSAVED = "_workspace_leave_unsaved"
 _CONTINUE_UNSAVED = "_workspace_continue_unsaved"
 _SIGN_OUT = "_workspace_sign_out_requested"
 _PROBLEMS = {"failed", "conflict", "blocked"}
+_OPEN_EARLIER = "_workspace_open_earlier"
+_CSV_FOR = "_workspace_csv_for"
+PREVIEW_ROWS = 200
+MAX_LISTED = 50
 
 
 def clear_workspace_values(state: MutableMapping[str, Any]) -> None:
@@ -81,6 +86,12 @@ def restore_after_sign_in(username: str) -> None:
                 + (" Where one record had two versions, the other one is under **Earlier versions of records** in "
                    "**Edit Account**." if result.replaced else "")
             )
+        elif result.replaced:
+            st.warning(
+                "There are two versions of these records: " + ", ".join(result.replaced) + ". "
+                "One is in use. The other is kept under **Earlier versions of records** in **Edit Account**, where "
+                "you can open, download or remove it."
+            )
     if state.get(RESTORE_FAILED) and not state.get(_CONTINUE_UNSAVED) and not state.get(_SIGN_OUT):
         st.error(
             "Your saved workspace could not be opened. It has not been changed or deleted. "
@@ -92,23 +103,65 @@ def restore_after_sign_in(username: str) -> None:
         st.stop()
 
 
+def _open_version(key: str) -> None:
+    st.session_state[_OPEN_EARLIER] = key
+    st.session_state.pop(_CSV_FOR, None)
+
+
+def _prepare_csv(key: str) -> None:
+    st.session_state[_CSV_FOR] = key
+
+
+def _remove_version(key: str) -> None:
+    for name in (_OPEN_EARLIER, _CSV_FOR):
+        if st.session_state.get(name) == key:
+            st.session_state.pop(name, None)
+    remove_earlier_version(st.session_state, key)
+
+
 def render_earlier_versions() -> None:
-    """Let the user download or remove the versions of records that lost when two changes met."""
-    versions = earlier_versions(st.session_state)
-    if not versions:
+    """Let the user look at, download or remove the versions of records that lost when two changes met.
+
+    Only the names are listed, the first ``MAX_LISTED`` of them. A version is opened when asked for, one at a time,
+    and shows its first rows; the whole table is read again only for a download that is asked for, and again on each
+    page view until another version is opened or this one is removed.
+    """
+    names = earlier_version_names(st.session_state)
+    if not names:
         return
     st.subheader("Earlier versions of records")
     st.caption(
         "These records were changed in two places. The app uses one version and keeps the other here. "
         "Each one takes space in your saved workspace."
     )
-    for position, (key, (table, rows)) in enumerate(versions.items()):
-        with st.expander(f"{table}: {len(rows):,} records"):
-            st.dataframe(rows, width="stretch", hide_index=True)
-            st.download_button("Download as CSV", safe_csv(rows), f"{table}_earlier_version.csv", "text/csv",
-                               key=f"download_earlier_{position}")
-            st.button("Remove this version", key=f"_workspace_remove_earlier_{position}",
-                      on_click=remove_earlier_version, args=(st.session_state, key))
+    if len(names) > MAX_LISTED:
+        st.caption(f"Showing {MAX_LISTED} of {len(names):,} earlier versions. Remove some to see the others.")
+    for position, (key, table) in enumerate(list(names.items())[:MAX_LISTED]):
+        label, open_, remove = st.columns([3, 1, 1])
+        label.markdown(f"**{table}**")
+        open_.button("Open", key=f"_workspace_open_earlier_{position}", on_click=_open_version, args=(key,))
+        remove.button("Remove", key=f"_workspace_remove_earlier_{position}", on_click=_remove_version, args=(key,),
+                      help="Removes this version from your saved workspace at the next save.")
+    shown = st.session_state.get(_OPEN_EARLIER)
+    if shown not in names:
+        return
+    try:
+        table, rows, total = open_earlier_version(st.session_state, shown, PREVIEW_ROWS)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    st.markdown(f"**{table}: {total:,} records**" + (f" (the first {PREVIEW_ROWS:,} are shown)" if total > PREVIEW_ROWS else ""))
+    st.dataframe(rows, width="stretch", hide_index=True)
+    if st.session_state.get(_CSV_FOR) != shown:
+        st.button("Prepare a CSV download", key="_workspace_prepare_csv", on_click=_prepare_csv, args=(shown,))
+        return
+    try:
+        _, everything, _ = open_earlier_version(st.session_state, shown)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    st.download_button("Download as CSV", safe_csv(everything), f"{table}_earlier_version.csv", "text/csv",
+                       key="download_earlier_version")
 
 
 class StatusRibbon:
@@ -143,7 +196,7 @@ class StatusRibbon:
         if state == "conflict":
             keep, reload = st.columns(2)
             keep.button("Keep what is on this screen", key=f"_workspace_keep_{draw}", on_click=_overwrite,
-                        help="Saves this version over the newer one.")
+                        help="Saves this screen over the newer version. Records that this server no longer held are taken from the saved version, and yours are kept under Earlier versions of records.")
             reload.button("Open the newer version", key=f"_workspace_reload_{draw}", on_click=reload_saved_workspace,
                           help="Discards the changes on this screen.")
         elif state == "blocked":

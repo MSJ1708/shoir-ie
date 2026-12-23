@@ -194,8 +194,13 @@ def pack(value: Any) -> Any:
 
 
 def _fits_text(dtype: np.dtype, items: list[str]) -> bool:
-    """NumPy reserves the full width for every cell, so one long text among many short ones needs far more memory."""
-    return dtype.itemsize * len(items) <= 64 * len(items) + 16 * sum(map(len, items))
+    """NumPy reserves the full width for every cell, so one long text among many short ones needs far more memory.
+
+    A type with no width ("U") takes the width of the longest text, which is what is charged here.
+    """
+    longest = max((len(str(item)) for item in items), default=0)
+    width = max(dtype.itemsize, 4 * longest)
+    return width * len(items) <= 64 * len(items) + 16 * sum(len(str(item)) for item in items)
 
 
 def _data_type(text: str) -> str:
@@ -204,7 +209,9 @@ def _data_type(text: str) -> str:
         parsed = np.dtype(text)
     except TypeError:
         return text  # One of pandas' own types.
-    if parsed.kind in "SUV" and parsed.itemsize:
+    # "str" is pandas' own text type. Any other numpy text or bytes type, with or without a width, reserves
+    # the width of the longest cell for every cell.
+    if parsed.kind in "SUV" and text != "str":
         raise ValueError(f"The stored type {text[:40]!r} is not supported.")
     return text
 
@@ -348,8 +355,15 @@ def _column(values: Iterable[Any], dtype: str, categories: dict[str, Any] | None
 def _rebuild_index(labels: list[Any], details: dict[str, Any]) -> pd.Index:
     names = [unpack(name) for name in details["names"]]
     if "range" in details:
-        return pd.RangeIndex(*details["range"], name=names[0])
+        index = pd.RangeIndex(*details["range"], name=names[0])
+        if len(index) != len(labels):
+            raise Unsupported("a stored range index is not as long as the rows it labels")
+        return index
     if details.get("multi"):
+        _count_columns(len(names))  # Each level is held as an index of its own.
+        # from_tuples pads short labels to the widest one, so a few short labels beside one wide one become a large index.
+        if any(not isinstance(label, list) or len(label) != len(names) for label in labels):
+            raise Unsupported("a stored index has labels with a different number of parts than its names")
         return pd.MultiIndex.from_tuples([tuple(unpack(part) for part in label) for label in labels], names=names)
     if details["dtype"] == "category":
         return pd.CategoricalIndex([unpack(label) for label in labels], name=names[0])
@@ -373,8 +387,20 @@ def _unpack_frame(value: dict[str, Any]) -> pd.DataFrame:
 
 def _unpack_legacy_frame(value: dict[str, Any]) -> pd.DataFrame:
     body = json.loads(value["value"])
-    _count_columns(max([len(body["columns"]), *(len(row) for row in body["data"])]))
-    del body
+    columns, data = body["columns"], body["data"]
+    # pandas writes every row as wide as the columns. A shorter row is padded when read, so a few bytes of empty
+    # rows beside one wide row would become rows x columns cells in memory. Nothing from this release does that.
+    if not isinstance(data, list) or any(not isinstance(row, list) or len(row) != len(columns) for row in data):
+        raise Unsupported("a stored table has rows of a different width than its columns")
+    # With no rows at all, the index alone would still be padded to index x columns cells.
+    index = body.get("index") or []
+    if columns and len(index) != len(data):
+        raise Unsupported("a stored table has a different number of rows than index entries")
+    # A nested index entry makes pandas repeat one stored row for every entry of the nested list.
+    if any(isinstance(entry, (list, dict)) for entry in index):
+        raise Unsupported("a stored table has a nested row index")
+    _count_columns(len(columns))
+    del body, columns, data
     frame = pd.read_json(StringIO(value["value"]), orient="split")
     saved = value.get("dtypes")
     if isinstance(saved, list) and len(saved) == len(frame.columns):
@@ -479,6 +505,20 @@ def reopen_kept(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]
             except (KeyError, TypeError, ValueError):
                 pass
     return payload, kept
+
+
+def earlier_names(kept: dict[str, Any], prefix: str) -> dict[str, str]:
+    """Return ``{key: table}`` for the earlier versions of records among the kept items. Nothing is opened."""
+    return {
+        key: key.removeprefix(EARLIER_PREFIX + prefix).rpartition("#")[0]
+        for key in map(str, kept) if key.startswith(EARLIER_PREFIX + prefix)
+    }
+
+
+def earlier_item(kept: dict[str, Any], key: str) -> Any:
+    """Return the stored table of one earlier version. Raises if it is not there or cannot be read."""
+    stored = kept[key]
+    return json.loads(stored["value"] if isinstance(stored, dict) else stored)
 
 
 def earlier_records(kept: dict[str, Any], prefix: str) -> dict[str, tuple[str, Any]]:

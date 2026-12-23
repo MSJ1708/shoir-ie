@@ -41,13 +41,15 @@ from shoir_records import (
     mark_stored,
     note_sent,
     read_table,
+    read_table_preview,
     stored_version,
 )
 from workspace_snapshot import (
     EARLIER_PREFIX,
     KEPT_PREFIX,
     build_snapshot,
-    earlier_records,
+    earlier_item,
+    earlier_names,
     is_identity_key,
     keep_aside,
     read_snapshot,
@@ -60,6 +62,7 @@ MAX_SNAPSHOT_BYTES = 7_900_000
 LOADED_FOR = "_workspace_loaded_for_user"
 RESTORE_FAILED = "_workspace_restore_failed"
 SAVE_STATUS = "_workspace_save_status"
+_SET_ASIDE = "_workspace_set_aside_tables"
 UNREAD_ITEMS = "_workspace_unread_items"
 _RECORDS = "_workspace_records"
 
@@ -372,12 +375,44 @@ def _open_payload(username: str, stored: str | None) -> tuple[dict[str, Any], di
     return payload, kept, outcome
 
 
+def earlier_version_names(session_state: MutableMapping[str, Any]) -> dict[str, str]:
+    """Return ``{key: table}`` for records of which another version is in use. Nothing is opened."""
+    return earlier_names(session_state.get(UNREAD_ITEMS) or {}, SNAPSHOT_PREFIX)
+
+
+def open_earlier_version(
+    session_state: MutableMapping[str, Any], key: str, limit: int | None = None,
+) -> tuple[str, pd.DataFrame, int]:
+    """Open one earlier version. Return its table, its first ``limit`` rows (all if None) and its number of rows.
+
+    Raises ``ValueError`` if the version is not there or is damaged, whatever the cause.
+    """
+    names = earlier_version_names(session_state)
+    if key not in names:
+        raise ValueError("This earlier version is no longer there.")
+    try:
+        item = earlier_item(session_state.get(UNREAD_ITEMS) or {}, key)
+        if limit is None:
+            columns, rows = read_table(item)
+            total = len(rows)
+        else:
+            columns, rows, total = read_table_preview(item, limit)
+        if len(set(columns)) != len(columns):
+            raise ValueError("duplicate column names")
+        return names[key], pd.DataFrame(rows, columns=columns), total
+    except Exception as exc:
+        raise ValueError("This earlier version is damaged and cannot be opened. It can still be removed.") from exc
+
+
 def earlier_versions(session_state: MutableMapping[str, Any]) -> dict[str, tuple[str, pd.DataFrame]]:
-    """Return ``{key: (table, rows)}`` for records of which another version is in use."""
+    """Return ``{key: (table, rows)}`` for every earlier version that can be opened. Opens all of them."""
     found = {}
-    for key, (table, item) in earlier_records(session_state.get(UNREAD_ITEMS) or {}, SNAPSHOT_PREFIX).items():
-        columns, rows = read_table(item)
-        found[key] = (table, pd.DataFrame(rows, columns=columns))
+    for key in earlier_version_names(session_state):
+        try:
+            table, rows, _ = open_earlier_version(session_state, key)
+        except ValueError:
+            continue
+        found[key] = (table, rows)
     return found
 
 
@@ -436,8 +471,10 @@ def _save(username: str, session_state: MutableMapping[str, Any], db_path: str, 
         if remote_mode:
             if stored_version(username) is None:
                 # The account's file disappeared after sign-in. Saving now would remove the stored records.
-                _, kept, _ = _open_payload(username, peek_remote_workspace(username))
+                _, kept, outcome = _open_payload(username, peek_remote_workspace(username))
                 session_state[UNREAD_ITEMS] = {**(session_state.get(UNREAD_ITEMS) or {}), **kept}
+                # Kept until a save is confirmed, so that a failed or conflicting first save does not lose the notice.
+                session_state[_SET_ASIDE] = sorted({*(session_state.get(_SET_ASIDE) or ()), *outcome.replaced})
             records, records_too_large = _current_records(username, session_state)
         exported = digests(records)
         records_stored = not remote_mode or exported == stored_version(username)["exported"]
@@ -476,7 +513,10 @@ def _save(username: str, session_state: MutableMapping[str, Any], db_path: str, 
                 conn.commit()
         session_state["_shoir_persist_change_signature"] = change_signature
         too_large += [SNAPSHOT_PREFIX + table for table in records_too_large]
+        set_aside = session_state.pop(_SET_ASIDE, None) or []
         message = " ".join(text for text in (
+            f"Your records of {', '.join(set_aside)} were different from the saved ones. One version is in use and the "
+            "other is under Earlier versions of records in Edit Account." if set_aside else "",
             f"Too large to save: {_names(too_large)}. Export these before you leave." if too_large else "",
             f"Not saved because the name suggests a password or key: {_names(secret)}." if secret else "",
             f"Not saved because the app cannot store this kind of value: {_names(unsupported)}." if unsupported else "",
@@ -540,7 +580,7 @@ def restore_user_workspace(
     # Items that an earlier sign-in set aside and no confirmed save holds yet are still waiting; say so again.
     waiting_unread = {key.removeprefix(KEPT_PREFIX + SNAPSHOT_PREFIX).rpartition("#")[0] for key in kept
                       if str(key).startswith(KEPT_PREFIX + SNAPSHOT_PREFIX)}
-    waiting_replaced = {table for table, _ in earlier_records(kept, SNAPSHOT_PREFIX).values()}
+    waiting_replaced = set(earlier_names(kept, SNAPSHOT_PREFIX).values())
     return RestoreResult(
         "loaded", tuple(sorted({*unread, *outcome.unread, *waiting_unread})), tuple(sorted(outcome.combined)),
         tuple(sorted({*outcome.replaced, *waiting_replaced})),

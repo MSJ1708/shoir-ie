@@ -525,6 +525,30 @@ def test_engineering_economics_omits_irr_for_nonconventional_cashflows_and_valid
         analyze_engineering_economics([-100, True], 10, currency="SAR")
 
 
+def test_simple_payback_is_the_last_time_the_balance_turns_positive():
+    """R2-11. -100, 150, -120, 10 reported 0.67 years although the balance falls again and ends at -60."""
+    from shoir_target_engines import analyze_engineering_economics
+
+    # Balance: -100, 50, -70, -60. It ends below zero, so the investment is not paid back in the years entered.
+    assert analyze_engineering_economics([-100, 150, -120, 10], 10, currency="SAR")["simple_payback_periods"] is None
+    # Balance: -100, 50, -70, 130. It stays repaid only from year 3: 2 + 70 / 200 = 2.35, not 0 + 100 / 150.
+    assert analyze_engineering_economics([-100, 150, -120, 200], 10, currency="SAR")["simple_payback_periods"] == pytest.approx(2.35)
+
+
+def test_an_irr_above_one_thousand_percent_is_calculated_or_the_range_is_named():
+    """R2-11. -1 then 100: -1 + 100 / (1 + r) = 0, so r = 99 (9,900%). It was reported as not defined."""
+    from industrial_platform import capital_metrics
+    from shoir_target_engines import IRR_SEARCH_PCT, analyze_engineering_economics
+
+    assert analyze_engineering_economics([-1, 100], 10, currency="SAR")["irr_pct"] == pytest.approx(9900.0, rel=1e-6)
+    assert capital_metrics(1, [100], 0.1)["IRR"] == pytest.approx(99.0, rel=1e-6)
+    # -1 then 100,000 needs r = 99,999 (9,999,900%), above the top of the search range.
+    beyond = analyze_engineering_economics([-1, 100_000], 10, currency="SAR")
+    assert beyond["irr_pct"] is None and beyond["irr_status"] == "IRR_OUTSIDE_SUPPORTED_SEARCH_RANGE"
+    note = capital_metrics(1, [100_000], 0.1)["Note"]
+    assert f"{IRR_SEARCH_PCT[1]:,.0f}%" in note and "not defined" not in note
+
+
 def test_unit_converter_checks_dimensions_and_converts_temperature():
     from shoir_target_engines import convert_units_or_currency
 
@@ -2134,3 +2158,86 @@ def test_capa_8d_register_requires_evidence_for_closed_records_and_validates_dat
         assess_capa_8d_records([dict(closed, opened_date="2026-10-25", due_date="2026-10-24")])
     with pytest.raises(ValueError, match="between 1 and 5,000"):
         assess_capa_8d_records([])
+
+def test_a_balance_that_ends_at_exactly_zero_still_counts_as_paid_back():
+    """Found in review. In floating point -626.09 + 659.79 - 33.7 is a hair below 0, and the payback became None.
+
+    Working: the balance is -626.09, 33.70, 0.00. It crosses zero in year 1 at 626.09 / 659.79 of the year.
+    -854.84, 71.16, 783.68 sums to 0 exactly in the last year: balance -854.84, -783.68, 0, so 1 + 783.68 / 783.68 = 2.
+    """
+    from shoir_app_calculations import discounted_payback
+    from shoir_target_engines import analyze_engineering_economics
+
+    first = [-626.09, 659.79, -33.7]
+    second = [-854.84, 71.16, 783.68]
+    assert analyze_engineering_economics(first, 0, currency="SAR")["simple_payback_periods"] == pytest.approx(626.09 / 659.79)
+    assert analyze_engineering_economics(second, 0, currency="SAR")["simple_payback_periods"] == pytest.approx(2.0)
+    # At a 0% rate the discounted payback is the same number.
+    assert discounted_payback(first, 0) == pytest.approx(626.09 / 659.79)
+    assert discounted_payback(second, 0) == pytest.approx(2.0)
+    # A real shortfall is still not paid back: -100, 60, 30 ends at -10.
+    assert analyze_engineering_economics([-100, 60, 30], 0, currency="SAR")["simple_payback_periods"] is None
+    assert discounted_payback([-100, 60, 30], 0) is None
+
+
+def test_the_payback_slack_follows_rounding_error_not_the_largest_flow():
+    """Found in review. A slack of a billionth of the largest flow hid a real investment under one huge later flow and
+    forgave a real shortfall of 0.01 on flows of 1e8.
+
+    Working. -100, 50, 1e11: the balance is -100, -50, 1e11 - 50, so the crossing is in year 2 at 1 + 50 / 1e11.
+    -100, 60, 60, 1e12: balance -100, -40, 20: 1 + 40 / 60. The 1e8 series sums to 103,256,581.15 against an
+    investment of 103,256,581.16, so it is short by 0.01; -1000 then 999.99999999 is short by 1e-8.
+    """
+    from shoir_app_calculations import discounted_payback
+    from shoir_target_engines import analyze_engineering_economics
+
+    def simple(flows):
+        return analyze_engineering_economics(flows, 0, currency="SAR")["simple_payback_periods"]
+
+    assert simple([-100, 50, 1e11]) == pytest.approx(1 + 50 / 1e11)
+    assert simple([-100, 60, 60, 1e12]) == pytest.approx(1 + 40 / 60)
+    assert discounted_payback([-100, 60, 60, 1e12], 0) == pytest.approx(1 + 40 / 60)
+    for short in ([-103256581.16, 11733744.13, 79555521.98, 11967315.04], [-1000, 999.99999999]):
+        assert simple(short) is None and discounted_payback(short, 0) is None
+
+
+def test_the_irr_is_right_for_flows_of_any_size_and_at_the_edges_of_the_range():
+    """R2-28. The stop test was an absolute 1e-10 on the NPV, so flows below about 1 stopped the search early:
+    -1e-9 then 3e-9 gave 207.75%, and a series of 1,200 had 450 wrong answers against exact arithmetic.
+
+    Working. One later flow: -c + 3c/(1+r) = 0, so 1 + r = 3 and r = 200%; -c + 2c/(1+r) gives 100%.
+    -100 then 1: 1 + r = 1/100, so r = -99%, the edge of the range, which was reported as outside it.
+    -0.2, 0.15, 0.15: with v = 1/(1+r), 0.15 v^2 + 0.15 v - 0.2 = 0, v = (-0.15 + sqrt(0.0225 + 0.12)) / 0.3.
+    """
+    import math
+
+    from shoir_target_engines import analyze_engineering_economics
+
+    def irr(flows):
+        return analyze_engineering_economics(flows, 10, currency="SAR")["irr_pct"]
+
+    assert irr([-1e-9, 3e-9]) == pytest.approx(200.0, rel=1e-9)
+    assert irr([-1e-12, 2e-12]) == pytest.approx(100.0, rel=1e-9)
+    assert irr([-1e12, 2e12]) == pytest.approx(100.0, rel=1e-9)
+    assert irr([-100, 1]) == pytest.approx(-99.0, rel=1e-9)
+    v = (-0.15 + math.sqrt(0.0225 + 0.12)) / 0.3
+    assert irr([-0.2, 0.15, 0.15]) == pytest.approx((1 / v - 1) * 100, rel=1e-9)
+    assert irr([-1, 1001]) == pytest.approx(100_000.0, rel=1e-9)
+    assert irr([-1, 1001.1]) is None
+
+
+def test_the_irr_is_right_when_the_last_flow_is_huge_compared_with_the_investment():
+    """R2-28, final review. The stop test used the size of all the flows, so with a tiny investment and one enormous
+    flow the upper end of the search was taken as the root: 70% for the case below.
+
+    Working. -0.001 at period 0 and 1e11 at period 100: (1 + r)^100 = 1e11 / 0.001 = 1e14, so
+    1 + r = 1e14 ** (1 / 100) = 10 ** 0.14, r = 38.04%.
+    """
+    from shoir_target_engines import analyze_engineering_economics
+
+    result = analyze_engineering_economics([-0.001] + [0] * 99 + [1e11], 10, currency="SAR")
+    assert result["irr_status"] == "CALCULATED"
+    assert result["irr_pct"] == pytest.approx((10 ** 0.14 - 1) * 100, rel=1e-9)
+    # 1e14 over 10 periods: 1 + r = 10 ** 1.4.
+    result = analyze_engineering_economics([-1.0] + [0] * 9 + [1e14], 10, currency="SAR")
+    assert result["irr_pct"] == pytest.approx((10 ** 1.4 - 1) * 100, rel=1e-9)

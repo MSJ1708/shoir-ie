@@ -1190,6 +1190,11 @@ def calculate_carbon_emissions(
     }
 
 
+# The IRR is searched between these rates, in percent. A one-sign-change flow always has a root, but a rate above
+# the top cannot be told from float overflow at 100 periods, so it is reported as outside the range.
+IRR_SEARCH_PCT = (-99.0, 100_000.0)
+
+
 def analyze_engineering_economics(
     cash_flows: Sequence[float], discount_rate_pct: float, *,
     currency: str, period_unit: str = "years",
@@ -1220,35 +1225,50 @@ def analyze_engineering_economics(
         running += flow
         cumulative.append(running)
     payback = None
-    if flows[0] < 0:
-        for i in range(1, len(flows)):
-            prior, current = cumulative[i-1], cumulative[i]
-            if prior < 0 <= current and flows[i] > 0:
-                payback = float((i - 1) + (-prior / flows[i]))
+    # The sums are exact (fsum), but a decimal such as 659.79 is not exactly a float, so a balance of exactly zero
+    # can come out a hair away from it. Each input is off by at most half a unit in the last place of its own size, so
+    # the whole sum is off by less than 2**-53 x the sum of the sizes. Four unit roundings of that sum is the slack.
+    exact = [math.fsum(flows[:i + 1]) for i in range(len(flows))]
+    slack = 4 * 2.0 ** -52 * math.fsum(abs(f) for f in flows)
+    if flows[0] < 0 and exact[-1] >= -slack:
+        # The balance must stay repaid: the last time it crosses from below zero, not the first. If it ends below
+        # zero the investment is not paid back within the periods entered.
+        for i in range(len(flows) - 1, 0, -1):
+            prior, current = exact[i-1], exact[i]
+            if prior < -slack and current >= -slack:
+                payback = float((i - 1) + min(1.0, -prior / flows[i]))
                 break
     signs = [1 if f > 0 else -1 for f in flows if f != 0]
     sign_changes = sum(a != b for a, b in zip(signs, signs[1:]))
     irr_rate, irr_status = None, "NOT_CALCULATED_NONCONVENTIONAL_CASH_FLOWS"
     if flows[0] < 0 and sign_changes == 1:
-        def npv_at(r: float) -> float:
-            return sum(flow / ((1.0 + r) ** i) for i, flow in enumerate(flows))
-        lo, hi = -0.99, 0.1
-        f_lo, f_hi = npv_at(lo), npv_at(hi)
-        while f_lo * f_hi > 0 and hi < 10.0:
-            hi = min(10.0, hi * 2.0 + 0.1)
-            f_hi = npv_at(hi)
-        if f_lo == 0:
+        def npv_at(r: float) -> tuple[float, float]:
+            # The NPV and the size of its own terms: the rounding in the sum is about 1e-16 of that size, and it is
+            # the size at this rate that counts. At a high rate the later terms vanish and only CF_0 is left.
+            terms = [flow / ((1.0 + r) ** i) for i, flow in enumerate(flows)]
+            return math.fsum(terms), math.fsum(abs(term) for term in terms)
+
+        def is_zero(value: float, size: float) -> bool:
+            return abs(value) <= 1e-13 * size
+
+        lo, hi = IRR_SEARCH_PCT[0] / 100.0, 0.1
+        top = IRR_SEARCH_PCT[1] / 100.0
+        (f_lo, s_lo), (f_hi, s_hi) = npv_at(lo), npv_at(hi)
+        while (f_lo > 0) == (f_hi > 0) and not is_zero(f_hi, s_hi) and hi < top:
+            hi = min(top, hi * 2.0 + 0.1)
+            f_hi, s_hi = npv_at(hi)
+        if is_zero(f_lo, s_lo):
             irr_rate = lo
-        elif f_hi == 0:
+        elif is_zero(f_hi, s_hi):
             irr_rate = hi
-        elif (f_lo < 0 < f_hi) or (f_hi < 0 < f_lo):
+        elif (f_lo > 0) != (f_hi > 0):
             for _ in range(200):
                 mid = (lo + hi) / 2.0
-                f_mid = npv_at(mid)
-                if abs(f_mid) < 1e-10 or (hi - lo) < 1e-12:
+                f_mid, s_mid = npv_at(mid)
+                if is_zero(f_mid, s_mid) or (hi - lo) <= 1e-14 * max(1.0, abs(mid)):
                     lo = hi = mid
                     break
-                if (f_lo < 0 <= f_mid) or (f_mid < 0 <= f_lo):
+                if (f_lo > 0) != (f_mid > 0):
                     hi, f_hi = mid, f_mid
                 else:
                     lo, f_lo = mid, f_mid

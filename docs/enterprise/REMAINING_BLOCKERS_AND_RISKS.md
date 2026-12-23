@@ -6,8 +6,9 @@ Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER
 
 | Item | Why it is the owner's | Next action |
 |---|---|---|
-| Commit and push of the second portion's work (24 changed files and 5 new ones, listed in SESSION_HANDOFF.md) | Git push needs approval at the time (v7 section 4.2); the permission check refused one attempt | Approve a commit and push to `claude/fervent-carson-02vil5` |
-| R2-14: a bare "Research Pack" record opens Enterprise, and the deployed edge function still accepts that label | Commercial rule and a deployment | Decide the rule for old records; deploy the edge function with or before the app |
+| R2-14 (BLOCKED, not implemented): a bare "Research Pack" record opens Enterprise, and the deployed edge function still accepts that label | Commercial rule and a deployment | Decide the rule for old records; deploy the edge function with or before the app |
+| R2-29 (MITIGATED, NOT RESOLVED): an undefined ROI is still stored as 0.0 in `shoir_value_financial_bridges` (column is NOT NULL); `financial_bridge_roi()` is the only safe reader | A schema change is a migration | Review and approve a nullable-column migration, or decide no reader will ever show the stored value |
+| R2-25: whether "Keep what is on this screen" should replace the version in use after a conflict | Changes what a customer's save does | Decide; only the help text was corrected |
 | R2-19: PostgreSQL connectors now check the server certificate by default | Customer-visible behaviour | Confirm; customers with a mismatched certificate must write `sslmode=require` |
 | Load the AutoMode mod; decide whether to keep the plugin | Tool and usage choice | Restart Claude Code; `claude plugin disable automode@automode` removes it |
 | Deploy the edge function and apply migrations | Production change | Review the diff; test on a disposable project; approve |
@@ -25,7 +26,9 @@ Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER
 
 ## Open engineering items
 
-- Second review round, still open: R2-02 (reload after a conflict loses a re-entered value), R2-03 (small payloads that use a lot of memory or time on the shared server), R2-05, R2-11, R2-12, R2-20 (reviews ran at medium effort).
+- Known and not fixed, from the review rounds on the third portion: R2-05 (late arrival can bring back a reverted value; low), R2-33 (a hand-made 19,000-column table takes up to 12 s to open; low), R2-35 (payback slack when flows differ by 1e9 times; low), R2-20 (the reviews ran at medium effort, below the v7 floor).
+- Final review notes: writing a multi-index workspace does not charge the 20,000-column allowance that reading does, so a workspace very near the limit could save and come back partly unread (set aside, not lost); old-format frames with a MultiIndex row index are refused and kept aside (not checked against pandas).
+- R2-28: the IRR is now checked against exact arithmetic for series of up to 8 flows (0 wrong of 1,200); roots below -99% or above 100,000% are reported as outside the range by design.
 - DEP-01 Pillow advisory with no fixed release; uploaded payment proofs are shown to the administrator.
 - ARC-05, 08, 09, 10: duplicated engines, file size, unpinned requirements, invented value receipts.
 - Bandit findings not triaged (46 SQL-string, 45 hash without `usedforsecurity=False`).

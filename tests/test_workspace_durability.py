@@ -255,7 +255,12 @@ def test_an_earlier_version_of_a_record_can_be_downloaded_and_removed(edge, stat
     at = AppTest.from_function(page, default_timeout=60)
     at.session_state[wp.UNREAD_ITEMS] = state[wp.UNREAD_ITEMS]
     at.run()
+    assert not at.exception and not at.dataframe, "a version is opened only when asked for"
+    at.button(key="_workspace_open_earlier_0").click().run()
     assert not at.exception and at.dataframe[0].value["reason"].tolist() == ["=cmd", "stop"]
+    assert not at.get("download_button"), "the whole table is read again only for a download"
+    at.button(key="_workspace_prepare_csv").click().run()
+    assert not at.exception and len(at.get("download_button")) == 1
     at.button(key="_workspace_remove_earlier_0").click().run()
     assert not at.exception and list(at.session_state[wp.UNREAD_ITEMS]) == ["kept:other#1"] and not at.dataframe
 
@@ -348,3 +353,236 @@ def test_a_table_this_release_cannot_open_survives_a_failed_first_save(edge, mon
     stored = edge.state("tenant-a")
     assert any("mes_events" in key for key in stored), "the stored table was written over"
     assert not records.aside_items("tenant-a"), "the copy in the account's file is cleared once a save is confirmed"
+
+
+def _work_order(user: str, order: str | None = None, quantity: float | None = None) -> list[tuple]:
+    """Write one work order to the account's own file when ``order`` is given. Return all of them."""
+    with records.acting_for(user):
+        conn = records.connect_records()
+        try:
+            if order is not None:
+                conn.execute("INSERT OR REPLACE INTO mes_work_orders(work_order, quantity) VALUES(?, ?)", (order, quantity))
+                conn.commit()
+            return conn.execute("SELECT work_order, quantity FROM mes_work_orders ORDER BY 1").fetchall()
+        finally:
+            conn.close()
+
+
+def _open(edge, monkeypatch, user: str = "tenant-a") -> dict:
+    values = _signed_in(edge, monkeypatch, user)
+    result = wp.restore_user_workspace(user, values)
+    values[wp.LOADED_FOR] = user
+    with records.acting_for(user):
+        records.create_record_tables()
+    return values
+
+
+def _stored_quantities(edge, user: str = "tenant-a") -> set[float]:
+    """Every quantity of WO-1 anywhere in the stored workspace, in the table and in set-aside versions."""
+    found = set()
+    for key, item in edge.state(user).items():
+        if key.startswith("records:mes_work_orders"):
+            found |= {row[2] for row in records._read_rows(records._unpack(item))[1] if "WO-1" in row}
+        elif key.startswith(EARLIER_PREFIX):
+            held = json.loads(item["value"])
+            found |= {row[2] for row in records._read_rows(records._unpack(held))[1] if "WO-1" in row}
+    return found
+
+
+def test_a_value_entered_again_survives_a_conflict_and_opening_the_newer_version(edge, monkeypatch):
+    """R2-02. This server lost the account's file; the customer typed WO-1 again; another device stored a newer one.
+
+    Working: the other device stored 2. The customer typed 300. The save is refused as a conflict, and 2 is
+    shown. 300 must still be recoverable after "Open the newer version" (which empties the session) and
+    after the next confirmed save.
+    """
+    from workspace_recovery import clear_workspace_values
+
+    first = _open(edge, monkeypatch)
+    _work_order("tenant-a", "WO-1", 1)
+    first["note"] = "one"
+    assert wp.save_user_workspace("tenant-a", first)
+    other = _open(edge, monkeypatch)  # Another device opens the stored workspace and stores its own change.
+    _work_order("tenant-a", "WO-1", 2)
+    other["note"] = "two"
+    assert wp.save_user_workspace("tenant-a", other)
+
+    shutil.rmtree(records.RECORDS_DIR)  # This server's file for the account is gone (a redeploy).
+    with records.acting_for("tenant-a"):
+        records.create_record_tables()
+    _work_order("tenant-a", "WO-1", 300)
+    monkeypatch.setattr(durable_account_store, "st", types.SimpleNamespace(session_state=first))
+    first["note"] = "three"
+    assert not wp.save_user_workspace("tenant-a", first)
+    assert first[wp.SAVE_STATUS]["state"] == "conflict"
+
+    clear_workspace_values(first)  # What "Open the newer version" does.
+    wp.restore_user_workspace("tenant-a", first)
+    first[wp.LOADED_FOR] = "tenant-a"
+    assert _work_order("tenant-a") == [("WO-1", 2.0)], "the newer version is the one in use"
+    shown = {rows.values.tolist()[0][2] for _, rows in wp.earlier_versions(first).values()}
+    assert shown == {300.0}, "the value typed again must be offered as an earlier version"
+
+    first["note"] = "four"
+    assert wp.save_user_workspace("tenant-a", first), first[wp.SAVE_STATUS]
+    assert _stored_quantities(edge) == {2.0, 300.0}
+
+
+def test_two_tabs_on_one_server_keep_the_latest_record_after_a_conflict(edge, monkeypatch):
+    """Both tabs use the account's one file here, so the record typed last stays; the older one is not brought back."""
+    from workspace_recovery import clear_workspace_values
+
+    first = _open(edge, monkeypatch)
+    _work_order("tenant-a", "WO-1", 1)
+    first["note"] = "one"
+    assert wp.save_user_workspace("tenant-a", first)
+    other = _open(edge, monkeypatch)
+    _work_order("tenant-a", "WO-1", 2)
+    other["note"] = "two"
+    assert wp.save_user_workspace("tenant-a", other)
+
+    monkeypatch.setattr(durable_account_store, "st", types.SimpleNamespace(session_state=first))
+    _work_order("tenant-a", "WO-1", 300)
+    first["note"] = "three"
+    assert not wp.save_user_workspace("tenant-a", first)
+    assert first[wp.SAVE_STATUS]["state"] == "conflict"
+
+    clear_workspace_values(first)
+    wp.restore_user_workspace("tenant-a", first)
+    first[wp.LOADED_FOR] = "tenant-a"
+    assert _work_order("tenant-a") == [("WO-1", 300.0)]
+    first["note"] = "four"
+    assert wp.save_user_workspace("tenant-a", first), first[wp.SAVE_STATUS]
+    assert _stored_quantities(edge) == {300.0}
+
+
+def _earlier_page():
+    import workspace_recovery
+
+    workspace_recovery.render_earlier_versions()
+
+
+def _table(rows: int) -> dict:
+    return records._pack_table(["id", "reason"], [(i, f"r{i}") for i in range(rows)])
+
+
+def test_an_account_page_view_opens_no_earlier_version_until_asked(edge, monkeypatch):
+    """R2-03. Every view of the page used to unpack and parse every earlier version.
+
+    Working: 3 versions are listed, so a view that opened them would call ``_unpack`` 3 times. It must call it 0
+    times; opening one calls it once; a table of 250 rows shows the first 200 and says that it has 250.
+    """
+    kept = keep_aside({"records:mes_a": _table(250), "records:mes_b": _table(2), "records:mes_c": _table(3)}, EARLIER_PREFIX)
+    opened = []
+    real = records._unpack
+    monkeypatch.setattr(records, "_unpack", lambda *a, **k: opened.append(1) or real(*a, **k))
+    at = AppTest.from_function(_earlier_page, default_timeout=60)
+    at.session_state[wp.UNREAD_ITEMS] = kept
+    at.run()
+    assert not at.exception and len(at.button) == 6  # An Open and a Remove button for each of the three
+    assert not opened and not at.dataframe
+    first = next(i for i, name in enumerate(wp.earlier_version_names({wp.UNREAD_ITEMS: kept}).values()) if name == "mes_a")
+    at.button(key=f"_workspace_open_earlier_{first}").click().run()
+    assert not at.exception and len(opened) == 1
+    assert len(at.dataframe[0].value) == 200 and any("250 records" in m.value and "first 200" in m.value for m in at.markdown)
+
+
+def test_a_damaged_earlier_version_does_not_break_the_page_or_sign_in(edge, monkeypatch):
+    """R2-03. One damaged earlier version raised an uncaught error on the page. It must be listed and removable."""
+    kept = keep_aside({"records:mes_good": _table(2)}, EARLIER_PREFIX)
+    kept["earlier:records:mes_bad#00000000"] = {"__type__": "kept", "value": json.dumps({"__type__": "records", "value": "x"})}
+    kept["earlier:records:mes_worse#11111111"] = {"__type__": "kept", "value": "{not json"}
+    at = AppTest.from_function(_earlier_page, default_timeout=60)
+    at.session_state[wp.UNREAD_ITEMS] = kept
+    at.run()
+    assert not at.exception and len(at.button) == 6
+    names = wp.earlier_version_names({wp.UNREAD_ITEMS: kept})
+    bad = [i for i, name in enumerate(names.values()) if name == "mes_bad"][0]
+    at.button(key=f"_workspace_open_earlier_{bad}").click().run()
+    assert not at.exception and "damaged" in " ".join(e.value for e in at.error)
+    at.button(key=f"_workspace_remove_earlier_{bad}").click().run()
+    assert not at.exception and "earlier:records:mes_bad#00000000" not in at.session_state[wp.UNREAD_ITEMS]
+    assert [name for name, _ in wp.earlier_versions({wp.UNREAD_ITEMS: kept}).values()] == ["mes_good"]
+
+    # A later sign-in reads the names of what is waiting; text that is not JSON must not stop it.
+    edge.stored["tenant-a"] = (json.dumps({"my_note": "x", **{k: v for k, v in kept.items()}}), "r1")
+    values = _signed_in(edge, monkeypatch)
+    result = wp.restore_user_workspace("tenant-a", values)
+    assert result.status == "loaded" and set(result.replaced) == {"mes_good", "mes_bad", "mes_worse"}
+
+
+def test_the_customer_is_told_when_their_version_of_a_table_was_set_aside(monkeypatch):
+    """Found in review. When this server had lost the file, 'Open the newer version' replaced the records silently."""
+    import workspace_recovery
+
+    def page():
+        import workspace_recovery as wr
+
+        wr.restore_after_sign_in("tenant-a")
+
+    monkeypatch.setattr(
+        workspace_recovery, "restore_user_workspace", lambda user, state: wp.RestoreResult("loaded", (), (), ("mes_work_orders",)))
+    at = AppTest.from_function(page, default_timeout=30)
+    at.session_state["authenticated"], at.session_state["current_user"] = True, "tenant-a"
+    at.run()
+    warning = " ".join(w.value for w in at.warning)
+    assert not at.exception and "mes_work_orders" in warning and "Earlier versions of records" in warning
+
+
+def test_a_version_with_duplicate_column_names_is_listed_as_damaged_not_a_crash():
+    held = records._pack_table(["id", "id"], [(1, 2)])
+    kept = keep_aside({"records:mes_dup": held}, EARLIER_PREFIX)
+    with pytest.raises(ValueError, match="damaged"):
+        wp.open_earlier_version({wp.UNREAD_ITEMS: kept}, next(iter(kept)))
+
+
+def test_only_the_first_fifty_earlier_versions_are_listed():
+    """Each name is only about 30 bytes of stored text, so the list itself must be bounded."""
+    kept = {}
+    for number in range(60):
+        kept.update(keep_aside({f"records:mes_t{number:02d}": _table(1)}, EARLIER_PREFIX))
+    at = AppTest.from_function(_earlier_page, default_timeout=60)
+    at.session_state[wp.UNREAD_ITEMS] = kept
+    at.run()
+    assert not at.exception and len(at.button) == 100  # An Open and a Remove button for each of 50
+    assert any("Showing 50 of 60" in c.value for c in at.caption)
+
+
+def test_a_record_set_aside_by_a_save_in_the_same_session_is_reported_on_that_save(edge, monkeypatch):
+    """Found in review. This server's file is lost while the customer works; they type WO-1 again; the save merges
+    the stored version in and set theirs aside, and said only 'saved'."""
+    first = _open(edge, monkeypatch)
+    _work_order("tenant-a", "WO-1", 1)
+    first["note"] = "one"
+    assert wp.save_user_workspace("tenant-a", first)
+    shutil.rmtree(records.RECORDS_DIR)
+    with records.acting_for("tenant-a"):
+        records.create_record_tables()
+    _work_order("tenant-a", "WO-1", 300)
+    first["note"] = "two"
+    assert wp.save_user_workspace("tenant-a", first), first[wp.SAVE_STATUS]
+    message = first[wp.SAVE_STATUS]["message"]
+    assert "mes_work_orders" in message and "Earlier versions of records" in message
+    assert _stored_quantities(edge) == {1.0, 300.0}, "both versions are stored"
+
+
+def test_the_set_aside_notice_survives_a_failed_first_save(edge, monkeypatch):
+    """Found in review. The names of the tables set aside were a local variable, so a failed first save lost the notice."""
+    first = _open(edge, monkeypatch)
+    _work_order("tenant-a", "WO-1", 1)
+    first["note"] = "one"
+    assert wp.save_user_workspace("tenant-a", first)
+    shutil.rmtree(records.RECORDS_DIR)
+    with records.acting_for("tenant-a"):
+        records.create_record_tables()
+    _work_order("tenant-a", "WO-1", 300)
+    first["note"] = "two"
+    edge.fail.add("workspace_save")
+    assert not wp.save_user_workspace("tenant-a", first)
+    edge.fail.clear()
+    first["note"] = "three"
+    assert wp.save_user_workspace("tenant-a", first), first[wp.SAVE_STATUS]
+    assert "mes_work_orders" in first[wp.SAVE_STATUS]["message"]
+    first["note"] = "four"
+    assert wp.save_user_workspace("tenant-a", first)
+    assert "mes_work_orders" not in first[wp.SAVE_STATUS]["message"], "said once, after the confirmed save"

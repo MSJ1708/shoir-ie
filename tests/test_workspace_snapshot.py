@@ -184,7 +184,8 @@ def test_earlier_versions_are_left_out_before_anything_in_use():
 
 def test_a_small_snapshot_cannot_reserve_much_memory():
     wide = {"__type__": "ndarray", "value": ["w" * 1000] + [""] * 50_000, "dtype": "<U1000", "shape": [50_001]}
-    empty = {"__type__": "dataframe", "exact": 1, "value": json.dumps({"columns": [], "index": [], "data": []}),
+    # The column labels are listed, as the writer does; a range that is longer than its labels is refused.
+    empty = {"__type__": "dataframe", "exact": 1, "value": json.dumps({"columns": list(range(15_000)), "index": [], "data": []}),
              "dtypes": ["object"] * 15_000, "index": {"names": [None], "range": [0, 0, 1]},
              "columns": {"names": [None], "range": [0, 15_000, 1]}}
     old = {"__type__": "dataframe", "value": json.dumps({"columns": list(range(15_000)), "index": [], "data": []})}
@@ -276,3 +277,101 @@ def test_an_earlier_version_stays_when_leaving_out_a_large_value_is_enough():
     text, too_large, *_ = snapshot.build_snapshot({"big": "y" * 5000, "small": "z"}, snapshot.is_identity_key, 1200, earlier)
     assert too_large == ["big"], too_large
     assert next(iter(earlier)) in text
+
+
+def test_a_stored_table_with_short_rows_is_refused_before_it_is_padded():
+    """R2-03. One wide row and many empty rows is a few KB; read as a table it was rows x columns cells.
+
+    Working: 1,000 columns x 2,000 rows = 2,000,000 cells (about 150 MB when read) from a 27 KB value.
+    """
+    columns, rows = 1_000, 2_000
+    body = {"columns": list(range(columns)), "index": list(range(rows)), "data": [[0] * columns] + [[] for _ in range(rows - 1)]}
+    stored = {"__type__": "dataframe", "value": json.dumps(body)}
+    assert len(stored["value"]) < 30_000
+    ctr = snapshot._columns_left.set([snapshot.MAX_COLUMNS])
+    try:
+        with pytest.raises(snapshot.Unsupported):
+            snapshot._unpack_legacy_frame(stored)
+        full = {**stored, "value": json.dumps({**body, "data": [[0] * columns for _ in range(3)], "index": [0, 1, 2]})}
+        assert snapshot._unpack_legacy_frame(full).shape == (3, columns)
+    finally:
+        snapshot._columns_left.reset(ctr)
+
+
+def test_a_stored_table_with_no_rows_but_a_long_index_is_refused_before_it_is_padded():
+    """R2-03, found in review. An empty ``data`` list has no short row to find, but 2,000 index entries x 1,000
+    columns would still be padded to 2,000,000 cells. A frame with no columns and four rows is real and still opens."""
+    columns, rows = 1_000, 2_000
+    bomb = {"__type__": "dataframe", "value": json.dumps({"columns": list(range(columns)), "index": list(range(rows)), "data": []})}
+    no_columns = {"__type__": "dataframe", "value": json.dumps({"columns": [], "index": [0, 1, 2, 3], "data": []})}
+    ctr = snapshot._columns_left.set([snapshot.MAX_COLUMNS])
+    try:
+        with pytest.raises(snapshot.Unsupported):
+            snapshot._unpack_legacy_frame(bomb)
+        assert snapshot._unpack_legacy_frame(no_columns).shape == (4, 0)
+    finally:
+        snapshot._columns_left.reset(ctr)
+
+
+def test_a_nested_row_index_is_refused_before_one_row_is_repeated():
+    """Found in review. One row and an index holding one list of 2,000 entries: pandas repeats the row 2,000 times."""
+    columns, rows = 1_000, 2_000
+    body = {"columns": list(range(columns)), "index": [list(range(rows))], "data": [[0] * columns]}
+    ctr = snapshot._columns_left.set([snapshot.MAX_COLUMNS])
+    try:
+        with pytest.raises(snapshot.Unsupported):
+            snapshot._unpack_legacy_frame({"__type__": "dataframe", "value": json.dumps(body)})
+    finally:
+        snapshot._columns_left.reset(ctr)
+
+
+def test_a_multi_index_with_labels_of_different_lengths_is_refused_before_it_is_padded():
+    """Found in review. ``MultiIndex.from_tuples`` pads short labels to the widest, so uneven labels cost wide x many."""
+    details = {"names": [None, None], "multi": True}
+    uneven = [["a", "b"]] + [["x"]] * 3
+    with pytest.raises(snapshot.Unsupported):
+        snapshot._rebuild_index(uneven, details)
+    even = snapshot._rebuild_index([["a", "b"], ["c", "d"]], details)
+    assert list(even) == [("a", "b"), ("c", "d")]
+
+
+def test_a_range_index_must_be_as_long_as_the_rows_it_labels():
+    """Found in review. A range of 100,000,000 with no rows is a 0.2 KB value that became a 100-million-row frame."""
+    details = {"names": [None], "range": [0, 100_000_000, 1]}
+    with pytest.raises(snapshot.Unsupported):
+        snapshot._rebuild_index([], details)
+    assert list(snapshot._rebuild_index([0, 1, 2], {"names": [None], "range": [0, 3, 1]})) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("name", ["S", "U", "V", "<U0", "bytes", "<S0", "|V0"])
+def test_text_and_bytes_types_with_no_width_are_refused_for_columns(name):
+    """Found in review. A type with no width takes the width of the longest cell for every cell."""
+    with pytest.raises(ValueError):
+        snapshot._data_type(name)
+    for fine in ("object", "int64", "float64", "bool", "str", "datetime64[ns]", "category"):
+        assert snapshot._data_type(fine) == fine
+
+
+def test_an_array_of_text_is_charged_the_width_of_its_longest_text():
+    """Found in review. 30,000 one-letter cells and one of 100,000 letters, stored as type "U", became 12 GB.
+
+    Working: the width is 4 bytes x 100,000 = 400,000 per cell, x 30,001 cells = 12.0 GB, against an allowance of
+    64 bytes per cell plus 16 per letter: 64 x 30,001 + 16 x 130,000 = about 4 MB.
+    """
+    items = ["a"] * 30_000 + ["x" * 100_000]
+    with pytest.raises(ValueError):
+        snapshot.unpack({"__type__": "ndarray", "dtype": "U", "shape": [len(items)], "value": items})
+    ok = snapshot.unpack({"__type__": "ndarray", "dtype": "<U3", "shape": [3], "value": ["a", "bb", "ccc"]})
+    assert ok.tolist() == ["a", "bb", "ccc"]
+
+
+def test_the_levels_of_a_multi_index_are_counted_against_the_column_allowance():
+    """Found in review. One label of 100,000 parts with 100,000 names built 100,000 levels (15 s)."""
+    ctr = snapshot._columns_left.set([snapshot.MAX_COLUMNS])
+    try:
+        with pytest.raises(snapshot.Unsupported):
+            snapshot._rebuild_index([], {"names": [None] * 100_000, "multi": True})
+        two = snapshot._rebuild_index([["a", "b"]], {"names": [None, None], "multi": True})
+        assert list(two) == [("a", "b")]
+    finally:
+        snapshot._columns_left.reset(ctr)

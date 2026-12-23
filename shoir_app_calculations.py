@@ -24,6 +24,7 @@ from shoir_optimization import pareto_mask
 from shoir_target_engines import (
     _finite_number,
     _solver_outcome,
+    IRR_SEARCH_PCT,
     analyze_engineering_economics,
     calculate_carbon_emissions,
     optimize_supply_chain_network,
@@ -285,13 +286,16 @@ def discounted_payback(cash_flows: Sequence[float], rate_pct: float) -> float | 
         raise ValueError("Discount rate must be greater than -100 percent.")
     if not flows or flows[0] >= 0:
         raise ValueError("Payback needs an investment: the year 0 cash flow must be negative.")
+    values = [flow / (1.0 + rate) ** year for year, flow in enumerate(flows)]
+    # A balance of exactly zero can be left a hair away from it by rounding. The slack is a few unit roundings of the
+    # sum of the sizes: 16 here, because each discounted value also carries the error of a power and a division.
+    slack = 16 * 2.0 ** -52 * math.fsum(abs(value) for value in values)
     total, payback = 0.0, None
-    for year, flow in enumerate(flows):
-        discounted = flow / (1.0 + rate) ** year
-        if total < 0 <= total + discounted:
-            payback = (year - 1) - total / discounted
+    for year, discounted in enumerate(values):
+        if total < -slack and total + discounted >= -slack:
+            payback = (year - 1) + min(1.0, -total / discounted)
         total += discounted
-        if total < 0:
+        if total < -slack:
             payback = None
     return payback
 
@@ -325,7 +329,7 @@ def investment_measures(rows: Sequence[Mapping[str, Any]], rate_pct: float) -> d
     elif changes > 1:
         irr_note = f"IRR is not calculated: the cash flows change sign {changes} times, so more than one rate can fit. Use NPV."
     else:
-        irr_note = "IRR is not calculated: it lies outside -99% to 1,000%."
+        irr_note = f"IRR is not calculated: it lies outside {IRR_SEARCH_PCT[0]:,.0f}% to {IRR_SEARCH_PCT[1]:,.0f}%."
     payback, payback_note = None, ""
     if flows[0] >= 0:
         payback_note = "Payback needs an investment: the year 0 cash flow must be negative."

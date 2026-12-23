@@ -16,6 +16,7 @@ import math
 import re
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 from shoir_records import connect_records
@@ -115,6 +116,21 @@ CREATE TABLE IF NOT EXISTS shoir_value_financial_bridges (
 );
 """
 
+_FLASH = "_ve_flash"
+# What the app itself writes as a source when the customer typed none. It is not the customer's own evidence.
+_BUILT_IN_SOURCES = {"", "reference planning benchmark", "reference planning estimate"}
+
+
+def _own_source(source: Any) -> bool:
+    return str(source or "").strip().casefold() not in _BUILT_IN_SOURCES
+
+
+def _new_id(prefix: str, *parts: Any) -> str:
+    """A time-stamped id. A random part keeps two saves of the same values in the same second apart."""
+    digest = hashlib.sha256("|".join(map(str, (*parts, uuid.uuid4().hex))).encode("utf-8")).hexdigest()[:10].upper()
+    return f"{prefix}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{digest}"
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -209,8 +225,41 @@ def calculate_financial_bridge(baseline_cost: float, post_cost: float, implement
     payback = (implementation / (annualized_operational / 12.0)) if annualized_operational > 0 and implementation > 0 else None
     return {"verified_period_benefit": verified_period, "annualized_operational_benefit": annualized_operational, "annual_net_benefit": annual_net, "roi_percent": roi, "payback_months": payback}
 
+def financial_bridge_roi(implementation_cost: Any, stored_roi: Any) -> float | None:
+    """The ROI of a stored bridge, or None when it is not defined.
+
+    The table keeps 0.0 for an undefined ROI because its column cannot hold NULL. A bridge with no implementation
+    cost has no ROI, so a reader must use this and never show the stored 0.0.
+    """
+    return None if _safe_float(implementation_cost, 0.0) <= 0 else _safe_float(stored_roi, 0.0)
+
+
+def save_financial_bridge(
+    bridge_id: str, owner: str, module: str, baseline_cost: float, post_cost: float, implementation: float,
+    frequency: float, bridge: dict[str, float | None], source: str,
+) -> None:
+    """Store one financial bridge in the account's own file. Only the source is kept, not an evidence state. An undefined ROI is stored as 0.0: read it with financial_bridge_roi."""
+    with connect_records(DB_PATH, timeout=30) as conn:
+        conn.execute(
+            """INSERT INTO shoir_value_financial_bridges
+               (bridge_id,owner,module,baseline_cost,post_cost,implementation_cost,verified_economic_benefit,
+                frequency_per_year,annualized_operational_benefit,annual_net_benefit,roi_percent,payback_months,
+                currency,source,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                bridge_id, owner, module, float(baseline_cost), float(post_cost), float(implementation),
+                float(bridge["verified_period_benefit"]), float(frequency),
+                float(bridge["annualized_operational_benefit"]), float(bridge["annual_net_benefit"]),
+                float(bridge["roi_percent"] or 0.0),
+                float(bridge["payback_months"]) if bridge["payback_months"] is not None else None,
+                "SAR", source.strip()[:300] or "Reference planning estimate", _now(),
+            ),
+        )
+        conn.commit()
+
+
 def record_time_snapshot(owner: str, module: str, task: str, values: dict[str, Any], source: str) -> str:
-    snapshot_id = "VE-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + hashlib.sha256(f"{owner}|{module}|{task}|{_now()}".encode("utf-8")).hexdigest()[:10].upper()
+    snapshot_id = _new_id("VE", owner, module, task)
     with connect_records(DB_PATH, timeout=30) as conn:
         conn.execute(
             "INSERT INTO shoir_value_snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -274,6 +323,8 @@ def render_value_receipt(module: str, username: str) -> None:
     started = _safe_float(run.get("started_at"), 0.0)
     if started <= 0:
         return
+    if flash := st.session_state.pop(_FLASH, None):
+        st.success(flash)  # The save that set it ended with a rerun.
     elapsed = max(0.0, time.perf_counter() - started)
 
     profile = task_profile(module)
@@ -284,7 +335,7 @@ def render_value_receipt(module: str, username: str) -> None:
         bool(saved)
         and _safe_float(saved.get("baseline_minutes"), 0.0) > 0
         # Older saves kept the built-in reference text as the source: that is not the customer's own figure.
-        and str(saved.get("source") or "").strip() not in {"", "Reference planning benchmark"}
+        and _own_source(saved.get("source"))
     )
     traditional_minutes = _safe_float(saved.get("baseline_minutes", profile["baseline_minutes"]))
     traditional_hours = traditional_minutes / 60.0
@@ -345,7 +396,7 @@ def render_value_receipt(module: str, username: str) -> None:
             baseline_input = b1.number_input("Traditional task time (minutes)", min_value=0.0, value=float(traditional_minutes), step=5.0, key=key+"_baseline")
             freq_input = b2.number_input("Tasks / studies per year", min_value=1.0, value=float(studies), step=1.0, key=key+"_frequency")
             hourly_input = b3.number_input(f"Loaded engineering value / hour ({currency})", min_value=0.0, value=float(hourly), step=10.0, key=key+"_hourly")
-            source_input = st.text_input("Traditional-time source / reference", value=str(saved.get("source", "")), key=key+"_source")
+            source_input = st.text_input("Traditional-time source / reference", value=str(saved.get("source", "")) if _own_source(saved.get("source")) else "", key=key+"_source")
             save_input = st.form_submit_button("Save value baseline", type="primary", use_container_width=True)
         if save_input:
             with connect_records(DB_PATH, timeout=30) as conn:
@@ -363,7 +414,7 @@ def render_value_receipt(module: str, username: str) -> None:
                      source_input.strip()[:300] or "Entered by the customer", _now()),
                 )
                 conn.commit()
-            st.success("Value baseline saved for this module.")
+            st.session_state[_FLASH] = "Value baseline saved for this module."
             st.rerun()
 
     if not has_own_baseline:
@@ -411,6 +462,13 @@ def render_value_pulse(module: str, username: str) -> None:
     ensure_value_evidence_db()
     render_value_receipt(module, username)
 
+def _financial_evidence_state() -> str:
+    """The state chosen under the save form, but only once a source is typed. Without one it is a reference estimate."""
+    chosen = st.session_state.get("ve_fin_state", "Reference estimate")
+    has_source = bool(str(st.session_state.get("ve_fin_source") or "").strip())
+    return chosen if chosen == "Reference estimate" or has_source else "Reference estimate"
+
+
 def render_value_evidence_engine(owner: str, current_module: str = "Venture Studio") -> None:
     """Full professional evidence workspace for Venture Studio."""
     ensure_value_evidence_db()
@@ -419,6 +477,8 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     saved = _saved_baseline(owner, module) or {}
     current = dict(profile)
     current.update(saved)
+    if flash := st.session_state.pop(_FLASH, None):
+        st.success(flash)  # Shown on the view after the save, because the save ends with a rerun.
     st.markdown("### 💎 Value Evidence Engine")
     st.caption("Convert engineering improvement into customer-specific, evidence-backed time and financial value. Reference estimates are separated from measured evidence.")
     st.markdown(
@@ -442,10 +502,10 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     c1.metric("Hours saved / study", f"{tv['hours_saved']:,.2f} h")
     c2.metric("Annual capacity released", f"{tv['annual_capacity_hours']:,.1f} h")
     c3.metric("Annual time value", f"SAR {tv['annual_time_value']:,.0f}")
-    c4.metric("Evidence status", "Customer-calibrated" if saved else "Reference estimate")
+    c4.metric("Evidence status", "Own baseline recorded" if saved and _own_source(saved.get("source")) else "Reference estimate")
 
     st.markdown("#### 2 · Financial value")
-    st.code("Verified Economic Benefit = Baseline Cost − Post-Deployment Cost − Implementation Cost", language="text")
+    st.code("Economic Benefit = Baseline Cost − Post-Deployment Cost − Implementation Cost", language="text")
     f1, f2, f3, f4 = st.columns(4)
     baseline_cost = f1.number_input("Baseline cost / period (SAR)", min_value=0.0, value=0.0, step=100.0, key="ve_fin_baseline")
     post_cost = f2.number_input("Post-deployment cost / period (SAR)", min_value=0.0, value=0.0, step=100.0, key="ve_fin_post")
@@ -453,22 +513,26 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     financial_freq = f4.number_input("Periods per year", min_value=1.0, value=float(freq), step=1.0, key="ve_fin_freq")
     fb = calculate_financial_bridge(baseline_cost, post_cost, implementation, financial_freq)
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Verified benefit / period", f"SAR {fb['verified_period_benefit']:,.0f}")
+    m1.metric("Benefit / period (as entered)", f"SAR {fb['verified_period_benefit']:,.0f}")
     m2.metric("Annualized operating benefit", f"SAR {fb['annualized_operational_benefit']:,.0f}")
     m3.metric("Annual net benefit", f"SAR {fb['annual_net_benefit']:,.0f}")
     m4.metric("ROI", f"{fb['roi_percent']:,.1f}%" if fb["roi_percent"] is not None else "N/A")
     m5.metric("Payback", f"{fb['payback_months']:,.1f} months" if fb["payback_months"] is not None else "N/A")
+    st.caption(
+        "These figures come from the values typed above. Evidence status: "
+        f"{_financial_evidence_state()}. A source is recorded only when you save the bridge below."
+    )
 
     if baseline_cost or post_cost or implementation:
         bridge = pd.DataFrame({
-            "Component": ["Baseline cost", "Post-deployment cost", "Implementation cost", "Verified economic benefit"],
+            "Component": ["Baseline cost", "Post-deployment cost", "Implementation cost", "Economic benefit (as entered)"],
             "SAR": [baseline_cost, -post_cost, -implementation, fb["verified_period_benefit"]],
         })
         fig = px.bar(bridge, x="SAR", y="Component", orientation="h", text="SAR", title="Financial value bridge")
         fig.update_layout(height=320, margin=dict(l=16,r=16,t=56,b=20))
         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
 
-    with st.expander("Save verified financial bridge", expanded=False):
+    with st.expander("Save financial value bridge", expanded=False):
         bridge_source = st.text_input("Financial evidence source / reference", key="ve_fin_source")
         bridge_state = st.selectbox(
             "Financial evidence state",
@@ -479,29 +543,9 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
             if bridge_state != "Reference estimate" and not bridge_source.strip():
                 st.error("Customer measured or audited financial values require a source reference.")
             else:
-                bridge_id = "VB-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + hashlib.sha256(
-                    f"{owner}|{module}|{baseline_cost}|{post_cost}|{implementation}|{_now()}".encode("utf-8")
-                ).hexdigest()[:10].upper()
-                with connect_records(DB_PATH, timeout=30) as conn:
-                    conn.execute(
-                        """INSERT INTO shoir_value_financial_bridges
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (
-                            bridge_id, owner, module,
-                            float(baseline_cost), float(post_cost), float(implementation),
-                            float(fb["verified_period_benefit"]),
-                            float(financial_freq),
-                            float(fb["annualized_operational_benefit"]),
-                            float(fb["annual_net_benefit"]),
-                            float(fb["roi_percent"] or 0.0),
-                            float(fb["payback_months"]) if fb["payback_months"] is not None else None,
-                            "SAR",
-                            bridge_source.strip()[:300] or "Reference planning estimate",
-                            _now(),
-                        ),
-                    )
-                    conn.commit()
-                st.success(f"Financial bridge {bridge_id} saved.")
+                bridge_id = _new_id("VB", owner, module, baseline_cost, post_cost, implementation)
+                save_financial_bridge(bridge_id, owner, module, baseline_cost, post_cost, implementation, financial_freq, fb, bridge_source)
+                st.session_state[_FLASH] = f"Financial bridge {bridge_id} saved."
                 st.rerun()
 
     st.markdown("#### 3 · Industrial value scorecard")
@@ -517,7 +561,7 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
         "Inventory impact": "Measured inventory cost / level delta with source.",
         "Transport distance": "Measured route distance before vs after.",
         "Transport cost": "Measured freight cost before vs after.",
-        "Scrap & rework value": "Verified scrap/rework cost delta.",
+        "Scrap & rework value": "Scrap/rework cost delta, with its source.",
         "Downtime exposure": "Measured downtime cost exposure before vs after.",
         "Energy consumption": "Measured kWh baseline vs post.",
         "Carbon impact": "Measured kgCO2e baseline vs post.",
@@ -546,7 +590,7 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
                 snapshot_values = dict(tv)
                 snapshot_values["currency"] = "SAR"
                 snapshot_id = record_time_snapshot(owner, module, profile["task"], snapshot_values, source.strip() or "Reference planning benchmark")
-                st.success(f"Value snapshot {snapshot_id} saved with its evidence state.")
+                st.session_state[_FLASH] = f"Value snapshot {snapshot_id} saved with its source."
                 st.rerun()
 
     st.caption("Reference task times are planning assumptions until replaced with customer baseline data. Financial values remain customer-specific; ROI and payback are not reported as verified until the underlying costs and source evidence are supplied.")

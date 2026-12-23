@@ -99,7 +99,7 @@ Shoir-IE encourages a baseline-first approach. Example formulas include:
 
 - **Hours saved per study** = baseline study time − Shoir-IE study time
 - **Annual capacity released** = hours saved per study × comparable studies per year
-- **Verified economic benefit** = baseline cost − post-deployment cost − implementation cost
+- **Economic benefit** (as entered; only its source is saved with it) = baseline cost − post-deployment cost − implementation cost
 
 A credible customer result should identify the source, measurement window, assumptions, implementation cost, confidence or limitations, and who verified it. Estimates remain estimates until the before/after evidence supports the claim.
 

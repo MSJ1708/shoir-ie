@@ -17,6 +17,7 @@ import base64
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -537,6 +538,13 @@ def read_table(item: Any) -> tuple[list[str], list[list[Any]]]:
     """Return the columns and rows of a table in stored form."""
     columns, rows = _read_rows(_unpack(item))
     return columns, list(rows)
+
+
+def read_table_preview(item: Any, limit: int) -> tuple[list[str], list[list[Any]], int]:
+    """Return the columns, the first ``limit`` rows and the number of rows, without turning every row into objects."""
+    raw = _unpack(item)
+    columns, rows = _read_rows(raw)
+    return columns, list(itertools.islice(rows, max(0, limit))), max(0, raw.count(b"\n"))
 
 
 def create_record_tables() -> None:
