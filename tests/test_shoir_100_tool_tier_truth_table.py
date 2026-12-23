@@ -25,19 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "docs" / "SHOIR_100_TOOL_IMPLEMENTATION_MATRIX.csv"
 ORDINARY_TIERS = ("Starter", "Mid-Tier Pro", "Professional", "Enterprise", "Enterprise Plus")
 ALL_TIERS = (*ORDINARY_TIERS, "Research Pack")
-RESEARCH_INHERITED_TIERS = {
-    "Starter",
-    "Mid-Tier Pro",
-    "Professional",
-    "Enterprise",
-    "Research Pack",
-}
+RESEARCH_PACK_ALONE = {"Starter", "Research Pack"}
 
 
 def expected_access(current: str, required: str) -> bool:
     """Independent package truth table; Research Pack is an add-on, not tier six."""
     if current == "Research Pack":
-        return required in RESEARCH_INHERITED_TIERS
+        return required in RESEARCH_PACK_ALONE
     if required == "Research Pack":
         return False
     return ORDINARY_TIERS.index(current) >= ORDINARY_TIERS.index(required)

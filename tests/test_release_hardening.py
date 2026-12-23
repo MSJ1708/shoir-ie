@@ -207,7 +207,7 @@ def test_subscription_navigation_matches_declared_platform_tiers():
     professional = mid_tier | set(direct_items("professional_features", app_source))
     enterprise = professional | set(direct_items("tier3_features", app_source))
     enterprise_plus = enterprise | set(direct_items("tier4_features", app_source))
-    research = enterprise | set(direct_items("research_pack_features", app_source))
+    research = starter | set(direct_items("research_pack_features", app_source))
     available_by_tier = {
         "Starter": starter,
         "Mid-Tier Pro": mid_tier,

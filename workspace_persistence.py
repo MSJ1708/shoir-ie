@@ -30,6 +30,7 @@ from durable_account_store import (
 )
 from shoir_records import (
     SNAPSHOT_PREFIX,
+    Restored,
     account_lock,
     digests,
     export_records,
@@ -37,9 +38,18 @@ from shoir_records import (
     import_records,
     mark_stored,
     note_sent,
+    read_table,
     stored_version,
 )
-from workspace_snapshot import build_snapshot, is_identity_key, keep_unread, read_snapshot, reopen_kept
+from workspace_snapshot import (
+    EARLIER_PREFIX,
+    build_snapshot,
+    earlier_records,
+    is_identity_key,
+    keep_aside,
+    read_snapshot,
+    reopen_kept,
+)
 
 # The edge function refuses more than 8 MiB. Stay below it so that an oversized
 # table is left out and named here, not rejected together with everything else.
@@ -55,7 +65,8 @@ _RECORDS = "_workspace_records"
 class RestoreResult:
     status: str  # "loaded", "empty" or "failed"
     unread: tuple[str, ...] = field(default=())
-    replaced: tuple[str, ...] = field(default=())  # Record tables changed both here and in the stored workspace.
+    combined: tuple[str, ...] = field(default=())  # Record tables changed both here and in the stored workspace.
+    replaced: tuple[str, ...] = field(default=())  # Those in which one record had two versions.
 
 
 _STATE_TABLE_SQL = """
@@ -308,7 +319,10 @@ def _workspace_change_signature(session_state: MutableMapping[str, Any]) -> str:
     return hashlib.sha1("\n".join(sorted(parts)).encode("utf-8", errors="replace")).hexdigest()
 
 def _names(keys: list[str]) -> str:
-    names = [key.removeprefix(SNAPSHOT_PREFIX) for key in keys]
+    names = [
+        f"the earlier version of {key.removeprefix(EARLIER_PREFIX + SNAPSHOT_PREFIX).rpartition('#')[0]}"
+        if key.startswith(EARLIER_PREFIX) else key.removeprefix(SNAPSHOT_PREFIX) for key in keys
+    ]
     return ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
 
 
@@ -334,17 +348,35 @@ def _current_records(username: str, session_state: MutableMapping[str, Any]) -> 
     return records
 
 
-def _open_payload(username: str, stored: str | None) -> tuple[dict[str, Any], dict[str, Any], list[str], list[str]]:
-    """Bring the stored records into the account's file. Return the payload, kept items, unread tables and replaced tables."""
+def _open_payload(username: str, stored: str | None) -> tuple[dict[str, Any], dict[str, Any], Restored]:
+    """Bring the stored records into the account's file. Return the payload, the kept items and the outcome."""
     payload = json.loads(stored) if stored else {}
     if not isinstance(payload, dict):
         raise ValueError("The saved workspace is not a JSON object.")
     payload, kept = reopen_kept(payload)
-    unread, replaced = import_records(username, {
+    outcome = import_records(username, {
         key[len(SNAPSHOT_PREFIX):]: item for key, item in payload.items() if key.startswith(SNAPSHOT_PREFIX)
     })
-    kept.update(keep_unread({SNAPSHOT_PREFIX + table: item for table, item in {**unread, **replaced}.items()}))
-    return payload, kept, sorted(unread), sorted(replaced)
+    kept.update(keep_aside({SNAPSHOT_PREFIX + table: item for table, item in outcome.unread.items()}))
+    kept.update(keep_aside({SNAPSHOT_PREFIX + table: item for table, item in outcome.replaced.items()}, EARLIER_PREFIX))
+    return payload, kept, outcome
+
+
+def earlier_versions(session_state: MutableMapping[str, Any]) -> dict[str, tuple[str, pd.DataFrame]]:
+    """Return ``{key: (table, rows)}`` for records of which another version is in use."""
+    found = {}
+    for key, (table, item) in earlier_records(session_state.get(UNREAD_ITEMS) or {}, SNAPSHOT_PREFIX).items():
+        columns, rows = read_table(item)
+        found[key] = (table, pd.DataFrame(rows, columns=columns))
+    return found
+
+
+def remove_earlier_version(session_state: MutableMapping[str, Any], key: str) -> None:
+    """Forget one earlier version. The next save removes it from the stored workspace."""
+    session_state[UNREAD_ITEMS] = {
+        name: item for name, item in (session_state.get(UNREAD_ITEMS) or {}).items() if name != key
+    }
+    session_state.pop("_shoir_persist_change_signature", None)
 
 
 def _failure_message(exc: Exception) -> str:
@@ -394,7 +426,7 @@ def _save(username: str, session_state: MutableMapping[str, Any], db_path: str, 
         if remote_mode:
             if stored_version(username) is None:
                 # The account's file disappeared after sign-in. Saving now would remove the stored records.
-                _, kept, _, _ = _open_payload(username, peek_remote_workspace(username))
+                _, kept, _ = _open_payload(username, peek_remote_workspace(username))
                 session_state[UNREAD_ITEMS] = {**(session_state.get(UNREAD_ITEMS) or {}), **kept}
             records, records_too_large = _current_records(username, session_state)
         exported = digests(records)
@@ -409,7 +441,7 @@ def _save(username: str, session_state: MutableMapping[str, Any], db_path: str, 
             # In durable mode, never silently persist to shared/ephemeral SQLite.
             # A failed cloud write must stay a failed cloud write.
             sent = {table: name for table, name in exported.items() if SNAPSHOT_PREFIX + table not in too_large}
-            note_sent(username, exported, sent)
+            note_sent(username, sent)
             if not save_remote_workspace(username, payload):
                 raise RuntimeError("The storage service did not confirm the save.")
             mark_stored(username, exported, sent)
@@ -478,14 +510,13 @@ def restore_user_workspace(
             if remote_mode:
                 _open_payload(username, None)
             return RestoreResult("empty")
-        replaced: list[str] = []
-        lost_tables: list[str] = []
+        outcome = Restored()
         if remote_mode:
-            payload, kept, lost_tables, replaced = _open_payload(username, stored)
+            payload, kept, outcome = _open_payload(username, stored)
         else:
             payload, kept = reopen_kept(json.loads(stored))
         values, unread = read_snapshot(payload, _excluded)
-        kept.update(keep_unread(unread))
+        kept.update(keep_aside(unread))
     except Exception:
         return RestoreResult("failed")
     for key, value in values.items():
@@ -494,7 +525,9 @@ def restore_user_workspace(
         session_state[key] = value
     if kept:
         session_state[UNREAD_ITEMS] = kept
-    return RestoreResult("loaded", tuple(sorted([*unread, *lost_tables])), tuple(replaced))
+    return RestoreResult(
+        "loaded", tuple(sorted([*unread, *outcome.unread])), tuple(sorted(outcome.combined)), tuple(sorted(outcome.replaced)),
+    )
 
 
 def load_user_workspace(

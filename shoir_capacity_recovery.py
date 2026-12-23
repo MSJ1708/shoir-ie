@@ -14,6 +14,8 @@ from typing import Any
 
 import pandas as pd
 
+from shoir_safe_export import excel_writer
+
 FORMULA_VERSION = "capacity-recovery/1.0.0"
 REQUIRED_COLUMNS = ("Line", "PlannedMin", "DowntimeMin", "IdealCycleSec", "TotalCount", "GoodCount")
 NUMERIC_COLUMNS = REQUIRED_COLUMNS[1:]
@@ -293,11 +295,7 @@ def build_capacity_recovery_excel(
 
     buffer = io.BytesIO()
     # Prevent CSV-supplied labels from being interpreted as formulas or URLs by Excel.
-    with pd.ExcelWriter(
-        buffer,
-        engine="xlsxwriter",
-        engine_kwargs={"options": {"strings_to_formulas": False, "strings_to_urls": False}},
-    ) as writer:
+    with excel_writer(buffer) as writer:
         line_metrics.to_excel(writer, sheet_name="Baseline Metrics", index=False)
         recovery_scenario.to_excel(writer, sheet_name="Recovery Scenario", index=False)
         pd.DataFrame([{

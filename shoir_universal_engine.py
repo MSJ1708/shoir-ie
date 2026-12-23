@@ -21,6 +21,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
 from shoir_table_checks import duplicated_rows
+from shoir_tier_capabilities import tier_allows
 
 from shoir_performance import as_frame as _perf_as_frame, quick_readiness, sample_for_plot
 
@@ -369,16 +370,13 @@ def action_gate(requested_level: str, tier: str, approved: bool = False, admin: 
     level = str(requested_level)
     if level not in ENGINE_ACTION_LEVELS:
         return {"allowed": False, "reason": "Unknown action level."}
-    tier_low = str(tier).lower()
-    if level == "Read":
-        return {"allowed": True, "reason": "Read-only inspection is available."}
-    if level in {"Analyze", "Simulate", "Recommend"}:
-        allowed = any(x in tier_low for x in ("starter", "pro", "professional", "enterprise", "research", "trial"))
-        return {"allowed": allowed, "reason": "Tier permits analytical actions." if allowed else "Current tier does not expose this action."}
+    if level in {"Read", "Analyze", "Simulate", "Recommend"}:
+        return {"allowed": True, "reason": "Included in every plan."}
+    enterprise = tier_allows(tier, "Enterprise")
     if level == "Prepare":
-        return {"allowed": ("enterprise" in tier_low or "research" in tier_low), "reason": "Preparation is governed by tier."}
+        return {"allowed": enterprise, "reason": "Included in your plan." if enterprise else "Preparing an action needs the Enterprise plan."}
     if level == "Execute":
-        return {"allowed": bool(approved and ("enterprise" in tier_low or admin)), "reason": "Execution requires explicit approval and an enterprise/admin context."}
+        return {"allowed": bool(approved and (enterprise or admin)), "reason": "Execution requires explicit approval and an Enterprise plan or an administrator."}
     return {"allowed": bool(admin), "reason": "Administrative actions require an administrator."}
 
 def runtime_choice(df: pd.DataFrame) -> dict[str, Any]:

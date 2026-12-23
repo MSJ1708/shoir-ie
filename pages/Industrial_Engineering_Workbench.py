@@ -25,17 +25,19 @@ import streamlit as st
 import html
 from collections.abc import Mapping
 
-from industrial_platform import render_module, PLATFORM_CATALOG, init_platform_db
-from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access, find_tool
-from shoir_application_shell import _module_search_matches
+from industrial_platform import render_module, PLATFORM_CATALOG, init_platform_db, normalize_tier
+from shoir_tool_registry import TOOL_TARGETS, TOOL_STATUS_VALUES, tier_allows_tool, tool_status_counts, require_tool_access, find_tool, tier_opens_tool, tool_app_module, tool_required_plan
+from shoir_application_shell import _module_target_section
+from shoir_search import find_modules, method_note
 from shoir_tool_trust_center import (classify_diagnostic, summarize_capability_registry, search_tool_help, build_redacted_support_bundle, redact_diagnostic_text)
 from shoir_ergonomics import calculate_rnle_lifting_index
 from shoir_remaining_tool_engines import get_tool_example_json, run_additional_tool
 from shoir_tool_file_intake import render_tool_file_intake
+from shoir_safe_export import safe_csv
 
 _ADDITIONAL_TOOL_IDS = {"T006", "T020", "T060", "T074", "T080", "T094", "T096", "T097", "T098", "T099"}
 from industrial_platform_excellence import (
-    CANONICAL_TIERS, MODULE_MATRIX, canonical_tier, tier_allows, tier_matrix,
+    MODULE_MATRIX, tier_allows, tier_matrix,
     module_matrix, module_availability, deep_data_quality, validate_schema,
     validate_units, referential_integrity, constrained_schedule, control_chart,
     proportion_chart, capability_extended, gage_rr_extended, doe_2level_effects,
@@ -54,7 +56,7 @@ init_platform_db()
 ensure_excellence_db()
 
 RAW_TIER = str(st.session_state.get("user_tier") or "Starter")
-TIER = canonical_tier(RAW_TIER)
+TIER = normalize_tier(RAW_TIER)
 
 # Defaults below are explicitly labelled illustrative examples, never plant evidence.
 _TOOL022_EXAMPLE_COUNTS = '{"Productive": 60, "Idle": 25, "Setup": 15}'
@@ -225,7 +227,7 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
                     safe_key = re.sub(r"[^a-zA-Z0-9_]+", "_", f"{key_prefix}_{key}").strip("_")
                     st.download_button(
                         "Download this table (CSV)",
-                        data=frame.to_csv(index=False).encode("utf-8-sig"),
+                        data=safe_csv(frame, index=False).encode("utf-8-sig"),
                         file_name=f"{safe_key}.csv",
                         mime="text/csv",
                         key=f"{safe_key}_download",
@@ -269,7 +271,7 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
             st.dataframe(value, use_container_width=True, hide_index=True)
             st.download_button(
                 "Download table (CSV)",
-                data=value.to_csv(index=False).encode("utf-8-sig"),
+                data=safe_csv(value, index=False).encode("utf-8-sig"),
                 file_name=f"{re.sub(r'[^a-zA-Z0-9_]+', '_', str(key_prefix)).strip('_')}.csv",
                 mime="text/csv",
                 key=f"{key_prefix}_download",
@@ -432,11 +434,19 @@ _shell_allowed_modules = list(dict.fromkeys(
 ))
 _shell_module_metadata = st.session_state.get("shoir_shell_module_metadata", {})
 _shell_module_hits = []
+
+
+def _open_app_module(name):
+    """Open a module of the main application, in the section that lists it."""
+    # In the Workbench section, the next click would come back to this page.
+    st.session_state["shoir_shell_section"] = _module_target_section(name, _shell_module_metadata)
+    st.session_state.pop("shoir_shell_section_radio", None)
+    st.session_state["shoir_shell_module_search"] = ""
+    st.switch_page("app.py")
+
+
 if search.strip():
-    _shell_module_hits = [
-        name for name in _shell_allowed_modules
-        if _module_search_matches(search, name, _shell_module_metadata)
-    ]
+    _shell_module_hits = find_modules(search, _shell_allowed_modules, _shell_module_metadata)
 if _shell_allowed_modules:
     st.sidebar.caption(
         f"Plan-authorized app modules: {len(_shell_allowed_modules)} indexed"
@@ -461,10 +471,7 @@ if _shell_allowed_modules:
             key="workbench_open_selected_plan_module",
         ):
             st.session_state["_shoir_requested_module"] = _selected_plan_module
-            st.session_state["shoir_shell_section"] = "WORKBENCH"
-            st.session_state.pop("shoir_shell_section_radio", None)
-            st.session_state["shoir_shell_module_search"] = ""
-            st.switch_page("app.py")
+            _open_app_module(_selected_plan_module)
 
 if _shell_module_hits:
     st.sidebar.markdown("**Matching platform modules**")
@@ -476,10 +483,7 @@ if _shell_module_hits:
             use_container_width=True,
         ):
             st.session_state["_shoir_requested_module"] = _module_name
-            st.session_state["shoir_shell_section"] = "WORKBENCH"
-            st.session_state.pop("shoir_shell_section_radio", None)
-            st.session_state["shoir_shell_module_search"] = ""
-            st.switch_page("app.py")
+            _open_app_module(_module_name)
 
 category = st.sidebar.selectbox("Category", ["All"] + sorted({x[0] for x in MODULE_MATRIX}), key="workbench_category")
 available = module_availability(RAW_TIER)
@@ -499,17 +503,19 @@ if search.strip():
         f"Specialist tool index: {len(TOOL_TARGETS)} tools · "
         f"{len(_sidebar_tool_matches)} matches for this search"
     )
+if method_note(search):
+    st.sidebar.caption(method_note(search))
 if _sidebar_tool_matches:
     st.sidebar.markdown("---")
     st.sidebar.markdown("**Matching specialist tools**")
     for _tool_match in _sidebar_tool_matches:
         _tool_id = str(_tool_match["tool_id"])
         _tool_name = str(_tool_match["canonical_name"])
-        _tool_allowed = tier_allows_tool(RAW_TIER, _tool_id)
+        _tool_allowed = tier_opens_tool(RAW_TIER, _tool_id)
         _access_label = (
             "Included in this package"
             if _tool_allowed
-            else "Locked · requires " + str(_tool_match["target_minimum_tier"])
+            else "Locked · requires " + tool_required_plan(_tool_id)
         )
         st.sidebar.caption(
             f"{_tool_id} · {_tool_match['implementation_status']} · {_access_label}"
@@ -558,7 +564,7 @@ _selected_module_allowed = tier_allows(RAW_TIER, required)
 if not _selected_module_allowed:
     # Keep the tool directory usable for discovery on every tier, but do not
     # render the selected legacy module until the directory has completed.
-    st.warning(f"🔒 {selected} requires the {required} capability level. Your current tier maps to {TIER}.")
+    st.warning(f"🔒 {selected} needs the {required} plan. Your plan is {TIER}.")
     st.dataframe(available[["Category","Module","Required Tier","Available"]], use_container_width=True, hide_index=True)
 
 # New cross-cutting platform controls
@@ -610,10 +616,10 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
 
     directory_rows = []
     q = tool_query.strip()
-    matching_tool_ids = {item["tool_id"] for item in find_tool(q)} if q else None
-    for item in TOOL_TARGETS:
-        if matching_tool_ids is not None and item["tool_id"] not in matching_tool_ids:
-            continue
+    if method_note(q):
+        st.info(method_note(q))
+    listed_tools = find_tool(q)  # best match first; every tool if nothing is typed
+    for item in listed_tools:
         if tool_workbench_filter != "All workbenches" and item["workbench"] != tool_workbench_filter:
             continue
         if tool_status_filter != "All statuses" and item["implementation_status"] != tool_status_filter:
@@ -622,9 +628,9 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
             "ID": item["tool_id"],
             "Tool": item["canonical_name"],
             "Workbench": item["workbench"],
-            "Minimum tier": item["target_minimum_tier"],
+            "Minimum tier": tool_required_plan(item["tool_id"]),
             "Readiness": item["implementation_status"],
-            "Allowed by tier": "Yes" if tier_allows_tool(RAW_TIER, item["tool_id"]) else "No",
+            "Allowed by tier": "Yes" if tier_opens_tool(RAW_TIER, item["tool_id"]) else "No",
             "Existing route": item["existing_module_or_route"],
         })
     st.caption(f"Showing {len(directory_rows)} of {len(TOOL_TARGETS)} target tools.")
@@ -632,14 +638,14 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
         st.dataframe(pd.DataFrame(directory_rows), use_container_width=True, hide_index=True)
         choices = [
             f'{item["tool_id"]} · {item["canonical_name"]}'
-            for item in TOOL_TARGETS
+            for item in listed_tools
             if any(row["ID"] == item["tool_id"] for row in directory_rows)
         ]
         chosen = st.selectbox("Inspect tool requirements", choices, key="shoir_100_tool_inspector")
         chosen_id = chosen.split(" · ", 1)[0]
         selected_tool = next((item for item in TOOL_TARGETS if item["tool_id"] == chosen_id), None)
         if selected_tool:
-            tool_allowed = tier_allows_tool(RAW_TIER, selected_tool["tool_id"])
+            tool_allowed = tier_opens_tool(RAW_TIER, selected_tool["tool_id"])
             readiness_label = str(selected_tool.get("implementation_status", "Readiness not declared")).replace("_", " ").title()
             with st.container(border=True):
                 st.markdown(
@@ -649,16 +655,26 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                     unsafe_allow_html=True,
                 )
                 status_cols = st.columns(4)
-                status_cols[0].metric("Minimum tier", str(selected_tool["target_minimum_tier"]))
+                status_cols[0].metric("Minimum tier", tool_required_plan(selected_tool["tool_id"]))
                 status_cols[1].metric("Access", "Included" if tool_allowed else "Locked")
                 status_cols[2].metric("Readiness", readiness_label)
                 status_cols[3].metric("Workbench", str(selected_tool["workbench"]))
             mapped_route = str(selected_tool["existing_module_or_route"])
             mapped_row = next((row for row in MODULE_MATRIX if row[1] == mapped_route), None)
-            if mapped_row:
+            if selected_tool["implementation_status"] == "FOUNDATION_ONLY":
+                st.info("Not built yet. " + selected_tool["remaining_gap"])
+            app_module = tool_app_module(selected_tool["tool_id"])
+            if app_module and not (mapped_row and any(row["name"] == app_module for row in PLATFORM_CATALOG)):
+                # This page has no screen for the module, so open it in the main application.
+                if not tool_allowed:
+                    st.caption(f"{app_module} requires {tool_required_plan(selected_tool['tool_id'])}.")
+                elif st.button(f"Open {app_module}", key="shoir_open_app_" + selected_tool["tool_id"], use_container_width=True):
+                    st.session_state["_shoir_requested_module"] = app_module
+                    _open_app_module(app_module)
+            elif mapped_row:
                 legacy_required_tier = mapped_row[2]
                 if not tool_allowed:
-                    st.caption(f"Target access requires {selected_tool['target_minimum_tier']}; direct opening is unavailable on this package.")
+                    st.caption(f"Target access requires {tool_required_plan(selected_tool['tool_id'])}; direct opening is unavailable on this package.")
                 elif not tier_allows(RAW_TIER, legacy_required_tier):
                     st.warning(
                         f"The mapped module keeps its existing {legacy_required_tier} requirement. "
@@ -2755,7 +2771,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             _show_focused_tool_persistence("T066", result, current_tool_inputs)
                             st.markdown(f"**Solver status:** {result['status']}")
                             st.caption(result.get("message", ""))
-                            if result.get("status") == "OPTIMAL":
+                            if result.get("status") in ("OPTIMAL", "FEASIBLE_NOT_PROVEN_OPTIMAL"):
                                 c1, c2, c3 = st.columns(3)
                                 c1.metric("Stock pieces", f"{result['stock_count']:,}")
                                 c2.metric("Physical utilization", f"{result['physical_utilization_pct']:.1f}%")
@@ -2764,14 +2780,14 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 if not result["cut_plan"].empty:
                                     fig = px.bar(
                                         result["cut_plan"], x="Pattern", y="Stocks",
-                                        title="Optimal cutting-pattern allocation",
+                                        title="Stock pieces cut with each pattern",
                                         hover_data=["Part mix", "Pieces per stock", "Waste per stock"],
                                     )
                                     st.plotly_chart(fig, use_container_width=True)
                             elif result.get("issues"):
                                 st.dataframe(pd.DataFrame(result["issues"]), use_container_width=True, hide_index=True)
                             else:
-                                st.warning("The solver did not prove an optimal plan. Do not use this result as a production cut list.")
+                                st.warning("The solver found no plan, so there is no cut list.")
                     elif selected_tool["tool_id"] == "T075":
                         result = st.session_state.get("shoir_tool_result_T075")
                         if result:
@@ -3102,6 +3118,7 @@ elif selected == "Advanced Planning & Scheduling":
     st.subheader("📅 Advanced Planning & Scheduling")
     tab1,tab2,tab3 = st.tabs(["Orders","Constraints","Schedule"])
     with tab1:
+        st.caption("ProcessingMin is the time for the whole order, not for one piece. SetupMin is added to it.")
         orders=st.data_editor(st.session_state.get("wb_orders",pd.DataFrame({
             "Order":["WO-001","WO-002","WO-003","WO-004"],
             "Product":["P-100","P-200","P-100","P-300"],
@@ -3413,8 +3430,14 @@ elif selected in {"Manufacturing Execution System","Industrial Control Center","
     # Reuse existing mature module implementations under the unified shell.
     render_module(selected, RAW_TIER, USER)
 
-else:
+elif any(row["name"] == selected for row in PLATFORM_CATALOG):
     render_module(selected, RAW_TIER, USER)
+
+else:
+    st.info(f"{selected} has its own screen in the main application.")
+    if st.button(f"Open {selected}", type="primary", key="workbench_open_app_module"):
+        st.session_state["_shoir_requested_module"] = selected
+        _open_app_module(selected)
 
 # Universal footer controls
 st.divider()
@@ -3430,11 +3453,11 @@ for key in ["wb_validation_result","wb_schedule","wb_spc","wb_pareto","wb_robust
                 source_tables.append((f"{key}_{k}",v))
 if source_tables:
     manifest=export_manifest_tables(selected,source_tables,USER)
-    csv=manifest.to_csv(index=False).encode()
+    csv=safe_csv(manifest, index=False).encode()
     st.download_button("📋 Download audit manifest",csv,f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',selected).lower()}_manifest.csv","text/csv",use_container_width=False)
     # Keep the platform's existing export engine as the canonical workbook/PDF/PPT path.
     from industrial_platform import render_export_bar
-    render_export_bar(selected,source_tables,[],RAW_TIER,USER)
+    render_export_bar(selected,source_tables,[],RAW_TIER,USER,place="workbench")
 
 with st.expander("🏗️ Tier architecture"):
     st.dataframe(tier_matrix(),use_container_width=True,hide_index=True)

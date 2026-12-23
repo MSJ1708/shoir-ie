@@ -39,7 +39,7 @@ These counts are conservative source-audit classifications. They are not a tool 
 ## Entitlement and routing boundaries
 
 - The registry delegates target-tier checks to `shoir_tier_capabilities.tier_allows`; unknown target IDs are denied.
-- Research Pack inherits ordinary capabilities through Enterprise and Research-only capabilities. It does **not** grant Enterprise Plus, and Enterprise Plus does **not** grant Research-only access.
+- The Research Pack is an add-on to a base plan. It opens research-only capabilities and nothing else; ordinary capabilities come from the base plan. Enterprise Plus does **not** grant Research-only access.
 - The legacy Workbench layer’s Research Pack / Enterprise Plus comparison was corrected and covered by regression tests.
 - The new directory only launches the focused methods that use the T001–T100 runtime gate, or a mapped legacy module when both the target gate and the original module’s native gate allow access. Exact unmapped routes remain informational rather than being guessed or force-routed.
 - This phase has **not** reconciled every legacy permission list and every Copilot, API, direct-action, connector, and export path to one runtime source of truth. That remains a release blocker for the full task.

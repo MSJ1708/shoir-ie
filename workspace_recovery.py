@@ -11,11 +11,14 @@ from typing import Any, Callable, MutableMapping
 
 import streamlit as st
 
+from shoir_safe_export import safe_csv
 from shoir_visual_system import render_workspace_status
 from workspace_persistence import (
     LOADED_FOR,
     RESTORE_FAILED,
     SAVE_STATUS,
+    earlier_versions,
+    remove_earlier_version,
     restore_user_workspace,
     save_user_workspace,
 )
@@ -71,11 +74,12 @@ def restore_after_sign_in(username: str) -> None:
                 "Some saved items could not be opened: " + ", ".join(result.unread) + ". "
                 "They stay in your saved workspace, but the app starts without them."
             )
-        if result.replaced:
+        if result.combined:
             st.warning(
-                "These records were changed both here and in your saved workspace: " + ", ".join(result.replaced) + ". "
-                "Where both changed the same record, you see the saved one. The other is kept in your saved workspace; "
-                "ask support if you need it."
+                "These records were changed both here and in your saved workspace: " + ", ".join(result.combined) + ". "
+                "You see both sets of changes. A record that you had deleted in one place can be back."
+                + (" Where one record had two versions, the other one is under **Earlier versions of records** in "
+                   "**Edit Account**." if result.replaced else "")
             )
     if state.get(RESTORE_FAILED) and not state.get(_CONTINUE_UNSAVED) and not state.get(_SIGN_OUT):
         st.error(
@@ -86,6 +90,25 @@ def restore_after_sign_in(username: str) -> None:
         st.button("Continue without saving", key="_workspace_restore_skip", on_click=_continue_unsaved)
         st.button("Sign out", key="_workspace_restore_sign_out", on_click=_ask_to_sign_out, args=(True,))
         st.stop()
+
+
+def render_earlier_versions() -> None:
+    """Let the user download or remove the versions of records that lost when two changes met."""
+    versions = earlier_versions(st.session_state)
+    if not versions:
+        return
+    st.subheader("Earlier versions of records")
+    st.caption(
+        "These records were changed in two places. The app uses one version and keeps the other here. "
+        "Each one takes space in your saved workspace."
+    )
+    for position, (key, (table, rows)) in enumerate(versions.items()):
+        with st.expander(f"{table}: {len(rows):,} records"):
+            st.dataframe(rows, width="stretch", hide_index=True)
+            st.download_button("Download as CSV", safe_csv(rows), f"{table}_earlier_version.csv", "text/csv",
+                               key=f"download_earlier_{position}")
+            st.button("Remove this version", key=f"_workspace_remove_earlier_{position}",
+                      on_click=remove_earlier_version, args=(st.session_state, key))
 
 
 class StatusRibbon:

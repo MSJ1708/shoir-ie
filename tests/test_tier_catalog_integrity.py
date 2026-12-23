@@ -74,7 +74,7 @@ def test_all_subscription_modules_are_catalogued_with_the_correct_tier():
     catalogue = _catalogue_entries(assignments)
 
     # Keep the tier progression and its Research Pack add-on boundary explicit.
-    assert [len(tier_lists[label]) for label in TIER_LABELS] == [12, 30, 36, 70, 75, 91]
+    assert [len(tier_lists[label]) for label in TIER_LABELS] == [12, 30, 36, 70, 75, 33]
 
     access_names = set().union(*(set(names) for names in tier_lists.values()))
     catalogue_names = set(catalogue)
@@ -106,7 +106,7 @@ def test_every_module_has_one_shared_live_visualization_surface():
         'elif mod in {x["name"] for x in PLATFORM_CATALOG}:'
     )
     dispatcher_end = app_source.index(
-        "# CARBON ACCOUNTING & NET-ZERO STUDIO",
+        '\nif mod == "Carbon Accounting":',
         dispatcher_start,
     )
     platform_dispatcher = app_source[dispatcher_start:dispatcher_end]

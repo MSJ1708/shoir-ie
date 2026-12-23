@@ -6,14 +6,19 @@ applies the server's rules for tokens, expiry and revisions.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import types
 from pathlib import Path
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 import durable_account_store
+import shoir_records as records
+import workspace_persistence as wp
 from fake_edge import FakeEdge
+from workspace_snapshot import EARLIER_PREFIX, keep_aside
 
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 
@@ -195,6 +200,67 @@ def test_a_lost_answer_and_then_a_lost_request_are_not_a_conflict(edge):
     at.run()
     assert edge.state("tenant-a")["my_note"] == "third"
     assert at.session_state["_workspace_save_status"]["state"] == "saved"
+
+
+@pytest.fixture
+def state(edge, monkeypatch):
+    """A signed-in session without the app around it, for cases that need many saves."""
+    token = edge("login", {"username": "tenant-a", "password": "x"})["token"]
+    values = {"authenticated": True, "current_user": "tenant-a", "remote_session_token": token}
+    monkeypatch.setattr(durable_account_store, "st", types.SimpleNamespace(session_state=values))
+    assert wp.restore_user_workspace("tenant-a", values).status == "empty"
+    values[wp.LOADED_FOR] = "tenant-a"
+    return values
+
+
+def test_a_long_outage_after_a_lost_answer_is_not_a_conflict(edge, state):
+    """The first save arrived. Every later attempt failed, and the customer went on working."""
+    edge.lose_answer.add("workspace_save")
+    state["my_note"] = "arrived"
+    assert not wp.save_user_workspace("tenant-a", state)
+    edge.lose_answer.clear()
+    edge.fail.add("workspace_save")
+    for number in range(30):
+        state["my_note"] = f"attempt {number}"
+        assert not wp.save_user_workspace("tenant-a", state)
+    edge.fail.clear()
+    state["my_note"] = "last"
+    assert wp.save_user_workspace("tenant-a", state), state[wp.SAVE_STATUS]
+    assert edge.state("tenant-a")["my_note"] == "last"
+
+
+def test_looking_at_the_stored_version_does_not_hide_a_conflict(edge, state):
+    """The account's file disappears while another device has saved. The older screen must not win."""
+    state["my_note"] = "first"
+    assert wp.save_user_workspace("tenant-a", state)
+    other = {**edge.state("tenant-a"), "my_note": "from another device"}
+    edge.stored["tenant-a"] = (json.dumps(other), "a newer revision")
+    shutil.rmtree(records.RECORDS_DIR)
+    state["my_note"] = "second"
+    assert not wp.save_user_workspace("tenant-a", state)
+    assert state[wp.SAVE_STATUS]["state"] == "conflict" and edge.state("tenant-a")["my_note"] == "from another device"
+
+
+def test_an_earlier_version_of_a_record_can_be_downloaded_and_removed(edge, state):
+    kept = keep_aside({"records:mes_events": records._pack_table(["id", "reason"], [(1, "=cmd"), (2, "stop")])}, EARLIER_PREFIX)
+    state[wp.UNREAD_ITEMS] = {**kept, "kept:other#1": {"__type__": "kept", "value": "{}"}}
+    state["my_note"] = "x"
+    assert wp.save_user_workspace("tenant-a", state) and set(kept) < set(edge.state("tenant-a"))
+
+    def page():
+        import workspace_recovery
+
+        workspace_recovery.render_earlier_versions()
+
+    at = AppTest.from_function(page, default_timeout=60)
+    at.session_state[wp.UNREAD_ITEMS] = state[wp.UNREAD_ITEMS]
+    at.run()
+    assert not at.exception and at.dataframe[0].value["reason"].tolist() == ["=cmd", "stop"]
+    at.button(key="_workspace_remove_earlier_0").click().run()
+    assert not at.exception and list(at.session_state[wp.UNREAD_ITEMS]) == ["kept:other#1"] and not at.dataframe
+
+    wp.remove_earlier_version(state, *kept)
+    assert wp.save_user_workspace("tenant-a", state) and not set(kept) & set(edge.state("tenant-a"))
 
 
 def test_the_next_account_in_the_same_browser_sees_nothing_of_the_last(edge):

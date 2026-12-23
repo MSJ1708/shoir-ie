@@ -33,6 +33,7 @@ from shoir_module_customization import (
     evaluate_kpi_target,
     get_module_profile,
 )
+from shoir_safe_export import safe_csv
 
 
 def _module_widget_token(module: str) -> str:
@@ -54,7 +55,7 @@ _MODULE_KEYS = {
     "Industrial Data Model & Digital Thread": ["thread_df", "thread_rel"],
     "Advanced Planning & Scheduling": ["aps_demand", "aps_bom", "aps_orders", "aps_schedule_result"],
     "Manufacturing Execution System": ["mes_wo_df", "mes_events_df", "mes_oee_df", "mes_oee_result"],
-    "Quality Engineering & Reliability": ["quality_df", "quality_spc_result", "quality_limits_result", "msa_df", "anova_df", "fmea_df", "fmea_result"],
+    "Quality Engineering & Reliability": ["quality_df", "quality_spc_result", "msa_df", "anova_df", "fmea_df", "fmea_result"],
     "Industrial Simulation Lab": ["sim_des_result", "sim_agent_result", "sd"],
     "3D Factory Designer": ["factory3d_df", "factory3d_dist_result"],
     "Multi-Objective Optimization": ["multiobj_df", "multiobj_result", "pareto", "optimization_pareto_df", "optimization_result_df"],
@@ -183,6 +184,11 @@ def _is_candidate_key(key: str) -> bool:
     return not k.startswith(("_", "signin_", "reg_"))
 
 
+def _stored_values() -> list[tuple[Any, Any]]:
+    """The session's values by name. Streamlit gives them in a random order, so "the first table" would keep changing."""
+    return sorted(st.session_state.items(), key=lambda item: str(item[0]))
+
+
 def discover_visual_tables(module: str, preferred_key: str | None = None, *, allow_global_fallback: bool = True) -> list[tuple[str, str, pd.DataFrame]]:
     """Discover safe, non-secret tables relevant to the active module.
 
@@ -190,6 +196,8 @@ def discover_visual_tables(module: str, preferred_key: str | None = None, *, all
     lets Universal Module Parity focus the same chart studio on its canonical
     module dataset while retaining the module-specific result tables.
     """
+    if not module:  # no module matched the request
+        return []
     result: list[tuple[str, str, pd.DataFrame]] = []
     seen: set[str] = set()
 
@@ -209,7 +217,7 @@ def discover_visual_tables(module: str, preferred_key: str | None = None, *, all
     # Prefer keys whose names overlap the module name, so a newly added module
     # benefits automatically without another hard-coded registry entry.
     words = [w for w in re.findall(r"[a-z0-9]+", module.lower()) if len(w) >= 4]
-    for key, value in list(st.session_state.items()):
+    for key, value in _stored_values():
         if key in seen or not _is_candidate_key(str(key)):
             continue
         if not isinstance(value, (pd.DataFrame, list, dict)):
@@ -224,7 +232,7 @@ def discover_visual_tables(module: str, preferred_key: str | None = None, *, all
     # Optional final fallback for interactive use. Audits disable this path
     # so one module can never inherit another module's unrelated table.
     if allow_global_fallback and not result:
-        for key, value in list(st.session_state.items()):
+        for key, value in _stored_values():
             if key in seen or not _is_candidate_key(str(key)):
                 continue
             if not isinstance(value, (pd.DataFrame, list, dict)):
@@ -851,7 +859,7 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
         with right:
             if len(prepared) >= 50_000:
                 if st.button("📄 Prepare chart data (CSV)", use_container_width=True, key=f"liveviz_prepare_csv_{chart_token}"):
-                    st.session_state[csv_key] = prepared.to_csv(index=False).encode("utf-8")
+                    st.session_state[csv_key] = safe_csv(prepared, index=False).encode("utf-8")
                 if isinstance(st.session_state.get(csv_key), (bytes, bytearray)):
                     st.download_button(
                         "📄 Download chart data (CSV)", data=st.session_state[csv_key],
@@ -860,7 +868,7 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
                     )
             else:
                 st.download_button(
-                    "📄 Download chart data (CSV)", data=prepared.to_csv(index=False).encode("utf-8"),
+                    "📄 Download chart data (CSV)", data=safe_csv(prepared, index=False).encode("utf-8"),
                     file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv",
                     mime="text/csv", use_container_width=True, key=f"liveviz_csv_{chart_token}",
                 )

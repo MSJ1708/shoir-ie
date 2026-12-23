@@ -369,6 +369,9 @@ def rows(user="tenant-a"):
         return conn.execute("SELECT * FROM facility_departments ORDER BY id").fetchall()
 
 
+CLEAN = records.Restored()
+
+
 def insert(*values):
     with records.acting_for("tenant-a"), records.connect_records() as conn:
         conn.executemany("INSERT OR REPLACE INTO facility_departments VALUES(?,?,?)", values)
@@ -395,7 +398,7 @@ def test_every_kind_of_cell_comes_back_unchanged(table):
     insert(*cells)
     stored = json.loads(json.dumps(exported()))
     shutil.rmtree(records.RECORDS_DIR)
-    assert bring_in(stored) == ({}, {})
+    assert bring_in(stored) == CLEAN
     assert rows() == cells
     assert exported() == stored
 
@@ -404,7 +407,7 @@ def test_work_not_yet_stored_is_kept_when_older_records_are_loaded(table):
     insert(("a", 1, "stored"))
     stored = store()
     insert(("a", 2, "newer"))
-    assert bring_in(stored) == ({}, {})
+    assert bring_in(stored) == CLEAN
     assert rows() == [("a", 2, "newer")]
 
 
@@ -413,14 +416,15 @@ def test_a_save_whose_answer_was_lost_does_not_undo_later_edits(table):
     store()
     insert(("a", 10, "sent"))
     sent = exported()
-    records.note_sent("tenant-a", records.digests(sent), records.digests(sent))
+    records.note_sent("tenant-a", records.digests(sent))
     insert(("a", 999, "edited later"))
     with sqlite3.connect(records.records_path_for("tenant-a")) as conn:
         conn.execute("DELETE FROM facility_departments WHERE id='b'")
-    later = exported()
-    records.note_sent("tenant-a", records.digests(later), records.digests(later))  # This one never arrived.
-    assert bring_in(sent) == ({}, {})
-    assert rows() == [("a", 999, "edited later")]
+    for number in range(200):  # The customer goes on working while the service is down. None of these arrive.
+        insert(("c", number, "x"))
+        records.note_sent("tenant-a", records.digests(exported()))
+    assert bring_in(sent) == CLEAN
+    assert rows() == [("a", 999, "edited later"), ("c", 199, "x")]
     assert records.stored_version("tenant-a")["exported"] != records.digests(exported()), "the edit still has to be saved"
 
 
@@ -428,7 +432,7 @@ def test_a_newer_stored_version_replaces_a_file_with_nothing_unsaved(table):
     insert(("a", 1, "old"), ("b", 1, "deleted elsewhere"))
     store()
     newer = {table: records._pack_table(["id", "value", "note"], [("a", 2, "new")])}
-    assert bring_in(newer) == ({}, {})
+    assert bring_in(newer) == CLEAN
     assert rows() == [("a", 2, "new")]
     assert records.stored_version("tenant-a")["exported"] == records.digests(exported()), "nothing has to be saved"
 
@@ -439,14 +443,87 @@ def test_rows_changed_in_two_places_are_reported_and_both_kept(table):
     insert(("a", 2, "changed here"), ("c", 1, "new here"))
     here = exported()
     elsewhere = {table: records._pack_table(["id", "value", "note"], [("a", 3, "changed there"), ("b", 1, "same")])}
-    assert bring_in(elsewhere) == ({}, here)
+    assert bring_in(elsewhere) == records.Restored(replaced=here, combined=[table])
     assert rows() == [("a", 3, "changed there"), ("b", 1, "same"), ("c", 1, "new here")]
+
+
+def test_an_earlier_save_that_arrives_late_does_not_undo_a_confirmed_one(table):
+    """The storage service in use today cannot refuse it."""
+    insert(("a", 1, "late"))
+    late = exported()
+    records.note_sent("tenant-a", records.digests(late))
+    insert(("a", 2, "confirmed"), ("b", 1, "confirmed"))
+    store()
+    assert bring_in(late) == CLEAN
+    assert rows() == [("a", 2, "confirmed"), ("b", 1, "confirmed")]
+    assert records.stored_version("tenant-a")["exported"] != records.digests(exported()), "it has to be saved again"
+
+
+def test_the_list_of_sent_versions_does_not_grow_for_ever(table, monkeypatch):
+    for number in range(5):
+        insert(("a", number, "x"))
+        store()
+    monkeypatch.setattr(records.time, "time", lambda now=time.time(): now + 2 * 3600)
+    insert(("a", 9, "x"))
+    store()
+    with sqlite3.connect(records.records_path_for("tenant-a")) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM _records_sent").fetchone() == (1,)
+
+
+@pytest.mark.parametrize("too_large_to_read", [False, True])
+def test_rows_that_were_too_large_to_save_are_never_replaced(table, monkeypatch, too_large_to_read):
+    older = {table: records._pack_table(["id", "value", "note"], [("a", 1, "older")])}
+    insert(("a", 2, "x" * 5000), ("b", 1, "only here"))
+    here = rows()
+    records.mark_stored("tenant-a", records.digests(exported()), {})  # The save went through without this table.
+    if too_large_to_read:
+        monkeypatch.setattr(records, "_MAX_UNPACKED_BYTES", 1000)
+    result = bring_in(older)
+    assert result.combined == [table] and not result.unread
+    if too_large_to_read:
+        assert rows() == here and result.replaced == older
+    else:
+        assert rows() == [("a", 1, "older"), ("b", 1, "only here")] and ("a", 2, "x" * 5000) in kept_rows(result)
+
+
+def kept_rows(result):
+    return [tuple(row) for item in result.replaced.values() for row in records.read_table(item)[1]]
+
+
+def events(*rows_to_add):
+    with records.acting_for("tenant-a"), records.connect_records() as conn:
+        records.create_record_tables()
+        conn.executemany("INSERT INTO mes_events(id,work_order,event_time) VALUES(?,?,?)", rows_to_add)
+        return conn.execute("SELECT id, work_order, event_time FROM mes_events ORDER BY id").fetchall()
+
+
+def test_different_events_with_the_same_number_both_stay(monkeypatch, tmp_path):
+    """After a failed restore on an empty disk, the app starts to number its events from 1 again."""
+    monkeypatch.chdir(tmp_path)
+    events((1, "OLD-1", "08:00"), (2, "OLD-2", "08:05"), (3, "OLD-3", "08:10"))
+    stored = exported()
+    shutil.rmtree(records.RECORDS_DIR)
+    events((1, "NEW-1", "09:00"), (2, "OLD-2", "08:05"))
+    result = bring_in(stored)
+    assert result == records.Restored(combined=["mes_events"])
+    assert events() == [(1, "OLD-1", "08:00"), (2, "OLD-2", "08:05"), (3, "OLD-3", "08:10"), (4, "NEW-1", "09:00")]
+
+
+def test_an_event_that_was_edited_in_two_places_is_one_record(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    events((1, "stored", "08:00"))
+    stored = exported()
+    shutil.rmtree(records.RECORDS_DIR)
+    events((1, "edited here", "08:00"))
+    result = bring_in(stored)
+    assert events() == [(1, "stored", "08:00")]
+    assert list(result.replaced) == ["mes_events"] and any("edited here" in row for row in kept_rows(result))
 
 
 def test_a_table_that_was_left_out_of_the_stored_workspace_is_not_emptied(table):
     insert(("a", 1, "x"))
     store()
-    assert bring_in({}) == ({}, {}) and rows() == [("a", 1, "x")]
+    assert bring_in({}) == CLEAN and rows() == [("a", 1, "x")]
 
 
 def test_an_emptied_table_is_stored_as_empty(table):
@@ -457,8 +534,8 @@ def test_an_emptied_table_is_stored_as_empty(table):
     emptied = exported()
     assert set(emptied) == {table}
     shutil.rmtree(records.RECORDS_DIR)
-    assert bring_in(first) == ({}, {}) and rows() == [("a", 1, "x")]
-    assert bring_in(emptied) == ({}, {}) and rows() == []
+    assert bring_in(first) == CLEAN and rows() == [("a", 1, "x")]
+    assert bring_in(emptied) == CLEAN and rows() == []
 
 
 @pytest.mark.parametrize("local", [False, True], ids=["empty disk", "disk intact"])
@@ -476,14 +553,14 @@ def test_damaged_records_are_reported_and_change_nothing(table, damage, local):
     if not local:
         shutil.rmtree(records.RECORDS_DIR)
     stored = {table: {**item, "value": damage}, "other": "text"}
-    assert bring_in(stored) == (stored, {})
+    assert bring_in(stored) == records.Restored(unread=stored)
     assert rows() == ([("a", 1, "x")] if local else [])
 
 
 def test_a_stored_table_name_cannot_carry_sql(table):
     item = records._pack_table(["id"], [("a",)])
-    names = ['facility_departments"; DROP TABLE facility_departments; --', "users", "sqlite_master", "_records_sync"]
-    assert set(bring_in({name: item for name in names})[0]) == set(names)
+    names = ['facility_departments"; DROP TABLE facility_departments; --', "users", "sqlite_master", "_records_stored", "_records_sent"]
+    assert set(bring_in({name: item for name in names}).unread) == set(names)
     assert rows() == []
 
 
@@ -493,7 +570,7 @@ def test_tables_over_the_limit_are_named_and_never_stored(table, monkeypatch):
     monkeypatch.setattr(records, "_MAX_UNPACKED_BYTES", 1000)
     assert records.export_records("tenant-a") == ({}, [table])
     shutil.rmtree(records.RECORDS_DIR)
-    assert bring_in({table: item}) == ({table: item}, {})
+    assert bring_in({table: item}) == records.Restored(unread={table: item})
 
 
 def test_a_forged_table_does_not_use_more_memory_than_its_text(table):
@@ -501,7 +578,7 @@ def test_a_forged_table_does_not_use_more_memory_than_its_text(table):
     forged = f"{hashlib.sha256(raw).hexdigest()}:{base64.b64encode(zlib.compress(raw)).decode()}"
     assert len(forged) < 40_000
     tracemalloc.start()
-    assert bring_in({table: forged})[0] == {table: forged}
+    assert bring_in({table: forged}).unread == {table: forged}
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert peak < 6 * len(raw)

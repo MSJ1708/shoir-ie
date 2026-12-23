@@ -35,7 +35,10 @@ VERSION_KEY = "__snapshot_version__"
 SNAPSHOT_VERSION = {"__type__": "snapshot_version", "value": 2}
 # Items that could not be opened are stored under this prefix, beside whatever now has their name.
 KEPT_PREFIX = "kept:"
-_MIN_TEXT_WIDTH = 16
+# Earlier versions of records that were changed in two places. They are never opened under their old name.
+EARLIER_PREFIX = "earlier:"
+# Pandas needs a few kilobytes for every column, even an empty one. This is the most that one workspace may have.
+MAX_COLUMNS = 20_000
 
 # Set only by sign-in. A saved copy is stale at best and forged at worst.
 IDENTITY_KEYS = frozenset({
@@ -57,10 +60,20 @@ _LEGACY_TRUE_FLAGS = frozenset({"onboarded", "sample_data_loaded"})
 
 # Dictionary entries left out of the value being packed, because their name looks like a credential.
 _left_out: ContextVar[list[str] | None] = ContextVar("shoir_snapshot_left_out", default=None)
+# Columns that may still be opened or stored in the workspace being read or built.
+_columns_left: ContextVar[list[int] | None] = ContextVar("shoir_snapshot_columns_left", default=None)
 
 
 class Unsupported(TypeError):
     """The value has no exact JSON form."""
+
+
+def _count_columns(number: int) -> None:
+    left = _columns_left.get()
+    if left is not None:
+        if number + 1 > left[0]:
+            raise Unsupported(f"more than {MAX_COLUMNS:,} columns in one workspace")
+        left[0] -= number + 1
 
 
 def is_identity_key(key: str) -> bool:
@@ -158,7 +171,7 @@ def pack(value: Any) -> Any:
     if isinstance(value, dt.timedelta):
         return {"__type__": "timedelta", "value": pd.Timedelta(value).value}
     if isinstance(value, np.ndarray):
-        if value.dtype.kind == "U" and value.dtype.itemsize // 4 > _text_width(value.ravel().tolist()):
+        if value.dtype.kind == "U" and not _fits_text(value.dtype, value.ravel().tolist()):
             raise Unsupported("array of short texts in wide cells")
         if value.dtype.kind in "biufU":
             return {"__type__": "ndarray", "value": [pack(item) for item in value.ravel().tolist()],
@@ -180,9 +193,9 @@ def pack(value: Any) -> Any:
     raise Unsupported(type(value).__name__)
 
 
-def _text_width(items: list[str]) -> int:
-    """The widest cells allowed for these texts. NumPy reserves the full width for every cell."""
-    return max([_MIN_TEXT_WIDTH, *map(len, items)])
+def _fits_text(dtype: np.dtype, items: list[str]) -> bool:
+    """NumPy reserves the full width for every cell, so one long text among many short ones needs far more memory."""
+    return dtype.itemsize * len(items) <= 64 * len(items) + 16 * sum(map(len, items))
 
 
 def _data_type(text: str) -> str:
@@ -208,6 +221,7 @@ def unpack(value: Any) -> Any:
             series = _unpack_frame(value["frame"])["value"]
             series.name = unpack(value.get("name"))
             return series
+        _count_columns(1)
         return pd.read_json(StringIO(payload), typ="series")
     if kind == "float":
         return float(payload)
@@ -229,7 +243,7 @@ def unpack(value: Any) -> Any:
     if kind == "ndarray":
         items = [unpack(item) for item in payload]
         kind = np.dtype(value["dtype"])
-        if kind.kind not in "biufU" or kind.kind == "U" and kind.itemsize // 4 > _text_width(items):
+        if kind.kind not in "biufU" or kind.kind == "U" and not _fits_text(kind, items):
             raise ValueError("The stored array type is not supported.")
         return np.array(items, dtype=kind).reshape(value["shape"])
     if kind == "bytes":
@@ -291,6 +305,7 @@ def _labels(index: pd.Index) -> list[Any]:
 
 
 def _pack_frame(frame: pd.DataFrame) -> dict[str, Any]:
+    _count_columns(frame.shape[1])
     series = [frame.iloc[:, position] for position in range(frame.shape[1])]
     columns = [_cells(item) for item in series]
     body = {
@@ -344,6 +359,7 @@ def _rebuild_index(labels: list[Any], details: dict[str, Any]) -> pd.Index:
 def _unpack_frame(value: dict[str, Any]) -> pd.DataFrame:
     body = json.loads(value["value"])
     dtypes, categories = value["dtypes"], value.get("categories", {})
+    _count_columns(max(len(dtypes), len(body["columns"])))
     rows = body["data"]
     frame = pd.concat(
         [_column([row[position] for row in rows], dtype, categories.get(str(position)))
@@ -356,6 +372,9 @@ def _unpack_frame(value: dict[str, Any]) -> pd.DataFrame:
 
 
 def _unpack_legacy_frame(value: dict[str, Any]) -> pd.DataFrame:
+    body = json.loads(value["value"])
+    _count_columns(max([len(body["columns"]), *(len(row) for row in body["data"])]))
+    del body
     frame = pd.read_json(StringIO(value["value"]), orient="split")
     saved = value.get("dtypes")
     if isinstance(saved, list) and len(saved) == len(frame.columns):
@@ -389,10 +408,11 @@ def build_snapshot(
 ) -> tuple[str, list[str], list[str], list[str]]:
     """Return ``(json_text, too_large, unsupported, secret)``. ``ready`` holds items that are already in stored form.
 
-    When the workspace is over ``max_bytes``, the largest items are left out
+    When the workspace is over ``max_bytes``, earlier versions of records and then the largest items are left out
     until the rest fits, so one big table cannot stop everything else saving.
     """
     pressed = pressed_widget_keys(session_state)
+    columns_left = [MAX_COLUMNS]
     parts: dict[str, str] = {}
     unsupported: list[str] = []
     secret: list[str] = []
@@ -405,7 +425,7 @@ def build_snapshot(
                 secret.append(key)
             continue
         omitted: list[str] = []
-        token = _left_out.set(omitted)
+        token, counter = _left_out.set(omitted), _columns_left.set(columns_left)
         try:
             parts[key] = _to_json(pack(value))
             secret += [f"{key} › {name}" for name in omitted]
@@ -413,13 +433,14 @@ def build_snapshot(
             unsupported.append(key)
         finally:
             _left_out.reset(token)
+            _columns_left.reset(counter)
     for key, stored in (ready or {}).items():
         parts[key] = _to_json(stored)
 
     sizes = {key: len(json.dumps(key)) + len(text.encode("utf-8")) + 2 for key, text in parts.items()}
     total = sum(sizes.values()) + 64
     too_large: list[str] = []
-    for key in sorted(sizes, key=sizes.__getitem__, reverse=True):
+    for key in sorted(sizes, key=lambda name: (name.startswith(EARLIER_PREFIX), sizes[name]), reverse=True):
         if total <= max_bytes:
             break
         total -= sizes[key]
@@ -429,22 +450,22 @@ def build_snapshot(
     return "{" + ",".join(body) + "}", sorted(too_large), sorted(unsupported), sorted(set(secret))
 
 
-def keep_unread(items: dict[str, Any]) -> dict[str, Any]:
-    """Give items that could not be opened their own names, so that new values with the old names do not replace them."""
+def keep_aside(items: dict[str, Any], prefix: str = KEPT_PREFIX) -> dict[str, Any]:
+    """Give stored items their own names, so that values with the old names do not replace them."""
     kept = {}
     for key, stored in items.items():
         text = _to_json(stored)
-        kept[f"{KEPT_PREFIX}{key}#{hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}"] = {"__type__": "kept", "value": text}
+        kept[f"{prefix}{key}#{hashlib.sha256(text.encode('utf-8')).hexdigest()[:8]}"] = {"__type__": "kept", "value": text}
     return kept
 
 
 def reopen_kept(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return ``(payload, kept)``. A kept item goes back under its own name unless something else has that name now."""
-    kept = {key: stored for key, stored in payload.items() if str(key).startswith(KEPT_PREFIX)}
+    kept = {key: stored for key, stored in payload.items() if str(key).startswith((KEPT_PREFIX, EARLIER_PREFIX))}
     payload = {key: stored for key, stored in payload.items() if key not in kept}
     for key, stored in list(kept.items()):
         name = key.removeprefix(KEPT_PREFIX).rpartition("#")[0]
-        if name and name not in payload:
+        if key.startswith(KEPT_PREFIX) and name and name not in payload:
             try:
                 payload[name] = json.loads(stored["value"] if isinstance(stored, dict) else stored)
                 del kept[key]
@@ -453,8 +474,26 @@ def reopen_kept(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]
     return payload, kept
 
 
+def earlier_records(kept: dict[str, Any], prefix: str) -> dict[str, tuple[str, Any]]:
+    """Return ``{key: (table, stored table)}`` for the earlier versions of records among the kept items."""
+    found = {}
+    for key, stored in kept.items():
+        if str(key).startswith(EARLIER_PREFIX + prefix):
+            table = key.removeprefix(EARLIER_PREFIX + prefix).rpartition("#")[0]
+            found[key] = (table, json.loads(stored["value"] if isinstance(stored, dict) else stored))
+    return found
+
+
 def read_snapshot(payload: dict[str, Any], excluded) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return ``(values, unread)``; ``unread`` keeps the stored form of items that failed to open."""
+    counter = _columns_left.set([MAX_COLUMNS])
+    try:
+        return _read_items(payload, excluded)
+    finally:
+        _columns_left.reset(counter)
+
+
+def _read_items(payload: dict[str, Any], excluded) -> tuple[dict[str, Any], dict[str, Any]]:
     current = payload.get(VERSION_KEY) == SNAPSHOT_VERSION
     values: dict[str, Any] = {}
     unread: dict[str, Any] = {}

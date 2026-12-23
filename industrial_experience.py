@@ -32,6 +32,7 @@ from shoir_module_customization import (
     display_field_label,
     get_module_profile,
 )
+from shoir_safe_export import safe_csv
 
 try:
     from durable_account_store import (
@@ -1120,7 +1121,7 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
         a.metric("Saved run", record["run_id"])
         b.metric("Input rows", f"{record['input_rows']:,}")
         c.metric("Calculation time", f"{record['duration_ms']:,.1f} ms")
-        st.caption(f"Input SHA-256: {record['input_hash']} · {record['snapshot_status']}")
+        st.caption(f"Analysed table SHA-256: {record['input_hash']} · {record['snapshot_status']}")
         st.caption(f"Method: {record['method']}")
         if record["guardrail"]:
             st.warning(record["guardrail"])
@@ -1145,7 +1146,7 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
             if not record["input_df"].empty:
                 st.download_button(
                     "📥 Download saved inputs",
-                    record["input_df"].to_csv(index=False).encode("utf-8"),
+                    safe_csv(record["input_df"], index=False).encode("utf-8"),
                     file_name=f"shoir_ie_{token}_{record['run_id'].lower()}_inputs.csv",
                     mime="text/csv", use_container_width=True,
                     key=f"module_run_inputs_download_{token}_{record['run_id']}",
@@ -1154,7 +1155,7 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
             if not record["result_df"].empty:
                 st.download_button(
                     "📥 Download saved results",
-                    record["result_df"].to_csv(index=False).encode("utf-8"),
+                    safe_csv(record["result_df"], index=False).encode("utf-8"),
                     file_name=f"shoir_ie_{token}_{record['run_id'].lower()}_results.csv",
                     mime="text/csv", use_container_width=True,
                     key=f"module_run_results_download_{token}_{record['run_id']}",
@@ -1981,9 +1982,9 @@ def research_evidence_bundle(study_id: str, owner: str) -> bytes:
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
         if protocol:
             archive.writestr("research_protocol.json", json.dumps(protocol, indent=2, ensure_ascii=False, default=str))
-        archive.writestr("saved_research_studies.csv", studies.to_csv(index=False).encode("utf-8"))
-        archive.writestr("research_runs.csv", runs.to_csv(index=False).encode("utf-8"))
-        archive.writestr("decision_records.csv", decisions.to_csv(index=False).encode("utf-8"))
+        archive.writestr("saved_research_studies.csv", safe_csv(studies, index=False).encode("utf-8"))
+        archive.writestr("research_runs.csv", safe_csv(runs, index=False).encode("utf-8"))
+        archive.writestr("decision_records.csv", safe_csv(decisions, index=False).encode("utf-8"))
     return buffer.getvalue()
 
 
@@ -3299,11 +3300,11 @@ def _evidence_bundle(module: str, df: pd.DataFrame, actor: str, research_protoco
         manifest["research_id"] = research_protocol.get("research_id")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("inputs.csv", df.to_csv(index=False).encode("utf-8"))
-        archive.writestr("display_inputs.csv", apply_display_labels(df, profile).to_csv(index=False).encode("utf-8"))
+        archive.writestr("inputs.csv", safe_csv(df, index=False).encode("utf-8"))
+        archive.writestr("display_inputs.csv", safe_csv(apply_display_labels(df, profile), index=False).encode("utf-8"))
         archive.writestr("module_profile.json", json.dumps(profile, indent=2, ensure_ascii=False, default=str).encode("utf-8"))
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str).encode("utf-8"))
-        archive.writestr("feature_manifest.csv", feature_catalog().to_csv(index=False).encode("utf-8"))
+        archive.writestr("feature_manifest.csv", safe_csv(feature_catalog(), index=False).encode("utf-8"))
         if research_protocol:
             archive.writestr("research_protocol.json", json.dumps(dict(research_protocol), indent=2, ensure_ascii=False, default=str).encode("utf-8"))
     return buffer.getvalue()
@@ -3602,7 +3603,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                         st.plotly_chart(chart, use_container_width=True, config={"displayModeBar": True, "responsive": True})
                     if saved_domain_result.get("run_id"):
                         st.caption(
-                            f"Saved run: {saved_domain_result['run_id']} · Input SHA-256: {saved_domain_result.get('input_hash', 'unavailable')}"
+                            f"Saved run: {saved_domain_result['run_id']} · Analysed table SHA-256: {saved_domain_result.get('input_hash', 'unavailable')}"
                         )
                 st.warning(analysis.get("guardrail", blueprint["guardrail"]))
                 st.caption("Outputs are calculated from the selected table and current assumptions. Save and independently verify any operational decision before implementation.")

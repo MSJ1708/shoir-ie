@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import socket
 import sqlite3
+import time
 import tracemalloc
 from pathlib import Path
 
 import pandas as pd
 import pytest
+from hypothesis import given, settings, strategies as st
 
 import shoir_connector_guard as guard
 import shoir_enterprise_layer as ent
@@ -147,6 +149,50 @@ def test_connector_token_without_a_named_owner_fails_closed(monkeypatch):
     with pytest.raises(guard.ConnectorBlocked):
         guard.resolve_connector_secret(
             "SHOIR_CONNECTOR_ACME_TOKEN", username="acme_admin", host="erp.acme.example", port=443)
+
+
+def query(sql):
+    return guard.query_isolated_tables({"t": pd.DataFrame({"a": ["x"]})}, f"SELECT {sql} AS v")["v"].iloc[0]
+
+
+def test_one_cell_cannot_keep_the_shared_server_busy():
+    """SQLite checks the time limit only between function calls. Three of these took 17 seconds."""
+    text = "replace(hex(zeroblob(499000)),'0','a')"
+    began = time.monotonic()
+    assert query(f"instr({text}, replace(hex(zeroblob(249000)),'0','a')||'b')") == 0
+    assert query(f"length(replace({text}, replace(hex(zeroblob(249000)),'0','a')||'b', ''))") == 998000
+    with pytest.raises(guard.ConnectorBlocked):
+        query(f"trim({text}, replace(hex(zeroblob(249000)),'0','b')||'a')")
+    with pytest.raises(guard.ConnectorBlocked):
+        query(f"replace({text}, 'a', {text})")
+    assert query(f"{text} LIKE '%a%a%a%a%b'") == 0 and query(f"{text} GLOB '*a*a*a*a*b*'") == 0
+    assert time.monotonic() - began < 3
+
+
+@pytest.mark.parametrize("call", [
+    "instr('abcabc','ca')", "instr('abc','z')", "instr('abc','')", "instr(NULL,'a')", "instr(12345,34)", "instr(1.0,'.0')",
+    "instr(x'00FF','a')", "instr(x'0001FF',x'01FF')", "instr(0.1+0.2,'3')", "instr(1e300,'e')", "replace('aXbX','X','--')",
+    "replace('abc','','z')", "replace(1.5,'.',',')", "replace('a',NULL,'b')", "trim('  a ',' ')", "trim('xxaxx','x')",
+    "ltrim('xxaxx','x')", "rtrim('xxaxx','x')", "trim('aba','ab')", "trim(NULL,'a')", "instr('نص عربي','عربي')",
+    "'Pump-01' LIKE 'pump%'", "'Pump-01' LIKE '%01'", "'Pump-01' LIKE '%mp-0_'", "'Pump-01' LIKE 'p%m%1'", "'ab' LIKE 'a%b%b'",
+    "'aab' LIKE '%ab'", "'' LIKE '%'", "'a.c' LIKE 'a.c'", "'abc' LIKE 'a.c'", "'50%' LIKE '50!%' ESCAPE '!'",
+    "'505' LIKE '50!%' ESCAPE '!'", "'a_b' LIKE '%!_b' ESCAPE '!'", "NULL LIKE 'a'", "12.5 LIKE '12%'", "'É' LIKE 'é'",
+    "'Pump' GLOB 'pump'", "'Pump' GLOB 'P*p'", "'Pump7' GLOB '*[0-9]'", "'Pumpx' GLOB '*[^0-9]'", "'Pump-' GLOB '*[x-]'",
+    "'a]' GLOB 'a[]]'", "'ab' GLOB 'a[bc]'", "'a[' GLOB 'a['", "'a\\' GLOB '*\\'", "'a^' GLOB 'a[b^]'", "'abcabd' GLOB '*ab?'",
+])
+def test_bounded_text_functions_answer_like_sqlite(call):
+    expected = sqlite3.connect(":memory:").execute(f"SELECT {call}").fetchone()[0]
+    got = query(call)
+    assert (got is None or got != got) if expected is None else got == expected
+
+
+@settings(max_examples=400, deadline=None)
+@given(text=st.text("ab%_*?[]^-\\.", max_size=8), pattern=st.text("ab%_*?[]^-\\.", max_size=6))
+def test_wildcards_answer_like_sqlite(text, pattern):
+    plain = sqlite3.connect(":memory:")
+    for sql, ours in (("SELECT ? LIKE ?", guard._like(pattern, text)), ("SELECT ? LIKE ? ESCAPE 'b'", guard._like(pattern, text, "b"))):
+        assert plain.execute(sql, (text, pattern)).fetchone()[0] == ours
+    assert plain.execute("SELECT ? GLOB ?", (text, pattern)).fetchone()[0] == guard._glob(pattern, text)
 
 
 def test_connector_test_does_not_contact_the_endpoint_when_the_secret_is_refused(tenant_db, monkeypatch):

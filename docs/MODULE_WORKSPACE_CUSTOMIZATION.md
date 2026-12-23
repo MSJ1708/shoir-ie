@@ -4,7 +4,7 @@
 
 The main navigation and module identities are unchanged. Subscription gates continue to control access to modules. A custom display name is a workspace label only; it does not rename the internal module ID, grant another tier, change a calculation, or alter imported source fields.
 
-The repository currently reconciles 89 distinct module names across its tier menus and catalogue. The Research Pack is a separate package with 85 unique cumulative module entries; its access does not imply Enterprise Plus entitlement.
+The repository has 96 distinct module names across its tier menus and catalogue. The Research Pack is an add-on: it opens 21 research modules and leaves every other module to the base plan.
 
 ## Personalize a module
 

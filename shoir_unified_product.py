@@ -32,6 +32,7 @@ from industrial_experience import (
     register_lineage,
     transition_decision,
 )
+from shoir_safe_export import safe_csv
 
 
 COMMAND_ACTIONS = [
@@ -304,9 +305,9 @@ def evidence_bundle(study: Mapping[str, Any], data: pd.DataFrame, scenarios: pd.
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("study.json", json.dumps(manifest, indent=2, default=str).encode("utf-8"))
-        archive.writestr("input_data.csv", data.to_csv(index=False).encode("utf-8"))
-        archive.writestr("scenario_comparison.csv", scenarios.to_csv(index=False).encode("utf-8"))
-        archive.writestr("implementation_tracker.csv", implementation.to_csv(index=False).encode("utf-8"))
+        archive.writestr("input_data.csv", safe_csv(data, index=False).encode("utf-8"))
+        archive.writestr("scenario_comparison.csv", safe_csv(scenarios, index=False).encode("utf-8"))
+        archive.writestr("implementation_tracker.csv", safe_csv(implementation, index=False).encode("utf-8"))
         archive.writestr("readiness.json", json.dumps(dict(readiness), indent=2, default=str).encode("utf-8"))
     return buffer.getvalue()
 
@@ -625,8 +626,8 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         st.download_button("📦 Download Complete Evidence Pack", evidence_bundle(study, data, scenarios, implementation, ready, username), file_name="shoir_ie_unified_evidence.zip", mime="application/zip", type="primary", use_container_width=True)
         e1,e2,e3 = st.columns(3)
         e1.download_button("📄 Download Study Manifest", json.dumps(study, indent=2).encode(), file_name="study_manifest.json", mime="application/json", use_container_width=True)
-        e2.download_button("📊 Download Scenario CSV", scenarios.to_csv(index=False).encode(), file_name="scenario_comparison.csv", mime="text/csv", use_container_width=True)
-        e3.download_button("🛠 Download Implementation CSV", implementation.to_csv(index=False).encode(), file_name="implementation_tracker.csv", mime="text/csv", use_container_width=True)
+        e2.download_button("📊 Download Scenario CSV", safe_csv(scenarios, index=False).encode(), file_name="scenario_comparison.csv", mime="text/csv", use_container_width=True)
+        e3.download_button("🛠 Download Implementation CSV", safe_csv(implementation, index=False).encode(), file_name="implementation_tracker.csv", mime="text/csv", use_container_width=True)
 
 
 def render_global_product_dock(module: str, tier: str, username: str) -> None:

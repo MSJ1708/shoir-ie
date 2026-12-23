@@ -1,0 +1,197 @@
+"""Sign-in messages and limits, the password change, and what an administrator's approval stores."""
+from __future__ import annotations
+
+import datetime as dt
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+import durable_account_store as store
+from fake_edge import FakeEdge
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def edge(monkeypatch, tmp_path):
+    fake = FakeEdge()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store, "_edge_call", fake)
+    return fake
+
+
+def open_app() -> AppTest:
+    return AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+
+
+def sign_in(at: AppTest, user: str = "tenant-a") -> AppTest:
+    at.text_input(key="signin_username_input").input(user)
+    at.text_input(key="signin_password_input").input("synthetic-1")
+    at.button(key="btn_sign_action").click().run()
+    assert not at.exception
+    return at
+
+
+def errors(at: AppTest) -> str:
+    return " ".join(item.value for item in at.error)
+
+
+# --- sign-in ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("error, shown", [
+    (store.EdgeError("Invalid username or password.", 401), "Invalid username or password"),
+    (store.EdgeError("Too many sign-in attempts.", 429), "Too many sign-in attempts"),
+    (store.EdgeError("Authentication protection is temporarily unavailable.", 503), "your password was not checked"),
+    (ConnectionError("no route"), "your password was not checked"),
+])
+def test_only_a_refused_password_is_called_a_wrong_password(error, shown):
+    message = store.sign_in_problem(error)
+    assert shown in message and (shown.startswith("Invalid") or "Invalid" not in message)
+
+
+def test_an_outage_does_not_count_as_a_wrong_password(edge, monkeypatch):
+    edge.fail.add("login")
+    at = open_app()
+    for _ in range(6):
+        sign_in(at)
+        assert "your password was not checked" in errors(at)
+    edge.fail.clear()
+    assert sign_in(at).session_state["authenticated"]
+
+
+def test_wrong_passwords_from_one_address_do_not_lock_out_the_owner(edge, monkeypatch):
+    def refuse(action, payload=None):
+        if action == "login":
+            raise store.EdgeError("Invalid username or password.", 401)
+        return edge(action, payload)
+
+    monkeypatch.setattr(store, "visitor_id", lambda: "guesser")
+    monkeypatch.setattr(store, "_edge_call", refuse)
+    at = open_app()
+    for _ in range(6):
+        sign_in(at)
+    assert "Too many failed sign-in attempts" in errors(at)
+
+    monkeypatch.setattr(store, "visitor_id", lambda: "owner")
+    monkeypatch.setattr(store, "_edge_call", edge)
+    assert sign_in(open_app()).session_state["authenticated"]
+
+
+def visitor(monkeypatch, address, forwarded=None):
+    headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+    monkeypatch.setattr(store, "st", SimpleNamespace(context=SimpleNamespace(ip_address=address, headers=headers)))
+    return store.visitor_id()
+
+
+def test_the_visitor_code_follows_the_public_address(monkeypatch):
+    direct = visitor(monkeypatch, "8.8.8.8")
+    assert len(direct) == 64 and "8.8.8.8" not in direct
+    assert visitor(monkeypatch, "10.0.0.4", "8.8.8.8") == direct
+    # The visitor can invent every entry except the last one, which the proxy adds.
+    assert visitor(monkeypatch, "10.0.0.4", "1.1.1.1, 9.9.9.9, 8.8.8.8, 10.0.0.9") == direct
+    assert visitor(monkeypatch, None) == visitor(monkeypatch, "10.0.0.4", "nonsense") == ""
+    assert visitor(monkeypatch, "2a00:1450:4001:81b::1") == visitor(monkeypatch, "2a00:1450:4001:81b:ffff::2")
+
+
+def test_the_visitor_is_sent_only_together_with_the_shared_secret(monkeypatch):
+    monkeypatch.setattr(store, "visitor_id", lambda: "f" * 64)
+    assert "X-Shoir-Visitor" not in store._edge_headers()
+    monkeypatch.setattr(store, "_APP_SERVER_SECRET", "s" * 40)
+    headers = store._edge_headers()
+    assert headers["X-Shoir-Visitor"] == "f" * 64 and headers["X-Shoir-App-Secret"] == "s" * 40
+
+
+def test_an_end_date_that_cannot_be_read_gives_no_access():
+    assert store.account_is_expired("next month")
+    assert not store.account_is_expired(None) and not store.account_is_expired("2099-01-01T00:00:00Z")
+
+
+def test_no_setting_opens_the_app_without_a_sign_in(edge, tmp_path):
+    open_app()
+    with sqlite3.connect(tmp_path / "enterprise_full_workspace.db") as conn:
+        conn.execute("INSERT OR REPLACE INTO system_settings (key, value) VALUES ('free_mode', 'on')")
+    at = open_app()
+    assert "authenticated" not in at.session_state or not at.session_state["authenticated"]
+    assert at.text_input(key="signin_username_input")
+
+
+# --- password change ----------------------------------------------------------------
+
+def change_password(edge, answer, new="new-synthetic-1", again=None) -> tuple[AppTest, list]:
+    at = sign_in(open_app())
+    at.session_state["shoir_shell_surface"] = "edit_account"
+    at.run()
+    sent = []
+
+    def service(action, payload=None):
+        if action != "change_password":
+            return edge(action, payload)
+        sent.append(payload)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    store._edge_call = service  # The fixture restores the original.
+    at.text_input(key="change_password_current").input("synthetic-1")
+    at.text_input(key="change_password_new").input(new)
+    at.text_input(key="change_password_repeat").input(again or new)
+    next(b for b in at.button if b.label == "Change password").click().run()
+    assert not at.exception
+    return at, sent
+
+
+def test_a_password_change_is_reported_only_when_the_service_confirms_it(edge):
+    at, sent = change_password(edge, {"ok": True, "other_sessions_ended": True})
+    assert "Your password was changed. Other devices were signed out." in [item.value for item in at.success]
+    assert sent[0]["password"] == "synthetic-1" and sent[0]["new_password"] == "new-synthetic-1"
+    assert not any("synthetic-1" in body.get("state_json", "") for _, body in edge.calls)
+
+
+@pytest.mark.parametrize("answer, shown", [
+    (store.EdgeError("Unknown action.", 400), "cannot change passwords yet"),
+    (store.EdgeError("The current password is not correct.", 403), "The current password is not correct. Nothing was changed."),
+    (ConnectionError("Read timed out"), "did not confirm the change"),
+    ({"ok": False}, "did not confirm the change"),
+])
+def test_a_failed_password_change_says_so(edge, answer, shown):
+    at, _ = change_password(edge, answer)
+    assert shown in errors(at) and not any("password was changed" in item.value for item in at.success)
+
+
+@pytest.mark.parametrize("new, again", [("short", None), ("new-synthetic-1", "new-synthetic-2")])
+def test_an_unusable_new_password_is_not_sent(edge, new, again):
+    at, sent = change_password(edge, {"ok": True}, new, again)
+    assert not sent and "Nothing was changed." in errors(at)
+
+
+# --- approval -----------------------------------------------------------------------
+
+def test_an_approval_keeps_the_customer_email(edge, monkeypatch, tmp_path):
+    request = {
+        "id": 7, "username": "new-customer", "email": "new@example.test", "tier": "Starter Tier ($29)", "status": "Pending",
+        "request_type": "New", "payment_method": "STC Pay (QR)", "transaction_id": "REF-7", "screenshot_path": None,
+        "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }
+
+    def service(action, payload=None):
+        if action == "login":
+            return {**edge(action, payload), "role": "Enterprise Admin"}
+        if action == "admin_list_requests_session":
+            return {"ok": True, "requests": [request]}
+        if action in {"admin_approve_session", "admin_approve_target_session"}:
+            return {"ok": True, "status": "Approved", "request_id": 7}
+        return edge(action, payload)
+
+    monkeypatch.setattr(store, "_edge_call", service)
+    at = sign_in(open_app(), "sho")
+    at.session_state["_shoir_requested_module"] = "Admin Panel"
+    at.session_state["shoir_shell_section"] = "ADMIN"
+    at.run()
+    next(b for b in at.button if b.label.startswith("✅ Approve")).click().run()
+    with sqlite3.connect(tmp_path / "enterprise_full_workspace.db") as conn:
+        email, expiry = conn.execute("SELECT email, ticket_expiry FROM enterprise_users WHERE username='new-customer'").fetchone()
+    assert email == "new@example.test" and expiry.startswith("20")
+    assert "is active, but the email was not sent" in " ".join(item.value for item in at.warning)

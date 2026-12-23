@@ -34,7 +34,7 @@ FORMULA_LIBRARY: dict[str, dict[str, str]] = {
         "signature": "OEE(Availability, Performance, Quality)",
         "purpose": "Overall equipment effectiveness as the product of the three ratios.",
         "example": "=OEE(0.92,0.95,0.99)",
-        "notes": "Inputs may be decimals or percentages; percentage-like values above 1 are normalized to ratios.",
+        "notes": "Enter all three as fractions or all three as percentages. A mixture is refused.",
     },
     "TAKTTIME": {
         "signature": "TAKTTIME(AvailableTime, Demand)",
@@ -50,9 +50,9 @@ FORMULA_LIBRARY: dict[str, dict[str, str]] = {
     },
     "CPK": {
         "signature": "CPK(Measurements, LSL, USL)",
-        "purpose": "Process capability index using sample standard deviation.",
+        "purpose": "Process capability index from short-term variation: average moving range / 1.128.",
         "example": "=CPK(A2:A101,9.5,10.5)",
-        "notes": "A measurement range is accepted by the workbook formula engine.",
+        "notes": "Enter single measurements in time order. Check first that the process is stable.",
     },
     "PPK": {
         "signature": "PPK(Measurements, LSL, USL)",
@@ -156,11 +156,6 @@ def _numeric(values: Any) -> list[float]:
     return [value] if math.isfinite(value) else []
 
 
-def _ratio(value: Any) -> float:
-    number = float(value)
-    return number / 100.0 if abs(number) > 1.0 else number
-
-
 def evaluate_engineering_function(name: str, args: Sequence[Any]) -> Any:
     """Evaluate a named industrial function with explicit argument checks."""
     key = str(name).strip().upper()
@@ -169,7 +164,9 @@ def evaluate_engineering_function(name: str, args: Sequence[Any]) -> Any:
     if key == "OEE":
         if len(a) != 3:
             raise ValueError("OEE requires Availability, Performance and Quality.")
-        return _ratio(a[0]) * _ratio(a[1]) * _ratio(a[2])
+        from shoir_industrial_workbook import oee_fraction
+
+        return oee_fraction(*map(float, a))
 
     if key == "TAKTTIME":
         if len(a) != 2:
@@ -193,7 +190,10 @@ def evaluate_engineering_function(name: str, args: Sequence[Any]) -> Any:
         lsl, usl = float(a[1]), float(a[2])
         if usl <= lsl:
             raise ValueError("USL must be greater than LSL.")
-        sigma = float(np.std(np.asarray(values, dtype=float), ddof=1))
+        if key == "CPK":
+            sigma = float(np.mean(np.abs(np.diff(values)))) / 1.128  # d2 for moving ranges of two readings
+        else:
+            sigma = float(np.std(np.asarray(values, dtype=float), ddof=1))
         if sigma <= 0:
             raise ValueError(f"{key} cannot be calculated when measurement variation is zero.")
         mean = float(np.mean(values))

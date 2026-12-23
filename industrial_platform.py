@@ -21,6 +21,7 @@ from scipy import stats
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from shoir_table_checks import duplicated_rows
+from shoir_lineage import activate_dataset
 from shoir_records import connect_records, connect_shared
 from industrial_experience import (
     render_experience_shell, render_blank_module_studio, create_decision,
@@ -30,7 +31,7 @@ from industrial_experience import (
 from shoir_enterprise_services import record_workspace_artifact
 from shoir_upgrade import align_imported_table
 from shoir_forecasting import engineering_forecast, infer_forecast_target, FORECAST_TARGETS
-from shoir_target_engines import analyze_spc_individuals, balance_production_line
+from shoir_target_engines import analyze_engineering_economics, analyze_spc_individuals, balance_production_line
 from shoir_optimization import (
     solve_linear_program, solve_quadratic_program, solve_robust_linear_program,
     solve_stochastic_linear_program, pareto_weight_sweep,
@@ -41,7 +42,8 @@ from shoir_engine_studio import (
 )
 from shoir_investor_demo import render_investor_control_center
 from shoir_connector_guard import CONNECTION_ERRORS, ConnectorBlocked, guarded_get, query_isolated_tables
-from industrial_platform_excellence import capability_extended, gage_rr_extended, numeric_readings, pareto_frontier_v2, read_schedule_orders, reliability_summary
+from industrial_platform_excellence import capability_extended, emissions_table, gage_rr_extended, numeric_readings, pareto_frontier_v2, read_schedule_orders, reliability_summary
+from shoir_tier_capabilities import normalize_tier, tier_allows  # noqa: F401 - other modules import these from here.
 from shoir_workspace_rbac import list_workspace_members, save_workspace_members, WORKSPACE_ROLES
 
 PLATFORM_CATALOG = [
@@ -145,28 +147,6 @@ TIER_FEATURES = {
         "Benchmarking & Engineering Standards","Industrial Data Model & Digital Thread",
     ],
 }
-
-TIER_ORDER = ["Starter","Mid-Tier Pro","Professional","Enterprise","Enterprise Plus","Research Pack"]
-
-def normalize_tier(value: str) -> str:
-    v=str(value or "Starter").lower()
-    if "research" in v: return "Research Pack"
-    if "enterprise plus" in v or "industrial enterprise" in v: return "Enterprise Plus"
-    if "enterprise" in v: return "Enterprise"
-    if "professional" in v: return "Professional"
-    if "pro" in v: return "Mid-Tier Pro"
-    return "Starter"
-
-def tier_allows(current: str, required: str) -> bool:
-    # The app's Research Pack menu is Enterprise-level functionality plus
-    # research tools. It must not imply the separate Enterprise Plus package.
-    c=normalize_tier(current)
-    r=normalize_tier(required)
-    if c == "Research Pack":
-        return r in {"Starter", "Mid-Tier Pro", "Professional", "Enterprise", "Research Pack"}
-    if r == "Research Pack":
-        return c == "Research Pack"
-    return TIER_ORDER.index(c) >= TIER_ORDER.index(r)
 
 SECURITY_LOG_SQL="CREATE TABLE IF NOT EXISTS security_events(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, event_type TEXT, details TEXT, created_at TEXT)"
 
@@ -363,8 +343,10 @@ def finite_schedule(orders: pd.DataFrame, machine_capacity: Optional[dict]=None,
 
 def mrp_explode(demand: pd.DataFrame, bom: pd.DataFrame, lead_times: Optional[pd.DataFrame]=None) -> pd.DataFrame:
     if not {"Product","DemandQty"}<=set(demand.columns) or not {"Parent","Component","QtyPer"}<=set(bom.columns): raise ValueError("Demand needs Product/DemandQty and BOM needs Parent/Component/QtyPer")
-    dt=demand.copy(); b=bom.copy()
-    dt["DemandQty"]=pd.to_numeric(dt["DemandQty"],errors="coerce").fillna(0); b["QtyPer"]=pd.to_numeric(b["QtyPer"],errors="coerce").fillna(0)
+    dt=demand.dropna(how="all").copy(); b=bom.dropna(how="all").copy()
+    for table,col in ((dt,"DemandQty"),(b,"QtyPer")):
+        table[col]=pd.to_numeric(table[col],errors="coerce")
+        if not (np.isfinite(table[col])&(table[col]>=0)).all(): raise ValueError(f"Every row needs a {col} of zero or more.")
     out=[]
     for r in dt.itertuples(index=False):
         for q in b[b["Parent"].astype(str)==str(r.Product)].itertuples(index=False):
@@ -487,9 +469,12 @@ def regression_fit(df: pd.DataFrame, target: str, features: Sequence[str]) -> tu
     coef=pd.DataFrame({"Feature":list(features),"Coefficient":model.coef_}); metrics["Intercept"]=float(model.intercept_); return coef,metrics
 
 def fmea_score(df: pd.DataFrame, severity="Severity", occurrence="Occurrence", detection="Detection") -> pd.DataFrame:
-    d=df.copy()
+    """Risk priority number for each failure mode. Every score is a whole number from 1 to 10."""
+    d=df.dropna(how="all").copy()
+    if d.empty: raise ValueError("Enter at least one failure mode.")
     for c in [severity,occurrence,detection]:
         d[c]=pd.to_numeric(d[c],errors="coerce")
+        if not d[c].isin(range(1,11)).all(): raise ValueError(f"Every {c} score must be a whole number from 1 to 10.")
     d["RPN"]=d[severity]*d[occurrence]*d[detection]
     return d.sort_values("RPN",ascending=False)
 
@@ -562,27 +547,25 @@ def multiobjective_score(df: pd.DataFrame, weights: dict, minimize: Optional[dic
     return d.sort_values("Composite Score").reset_index(drop=True)
 
 def capital_metrics(initial_investment: float, cash_flows: Sequence[float], discount_rate: float=0.1, salvage_value: float=0.0) -> dict:
-    flows=np.array([-abs(initial_investment)]+[float(x) for x in cash_flows],dtype=float); flows[-1]+=float(salvage_value)
-    npv=float(sum(flows[t]/((1+discount_rate)**t) for t in range(len(flows))))
-    def npv_at(r): return float(sum(flows[t]/((1+r)**t) for t in range(len(flows))))
-    lo,hi=-0.99,10.0
-    low_val, high_val = npv_at(lo), npv_at(hi)
-    if low_val * high_val > 0:
-        irr = None
-    else:
-        mid = 0.1
-        for _ in range(200):
-            mid=(lo+hi)/2; val=npv_at(mid)
-            if abs(val)<1e-8: break
-            if npv_at(lo)*val<=0: hi=mid
-            else: lo=mid
-        irr=float(mid)
-    cumulative=-abs(initial_investment); payback=None
-    for i,cf in enumerate(flows[1:],1):
-        prev=cumulative; cumulative+=cf
-        if cumulative>=0 and cf!=0:
-            payback=(i-1)+(-prev)/cf; break
-    return {"NPV":npv,"IRR":irr,"Payback Period":payback}
+    """NPV, IRR and simple payback from one cash flow per year, starting at year 1. IRR is a fraction or None."""
+    flows=[-abs(float(initial_investment)),*cash_flows]
+    if len(flows)<2: raise ValueError("Enter at least one yearly cash flow.")
+    result=analyze_engineering_economics([*flows[:-1],flows[-1]+float(salvage_value)],float(discount_rate)*100,currency="as entered")
+    irr=result["irr_pct"]
+    changes=result["sign_changes_in_nonzero_cash_flows"]
+    note="" if irr is not None else (
+        f"IRR is not calculated: the cash flows change sign {changes} times, so more than one rate can fit. Use NPV." if changes>1 else
+        "IRR is not defined for these cash flows.")
+    return {"NPV":result["npv"],"IRR":None if irr is None else irr/100,"Payback Period":result["simple_payback_periods"],"Note":note}
+
+def capital_table_metrics(initial_investment: float, table: pd.DataFrame, discount_rate: float, salvage_value: float=0.0) -> dict:
+    """Capital metrics from a table with the columns Year and Cash Flow. Rows are placed by year, not by position."""
+    rows=table.dropna(how="all")
+    if rows.empty: raise ValueError("Enter at least one yearly cash flow.")
+    years=pd.to_numeric(rows["Year"],errors="coerce"); amounts=pd.to_numeric(rows["Cash Flow"],errors="coerce")
+    if not (np.isfinite(years)&np.isfinite(amounts)).all(): raise ValueError("Every row needs a year and a cash flow. Enter 0 for a year without one.")
+    if sorted(years)!=list(range(1,len(years)+1)): raise ValueError("Number the years 1, 2, 3 and so on, each once. Enter 0 for a year without a cash flow.")
+    return capital_metrics(initial_investment,amounts.iloc[np.argsort(years.to_numpy(),kind="stable")].tolist(),discount_rate,salvage_value)
 
 def line_balance(elements: pd.DataFrame, takt_min: float, element_col="Element", time_col="TimeMin") -> Tuple[pd.DataFrame,dict]:
     """Group work elements into stations within takt.
@@ -623,16 +606,10 @@ def staffing_capacity(staff: int, minutes_per_shift: float, productive_pct: floa
     return {"Staff":int(staff),"Available Min":staff*minutes_per_shift*days,"Productive Min":capacity,"Productive %":productive}
 
 def sustainability_accounting(df: pd.DataFrame) -> pd.DataFrame:
-    cols=set(df.columns); required={"Activity","Scope","Quantity","EmissionFactor"}
-    if not required<=cols: raise ValueError(f"Sustainability data requires {sorted(required)}")
-    d=df.copy(); d["Quantity"]=pd.to_numeric(d["Quantity"],errors="coerce").fillna(0); d["EmissionFactor"]=pd.to_numeric(d["EmissionFactor"],errors="coerce").fillna(0); d["tCO2e"]=d["Quantity"]*d["EmissionFactor"]/1000
-    if "Energy_kWh" in d.columns: d["Energy_kWh"]=pd.to_numeric(d["Energy_kWh"],errors="coerce").fillna(0)
-    if "Water_m3" in d.columns: d["Water_m3"]=pd.to_numeric(d["Water_m3"],errors="coerce").fillna(0)
-    if "Waste_kg" in d.columns: d["Waste_kg"]=pd.to_numeric(d["Waste_kg"],errors="coerce").fillna(0)
-    return d
+    return emissions_table(df)
 
 def lca_summary(df: pd.DataFrame) -> pd.DataFrame:
-    d=sustainability_accounting(df); group=[c for c in ["LifeCycleStage","Scope"] if c in d.columns] or ["Scope"]; return d.groupby(group,as_index=False)["tCO2e"].sum()
+    d=emissions_table(df); group=[c for c in ["LifeCycleStage","Scope"] if c in d.columns] or ["Scope"]; return d.groupby(group,as_index=False)["tCO2e"].sum()
 
 def benchmark_compare(actual: pd.DataFrame, benchmarks: pd.DataFrame, metric_col="Metric", actual_col="Actual", benchmark_col="Benchmark") -> pd.DataFrame:
     x=actual.merge(benchmarks,on=metric_col,how="left",suffixes=("","_bench")); x["Delta"]=pd.to_numeric(x[actual_col],errors="coerce")-pd.to_numeric(x[benchmark_col],errors="coerce"); x["Gap %"]=x["Delta"]/pd.to_numeric(x[benchmark_col],errors="coerce").replace(0,np.nan)*100; return x
@@ -875,16 +852,17 @@ def _normalize_render_export_args(figures, tier, username):
     return figures, str(tier or "Starter"), str(username or "unknown")
 
 
-def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: Sequence[Tuple[str,Any]]=(), tier: Optional[str]=None, username: str="unknown"):
+def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: Sequence[Tuple[str,Any]]=(), tier: Optional[str]=None, username: str="unknown", place: str=""):
+    """Offer the results as files. A second bar on the same page needs its own ``place``, or its buttons clash."""
     import streamlit as st
     figures, tier, username = _normalize_render_export_args(figures, tier, username)
     from shoir_upgrade import build_excel_report
     if not tables: return
     st.markdown("---")
     st.subheader("📤 Results & Executive Exports")
-    st.caption("Every module keeps its working results available and uses a verified data-first export path.")
     a,b,c=st.columns(3)
     slug=re.sub(r"[^A-Za-z0-9]+","_",module).strip("_").lower() or "module"
+    key=lambda kind: f"export_{kind}_{slug}_{place}" if place else None
     with a:
         x=None
         try:
@@ -897,7 +875,7 @@ def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], fi
             except Exception:
                 x=None
         if x:
-            if st.download_button("📊 Download Excel",x,f"shoir_ie_{slug}.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True):
+            if st.download_button("📊 Download Excel",x,f"shoir_ie_{slug}.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key=key("xlsx")):
                 log_security_event(username,"report_export",module+"|xlsx")
         else:
             st.error("Excel export could not be generated for this result set.")
@@ -905,7 +883,7 @@ def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], fi
         if tier_allows(tier,"Enterprise"):
             try:
                 y=export_pdf("Shoir-IE | "+module,tables,figures)
-                if st.download_button("📄 Download PDF",y,f"shoir_ie_{slug}.pdf","application/pdf",use_container_width=True): log_security_event(username,"report_export",module+"|pdf")
+                if st.download_button("📄 Download PDF",y,f"shoir_ie_{slug}.pdf","application/pdf",use_container_width=True,key=key("pdf")): log_security_event(username,"report_export",module+"|pdf")
             except Exception:
                 st.warning("PDF export could not be generated for this result set.")
         else: st.info("PDF export: Enterprise")
@@ -913,7 +891,7 @@ def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], fi
         if tier_allows(tier,"Enterprise"):
             try:
                 z=export_pptx("Shoir-IE | "+module,tables,figures)
-                if st.download_button("📽️ Download PowerPoint",z,f"shoir_ie_{slug}.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",use_container_width=True): log_security_event(username,"report_export",module+"|pptx")
+                if st.download_button("📽️ Download PowerPoint",z,f"shoir_ie_{slug}.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",use_container_width=True,key=key("pptx")): log_security_event(username,"report_export",module+"|pptx")
             except Exception:
                 st.warning("PowerPoint export could not be generated for this result set.")
         else: st.info("PowerPoint: Enterprise")
@@ -1009,10 +987,7 @@ def render_module_data_exchange(module: str, st, tier: str, username: str) -> No
                                 st.session_state.pop(key.replace("_df", "_editor"), None)
                                 applied += 1
                         if applied:
-                            st.session_state["universal_active_dataset"] = imported.copy(deep=True)
-                            st.session_state["industrial_workbook_current_df"] = imported.copy(deep=True)
-                            st.session_state["shoir_data_status"] = "IMPORTED"
-                            st.session_state["shoir_data_source"] = source
+                            activate_dataset(st.session_state, imported, source=source)
                             st.success(f"Imported data applied to {applied} compatible module table(s).")
                             st.rerun()
                         else:
@@ -1023,12 +998,7 @@ def render_module_data_exchange(module: str, st, tier: str, username: str) -> No
 
             with actions[1]:
                 if st.button("⚡ Activate as shared dataset", type="primary", use_container_width=True, key=f"{slug}_activate_import"):
-                    st.session_state["universal_active_dataset"] = imported.copy(deep=True)
-                    st.session_state["industrial_workbook_current_df"] = imported.copy(deep=True)
-                    st.session_state["shoir_data_status"] = "IMPORTED"
-                    st.session_state["shoir_data_source"] = source
-                    st.session_state["shoir_data_source_key"] = f"module:{slug}"
-                    st.session_state["shoir_data_version"] = f"module-import:{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                    activate_dataset(st.session_state, imported, source=source, source_key=f"module:{slug}")
                     st.success("Dataset activated in the shared industrial workspace. Downstream shared surfaces can now reuse it.")
 
     with st.expander("⚙️ Module workspace controls", expanded=False):
@@ -1118,19 +1088,49 @@ def predictive_maintenance_score(df: pd.DataFrame, limits: Optional[pd.DataFrame
         elif unset: condition,reason=MAINTENANCE_CONDITIONS[2],f"No {', '.join(unset)} limit for asset class '{r['AssetClass'] or 'not given'}'."
         elif alerted: condition,reason=MAINTENANCE_CONDITIONS[3],f"{', '.join(alerted)} at or above the alert limit."
         else: condition,reason=MAINTENANCE_CONDITIONS[4],"Every reading is below its entered limits. This does not prove the asset is sound."
+        # A missing reading or limit must not hide an alert that is already known.
+        if alerted and (absent or unset) and not acted: reason=f"{', '.join(alerted)} at or above the alert limit. {reason}"
+        elif acted and absent: reason+=f" No valid reading for {', '.join(absent)}."
         score=np.nan if absent or unset else max(r[c]/own[MAINTENANCE_LIMITS[c][1]]*100 for c in readings)
-        rows.append({"Condition":condition,"Risk Score":score,"Maintenance Action":_MAINTENANCE_ACTIONS[condition],"Reason":reason})
+        rows.append({"Condition":condition,"Risk Score":score,"Maintenance Action":(_MAINTENANCE_ACTIONS["Alert limit reached"]+". " if alerted and condition in MAINTENANCE_CONDITIONS[1:3] else "")+_MAINTENANCE_ACTIONS[condition],"Reason":reason,"_alert":bool(alerted)})
     out=pd.concat([d,pd.DataFrame(rows)],axis=1)
     # Average rank of the three readings within this table: 1 is the highest. It says nothing about condition.
     out["Highest Readings Rank"]=d[readings].rank(ascending=False,na_option="keep").mean(axis=1,skipna=False).rank(method="min")
     order=out["Condition"].map({c:i for i,c in enumerate(MAINTENANCE_CONDITIONS)})
-    return out.assign(_order=order).sort_values(["_order","Risk Score"],ascending=[True,False],kind="stable").drop(columns="_order")
+    return out.assign(_order=order).sort_values(["_order","_alert","Risk Score"],ascending=[True,False,False],kind="stable").drop(columns=["_order","_alert"])
 
 def currency_convert(df: pd.DataFrame, amount_col: str, currency_col: str, base_currency: str, rates: dict) -> pd.DataFrame:
     if amount_col not in df.columns or currency_col not in df.columns: raise ValueError("Currency conversion requires amount and currency columns.")
-    d=df.copy(); d[amount_col]=pd.to_numeric(d[amount_col],errors="coerce").fillna(0); d[currency_col]=d[currency_col].astype(str).str.upper()
-    d["Base Amount"]=d.apply(lambda r: r[amount_col]/float(rates[r[currency_col]]) if r[currency_col] in rates and float(rates[r[currency_col]])>0 else np.nan,axis=1)
-    d["Base Currency"]=base_currency.upper(); return d
+    d=df.dropna(how="all").copy(); d[amount_col]=pd.to_numeric(d[amount_col],errors="coerce"); d[currency_col]=d[currency_col].fillna("").astype(str).str.strip().str.upper()
+    if not np.isfinite(d[amount_col]).all(): raise ValueError("Every row needs an amount.")
+    base=str(base_currency).strip().upper(); table={str(k).strip().upper():float(v) for k,v in dict(rates).items()}
+    if not all(math.isfinite(v) and v>0 for v in table.values()): raise ValueError("Every rate must be a number above zero.")
+    if table.setdefault(base,1.0)!=1: raise ValueError(f"The rate for the base currency {base} must be 1.")
+    unknown=sorted(set(d[currency_col])-set(table))
+    if unknown: raise ValueError(f"No rate was entered for: {', '.join(c or 'a row without a currency' for c in unknown)}.")
+    d["Base Amount"]=d[amount_col]/d[currency_col].map(table)
+    d["Base Currency"]=base; return d
+
+def _inputs_mark(inputs: Sequence[Any]) -> str:
+    text=[x.to_csv(index=False) if isinstance(x,pd.DataFrame) else repr(x) for x in inputs]
+    return hashlib.sha256("\x1f".join(text).encode("utf-8","replace")).hexdigest()
+
+def _run_result(key: str, problem: str, work: Callable[[], Any], *inputs: Any) -> None:
+    """Calculate and keep a result with a mark of its inputs. After an error no earlier result is left."""
+    import streamlit as st
+    try: value=work()
+    except Exception as exc:
+        st.session_state.pop(key,None); st.error(f"{problem} {exc}")
+    else:
+        st.session_state[key]=value; st.session_state[key+"_inputs"]=_inputs_mark(inputs)
+
+def _is_current(key: str, *inputs: Any) -> bool:
+    """True while the kept result still belongs to the inputs on the screen. An old result is removed."""
+    import streamlit as st
+    if key not in st.session_state: return False
+    if st.session_state.get(key+"_inputs")==_inputs_mark(inputs): return True
+    st.session_state.pop(key); st.info("The inputs have changed, so the earlier result was removed. Run it again.")
+    return False
 
 def _safe_df(value: Any, default: Optional[pd.DataFrame] = None) -> pd.DataFrame:
     """Return only a real DataFrame; never pass widget/session-state scalars to st.dataframe."""
@@ -1379,15 +1379,14 @@ def render_module(module: str, tier: str, username: str):
         with tabs[0]:
             demand=st.data_editor(st.session_state.setdefault("aps_demand",pd.DataFrame({"Product":["P-100","P-200"],"DemandQty":[1000,600]})),num_rows="dynamic",use_container_width=True,key="aps_demand_editor")
             bom=st.data_editor(st.session_state.setdefault("aps_bom",pd.DataFrame({"Parent":["P-100","P-200"],"Component":["C-1","C-2"],"QtyPer":[2,3]})),num_rows="dynamic",use_container_width=True,key="aps_bom_editor")
-            if st.button("🧮 Explode MRP",use_container_width=True,key="aps_mrp"): st.session_state["aps_mrp_result"]=mrp_explode(demand,bom)
-            if "aps_mrp_result" in st.session_state: st.dataframe(st.session_state["aps_mrp_result"],use_container_width=True)
+            if st.button("🧮 Explode MRP",use_container_width=True,key="aps_mrp"): _run_result("aps_mrp_result","Requirements were not calculated.",lambda: mrp_explode(demand,bom),demand,bom)
+            if _is_current("aps_mrp_result",demand,bom): st.dataframe(st.session_state["aps_mrp_result"],use_container_width=True)
         with tabs[1]:
             orders=st.data_editor(st.session_state.setdefault("aps_orders",pd.DataFrame({"Order":["WO-001","WO-002","WO-003"],"Product":["P-100","P-200","P-100"],"Qty":[100,200,150],"DueDate":[datetime.now()+timedelta(hours=8),datetime.now()+timedelta(hours=10),datetime.now()+timedelta(hours=12)],"ProcessingMin":[30,40,25],"SetupMin":[5,10,5],"Machine":["M-01","M-01","M-02"],"Priority":[2,1,3]})),num_rows="dynamic",use_container_width=True,key="aps_orders_editor")
             st.caption("ProcessingMin is the time for the whole order, not for one unit. To use a time per unit, add a MinutesPerUnit column when you import your orders.")
             if st.button("📅 Build Finite Schedule",type="primary",use_container_width=True,key="aps_schedule"):
-                try: st.session_state["aps_schedule_result"]=finite_schedule(orders)
-                except Exception as exc: st.session_state.pop("aps_schedule_result",None); st.error(f"The schedule was not built. {exc}")
-            if "aps_schedule_result" in st.session_state:
+                _run_result("aps_schedule_result","The schedule was not built.",lambda: finite_schedule(orders),orders)
+            if _is_current("aps_schedule_result",orders):
                 _undated=st.session_state["aps_schedule_result"]["DueDate"].isna().sum()
                 if _undated: st.warning(f"{_undated} order(s) have no due date, so their lateness is not known.")
                 sch=st.session_state["aps_schedule_result"]; st.dataframe(sch,use_container_width=True); fig=px.timeline(sch,x_start="Start",x_end="Finish",y="Machine",color="Product",hover_data=["Order","LateMin"]); st.plotly_chart(fig,use_container_width=True)
@@ -1445,11 +1444,13 @@ def render_module(module: str, tier: str, username: str):
                     except Exception as exc:
                         st.error(f"Work-order creation failed safely: {exc}")
             with right:
-                ids=sorted(set(wo["Work Order"].astype(str))) if "Work Order" in wo.columns else []
+                # Only created orders have a state. The table above is a plan.
+                ids=sorted(set(summary["Work Order"].astype(str))) if not summary.empty else []
                 selected_wo=st.selectbox("Selected work order",ids,key="mes_selected_wo") if ids else ""
+                if not ids: st.info("Create a work order first. Then you can change its state here.")
                 operator=st.text_input("Operator / supervisor",key="mes_operator")
                 lifecycle=st.selectbox("Lifecycle action",["Released","Dispatched","Running","Paused","Completed","On Hold","Cancelled"],key="mes_lifecycle")
-                if st.button("⚙️ Apply lifecycle action",type="primary",use_container_width=True,key="mes_transition"):
+                if st.button("⚙️ Apply lifecycle action",type="primary",use_container_width=True,key="mes_transition",disabled=not ids):
                     try:
                         mes_transition_work_order(selected_wo,lifecycle,operator); st.success(f"{selected_wo} moved to {lifecycle}."); st.rerun()
                     except Exception as exc:
@@ -1460,6 +1461,7 @@ def render_module(module: str, tier: str, username: str):
         with tabs[2]:
             ids=sorted(set(summary["Work Order"].astype(str))) if not summary.empty else []
             selected_event_wo=st.selectbox("Work order",ids,key="mes_event_wo") if ids else ""
+            if not ids: st.info("Create a work order in the previous tab first. Events are recorded against an order.")
             e1,e2,e3=st.columns(3)
             with e1:
                 event_type=st.selectbox("Event",["START","PAUSE","RESUME","GOOD","SCRAP","COMPLETE","DOWNTIME","HOLD","RELEASE","DISPATCH"],key="mes_event_type")
@@ -1469,7 +1471,7 @@ def render_module(module: str, tier: str, username: str):
                 event_operator=st.text_input("Operator",key="mes_event_operator")
             with e3:
                 st.write(" ")
-                if st.button("📝 Record shop-floor event",type="primary",use_container_width=True,key="mes_record_event_v2"):
+                if st.button("📝 Record shop-floor event",type="primary",use_container_width=True,key="mes_record_event_v2",disabled=not ids):
                     try:
                         mes_record_event(selected_event_wo,event_type,event_qty,event_reason,event_operator)
                         status_map={"COMPLETE":"Completed","START":"Running","PAUSE":"Paused","RESUME":"Running","HOLD":"On Hold","RELEASE":"Released","DISPATCH":"Dispatched"}
@@ -1538,14 +1540,9 @@ def render_module(module: str, tier: str, username: str):
             st.caption("Sample readings. Replace them with your own, one row per reading in the order they were measured.")
             lsl=st.number_input("LSL",value=9.0,key="quality_lsl"); usl=st.number_input("USL",value=11.0,key="quality_usl")
             if st.button("📈 Analyze SPC & Capability",type="primary",use_container_width=True,key="quality_spc_run"):
-                try:
-                    st.session_state["quality_spc_result"] = capability(qc["Measurement"], lsl, usl)
-                    st.session_state["quality_limits_result"] = spc_limits(qc["Measurement"])
-                except Exception as exc:
-                    st.session_state.pop("quality_spc_result",None); st.session_state.pop("quality_limits_result",None)
-                    st.error(f"Quality analysis was not run. {exc}")
-            if "quality_spc_result" in st.session_state:
-                _qr = {**dict(st.session_state.get("quality_spc_result", {})), **dict(st.session_state.get("quality_limits_result", {}))}
+                _run_result("quality_spc_result","Quality analysis was not run.",lambda: {**capability(qc["Measurement"],lsl,usl),**spc_limits(qc["Measurement"])},qc,lsl,usl)
+            if _is_current("quality_spc_result",qc,lsl,usl):
+                _qr = st.session_state["quality_spc_result"]
                 _shown=[("Cp","Cp"),("Cpk","Cpk"),("Pp","Pp"),("Ppk","Ppk"),("Mean","mean"),("σ within","within_std"),("σ overall","std"),("Lower control limit","lcl"),("Upper control limit","ucl")]
                 for _row in (_shown[:4],_shown[4:]):
                     for _col,(_label,_key) in zip(st.columns(len(_row)),_row): _col.metric(_label,f"{_qr.get(_key,float('nan')):.3f}")
@@ -1572,19 +1569,18 @@ def render_module(module: str, tier: str, username: str):
             if feats and st.button("📐 Fit Regression",use_container_width=True,key="reg_run"): coef,met=regression_fit(anova,target,feats); st.dataframe(coef); st.json(met)
         with tabs[3]:
             fmea=st.data_editor(st.session_state.setdefault("fmea_df",pd.DataFrame({"Failure Mode":["Bearing wear","Loose fastener"],"Severity":[8,6],"Occurrence":[5,4],"Detection":[3,5]})),num_rows="dynamic",use_container_width=True,key="fmea_editor")
-            if st.button("⚠️ Calculate RPN",use_container_width=True,key="fmea_run"): st.session_state["fmea_result"]=fmea_score(fmea)
-            if "fmea_result" in st.session_state: st.dataframe(st.session_state["fmea_result"],use_container_width=True)
+            if st.button("⚠️ Calculate RPN",use_container_width=True,key="fmea_run"): _run_result("fmea_result","RPN was not calculated.",lambda: fmea_score(fmea),fmea)
+            if _is_current("fmea_result",fmea): st.dataframe(st.session_state["fmea_result"],use_container_width=True)
             st.markdown("#### Weibull life analysis")
             st.caption("Sample data. Replace it with your own: one row per unit, its time in service, and whether it failed. Leave Failed empty for a unit that is still running.")
             life=st.data_editor(st.session_state.setdefault("weibull_df",pd.DataFrame({"Hours":[120.0,210.0,260.0,340.0,410.0,480.0,560.0,600.0,600.0,600.0],"Failed":[True]*7+[False]*3})),num_rows="dynamic",use_container_width=True,key="weibull_editor")
             if st.button("📉 Fit Weibull",use_container_width=True,key="weibull_run"):
-                try:
+                def _fit_weibull():
                     if not {"Hours","Failed"}<=set(life.columns): raise ValueError("The table needs the columns Hours and Failed.")
                     _units=life.dropna(how="all")
-                    st.session_state["weibull_result"]=weibull_analysis(_units["Hours"],_failed_flags(_units["Failed"]))
-                except Exception as exc:
-                    st.session_state.pop("weibull_result",None); st.error(f"Weibull analysis was not run. {exc}")
-            if "weibull_result" in st.session_state:
+                    return weibull_analysis(_units["Hours"],_failed_flags(_units["Failed"]))
+                _run_result("weibull_result","Weibull analysis was not run.",_fit_weibull,life)
+            if _is_current("weibull_result",life):
                 _w=st.session_state["weibull_result"]
                 for _col,(_label,_value) in zip(st.columns(5),[("Shape (beta)",f"{_w['Shape (Beta)']:.3g}"),("Scale (eta), hours",f"{_w['Scale (Eta)']:.4g}"),("B10 life, hours",f"{_w['B10 Life']:.4g}"),("Failures",str(_w["Failures"])),("Still running",str(_w["Still Running"]))]): _col.metric(_label,_value)
                 st.caption(_w["Note"])
@@ -1594,28 +1590,22 @@ def render_module(module: str, tier: str, username: str):
         with tabs[0]:
             c1,c2,c3=st.columns(3); ar=c1.number_input("Arrival rate / hr",1.0,1000.0,20.0,key="sim_ar"); sr=c2.number_input("Service rate / hr / server",1.0,1000.0,25.0,key="sim_sr"); servers=c3.number_input("Servers",1,20,2,key="sim_servers")
             if st.button("▶ Run DES Replications",type="primary",use_container_width=True,key="sim_des_run"):
-                try:
-                    st.session_state["sim_des_result"] = queue_simulation(ar,sr,servers)
-                except Exception as exc:
-                    st.session_state.pop("sim_des_result",None); st.error(f"The simulation was not run. {exc}")
-            _sim_des_result = _safe_df(st.session_state.get("sim_des_result"))
+                _run_result("sim_des_result","The simulation was not run.",lambda: queue_simulation(ar,sr,servers),ar,sr,servers)
+            _sim_des_result = _safe_df(st.session_state["sim_des_result"]) if _is_current("sim_des_result",ar,sr,servers) else pd.DataFrame()
             if not _sim_des_result.empty:
                 st.dataframe(_sim_des_result,use_container_width=True)
                 st.caption("Each row is a separate 24-hour run that starts with an empty queue, with random arrivals and service times. Close to capacity, one day is too short to reach the long-run waiting time.")
         with tabs[1]:
             agents=st.slider("Agents",5,200,30,key="sim_agents"); steps=st.slider("Steps",20,500,100,key="sim_steps")
             if st.button("🤖 Run Agent Simulation",use_container_width=True,key="sim_agent_run"):
-                try:
-                    st.session_state["sim_agent_result"] = agent_simulation(agents,steps)
-                except Exception as exc:
-                    st.error(f"Agent simulation failed safely: {exc}")
-            _sim_agent_result = _safe_df(st.session_state.get("sim_agent_result"))
+                _run_result("sim_agent_result","The simulation was not run.",lambda: agent_simulation(agents,steps),agents,steps)
+            _sim_agent_result = _safe_df(st.session_state["sim_agent_result"]) if _is_current("sim_agent_result",agents,steps) else pd.DataFrame()
             if not _sim_agent_result.empty:
                 st.dataframe(_sim_agent_result,use_container_width=True)
         with tabs[2]:
             inv=st.number_input("Initial inventory",0.0,100000.0,5000.0,key="sd_inv"); demand=st.number_input("Demand/day",0.1,10000.0,500.0,key="sd_dem"); repl=st.number_input("Replenishment/day",0.0,10000.0,550.0,key="sd_repl")
-            if st.button("📈 Run System Dynamics",use_container_width=True,key="sd_run"): st.session_state["sd"]=system_dynamics_inventory(inv,demand,repl)
-            if "sd" in st.session_state: st.dataframe(st.session_state["sd"],use_container_width=True); st.line_chart(st.session_state["sd"].set_index("Day")[["Inventory","Demand","Replenishment"]])
+            if st.button("📈 Run System Dynamics",use_container_width=True,key="sd_run"): _run_result("sd","The simulation was not run.",lambda: system_dynamics_inventory(inv,demand,repl),inv,demand,repl)
+            if _is_current("sd",inv,demand,repl): st.dataframe(st.session_state["sd"],use_container_width=True); st.line_chart(st.session_state["sd"].set_index("Day")[["Inventory","Demand","Replenishment"]])
         figs=[]; tables=[]
         if "sim_des_result" in st.session_state: tables.append(("DES Replications",st.session_state["sim_des_result"]))
         if "sim_agent_result" in st.session_state: tables.append(("Agent Summary",st.session_state["sim_agent_result"]))
@@ -1876,8 +1866,11 @@ def render_module(module: str, tier: str, username: str):
         cf=st.data_editor(st.session_state.setdefault("capex_df",pd.DataFrame({"Year":[1,2,3,4,5],"Cash Flow":[45000,50000,55000,60000,65000]})),num_rows="dynamic",use_container_width=True,key="capex_editor")
         initial=st.number_input("Initial investment",0.0,100000000.0,180000.0,key="capex_initial"); rate=st.number_input("Discount rate",0.0,1.0,.1,key="capex_rate")
         salvage=st.number_input("Salvage value",0.0,100000000.0,0.0,key="capex_salvage")
-        if st.button("💰 Calculate NPV / IRR / Payback",type="primary",use_container_width=True,key="capex_run"): st.session_state["capex_result"]=capital_metrics(initial,cf["Cash Flow"].tolist(),rate,salvage)
-        if "capex_result" in st.session_state: st.json(st.session_state["capex_result"])
+        if st.button("💰 Calculate NPV / IRR / Payback",type="primary",use_container_width=True,key="capex_run"): _run_result("capex_result","The investment was not evaluated.",lambda: capital_table_metrics(initial,cf,rate,salvage),initial,cf,rate,salvage)
+        if _is_current("capex_result",initial,cf,rate,salvage):
+            _capex=st.session_state["capex_result"]; st.json({k:v for k,v in _capex.items() if k!="Note"})
+            if _capex.get("Note"): st.info(_capex["Note"])
+            st.caption("Cash flows fall at the end of each year. The salvage value is added to the last year. IRR is a fraction: 0.12 means 12%. Payback is not discounted.")
         render_export_bar(module,[("Cash Flows",cf),("Capital Metrics",pd.DataFrame([st.session_state.get("capex_result",{})]))],tier,username)
     elif module=="Workforce Engineering":
         tabs=st.tabs(["Balance & Takt","Staffing","Skills / Ergonomics"])
@@ -1886,10 +1879,13 @@ def render_module(module: str, tier: str, username: str):
             st.caption("Sample data. In Predecessors, list the elements that must be finished first, separated by commas.")
             takt=st.number_input("Takt time (min)",0.1,120.0,5.0,key="takt")
             if st.button("⚖️ Balance Line",type="primary",use_container_width=True,key="balance_run"):
-                try: st.session_state["balance_result"],st.session_state["balance_metrics"]=line_balance(elems,takt)
-                except Exception as exc: st.session_state.pop("balance_result",None); st.session_state.pop("balance_metrics",None); st.error(f"The line was not balanced. {exc}")
-            if "balance_result" in st.session_state:
-                _balance=st.session_state.get("balance_metrics",{})
+                def _balance_line():
+                    st.session_state["balance_result"],metrics=line_balance(elems,takt)
+                    return metrics
+                _run_result("balance_metrics","The line was not balanced.",_balance_line,elems,takt)
+            if not _is_current("balance_metrics",elems,takt): st.session_state.pop("balance_result",None)
+            elif "balance_result" in st.session_state:
+                _balance=st.session_state["balance_metrics"]
                 if _balance.get("Status")!="NOT FEASIBLE": st.dataframe(st.session_state["balance_result"],use_container_width=True); st.caption(_balance.get("Method",""))
                 else: st.error(f"Not feasible at this takt. {_balance['Method']}")
                 st.json(_balance)
@@ -1902,16 +1898,17 @@ def render_module(module: str, tier: str, username: str):
         render_export_bar(module,[("Work Elements",elems),("Balance",st.session_state.get("balance_result",pd.DataFrame())),("Skills",skill)],tier,username)
     elif module=="Industrial Sustainability & LCA":
         df=st.data_editor(st.session_state.setdefault("sustain_df",pd.DataFrame({"Activity":["Electricity","Diesel","Freight"],"Scope":["Scope 2","Scope 1","Scope 3"],"LifeCycleStage":["Operations","Operations","Distribution"],"Quantity":[10000,2500,15000],"EmissionFactor":[0.42,2.68,0.1]})),num_rows="dynamic",use_container_width=True,key="sustain_editor")
-        if st.button("🌱 Calculate Footprint",type="primary",use_container_width=True,key="sustain_run"): st.session_state["sustain_result"]=sustainability_accounting(df)
-        if "sustain_result" in st.session_state:
+        if st.button("🌱 Calculate Footprint",type="primary",use_container_width=True,key="sustain_run"): _run_result("sustain_result","The footprint was not calculated.",lambda: sustainability_accounting(df),df)
+        st.caption("Sample data. EmissionFactor is in kg CO2e per unit of Quantity, so check that both use the same unit. Take factors from a source you can cite.")
+        if _is_current("sustain_result",df):
             res=st.session_state["sustain_result"]; st.metric("Total tCO2e",f'{res["tCO2e"].sum():,.2f}'); st.dataframe(lca_summary(res),use_container_width=True); fig=px.bar(res,x="Activity",y="tCO2e",color="Scope",title="Lifecycle Footprint")
             st.plotly_chart(fig,use_container_width=True)
         render_export_bar(module,[("Sustainability Inputs",df),("Footprint",st.session_state.get("sustain_result",pd.DataFrame()))],[("Footprint",fig)] if "fig" in locals() else [],tier,username)
     elif module=="Benchmarking & Engineering Standards":
         actual=st.data_editor(st.session_state.setdefault("benchmark_actual",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy per Unit"],"Actual":[82,96,5.2,1.8]})),num_rows="dynamic",use_container_width=True,key="benchmark_actual_editor")
         bench=st.data_editor(st.session_state.setdefault("benchmark_targets",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy per Unit"],"Benchmark":[85,98,6.0,1.5],"Unit":["%","%","x","kWh/unit"],"Source":["Company Target"]*4,"Source Date":["2026-01"]*4})),num_rows="dynamic",use_container_width=True,key="benchmark_targets_editor")
-        if st.button("📏 Compare Benchmarks",type="primary",use_container_width=True,key="benchmark_run"): st.session_state["benchmark_result"]=benchmark_compare(actual,bench)
-        if "benchmark_result" in st.session_state: st.dataframe(st.session_state["benchmark_result"],use_container_width=True)
+        if st.button("📏 Compare Benchmarks",type="primary",use_container_width=True,key="benchmark_run"): _run_result("benchmark_result","The comparison was not made.",lambda: benchmark_compare(actual,bench),actual,bench)
+        if _is_current("benchmark_result",actual,bench): st.dataframe(st.session_state["benchmark_result"],use_container_width=True)
         render_export_bar(module,[("Actual",actual),("Benchmarks",bench),("Comparison",st.session_state.get("benchmark_result",pd.DataFrame()))],tier,username)
     elif module=="Engineering Validation Center":
         st.subheader("✅ Engineering Validation Center")
@@ -2070,11 +2067,11 @@ def render_module(module: str, tier: str, username: str):
         ext=st.multiselect("Optional external drivers",[x for x in cols if x not in {date_col,target_col}],key="forecast_ext")
         holdout=st.number_input("Holdout periods",0,24,6,key="forecast_holdout")
         if st.button("🧠 Train, Validate & Forecast",type="primary",use_container_width=True,key="forecast_run"):
-            try:
-                result,metrics=engineering_forecast(df,date_col,target_col,ext,int(horizon),holdout=int(holdout))
-                st.session_state["forecast_result"]=result; st.session_state["forecast_metrics"]=metrics
-            except Exception as exc: st.error(f"Forecast failed safely: {exc}")
-        if "forecast_result" in st.session_state:
+            def _forecast():
+                result,st.session_state["forecast_metrics"]=engineering_forecast(df,date_col,target_col,ext,int(horizon),holdout=int(holdout))
+                return result
+            _run_result("forecast_result","The forecast was not made.",_forecast,df,date_col,target_col,ext,horizon,holdout)
+        if _is_current("forecast_result",df,date_col,target_col,ext,horizon,holdout):
             fr=st.session_state["forecast_result"]; met=st.session_state.get("forecast_metrics",{})
             future=fr[fr["Series"].astype(str).eq("Forecast")].copy() if "Series" in fr.columns else fr
             k1,k2,k3,k4=st.columns(4)
@@ -2144,9 +2141,8 @@ def render_module(module: str, tier: str, username: str):
         st.caption("Enter your own limits. Take them from the maker's manual, your baseline readings, or a vibration standard such as ISO 20816 for the machine type. Without limits an asset gets no score.")
         maint_limits=st.data_editor(st.session_state.setdefault("maint_limits_df",pd.DataFrame({"AssetClass":["CNC machine","Press","Packing line"],**{c:pd.Series([np.nan]*3,dtype=float) for c in MAINTENANCE_LIMIT_COLUMNS[1:]}})),num_rows="dynamic",use_container_width=True,key="maint_limits_editor")
         if st.button("🔮 Score Maintenance Risk",type="primary",use_container_width=True,key="maint_run"):
-            try: st.session_state["maint_result"]=predictive_maintenance_score(maint,maint_limits)
-            except Exception as exc: st.session_state.pop("maint_result",None); st.error(f"Maintenance analysis was not run. {exc}")
-        if "maint_result" in st.session_state:
+            _run_result("maint_result","Maintenance analysis was not run.",lambda: predictive_maintenance_score(maint,maint_limits),maint,maint_limits)
+        if _is_current("maint_result",maint,maint_limits):
             st.dataframe(st.session_state["maint_result"],use_container_width=True,hide_index=True)
             st.caption("Risk Score is the reading closest to its action limit, as a percentage of that limit. It is not a probability of failure. Highest Readings Rank only orders the assets in this table.")
         render_export_bar(module,[("Telemetry Features",maint),("Maintenance Risk",st.session_state.get("maint_result",pd.DataFrame()))],tier,username)
@@ -2156,9 +2152,8 @@ def render_module(module: str, tier: str, username: str):
         rates=st.text_area("Rates to base currency (1 base = rate units)",'{"USD":1,"EUR":0.92,"SAR":3.75}',key="currency_rates")
         base_cur=st.text_input("Base currency","USD",key="base_currency")
         if st.button("💱 Convert to Base Currency",type="primary",use_container_width=True,key="currency_run"):
-            try: st.session_state["currency_result"]=currency_convert(fx,"Amount","Currency",base_cur,json.loads(rates))
-            except Exception as exc: st.error(f"Currency conversion failed safely: {exc}")
-        if "currency_result" in st.session_state: st.dataframe(st.session_state["currency_result"],use_container_width=True)
+            _run_result("currency_result","The amounts were not converted.",lambda: currency_convert(fx,"Amount","Currency",base_cur,json.loads(rates)),fx,rates,base_cur)
+        if _is_current("currency_result",fx,rates,base_cur): st.dataframe(st.session_state["currency_result"],use_container_width=True)
         rules=st.data_editor(st.session_state.setdefault("trade_rules_df",pd.DataFrame({"Region From":["SA","EU"],"Region To":["EU","SA"],"Product Class":["Industrial","Industrial"],"Rule":["Check customs code","Check origin documentation"],"Active":[True,True]})),num_rows="dynamic",use_container_width=True,key="trade_rules_editor")
         render_export_bar(module,[("Currency Inputs",fx),("Converted",st.session_state.get("currency_result",pd.DataFrame())),("Trade Rules",rules)],tier,username)
     elif module=="Enterprise Security & Governance":

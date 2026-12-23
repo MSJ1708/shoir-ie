@@ -1172,10 +1172,9 @@ def save_remote_workspace(username: str, state_json: str) -> bool:
         revision = st.session_state.get(_WORKSPACE_REVISION)
         if revision:
             request["base_updated_at"] = revision
-        earlier_attempts = st.session_state.get(_WORKSPACE_UNCONFIRMED) or []
-        st.session_state[_WORKSPACE_UNCONFIRMED] = [
-            *earlier_attempts[-20:], hashlib.sha256(state_json.encode("utf-8")).hexdigest(),
-        ]
+        # Any of these may have arrived although its answer was lost, so none is forgotten before a save is confirmed.
+        earlier_attempts = frozenset(st.session_state.get(_WORKSPACE_UNCONFIRMED) or ())
+        st.session_state[_WORKSPACE_UNCONFIRMED] = earlier_attempts | {hashlib.sha256(state_json.encode("utf-8")).hexdigest()}
         try:
             result = _confirmed(_edge_call("workspace_save", request))
         except RuntimeError as exc:

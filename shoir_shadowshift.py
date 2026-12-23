@@ -15,6 +15,7 @@ from typing import Any
 from shoir_records import connect_records
 
 import pandas as pd
+from shoir_safe_export import safe_csv
 
 MODULE_NAME = "ShadowShift — Micro-Loss & Recovery Intelligence"
 DB_PATH = "enterprise_full_workspace.db"
@@ -789,7 +790,7 @@ def render_shadowshift(tier: str, username: str) -> None:
             }
             jdata = json.dumps(report, indent=2, default=str, ensure_ascii=False)
             left, right = st.columns(2)
-            left.download_button("⬇ Download event log (CSV)", events.to_csv(index=False), f"shadowshift_{study_id.lower()}_events.csv", "text/csv", use_container_width=True)
+            left.download_button("⬇ Download event log (CSV)", safe_csv(events, index=False), f"shadowshift_{study_id.lower()}_events.csv", "text/csv", use_container_width=True)
             right.download_button("⬇ Download evidence report (JSON)", jdata, f"shadowshift_{study_id.lower()}_report.json", "application/json", use_container_width=True)
             if st.button("🔐 Save snapshot + evidence hash", type="primary", use_container_width=True, key=f"shadowshift_snapshot_{study_id}"):
                 assumptions = {k: study.get(k) for k in ("observation_window_min", "shift_window_min", "shifts_per_year", "loaded_hourly_rate_sar", "downstream_stress_factor")}

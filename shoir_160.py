@@ -23,7 +23,7 @@ import uuid
 import zipfile
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -33,6 +33,7 @@ import streamlit as st
 from shoir_table_checks import duplicated_rows
 from shoir_enterprise_layer import redact_connector_endpoint
 from shoir_records import connect_records
+from shoir_lineage import data_context
 
 from industrial_experience import (
     ensure_experience_db,
@@ -40,6 +41,7 @@ from industrial_experience import (
 )
 from industrial_platform import init_platform_db, PLATFORM_CATALOG
 from industrial_platform_excellence import dataframe_fingerprint, connector_validation
+from shoir_safe_export import safe_csv
 
 
 FEATURES_160: list[dict[str, Any]] = [
@@ -331,7 +333,7 @@ def init_160_platform(db_path: str = "enterprise_full_workspace.db") -> bool:
                     int(feature["id"]),
                     capability_coverage(int(feature["id"]))[0],
                     capability_coverage(int(feature["id"]))[1],
-                    "platform regression suite" if capability_coverage(int(feature["id"]))[0]=="Verified" else "",
+                    "",
                     "External services remain deployment-owned where applicable.",
                     _now(),
                 )
@@ -343,26 +345,25 @@ def init_160_platform(db_path: str = "enterprise_full_workspace.db") -> bool:
 
 # Coverage is intentionally separate from the availability state:
 # Operational means the capability belongs in the in-app product surface.
-# Coverage says what is actually implemented today: Verified, Implemented, Foundation, or Integration-ready.
-_VERIFIED_IDS = {
-    1,3,4,5,6,11,12,24,26,47,50,73,86,90,92,103,104,105,106,111,113,114,
-    115,121,124,127,128,129,130,134,136,138,139,141,158,160,
-}
+# Coverage is the product team's own description: Implemented, Foundation, or Integration-ready.
 _IMPLEMENTED_IDS = {
-    2,7,8,9,10,15,16,17,18,20,22,23,27,29,30,31,34,35,36,37,39,40,41,42,43,45,46,48,49,52,54,59,61,62,63,64,65,67,68,71,72,74,75,77,79,80,81,82,83,84,85,87,88,89,91,93,94,95,96,97,99,100,101,102,107,108,109,110,112,116,117,118,119,120,122,123,125,126,131,132,133,135,137,140,142,143,144,145,146,147,148,149,150,151,152,154,155,156,157,159,
+    1,2,3,4,5,6,7,8,9,10,11,12,15,16,17,18,20,22,23,24,26,27,29,30,31,34,35,36,37,39,40,41,42,43,45,46,47,48,
+    49,50,52,54,59,61,62,63,64,65,67,68,71,72,73,74,75,77,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,
+    96,97,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,
+    124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,
+    150,151,152,154,155,156,157,158,159,160,
 }
 _INTEGRATION_IDS = {19,21,51,53,55,56,57,58,98,153}
-_FOUNDATION_IDS = set(range(1, len(FEATURES_160)+1)) - _VERIFIED_IDS - _IMPLEMENTED_IDS - _INTEGRATION_IDS
+_FOUNDATION_IDS = set(range(1, len(FEATURES_160)+1)) - _IMPLEMENTED_IDS - _INTEGRATION_IDS
 
 def capability_coverage(feature_id: int) -> tuple[str, str]:
+    """The product team's own description of a capability. It is not a test result."""
     fid = int(feature_id)
-    if fid in _VERIFIED_IDS:
-        return "Verified", "Regression-tested platform primitive or end-to-end workflow."
     if fid in _IMPLEMENTED_IDS:
-        return "Implemented", "Implemented in the platform surface, with verification depth still being expanded."
+        return "Implemented", "Described by the product team as working in the app."
     if fid in _INTEGRATION_IDS:
-        return "Integration-ready", "Contract/UX/persistence exists; external infrastructure, credentials or service deployment is required."
-    return "Foundation", "Architecture/UI hook exists; full production-depth implementation remains on the hardening roadmap."
+        return "Integration-ready", "Needs an outside system, credentials or a service that is not part of this app."
+    return "Foundation", "Only a basic form of this exists in the app."
 
 def feature_matrix() -> pd.DataFrame:
     rows=[]
@@ -379,7 +380,6 @@ def feature_matrix_stats() -> dict[str, int]:
         "total": len(df),
         "operational": int(counts.get("Operational", 0)),
         "integration_ready": int(counts.get("Integration-ready", 0)),
-        "verified": int(coverage.get("Verified", 0)),
         "implemented": int(coverage.get("Implemented", 0)),
         "foundation": int(coverage.get("Foundation", 0)),
         "coverage_integration_ready": int(coverage.get("Integration-ready", 0)),
@@ -394,7 +394,6 @@ def capability_audit() -> dict[str, Any]:
         "missing_ids": sorted(set(range(1,161))-set(ids)),
         "extra_ids": sorted(set(ids)-set(range(1,161))),
         "coverage_counts": df["coverage"].value_counts().to_dict(),
-        "fully_verified_ids": df.loc[df["coverage"]=="Verified","id"].astype(int).tolist(),
         "partial_ids": df.loc[df["coverage"].isin(["Implemented","Foundation"]),"id"].astype(int).tolist(),
         "integration_ids": df.loc[df["coverage"]=="Integration-ready","id"].astype(int).tolist(),
     }
@@ -633,18 +632,17 @@ def register_os_model(name: str,model_type: str,parameters: Mapping[str,Any],dat
         conn.execute("INSERT INTO os160_models VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(mid,str(name)[:160],str(model_type)[:100],"1.0.0",_json(dict(parameters)),str(data_hash),str(code_hash),str(solver),int(seed),"Validated",owner,_now())); conn.commit()
     return mid
 
-def run_engineering_job(module: str,job_type: str,payload: Mapping[str,Any],owner: str,db_path: str="enterprise_full_workspace.db") -> str:
-    init_160_platform(db_path); rid=_safe_id("RUN160"); started=time.perf_counter()
+def run_engineering_job(module: str,job_type: str,payload: Mapping[str,Any],owner: str,db_path: str="enterprise_full_workspace.db",work: Optional[Callable[[],Any]]=None) -> str:
+    """Do ``work`` and store its result, its real duration and the data in use. Without ``work`` only a record is made."""
+    init_160_platform(db_path); rid=_safe_id("RUN160"); created=_now(); started=time.perf_counter()
+    details={**dict(payload),"data_context":data_context(st.session_state)}
+    status,message,duration="Recorded","Record only; nothing was calculated in this run",None
+    if work is not None:
+        try: details["result"]=work(); status,message="Completed","Calculated"
+        except Exception as exc: status,message="Failed",f"{type(exc).__name__}: {exc}"[:300]
+        duration=(time.perf_counter()-started)*1000.0
     with _db(db_path) as conn:
-        conn.execute("INSERT INTO os160_runs VALUES(?,?,?,?,?,?,?,?,?,?,?)",(rid,module,job_type,"Running",5.0,"Job accepted",_json(dict(payload)),0.0,owner,_now(),_now()))
-        conn.execute("INSERT OR REPLACE INTO os160_job_control(run_id,updated_at) VALUES(?,?)",(rid,_now()))
-        for message,progress in [("Validating inputs",25.0),("Running deterministic engine",70.0),("Verifying output",95.0),("Complete",100.0)]:
-            control=conn.execute("SELECT cancel_requested,pause_requested FROM os160_job_control WHERE run_id=?",(rid,)).fetchone()
-            if control and int(control[0]):
-                conn.execute("UPDATE os160_runs SET status='Cancelled',message='Cancellation requested',updated_at=? WHERE run_id=?",( _now(),rid)); break
-            conn.execute("UPDATE os160_runs SET status=?,progress=?,message=?,updated_at=? WHERE run_id=?",
-                         ("Completed" if progress>=100 else "Running",progress,message,_now(),rid))
-        conn.execute("UPDATE os160_runs SET duration_ms=?,updated_at=? WHERE run_id=?",((time.perf_counter()-started)*1000.0,_now(),rid)); conn.commit()
+        conn.execute("INSERT INTO os160_runs VALUES(?,?,?,?,?,?,?,?,?,?,?)",(rid,module,job_type,status,None if status=="Failed" else 100.0,message,_json(details),duration,owner,created,_now())); conn.commit()
     return rid
 
 def copilot_guard(text_value: str) -> dict[str,Any]:
@@ -758,10 +756,10 @@ def evidence_bundle(title: str,tables: Sequence[tuple[str,pd.DataFrame]],metadat
     with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED) as z:
         for name,frame in tables:
             safe=re.sub(r"[^A-Za-z0-9_-]+","_",str(name)).strip("_") or "table"; csv_name=f"tables/{safe}.csv"
-            z.writestr(csv_name,frame.to_csv(index=False))
+            z.writestr(csv_name,safe_csv(frame, index=False))
             manifest["tables"].append({"name":name,"file":csv_name,"rows":int(len(frame)),"columns":int(len(frame.columns))})
         z.writestr("manifest.json",_json(manifest))
-        z.writestr("feature_matrix.csv",feature_matrix().to_csv(index=False))
+        z.writestr("feature_matrix.csv",safe_csv(feature_matrix(), index=False))
         z.writestr("README.txt","Shoir-IE evidence bundle. External connectors are adapter-validated until provisioned.")
     return out.getvalue()
 
@@ -846,17 +844,25 @@ def model_drift_report(actual: Sequence[float],baseline: Sequence[float]) -> dic
     mae=float(np.mean(np.abs(a-b))); base_scale=max(float(np.mean(np.abs(b))),1e-9); rel=mae/base_scale
     return {"status":"Review" if rel>=0.10 else "Stable","drift":round(rel,6),"mean_delta":round(float(np.mean(a-b)),6),"mae":round(mae,6)}
 
+def scenario_kpis(demand: float,capacity: float,cost: float,demand_pct: float=0.0,capacity_pct: float=0.0,cost_pct: float=0.0) -> dict[str,float]:
+    """Output is demand or capacity, whichever is lower. Demand filled is output as a share of demand."""
+    values=[float(v) for v in (demand,capacity,cost,demand_pct,capacity_pct,cost_pct)]
+    if not all(math.isfinite(v) for v in values): raise ValueError("Enter a number for every scenario input.")
+    if values[0]<=0 or values[1]<0 or values[2]<0 or min(values[3:])<=-100: raise ValueError("Demand must be above zero, capacity and cost cannot be negative, and no change may be -100% or lower.")
+    new_demand=values[0]*(1+values[3]/100.0); new_capacity=values[1]*(1+values[4]/100.0); output=min(new_demand,new_capacity)
+    return {"Demand":new_demand,"Capacity":new_capacity,"Throughput":output,"Demand filled %":100.0*output/new_demand,"Operating Cost":values[2]*(1+values[5]/100.0)}
+
 def scenario_sweep(base: Mapping[str,float],sweeps: Mapping[str,Sequence[float]]) -> pd.DataFrame:
+    """Try every combination. Demand and capacity both start at ``throughput`` unless ``base`` gives them."""
     import itertools
     keys=list(sweeps)
     if not keys: return pd.DataFrame([dict(base)])
     rows=[]
     for values in itertools.product(*(list(sweeps[k]) for k in keys)):
         params=dict(base); params.update({k:float(v) for k,v in zip(keys,values)})
-        throughput=params.get("throughput",100.0)*(1.0+params.get("capacity_pct",0.0)/100.0)
-        cost=params.get("cost",100000.0)*(1.0+params.get("cost_pct",0.0)/100.0)
-        service=max(0.0,min(100.0,params.get("service",95.0)+0.25*params.get("capacity_pct",0.0)-0.15*max(params.get("demand_pct",0.0),0.0)))
-        rows.append({**params,"throughput":throughput,"cost":cost,"service":service})
+        kpis=scenario_kpis(params.get("demand",params["throughput"]),params.get("capacity",params["throughput"]),params["cost"],
+                           params.get("demand_pct",0.0),params.get("capacity_pct",0.0),params.get("cost_pct",0.0))
+        rows.append({**params,"throughput":kpis["Throughput"],"cost":kpis["Operating Cost"],"service":kpis["Demand filled %"]})
     return pd.DataFrame(rows)
 
 def monte_carlo_summary(mean: float,std: float,trials: int=5000,seed: int=42) -> dict[str,Any]:
@@ -877,27 +883,7 @@ def roi_scenario(annual_benefit: float,annual_cost: float,one_time_cost: float,h
     return {"horizon_years":horizon,"benefits":benefits,"recurring_cost":recurring,"one_time_cost":float(one_time_cost),
             "net_benefit":net,"roi_pct":100.0*net/invested,"payback_years":float(one_time_cost)/max(float(annual_benefit)-float(annual_cost),1e-9)}
 
-def request_run_control(run_id: str,action: str,db_path: str="enterprise_full_workspace.db") -> str:
-    action=str(action).lower()
-    if action not in {"pause","resume","cancel"}: raise ValueError("Run control must be pause, resume or cancel.")
-    init_160_platform(db_path)
-    with _db(db_path) as conn:
-        current=conn.execute("SELECT status FROM os160_runs WHERE run_id=?",(str(run_id),)).fetchone()
-        if not current: raise ValueError("Unknown run id.")
-        if action=="pause": conn.execute("UPDATE os160_runs SET status='Paused',message='Pause requested',updated_at=? WHERE run_id=? AND status='Running'",(_now(),run_id))
-        elif action=="resume": conn.execute("UPDATE os160_runs SET status='Running',message='Resume requested',updated_at=? WHERE run_id=? AND status='Paused'",(_now(),run_id))
-        else: conn.execute("UPDATE os160_runs SET status='Cancelled',progress=0,message='Cancellation requested',updated_at=? WHERE run_id=? AND status IN ('Running','Paused')",(_now(),run_id))
-        conn.execute(
-            """INSERT INTO os160_job_control(run_id,cancel_requested,pause_requested,resume_requested,updated_at)
-               VALUES(?,?,?,?,?)
-               ON CONFLICT(run_id) DO UPDATE SET
-                 cancel_requested=excluded.cancel_requested,pause_requested=excluded.pause_requested,
-                 resume_requested=excluded.resume_requested,updated_at=excluded.updated_at""",
-            (run_id,int(action=="cancel"),int(action=="pause"),int(action=="resume"),_now())
-        ); conn.commit()
-    return action
-
-def run_verification_suite(username: str,db_path: str="enterprise_full_workspace.db") -> dict[str,Any]:
+def _verification_results(db_path: str) -> dict[str,bool]:
     init_160_platform(db_path); results={}; audit=capability_audit()
     results["feature_ids"]=(audit["total"]==160 and audit["unique_ids"]==160 and not audit["missing_ids"] and not audit["extra_ids"])
     results["feature_evidence"]=sum(audit["coverage_counts"].values())==160 and bool(audit["coverage_counts"])
@@ -915,7 +901,14 @@ def run_verification_suite(username: str,db_path: str="enterprise_full_workspace
     results["doe"]=len(doe_factorial({"A":[0,1],"B":[0,1]}))==4
     results["roi"]=roi_scenario(120,20,50,2)["roi_pct"]>0
     results["ai_context"]=ai_capability_context(db_path)["capability_count"]==160
-    passed=sum(bool(v) for v in results.values()); run_id=run_engineering_job("Industrial Operating System","verification-suite",{"results":results},username,db_path=db_path)
+    return results
+
+def run_verification_suite(username: str,db_path: str="enterprise_full_workspace.db") -> dict[str,Any]:
+    """Run the checks and keep them with their real duration."""
+    results: dict[str,bool]={}
+    run_id=run_engineering_job("Industrial Operating System","verification-suite",{},username,db_path=db_path,work=lambda: results.update(_verification_results(db_path)) or results)
+    if not results: raise RuntimeError(f"The checks did not finish. See run {run_id} in the run history.")
+    passed=sum(bool(v) for v in results.values())
     with _db(db_path) as conn:
         conn.executemany("INSERT INTO os160_health(run_id,check_name,status,detail,created_at) VALUES(?,?,?,?,?)",
                          [(run_id,k,"Pass" if val else "Review",str(val),_now()) for k,val in results.items()]); conn.commit()
@@ -962,15 +955,15 @@ def render_160_command_center(username: str,tier: str) -> None:
     """.replace("__TIER__",str(tier)).replace("__USERNAME__",str(username)),unsafe_allow_html=True)
 
     c1,c2,c3,c4,c5=st.columns(5)
-    c1.metric("Verified capabilities",f"{stats['verified']}/160","regression-tested")
-    c2.metric("Implemented + verified",f"{stats['verified']+stats['implemented']}/160","production-depth coverage")
-    c3.metric("Health",f"{health['score']:.0f}%","platform checks")
+    c1.metric("Capabilities marked Implemented",f"{stats['implemented']}/160",help="The product team's own description, not a test result.")
+    c2.metric("Need an outside system",f"{stats['coverage_integration_ready']}/160")
+    c3.metric("Set-up checks passed",f"{health['passed']}/{health['total']}",help="Tables exist and four built-in functions return the expected value. This does not test engineering results.")
     with _db() as conn:
         project_count=conn.execute("SELECT COUNT(*) FROM os160_projects").fetchone()[0]
         entity_count=conn.execute("SELECT COUNT(*) FROM os160_entities").fetchone()[0]
         decision_count=conn.execute("SELECT COUNT(*) FROM os160_decisions").fetchone()[0]
-    c4.metric("Engineering projects",f"{project_count:,}","governed")
-    c5.metric("Decisions",f"{decision_count:,}","auditable")
+    c4.metric("Engineering projects",f"{project_count:,}")
+    c5.metric("Decisions",f"{decision_count:,}")
 
     q1,q2,q3=st.columns([2,1,1])
     with q1:
@@ -1010,24 +1003,24 @@ def render_160_command_center(username: str,tier: str) -> None:
         with c: st.markdown("<div class='os160-card'><b>3 · Decide</b><div class='os160-check'>✓ Decision record</div><div class='os160-check'>✓ Approval</div><div class='os160-check'>✓ Verification</div></div>",unsafe_allow_html=True)
         d1,d2,d3,d4=st.columns(4)
         with d1:
-            if st.button("🧪 Run full 160 verification",type="primary",key="os160_readiness"):
+            if st.button("🧪 Run built-in checks",type="primary",key="os160_readiness"):
                 suite=run_verification_suite(username)
-                st.success(f"160 verification passed {suite['passed']}/{suite['total']} checks.")
+                (st.success if suite["passed"]==suite["total"] else st.error)(f"{suite['passed']} of {suite['total']} built-in checks passed. They test the set-up of this screen, not your results.")
         with d2:
             if st.button("🌱 Seed demo graph",key="os160_seed_graph"):
                 ids=demo_entities(username); st.session_state["os160_demo_entity"]=ids.get("Machine")
                 st.success("DEMO graph added; existing data was not removed."); st.rerun()
         with d3:
             if st.button("📈 Run demo engineering study",key="os160_demo_study"):
-                rid=run_engineering_job("Industrial Operating System","demo-study",{"source":"illustrative demo","rows":1200},username)
-                st.success(f"Run {rid} completed with staged verification.")
+                rid=run_engineering_job("Industrial Operating System","demo-study",{"source":"Sample inputs, not your data: normal demand, mean 100, standard deviation 10, 1,200 trials"},username,work=lambda: monte_carlo_summary(100,10,trials=1200))
+                st.success(f"Run {rid} is in the run history with its result. It uses sample inputs.")
         with d4:
             if st.button("📦 Prepare evidence pack",key="os160_export_cmd"):
                 hdf=pd.DataFrame([{"Check":k,"Status":"Pass" if v else "Review"} for k,v in health["checks"].items()])
                 data=evidence_bundle("Shoir-IE 160 Command Center",[("Platform Health",hdf),("160 Feature Matrix",feature_matrix())],{"user":username,"tier":tier,"health":health})
                 st.download_button("⬇️ Download evidence ZIP",data=data,file_name="shoir_ie_160_evidence.zip",mime="application/zip",key="os160_export_cmd_dl")
         readiness=feature_readiness_by_area()
-        fig=px.bar(readiness,x="area",y="Features",color="state",barmode="stack",title="160-capability readiness by engineering area")
+        fig=px.bar(readiness,x="area",y="Features",color="state",barmode="stack",title="Capabilities by engineering area (product team description)")
         fig.update_layout(height=350,margin=dict(l=8,r=8,t=55,b=8),xaxis_tickangle=-35)
         st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
 
@@ -1065,7 +1058,7 @@ def render_160_command_center(username: str,tier: str) -> None:
                 if st.button("💾 Register dataset",key="os160_register_data"):
                     did=save_dataset(df,source_label,source_label,username); st.success(f"Dataset registered as {did}.")
             with z:
-                st.download_button("📥 Download CSV",data=df.to_csv(index=False).encode("utf-8"),file_name="shoir_ie_dataset.csv",mime="text/csv",key="os160_dataset_dl")
+                st.download_button("📥 Download CSV",data=safe_csv(df, index=False).encode("utf-8"),file_name="shoir_ie_dataset.csv",mime="text/csv",key="os160_dataset_dl")
             if "os160_cleaned_df" in st.session_state:
                 st.markdown("**Cleaned preview**"); st.dataframe(st.session_state["os160_cleaned_df"],use_container_width=True,hide_index=True)
                 if st.session_state.get("os160_clean_audit"): st.dataframe(pd.DataFrame(st.session_state["os160_clean_audit"]),use_container_width=True,hide_index=True)
@@ -1098,13 +1091,17 @@ def render_160_command_center(username: str,tier: str) -> None:
         st.markdown("<div class='os160-section'>Baseline → fork → compare → explain delta</div>",unsafe_allow_html=True)
         left,right=st.columns([1,1.5])
         with left:
+            st.caption("Output is demand or capacity, whichever is lower. The starting values are samples: replace them with yours.")
+            base_demand=st.number_input("Demand per period (units)",min_value=0.01,value=100.0,key="os160_base_demand")
+            base_capacity=st.number_input("Capacity per period (units)",min_value=0.0,value=110.0,key="os160_base_capacity")
+            base_cost=st.number_input("Operating cost per period",min_value=0.0,value=120000.0,key="os160_base_cost")
             dd=st.slider("Demand change (%)",-50,100,10,5,key="os160_demand_delta")
             cd=st.slider("Capacity change (%)",-50,50,-5,5,key="os160_capacity_delta")
             kd=st.slider("Operating cost change (%)",-50,100,8,5,key="os160_cost_delta")
             if st.button("🧪 Fork scenario",type="primary",key="os160_fork"):
-                kpis={"Throughput":100.0*(1+cd/100.0)*(1-abs(dd)/10000.0),"Service":max(0.0,min(100.0,95.0+cd*0.25-max(dd,0)*0.15)),"Operating Cost":120000.0*(1+kd/100.0)}
-                sid=create_os_scenario(f"Scenario +{dd}% demand / {cd}% capacity",None,{"Demand %":dd,"Capacity %":cd,"Cost %":kd},kpis,username)
-                st.success(f"Scenario {sid} saved with explicit assumptions.")
+                kpis=scenario_kpis(base_demand,base_capacity,base_cost,dd,cd,kd)
+                sid=create_os_scenario(f"Scenario {dd:+d}% demand / {cd:+d}% capacity",None,{"Demand per period":base_demand,"Capacity per period":base_capacity,"Operating cost per period":base_cost,"Demand %":dd,"Capacity %":cd,"Cost %":kd,"Rule":"Output is the lower of demand and capacity"},kpis,username)
+                st.success(f"Scenario {sid} saved with its inputs.")
         with right:
             with _db() as conn: scenarios=pd.read_sql_query("SELECT scenario_id,name,kpis_json,owner,created_at FROM os160_scenarios ORDER BY created_at DESC LIMIT 30",conn)
             if scenarios.empty: st.info("No saved scenarios yet.")
@@ -1114,12 +1111,12 @@ def render_160_command_center(username: str,tier: str) -> None:
                     k=json.loads(r["kpis_json"]); rows.append({"Scenario":r["name"],**{str(a):float(b) for a,b in k.items()}})
                 scdf=pd.DataFrame(rows); st.dataframe(scdf,use_container_width=True,hide_index=True)
                 if not scdf.empty:
-                    fig=px.bar(scdf,x="Scenario",y=[c for c in ("Throughput","Service") if c in scdf.columns],barmode="group",title="Scenario comparison")
+                    fig=px.bar(scdf,x="Scenario",y=[c for c in ("Demand","Capacity","Throughput") if c in scdf.columns],barmode="group",title="Scenario comparison (units per period)")
                     fig.update_layout(height=300,margin=dict(l=8,r=8,t=50,b=8),xaxis_tickangle=-25); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
                     imp=[]
                     for metric in [c for c in scdf.columns if c!="Scenario"]:
                         s=scdf[metric].astype(float); imp.append({"Metric":metric,"Range":float(s.max()-s.min())})
-                    fig2=px.bar(pd.DataFrame(imp),x="Range",y="Metric",orientation="h",title="Why-changed sensitivity")
+                    fig2=px.bar(pd.DataFrame(imp),x="Range",y="Metric",orientation="h",title="Spread of each figure across the saved scenarios")
                     fig2.update_layout(height=260,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig2,use_container_width=True,config={"displayModeBar":False})
 
     with tabs[4]:
@@ -1149,7 +1146,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             st.markdown(f"<div class='os160-check'>✓ AI capability catalog loaded: <b>{platform_context['capability_count']}/160</b></div>",unsafe_allow_html=True)
             st.markdown(f"<div class='os160-check'>✓ AI tool registry loaded: <b>{len(platform_context['tools'])}</b> tools</div>",unsafe_allow_html=True)
             st.markdown("**Trust labels**")
-            st.markdown("🟢 Verified · 🔵 Implemented · 🟡 Foundation · ⚪ Integration-ready")
+            st.markdown("🔵 Implemented · 🟡 Foundation · ⚪ Integration-ready")
             if not focus_mode:
                 with st.expander("AI knowledge base preview",expanded=False):
                     st.dataframe(pd.DataFrame(platform_context["capabilities"])[["id","name","area","coverage","state"]],use_container_width=True,hide_index=True,height=360)
@@ -1203,24 +1200,13 @@ def render_160_command_center(username: str,tier: str) -> None:
                 fig=px.bar(sc,x="Status",y="Decisions",title="Decision lifecycle"); fig.update_layout(height=280,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
 
     with tabs[6]:
-        st.markdown("<div class='os160-section'>Jobs & runs — durable state, progress, diagnostics</div>",unsafe_allow_html=True)
+        st.markdown("<div class='os160-section'>Jobs & runs — history, result and duration</div>",unsafe_allow_html=True)
         if st.button("▶ Run verification job",type="primary",key="os160_verify_job"):
-            rid=run_engineering_job("Industrial Operating System","verification",{"checks":list(health["checks"])},username); st.success(f"Run {rid} completed.")
+            suite=run_verification_suite(username); (st.success if suite["passed"]==suite["total"] else st.error)(f"Run {suite['run_id']}: {suite['passed']} of {suite['total']} checks passed.")
         with _db() as conn: runs=pd.read_sql_query("SELECT run_id,module,job_type,status,progress,message,duration_ms,owner,created_at FROM os160_runs ORDER BY created_at DESC LIMIT 100",conn)
         if runs.empty: st.info("No run history yet.")
         else:
             st.dataframe(runs,use_container_width=True,hide_index=True)
-            selected_run=st.selectbox("Run control target",runs["run_id"].tolist(),key="os160_run_control_target")
-            rc1,rc2,rc3=st.columns(3)
-            with rc1:
-                if st.button("⏸ Pause",key="os160_pause_run"):
-                    request_run_control(selected_run,"pause"); st.rerun()
-            with rc2:
-                if st.button("▶ Resume",key="os160_resume_run"):
-                    request_run_control(selected_run,"resume"); st.rerun()
-            with rc3:
-                if st.button("⛔ Cancel",key="os160_cancel_run"):
-                    request_run_control(selected_run,"cancel"); st.rerun()
             fig=px.line(runs.sort_values("created_at"),x="created_at",y="duration_ms",markers=True,title="Run duration trend"); fig.update_layout(height=280,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
 
     with tabs[7]:
@@ -1243,19 +1229,29 @@ def render_160_command_center(username: str,tier: str) -> None:
         st.caption("External credentials, certificates and network permissions remain deployment-owned; this layer stores only safe references.")
 
     with tabs[8]:
-        st.markdown("<div class='os160-section'>Insights — one platform, multiple visual languages</div>",unsafe_allow_html=True)
-        l,r=st.columns(2)
-        with l:
-            fig=px.bar(pd.DataFrame({"Area":["Assembly","Machining","QC","Warehouse","Shipping"],"Utilization":[82,94,76,68,71]}),x="Area",y="Utilization",text="Utilization",title="Utilization")
-            fig.update_yaxes(range=[0,100]); fig.update_layout(height=300,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
-        with r:
-            polar=go.Figure(go.Scatterpolar(r=[78,91,64,72,86,88],theta=["Cost","Service","Carbon","Risk","Capacity","Quality"],fill="toself",name="Scenario profile"))
-            polar.update_layout(height=300,margin=dict(l=8,r=8,t=50,b=8),polar=dict(radialaxis=dict(range=[0,100])),showlegend=False,title="Scenario radar"); st.plotly_chart(polar,use_container_width=True,config={"displayModeBar":False})
-        flow=go.Figure(go.Sankey(node=dict(label=["Supplier","Materials","Plant","Warehouse","Customer"]),link=dict(source=[0,1,2,2],target=[1,2,3,4],value=[80,80,65,55])))
-        flow.update_layout(height=320,margin=dict(l=8,r=8,t=30,b=8),title="Industrial flow view"); st.plotly_chart(flow,use_container_width=True,config={"displayModeBar":False})
-        grid=pd.DataFrame(np.array([[92,88,76,81],[85,91,73,78],[79,87,84,89]]),index=["Line A","Line B","Line C"],columns=["Quality","Delivery","Cost","Energy"])
-        heat=px.imshow(grid,text_auto=True,aspect="auto",title="Operational health heatmap"); heat.update_layout(height=260,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(heat,use_container_width=True,config={"displayModeBar":False})
-        st.markdown("<div class='os160-section'>Live-state inspection tools</div>",unsafe_allow_html=True)
+        st.markdown("<div class='os160-section'>Insights — charts of your active dataset</div>",unsafe_allow_html=True)
+        active=st.session_state.get("universal_active_dataset")
+        numbers=[c for c in active.columns if pd.api.types.is_numeric_dtype(active[c]) and not pd.api.types.is_bool_dtype(active[c]) and active[c].notna().any()] if isinstance(active,pd.DataFrame) else []
+        if not numbers:
+            st.info("There is nothing to chart yet. Import a table with at least one column of numbers in the Data Hub.")
+        else:
+            st.caption(f"Source: {st.session_state.get('shoir_data_source') or 'not recorded'} · {len(active):,} rows")
+            l,r=st.columns(2)
+            with l:
+                measure=st.selectbox("Measure",numbers,key="os160_insight_measure")
+                groups=[c for c in active.columns if c!=measure and 1<active[c].nunique()<=30]
+                group=st.selectbox("Group by",groups,key="os160_insight_group") if groups else None
+                if group is not None:
+                    grouped=active.groupby(group,as_index=False,dropna=False)[measure].mean()
+                    fig=px.bar(grouped,x=group,y=measure,title=f"Mean {measure} by {group}")
+                else: fig=px.histogram(active,x=measure,title=f"Distribution of {measure}")
+                fig.update_layout(height=320,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+            with r:
+                if len(numbers)>1:
+                    heat=px.imshow(active[numbers[:12]].corr(min_periods=3).round(2),text_auto=True,aspect="auto",zmin=-1,zmax=1,color_continuous_scale="RdBu",title="Correlation between the number columns")
+                    heat.update_layout(height=320,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(heat,use_container_width=True,config={"displayModeBar":False})
+                else: st.info("A correlation chart needs two or more columns of numbers.")
+        st.markdown("<div class='os160-section'>Recorded readings and drift</div>",unsafe_allow_html=True)
         i1,i2=st.columns(2)
         with i1:
             tdf=telemetry_frame()
@@ -1264,7 +1260,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             else:
                 st.dataframe(tdf,use_container_width=True,hide_index=True)
         with i2:
-            st.caption("Model drift uses aligned actual-vs-baseline observations; it is deterministic and does not invent a live feed.")
+            st.caption("Model drift uses aligned actual-vs-baseline observations; no live feed is connected.")
             actual_text=st.text_input("Actual values (comma-separated)",value="100,101,99,104",key="os160_actual")
             baseline_text=st.text_input("Baseline values (comma-separated)",value="100,100,100,100",key="os160_baseline")
             try:
@@ -1283,10 +1279,9 @@ def render_160_command_center(username: str,tier: str) -> None:
             matrix=matrix[matrix["name"].str.lower().str.contains(term,regex=False)|matrix["area"].str.lower().str.contains(term,regex=False)|matrix["state"].str.lower().str.contains(term,regex=False)]
         states=st.multiselect("Status filter",["Operational","Integration-ready"],default=["Operational","Integration-ready"],key="os160_state_filter")
         matrix=matrix[matrix["state"].isin(states)]
-        m1,m2,m3,m4=st.columns(4)
-        m1.metric("Verified",stats["verified"])
+        m2,m3,m4=st.columns(3)
         m2.metric("Implemented",stats["implemented"])
         m3.metric("Foundation",stats["foundation"])
         m4.metric("Integration-ready",stats["coverage_integration_ready"])
-        st.dataframe(matrix.assign(Status=matrix["state"].map({"Operational":"✅ Operational","Integration-ready":"🔌 Adapter / deployment ready"})).drop(columns=["state"]),use_container_width=True,hide_index=True,height=520)
-        st.caption("Availability and implementation coverage are intentionally separate. Verified = regression-tested; Implemented = working surface with verification still expanding; Foundation = architecture/UI hook; Integration-ready = requires external deployment/infrastructure.")
+        st.dataframe(matrix.assign(Status=matrix["state"].map({"Operational":"In the app","Integration-ready":"Needs an outside system"})).drop(columns=["state"]),use_container_width=True,hide_index=True,height=520)
+        st.caption("This table is the product team's own description of the app. It is not a test result or a certificate. Foundation: only a basic form exists. Integration-ready: needs an outside system.")

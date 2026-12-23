@@ -16,6 +16,7 @@ def _open_workbench():
     at = AppTest.from_file(PAGE, default_timeout=45)
     at.session_state["current_user"] = "trust-center-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=45)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)

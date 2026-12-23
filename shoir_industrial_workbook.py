@@ -25,6 +25,7 @@ import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
@@ -32,6 +33,7 @@ import pandas as pd
 import plotly.express as px
 from shoir_table_checks import duplicated_rows
 from shoir_records import connect_records
+from shoir_safe_export import excel_writer, safe_csv
 
 DB_PATH = "enterprise_full_workspace.db"
 WORKBOOK_STATE_KEY = "industrial_workbook"
@@ -170,7 +172,7 @@ def _formula_number(value: Any, name: str) -> float:
     return number
 
 
-def _formula_oee(availability: float, performance: float, quality: float) -> float:
+def oee_fraction(availability: float, performance: float, quality: float) -> float:
     """OEE as a fraction, from three fractions or three percentages; a mixture is refused.
 
     Performance can exceed 100% when the ideal cycle time is set too slow, so it is read
@@ -190,7 +192,7 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
 
     if name == "OEE":
         if len(args) != 3: raise ValueError("OEE requires Availability, Performance and Quality.")
-        return _formula_oee(*[_formula_number(x, "OEE") for x in args])
+        return oee_fraction(*[_formula_number(x, "OEE") for x in args])
     if name == "TAKT_TIME":
         if len(args) != 2: raise ValueError("TAKT_TIME requires available time and demand.")
         demand = _formula_number(args[1], "Demand")
@@ -247,6 +249,8 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
             periods, history_args = int(tail_n), history_args[:1]
         elif any(ranges) and not all(ranges):
             raise ValueError("FORECAST_DEMAND takes the history as one range, then the number of periods.")
+        if any(x is None or x == "" for x in _flatten(history_args)):
+            raise ValueError("FORECAST_DEMAND needs a value for every period. Enter 0 where there was no demand.")
         history = nums(history_args)
         if len(history) < 2: raise ValueError("FORECAST_DEMAND needs at least two historical observations.")
         x = np.arange(1, len(history) + 1, dtype=float)
@@ -266,6 +270,45 @@ _ALLOWED_FUNCS = {"ABS","AVERAGE","COUNT","COUNTA","IF","IFERROR","MAX","MIN",
                   "CO2E","CONVERT","NPV","CAPEX_NPV","FORECAST_DEMAND","CAPACITY_GAP","MTBF","MTTR","UTILIZATION","FPY",
                   "DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
 
+class _ExcelPowers(ast.NodeTransformer):
+    """Read powers as Excel does: -2^2 is 4 and 2^3^2 is 64. Brackets still decide."""
+
+    def __init__(self, source: str) -> None:
+        self._source = source.encode("utf-8")
+
+    def _bracketed(self, start: int, node: ast.expr) -> bool:
+        return b"(" in self._source[start:node.col_offset]
+
+    def _is_open_power(self, start: int, node: ast.expr) -> bool:
+        return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow) and not self._bracketed(start, node)
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+        start, operand = node.col_offset, node.operand
+        self.generic_visit(node)
+        if isinstance(node.op, ast.USub) and self._is_open_power(start, operand):
+            power = node.operand
+            chain = [power]
+            while isinstance(chain[-1].left, ast.BinOp) and getattr(chain[-1].left, "_open", False):
+                chain.append(chain[-1].left)
+            chain[-1].left = ast.copy_location(ast.UnaryOp(op=ast.USub(), operand=chain[-1].left), node)
+            return ast.copy_location(power, node)
+        return node
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        joined = isinstance(node.op, ast.Pow) and node.left.end_col_offset is not None
+        start = node.left.end_col_offset if joined else 0
+        self.generic_visit(node)
+        if joined and self._is_open_power(start, node.right):
+            # a ^ (b ^ c ...) without brackets: hang the first base on the innermost left end.
+            top = innermost = node.right
+            while isinstance(innermost.left, ast.BinOp) and getattr(innermost.left, "_open", False):
+                innermost = innermost.left
+            innermost.left = ast.copy_location(ast.BinOp(left=node.left, op=ast.Pow(), right=innermost.left), node)
+            innermost.left._open = True
+            return ast.copy_location(top, node)
+        return node
+
+
 class SafeFormulaEngine:
     def __init__(
         self,
@@ -284,12 +327,15 @@ class SafeFormulaEngine:
         self._current_sheet = ""
 
     def evaluate(self, expression: str, sheet: str) -> Any:
-        raw = str(expression or "").strip()
-        if not raw: return ""
+        if not str(expression or "").strip(): return ""
+        return self._eval_node(self.parse(expression), sheet)
+
+    def parse(self, expression: str) -> ast.expr:
+        raw = str(expression).strip()
         if raw.startswith("="): raw = raw[1:].strip()
-        raw = raw.replace("^", "**").replace("<>", "!=").replace(";", ",")
-        tree = ast.parse(self._replace_refs(raw), mode="eval")
-        return self._eval_node(tree.body, sheet)
+        raw = " ".join(raw.replace("^", "**").replace("<>", "!=").replace(";", ",").splitlines())
+        source = self._replace_refs(raw)
+        return _ExcelPowers(source).visit(ast.parse(source, mode="eval")).body
 
     def _replace_refs(self, expression: str) -> str:
         placeholders: dict[str, str] = {}
@@ -320,7 +366,8 @@ class SafeFormulaEngine:
         for token, replacement in placeholders.items(): expression = expression.replace(token, replacement)
         return expression
 
-    def _cell(self, sheet: str | None, ref: str) -> Any:
+    def _cell(self, sheet: str | None, ref: str, blank: Any = 0) -> Any:
+        """Value of one cell. As in Excel, a blank reads as 0 on its own and is skipped inside a range."""
         target = str(sheet or self._current_sheet)
         key = (target, ref.upper())
         if key in self._stack: raise ValueError(f"Circular formula reference detected at {target}!{ref}")
@@ -337,7 +384,7 @@ class SafeFormulaEngine:
             finally:
                 self._stack.discard(key)
         value = df.iloc[row, col]
-        return 0 if pd.isna(value) else value
+        return blank if pd.isna(value) else value
 
     def _range(self, sheet: str | None, ref_range: str) -> list[Any]:
         target = str(sheet or self._current_sheet)
@@ -345,7 +392,7 @@ class SafeFormulaEngine:
         c1, r1 = _cell_parts(start); c2, r2 = _cell_parts(end)
         df = self.workbook.get(target)
         if df is None: raise KeyError(f"Unknown worksheet: {target}")
-        return [self._cell(target, f"{_excel_col(col)}{row + 1}")
+        return [self._cell(target, f"{_excel_col(col)}{row + 1}", blank=None)
                 for row in range(min(r1, r2), max(r1, r2)+1)
                 for col in range(min(c1, c2), max(c1, c2)+1)
                 if 0 <= row < len(df) and 0 <= col < len(df.columns)]
@@ -765,29 +812,160 @@ def ensure_workbook_db(path:str=DB_PATH)->None:
             owner TEXT NOT NULL,sheet_name TEXT,cell_ref TEXT,comment TEXT NOT NULL,created_at TEXT NOT NULL)""")
         conn.commit()
 
+# Formulas in the exported workbook. Title, row count and column names stand above the data there.
+_EXPORT_DATA_ROW = 3
+_EXCEL_OPERATORS = {ast.Add:"+",ast.Sub:"-",ast.Mult:"*",ast.Div:"/",ast.Pow:"^",ast.UAdd:"+",ast.USub:"-",
+                    ast.Eq:"=",ast.NotEq:"<>",ast.Lt:"<",ast.LtE:"<=",ast.Gt:">",ast.GtE:">="}
+_EXCEL_AGGREGATES = {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}
+_EXCEL_LOGIC = {"IF":(2,3),"IFERROR":(2,2),"NOT":(1,1),"AND":(1,255),"OR":(1,255)}
+_EXCEL_MATHS = {"ABS":(1,1),"SQRT":(1,1),"POWER":(2,2),"ROUND":(2,2),"MOD":(2,2)}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _excel_formula(formula: str, sheet: str, engine: SafeFormulaEngine, sheet_names: Mapping[str, str], variable_cells: Mapping[str, str]) -> str:
+    """The Excel text of a workbook formula. Raises ValueError where Excel would not give the same result.
+
+    Excel counts the rows above the data and the workbook does not, so every reference moves down.
+    The text is built from the parsed formula: only what is listed here can reach the file.
+    """
+    def cells(target: str | None, ref: str) -> list[Any]:
+        name = sheet if target is None else target
+        (c1, r1), (c2, r2) = _cell_parts(ref.split(":")[0]), _cell_parts(ref.split(":")[-1])
+        block = engine.workbook[name].iloc[min(r1,r2):max(r1,r2)+1, min(c1,c2):max(c1,c2)+1]
+        return block.to_numpy(dtype=object).ravel().tolist()
+
+    def address(target: str | None, ref: str) -> str:
+        prefix = "" if target is None else "'" + sheet_names[target].replace("'", "''") + "'!"
+        parts = [_cell_parts(part) for part in ref.split(":")]
+        if not all(0 <= row < 1_048_576 - _EXPORT_DATA_ROW and col < 16_384 for col, row in parts):
+            raise ValueError("a reference is outside an Excel sheet")
+        return prefix + ":".join(f"{_excel_col(col)}{row + 1 + _EXPORT_DATA_ROW}" for col, row in parts)
+
+    def reference(node: ast.AST) -> tuple[str | None, str] | None:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"_CELL","_RANGE"}:
+            return node.args[0].value, node.args[1].value
+        return None
+
+    def aggregate_argument(node: ast.AST) -> str:
+        found = reference(node)
+        if found:
+            # The workbook counts an empty cell as 0 and a number typed as text as a number. Excel skips both.
+            values = cells(*found)
+            if not all(_is_number(value) for value in values) or (not values and ":" not in found[1]):
+                raise ValueError("a cell in the range is empty or text")
+            return address(*found)
+        logic = isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.upper() in _EXCEL_LOGIC
+        if logic or isinstance(node, ast.Compare) or (isinstance(node, ast.Constant) and not _is_number(node.value)):
+            raise ValueError("Excel totals this argument in another way")
+        return text(node)
+
+    def text(node: ast.AST) -> str:
+        found = reference(node)
+        if found:
+            if ":" in found[1]: raise ValueError("a range is used outside a total")
+            if not all(_is_number(value) or pd.isna(value) for value in cells(*found)): raise ValueError("it calculates with a cell that is not a number")
+            return address(*found)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool): return str(node.value).upper()
+            if _is_number(node.value): return repr(node.value)
+            if isinstance(node.value, str) and len(node.value) <= 255: return '"' + node.value.replace('"', '""') + '"'
+        if isinstance(node, ast.Name):
+            if node.id.upper() == "PI": return "PI()"
+            name = node.id if node.id in engine.variables else next((k for k in engine.variables if k.upper() == node.id.upper()), None)
+            if name is None or not _is_number(engine.variables[name]): raise ValueError(f"{node.id} is not a number")
+            return variable_cells[name]
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not): return f"NOT({text(node.operand)})"
+            return f"({_EXCEL_OPERATORS[type(node.op)]}{text(node.operand)})"
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Mod): return f"MOD({text(node.left)},{text(node.right)})"
+            return f"({text(node.left)}{_EXCEL_OPERATORS[type(node.op)]}{text(node.right)})"
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _EXCEL_OPERATORS:
+            return f"({text(node.left)}{_EXCEL_OPERATORS[type(node.ops[0])]}{text(node.comparators[0])})"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            name = node.func.id.upper()
+            if name in _EXCEL_AGGREGATES and node.args:
+                return f"{name}({','.join(aggregate_argument(arg) for arg in node.args)})"
+            least, most = {**_EXCEL_LOGIC, **_EXCEL_MATHS}.get(name, (0, -1))
+            if least <= len(node.args) <= most:
+                if name == "ROUND": same_rounding(*node.args)
+                return f"{name}({','.join(text(arg) for arg in node.args)})"
+            raise ValueError(f"{name} is a workbook function that Excel does not have" if name in _ALLOWED_FUNCS else f"{name} is not allowed")
+        raise ValueError("Excel has no equal for a part of it")
+
+    def same_rounding(number: ast.AST, digits: ast.AST) -> None:
+        value, places = float(engine._eval_node(number, sheet)), int(engine._eval_node(digits, sheet))
+        excel = Decimal(f"{value:.15g}").quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+        if float(excel) != float(round(value, places)): raise ValueError("Excel rounds this half up, the workbook to the even digit")
+
+    body = engine.parse(formula)
+    found = reference(body)
+    written = address(*found) if found and ":" not in found[1] else text(body)
+    if len(written) > 8000: raise ValueError("it is too long for Excel")
+    return "=" + written
+
+
+def _write_workbook_formulas(ws: Any, sheet: str, entries: Mapping[str, str], engine: SafeFormulaEngine,
+                             sheet_names: Mapping[str, str], variable_cells: Mapping[str, str]) -> dict[str, str]:
+    """Write the formulas that the user registered as Excel formulas. Return what happened to each cell."""
+    frame, outcome = engine.workbook[sheet], {}
+    for ref, formula in entries.items():
+        try:
+            col, row = _cell_parts(ref)
+            if not (0 <= row < len(frame) and col < len(frame.columns)): raise ValueError("the cell is outside the sheet")
+            engine._current_sheet = sheet
+            value = engine.evaluate(formula, sheet)
+            if not (_is_number(value) or isinstance(value, (str, bool, np.bool_))): raise ValueError("the result is not a number or text")
+            written = _excel_formula(formula, sheet, engine, sheet_names, variable_cells)
+            ws.write_formula(row + _EXPORT_DATA_ROW, col, written, None, value.item() if isinstance(value, np.generic) else value)
+            outcome[ref] = f"Formula in {_excel_col(col)}{row + 1 + _EXPORT_DATA_ROW}"
+        except Exception as exc:
+            outcome[ref] = f"Value only: {exc}"
+    return outcome
+
+
 def _serialize_workbook(
     workbook:Mapping[str,pd.DataFrame],
     formulas:Mapping[str,Mapping[str,str]]|None=None,
     semantic_map:Mapping[str,Any]|None=None,
     variables:Mapping[str,Any]|None=None,
 )->bytes:
-    """Create a presentation-ready, auditable XLSX without losing workbook data."""
+    """Create a presentation-ready, auditable XLSX without losing workbook data.
+
+    Cells in ``formulas`` are Excel formulas in the file. All other text stays text, whatever it starts with.
+    """
     formulas=formulas or {}
     semantic_map=semantic_map or {}
     variables=variables or {}
     payload=io.BytesIO()
-    with pd.ExcelWriter(payload,engine="xlsxwriter") as writer:
+    with excel_writer(payload) as writer:
         book=writer.book
         title_fmt=book.add_format({"bold":True,"font_size":16,"font_color":"1E3A8A"})
         meta_fmt=book.add_format({"italic":True,"font_color":"64748B"})
         header_fmt=book.add_format({"bold":True,"bg_color":"1E3A8A","font_color":"white","border":1})
-        used=set()
-        for raw_sheet,df in workbook.items():
+        used=set(); sheet_names={}; engine=SafeFormulaEngine(workbook,formulas,variables); formula_outcome={}
+        for raw_sheet in workbook:
             sheet=re.sub(r"[:\\/?*\[\]]+","",str(raw_sheet)).strip()[:31] or "Sheet1"
             base=sheet; idx=2
             while sheet in used:
                 suffix=f" ({idx})"; sheet=(base[:31-len(suffix)]+suffix)[:31]; idx+=1
-            used.add(sheet)
+            used.add(sheet); sheet_names[raw_sheet]=sheet
+
+        def system_sheet(preferred: str) -> str:
+            base=re.sub(r"[:\\/?*\[\]]+","",preferred)[:31] or "SYSTEM"
+            name=base; idx=2
+            while name in used:
+                suffix=f" ({idx})"; name=(base[:31-len(suffix)]+suffix)[:31]; idx+=1
+            used.add(name)
+            return name
+
+        guide_name,formula_name,semantic_name,variable_name=[system_sheet(n) for n in ("WORKBOOK GUIDE","FORMULA REGISTER","SEMANTIC MAP","VARIABLES")]
+        variable_cells={str(name).strip():f"'{variable_name}'!$B${row}" for row,name in enumerate(variables,2)}
+        for raw_sheet,df in workbook.items():
+            sheet=sheet_names[raw_sheet]
             safe=df.copy(deep=True)
             safe.to_excel(writer,index=False,sheet_name=sheet,startrow=2)
             ws=writer.sheets[sheet]
@@ -801,16 +979,8 @@ def _serialize_workbook(
             if len(safe.columns) and len(safe):
                 ws.autofilter(2,0,2+len(safe),len(safe.columns)-1)
             ws.freeze_panes(3,0)
+            formula_outcome[raw_sheet]=_write_workbook_formulas(ws,raw_sheet,formulas.get(raw_sheet,{}),engine,sheet_names,variable_cells)
 
-        def system_sheet(preferred: str) -> str:
-            base=re.sub(r"[:\\/?*\[\]]+","",preferred)[:31] or "SYSTEM"
-            name=base; idx=2
-            while name in used:
-                suffix=f" ({idx})"; name=(base[:31-len(suffix)]+suffix)[:31]; idx+=1
-            used.add(name)
-            return name
-
-        guide_name=system_sheet("WORKBOOK GUIDE")
         guide=book.add_worksheet(guide_name)
         guide.write(0,0,"Shoir-IE Industrial Workbook",title_fmt)
         guide.write(2,0,"Purpose",header_fmt); guide.write(2,1,"Editable workbook with formulas, repeatable query pipelines, semantic mapping and governed persistence.")
@@ -820,17 +990,15 @@ def _serialize_workbook(
         guide.write(6,0,"Semantic mappings",header_fmt); guide.write(6,1,sum(len(v) for v in semantic_map.values() if isinstance(v,dict)))
         guide.set_column(0,0,22); guide.set_column(1,1,72)
 
-        formula_name=system_sheet("FORMULA REGISTER")
-        formula_rows=[{"Sheet":sh,"Cell":cell,"Formula":formula} for sh,entries in formulas.items() for cell,formula in entries.items()]
-        pd.DataFrame(formula_rows or [{"Sheet":"","Cell":"","Formula":""}]).to_excel(writer,index=False,sheet_name=formula_name)
+        formula_rows=[{"Sheet":sh,"Cell":cell,"Formula":formula,"In this file":formula_outcome.get(sh,{}).get(cell,"Value only: the sheet does not exist")}
+                      for sh,entries in formulas.items() for cell,formula in entries.items()]
+        pd.DataFrame(formula_rows or [{"Sheet":"","Cell":"","Formula":"","In this file":""}]).to_excel(writer,index=False,sheet_name=formula_name)
         writer.sheets[formula_name].freeze_panes(1,0)
 
-        semantic_name=system_sheet("SEMANTIC MAP")
         semantic_rows=[{"Sheet":sh,"Column":col,"Role":role} for sh,entries in semantic_map.items() for col,role in (entries.items() if isinstance(entries,dict) else [])]
         pd.DataFrame(semantic_rows or [{"Sheet":"","Column":"","Role":""}]).to_excel(writer,index=False,sheet_name=semantic_name)
         writer.sheets[semantic_name].freeze_panes(1,0)
 
-        variable_name=system_sheet("VARIABLES")
         variable_rows=[{"Name":name,"Value":v.get("value",v) if isinstance(v,dict) else v,"Unit":v.get("unit","") if isinstance(v,dict) else "","Description":v.get("description","") if isinstance(v,dict) else ""} for name,v in variables.items()]
         pd.DataFrame(variable_rows or [{"Name":"","Value":"","Unit":"","Description":""}]).to_excel(writer,index=False,sheet_name=variable_name)
         writer.sheets[variable_name].freeze_panes(1,0)
@@ -853,9 +1021,9 @@ def _build_workbook_evidence_bundle(
             "rows":validation["rows"],"cells":validation["cells"],"missing_cells":validation["missing_cells"],
             "duplicate_rows":validation["duplicate_rows"],"duplicate_columns":validation["duplicate_columns"],
         },indent=2,default=str))
-        archive.writestr("formula_register.csv",pd.DataFrame([
+        archive.writestr("formula_register.csv",safe_csv(pd.DataFrame([
             {"Sheet":sh,"Cell":cell,"Formula":formula} for sh,entries in formulas.items() for cell,formula in entries.items()
-        ]).to_csv(index=False))
+        ]), index=False))
         archive.writestr("semantic_map.json",json.dumps(semantic_map,indent=2,default=str))
         archive.writestr("variables.json",json.dumps(variables,indent=2,default=str))
     return bundle.getvalue()
@@ -864,7 +1032,7 @@ def _build_workbook_evidence_bundle(
 def _serialize_persistence_workbook(workbook:Mapping[str,pd.DataFrame])->bytes:
     """Stable internal format for DB persistence; do not couple it to presentation exports."""
     payload=io.BytesIO()
-    with pd.ExcelWriter(payload,engine="xlsxwriter") as writer:
+    with excel_writer(payload) as writer:
         used=set()
         for raw_sheet,df in workbook.items():
             sheet=re.sub(r"[:\\/?*\[\]]+","",str(raw_sheet)).strip()[:31] or "Sheet1"

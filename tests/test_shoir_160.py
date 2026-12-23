@@ -110,7 +110,8 @@ def test_all_capabilities_have_audit_coverage_and_unique_ids():
     assert audit["missing_ids"] == []
     assert audit["extra_ids"] == []
     assert sum(audit["coverage_counts"].values()) == 160
-    assert {"Verified", "Implemented", "Foundation", "Integration-ready"} <= set(audit["coverage_counts"])
+    # The labels describe the app; none of them claims that something was verified.
+    assert set(audit["coverage_counts"]) == {"Implemented", "Foundation", "Integration-ready"}
 
 
 def test_ai_knows_all_160_and_has_tool_registry():

@@ -19,6 +19,7 @@ def folder(monkeypatch, tmp_path):
 
 def signed_in(at: AppTest) -> AppTest:
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["current_user"] = "tenant-a"
     at.session_state["user_tier"] = "Enterprise Plus Tier ($399)"
     return at.run()

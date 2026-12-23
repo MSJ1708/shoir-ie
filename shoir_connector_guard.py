@@ -57,6 +57,139 @@ def _authorize_read_only(action, arg1, arg2, _database, _trigger):
     return sqlite3.SQLITE_DENY
 
 
+def _as_text(value: Any) -> str:
+    """The text that SQLite itself makes of a value."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if isinstance(value, float):
+        number, mark, power = f"{value:.15g}".partition("e")
+        return number + ("" if set(".ni") & set(number) else ".0") + mark + power
+    return str(value)
+
+
+def _instr(text: Any, part: Any) -> int | None:
+    if text is None or part is None:
+        return None
+    if isinstance(text, bytes) and isinstance(part, bytes):
+        return text.find(part) + 1
+    return _as_text(text).find(_as_text(part)) + 1
+
+
+def _replace(text: Any, old: Any, new: Any) -> str | None:
+    if text is None or old is None or new is None:
+        return None
+    text, old, new = _as_text(text), _as_text(old), _as_text(new)
+    if not old:
+        return text
+    if len(text) + text.count(old) * max(0, len(new) - len(old)) > MAX_CELL_BYTES:
+        raise ValueError("The text is too long.")
+    return text.replace(old, new)
+
+
+def _trim(strip: Callable[[str, str], str]) -> Callable[[Any, Any], str | None]:
+    def trim(text: Any, characters: Any) -> str | None:
+        if text is None or characters is None:
+            return None
+        if len(_as_text(characters)) > 1000:
+            raise ValueError("Too many characters to trim.")
+        return strip(_as_text(text), _as_text(characters))
+    return trim
+
+
+_ANY_SIGN = "[\\x00-\\U0010ffff]"
+
+
+def _one_of(marks: str, inverted: bool) -> str:
+    """A GLOB set such as ``a-z_`` as a regular expression. A range that runs backwards contains nothing."""
+    ranges, position, before = "", 0, ""
+    while position < len(marks):
+        mark, position = marks[position], position + 1
+        if mark == "-" and before and position < len(marks):
+            last, position = marks[position], position + 1
+            ranges += f"{re.escape(before)}-{re.escape(last)}" if before <= last else ""
+            before = ""
+        else:
+            ranges += re.escape(mark)
+            # A set that starts with "]" contains it, but it does not begin a range.
+            before = "" if mark == "]" else mark
+    if not ranges:
+        return _ANY_SIGN if inverted else _ANY_SIGN.replace("[", "[^", 1)
+    return f"[{'^' * inverted}{ranges}]"
+
+
+def _pieces(pattern: str, many: str, one: str, escape: str = "", sets: bool = False) -> list[list[str]] | None:
+    """Cut a LIKE or GLOB pattern at its "any text" signs. Every entry of a piece stands for exactly one sign of text."""
+    pieces: list[list[str]] = [[]]
+    position = 0
+    while position < len(pattern):
+        sign, position = pattern[position], position + 1
+        if escape and sign == escape:
+            if position == len(pattern):
+                return None  # Matches nothing, as in SQLite.
+            pieces[-1].append(re.escape(pattern[position]))
+            position += 1
+        elif sign == many:
+            pieces.append([])
+        elif sign == one:
+            pieces[-1].append(_ANY_SIGN)
+        elif sets and sign == "[":
+            start = position + pattern.startswith("^", position)
+            end = pattern.find("]", start + 1)
+            if end < 0:
+                return None
+            pieces[-1].append(_one_of(pattern[start:end], start > position))
+            position = end + 1
+        else:
+            pieces[-1].append(re.escape(sign))
+    return pieces
+
+
+def _matches(pieces: list[list[str]] | None, text: str) -> bool:
+    """The first place that fits is always good enough, so the work never grows faster than text times pattern."""
+    if pieces is None:
+        return False
+    if sum(map(len, pieces)) * len(text) > 100_000_000:
+        raise ValueError("The pattern is too long for this text.")
+    patterns = [re.compile("".join(piece)) for piece in pieces]
+    end = len(text) - len(pieces[-1])
+    if len(pieces) == 1:
+        return end == 0 and patterns[0].match(text) is not None
+    position = 0
+    for number, pattern in enumerate(patterns[:-1]):
+        found = pattern.search(text, position) if number else pattern.match(text)
+        if found is None:
+            return False
+        position = found.end()
+    return end >= position and patterns[-1].match(text, end) is not None
+
+
+_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _like(pattern: Any, text: Any, escape: Any = "") -> bool | None:
+    if pattern is None or text is None or escape is None:
+        return None
+    pattern, text, escape = (_as_text(value).translate(_LOWER) for value in (pattern, text, escape))
+    return _matches(_pieces(pattern, "%", "_", escape), text)
+
+
+def _glob(pattern: Any, text: Any) -> bool | None:
+    if pattern is None or text is None:
+        return None
+    return _matches(_pieces(_as_text(pattern), "*", "?", sets=True), _as_text(text))
+
+
+def _use_bounded_functions(conn: sqlite3.Connection) -> None:
+    """Replace the functions that can take many seconds for one cell. SQLite checks the time limit only between calls."""
+    conn.create_function("instr", 2, _instr, deterministic=True)
+    conn.create_function("replace", 3, _replace, deterministic=True)
+    for name, strip in (("trim", str.strip), ("ltrim", str.lstrip), ("rtrim", str.rstrip)):
+        conn.create_function(name, 2, _trim(strip), deterministic=True)
+    conn.create_function("like", 2, _like, deterministic=True)
+    conn.create_function("like", 3, _like, deterministic=True)
+    conn.create_function("glob", 2, _glob, deterministic=True)
+
+
 def query_isolated_tables(
     tables: Mapping[str, pd.DataFrame], sql: str, *, limit: int = 1000, timeout: float = 5.0,
 ) -> pd.DataFrame:
@@ -78,9 +211,10 @@ def query_isolated_tables(
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_CELL_BYTES)
         conn.setlimit(sqlite3.SQLITE_LIMIT_COLUMN, max([200, *(frame.shape[1] + 20 for frame in tables.values())]))
         conn.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        _use_bounded_functions(conn)
         conn.set_authorizer(_authorize_read_only)
         deadline = time.monotonic() + float(timeout)
-        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10_000)
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1_000)
         try:
             cursor = conn.execute(statement)
             if cursor.description is None:

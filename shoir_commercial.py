@@ -39,6 +39,7 @@ from industrial_experience import (
     update_job,
     verification_snapshot,
 )
+from shoir_safe_export import safe_csv
 
 LIFECYCLE = ["Draft", "Data Validated", "Analysis", "Peer Review", "Decision", "Approved", "Implemented", "Verified", "Closed"]
 MARKET_READINESS_40 = [
@@ -205,9 +206,9 @@ def _tornado(summary: pd.DataFrame, baseline_name: str, numeric_cols: list[str])
 def _download_bundle(module: str, df: pd.DataFrame, contract: dict[str, Any], assumptions: pd.DataFrame, summary: pd.DataFrame) -> bytes:
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
-        z.writestr("data.csv",df.to_csv(index=False).encode())
-        z.writestr("assumptions.csv",assumptions.to_csv(index=False).encode())
-        z.writestr("scenario_summary.csv",summary.to_csv(index=False).encode())
+        z.writestr("data.csv",safe_csv(df, index=False).encode())
+        z.writestr("assumptions.csv",safe_csv(assumptions, index=False).encode())
+        z.writestr("scenario_summary.csv",safe_csv(summary, index=False).encode())
         z.writestr("contract.json",json.dumps(contract,indent=2,default=str).encode())
         z.writestr("manifest.json",json.dumps({"module":module,"generated_at":_now(),"evidence_mode":"computed_from_current_workspace"},indent=2).encode())
     return buf.getvalue()

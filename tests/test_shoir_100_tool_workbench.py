@@ -14,6 +14,7 @@ def test_workbench_renders_tool_directory_and_runs_cutting_stock_action():
     at = AppTest.from_file(page, default_timeout=45)
     at.session_state["current_user"] = "workbench-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=45)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -53,6 +54,7 @@ def test_workbench_selects_and_runs_time_study_and_takt_capacity():
     at = AppTest.from_file(page, default_timeout=45)
     at.session_state["current_user"] = "workbench-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=45)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -102,6 +104,7 @@ def test_workbench_selects_and_runs_work_sampling_and_pareto_tools():
     at = AppTest.from_file(page, default_timeout=45)
     at.session_state["current_user"] = "sampling-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=45)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -141,6 +144,7 @@ def test_workbench_runs_5s_and_revisioned_kaizen_a3():
     at = AppTest.from_file(page, default_timeout=45)
     at.session_state["current_user"] = "a3-workbench-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=45)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -206,6 +210,7 @@ def test_workbench_runs_oee_capability_inventory_carbon_and_economics():
     at = AppTest.from_file(page, default_timeout=60)
     at.session_state["current_user"] = "workbench-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=60)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -236,6 +241,7 @@ def test_workbench_runs_unit_spc_quality_cost_mtbf_and_abc_xyz():
     at = AppTest.from_file(page, default_timeout=60)
     at.session_state["current_user"] = "workbench-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=60)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -269,6 +275,7 @@ def test_workbench_runs_seven_additional_gated_specialist_methods():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "focused-method-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -303,6 +310,7 @@ def test_workbench_runs_maintenance_hazard_mrp_and_portfolio_methods():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "operations-method-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -336,6 +344,7 @@ def test_workbench_runs_data_join_time_series_synthetic_sampling_process_mining_
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "data-method-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -374,6 +383,7 @@ def test_workbench_runs_weibull_spares_safety_slotting_assignment_and_energy_met
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "reliability-method-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -412,6 +422,7 @@ def test_workbench_runs_field_mapper_backlog_sop_and_supplier_methods():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "operations-planning-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -445,6 +456,7 @@ def test_workbench_runs_regression_and_chronological_demand_forecast():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "statistical-tool-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Professional"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -479,7 +491,8 @@ def test_workbench_enforces_research_pack_gate_and_runs_welch_and_monte_carlo():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "research-simulation-checker"
     at.session_state["authenticated"] = True
-    at.session_state["user_tier"] = "Research Pack ($30 add-on)"
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
+    at.session_state["user_tier"] = "Enterprise Tier ($199) + Research Pack ($30 add-on)"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
 
@@ -516,6 +529,7 @@ def test_workbench_runs_crossed_msa_and_factorial_doe():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "msa-doe-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Professional Tier"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -554,7 +568,8 @@ def test_workbench_runs_discrete_event_simulation():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "des-simulation-checker"
     at.session_state["authenticated"] = True
-    at.session_state["user_tier"] = "Research Pack"
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
+    at.session_state["user_tier"] = "Enterprise Tier ($199) + Research Pack ($30 add-on)"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
 
@@ -584,6 +599,7 @@ def test_workbench_runs_solver_diagnostics():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "solver-diagnostics-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Professional"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
@@ -614,7 +630,8 @@ def test_workbench_builds_downloadable_reproducibility_pack():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "reproducibility-pack-checker"
     at.session_state["authenticated"] = True
-    at.session_state["user_tier"] = "Research Pack"
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
+    at.session_state["user_tier"] = "Enterprise Tier ($199) + Research Pack ($30 add-on)"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)
 
@@ -666,6 +683,7 @@ def test_workbench_runs_facility_location_flow():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "facility-location-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -691,6 +709,7 @@ def test_workbench_student_practice_mode_checks_answers_and_shows_solution():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "student-practice-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Starter"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -716,6 +735,7 @@ def test_workbench_guided_study_wizard_returns_gated_step_plan():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "guided-study-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Starter"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -744,6 +764,7 @@ def test_workbench_runs_equipment_anomaly_monitor_and_labels_example_data():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "anomaly-monitor-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -768,6 +789,7 @@ def test_workbench_capa_8d_register_reports_completeness_and_overdue_state():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "capa-register-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Mid-Tier Pro"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -799,6 +821,7 @@ def test_workbench_runs_rnle_ergonomics_screen():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "rnle-workbench-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Professional"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -833,7 +856,8 @@ def test_workbench_searches_oee_by_friendly_name_not_internal_id():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "friendly-name-checker"
     at.session_state["authenticated"] = True
-    at.session_state["user_tier"] = "Research Pack"
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
+    at.session_state["user_tier"] = "Enterprise Tier ($199) + Research Pack ($30 add-on)"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
 
@@ -863,6 +887,7 @@ def test_primary_sidebar_search_discovers_and_opens_registry_only_specialist_too
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "primary-search-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=90)
     assert not at.exception, "\n".join(str(error.value) for error in at.exception)

@@ -22,6 +22,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from shoir_lineage import activate_dataset, release
+
 MAX_UPLOAD_BYTES = 75 * 1024 * 1024
 
 
@@ -35,6 +37,7 @@ def _load_primitives():
         _field_intelligence_rows,
         _quality_review_register,
         _cross_sheet_map,
+        _table_block_count,
         build_ultimate_workbook,
         build_ultimate_bundle,
     )
@@ -47,6 +50,7 @@ def _load_primitives():
         "field_intelligence": _field_intelligence_rows,
         "review": _quality_review_register,
         "cross_sheet_map": _cross_sheet_map,
+        "count_blocks": _table_block_count,
         "build_workbook": build_ultimate_workbook,
         "build_bundle": build_ultimate_bundle,
     }
@@ -81,7 +85,7 @@ def _read_raw_sheets(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
         except Exception as exc:
             raise ValueError(f"Legacy .xls workbook could not be opened: {exc}") from exc
         return {
-            str(sheet): pd.read_excel(book, sheet_name=sheet, header=None, dtype=object)
+            str(sheet): pd.read_excel(book, sheet_name=sheet, header=None, dtype=object, keep_default_na=False, na_values=[""])
             for sheet in book.sheet_names
         }
 
@@ -91,10 +95,14 @@ def _read_raw_sheets(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
     raise ValueError("Supported imports are .xlsx, .xlsm, .xls, .csv, .tsv and .txt.")
 
 
-def _extract_tables(raw_sheets: Mapping[str, pd.DataFrame]) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
+def _extract_tables(
+    raw_sheets: Mapping[str, pd.DataFrame],
+) -> tuple[dict[str, pd.DataFrame], dict[str, int], dict[str, list[dict[str, str]]]]:
+    """Return the clean tables, the header rows and, for each sheet, every cleaning step that was taken."""
     p = _load_primitives()
     cleaned: dict[str, pd.DataFrame] = {}
     header_rows: dict[str, int] = {}
+    steps: dict[str, list[dict[str, str]]] = {}
 
     for source_name, raw_df in raw_sheets.items():
         if not isinstance(raw_df, pd.DataFrame) or raw_df.empty:
@@ -106,7 +114,7 @@ def _extract_tables(raw_sheets: Mapping[str, pd.DataFrame]) -> tuple[dict[str, p
         table = raw_df.iloc[header_row + 1:].copy()
         table.columns = headers
         table = table.dropna(axis=1, how="all").dropna(axis=0, how="all")
-        cleaned_df, _ = p["clean"](table)
+        cleaned_df, steps[str(source_name)] = p["clean"](table)
 
         header_rows[str(source_name)] = header_row
         if not cleaned_df.empty:
@@ -115,14 +123,14 @@ def _extract_tables(raw_sheets: Mapping[str, pd.DataFrame]) -> tuple[dict[str, p
     if not cleaned:
         raise ValueError("The workbook contained no usable data rows after table detection and cleaning.")
 
-    return cleaned, header_rows
+    return cleaned, header_rows, steps
 
 
 def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
     """Clean/profile the workbook without generating XLSX/ZIP exports."""
     signature = hashlib.sha256(raw).hexdigest()
     raw_sheets = _read_raw_sheets(raw, filename)
-    cleaned, header_rows = _extract_tables(raw_sheets)
+    cleaned, header_rows, steps = _extract_tables(raw_sheets)
     p = _load_primitives()
 
     profiles: dict[str, dict[str, Any]] = {}
@@ -137,10 +145,7 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
                 "Action": "Detect table header",
                 "Details": f"Detected source header row {header_rows.get(sheet, 0) + 1}.",
             },
-            {
-                "Action": "Fast import mode",
-                "Details": "Interactive upload intentionally skipped workbook/ZIP export generation until explicitly requested.",
-            },
+            *steps[sheet],
         ]
         profiles[sheet] = p["profile"](frame)
         fields.extend(p["field_intelligence"](frame, sheet))
@@ -152,6 +157,8 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
 
     return {
         "signature": signature,
+        "imported_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "release": release(),
         "filename": str(filename),
         "raw_sheets": raw_sheets,
         "cleaned_sheets": cleaned,
@@ -194,20 +201,22 @@ def _source_metadata(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     rows = []
     headers = result.get("header_rows") or {}
     raw_sheets = result.get("raw_sheets") or {}
+    count_blocks = _load_primitives()["count_blocks"]
     for sheet, frame in raw_sheets.items():
         rows.append(
             {
                 "File": str(result.get("filename") or ""),
                 "SHA256": signature,
-                "Imported": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                "Imported": str(result.get("imported_at") or "Not recorded"),
+                "Cleaned by release": str(result.get("release") or "Not recorded"),
                 "Source type": "Excel / delimited text",
                 "Source sheet": str(sheet),
                 "Source rows": int(len(frame)),
                 "Source columns": int(len(frame.columns)),
                 "Detected header row": int(headers.get(sheet, 0)) + 1,
-                "Detected table blocks": 1,
-                "Merged ranges": 0,
-                "Source formulas": "Not rescanned in fast export",
+                "Detected table blocks": count_blocks(frame, int(headers.get(sheet, 0))),
+                "Merged ranges": "Not checked",
+                "Source formulas": "Not checked",
             }
         )
     return rows
@@ -275,18 +284,7 @@ def prepare_exports(result: dict[str, Any]) -> None:
 
 def _activate_shared_dataset(df: pd.DataFrame, filename: str, sheet: str, signature: str) -> None:
     """Publish the selected clean table to the existing shared workspace state."""
-    active = df.copy(deep=True)
-    st.session_state["universal_active_dataset"] = active
-    st.session_state["excel_studio_visual_df"] = active
-    st.session_state["data_platform_latest_df"] = active
-    st.session_state["unified_data"] = active
-    st.session_state["industrial_workbook_current_df"] = active
-    st.session_state["shoir_data_status"] = "IMPORTED"
-    st.session_state["shoir_data_source_key"] = "upload"
-    st.session_state["shoir_data_source"] = f"{filename} · {sheet}"
-    st.session_state["shoir_data_version"] = str(signature)[:12]
-    st.session_state["shoir_data_hash"] = signature
-    st.session_state["shoir_active_workbook_sheet"] = str(sheet)
+    activate_dataset(st.session_state, df, source=filename, sheet=sheet, file_hash=signature)
 
 
 def render_excel_intelligence_safe(tier: str, username: str) -> None:

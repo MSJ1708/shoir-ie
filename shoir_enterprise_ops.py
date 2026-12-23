@@ -262,9 +262,9 @@ def render_digital_twin_extension(username: str = "unknown") -> None:
     snapshot = build_twin_state_frame(workstations, agv, queues, sensors, buffers)
     st.session_state["digital_twin_state_snapshot"] = snapshot
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Entities synchronized", f"{len(snapshot):,}")
+    c1.metric("Entities listed", f"{len(snapshot):,}")
     c2.metric("Assets / machines", f"{len(_df(workstations)):,}")
-    c3.metric("Live sensors", f"{len(_df(sensors)):,}")
+    c3.metric("Sensor rows entered", f"{len(_df(sensors)):,}")
     c4.metric("Queues / buffers", f"{len(_df(queues)) + len(_df(buffers)):,}")
 
     with st.expander("🎬 Replay / What-if", expanded=False):
@@ -1537,9 +1537,10 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
         source = persisted
     monitor = build_realtime_monitoring(source)
     st.session_state[f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}"] = monitor
-    st.markdown("### 📡 Real-Time Monitoring & Anomaly Detection")
+    st.markdown("### 📡 Monitoring & Anomaly Detection")
+    st.caption("Uses the readings entered or imported here. No sensor feed is connected.")
     if monitor.empty:
-        st.info("No telemetry stream is available yet.")
+        st.info("There are no readings yet.")
         return
     measures = [c for c in _reading_columns(source) if not pd.api.types.is_datetime64_any_dtype(monitor[c])]
     if not measures:

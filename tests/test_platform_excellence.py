@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 
 from industrial_platform_excellence import (
-    canonical_tier, tier_allows, deep_data_quality, validate_schema, validate_units,
+    tier_allows, deep_data_quality, validate_schema, validate_units,
     referential_integrity, constrained_schedule, control_chart, proportion_chart,
     capability_extended, gage_rr_extended, doe_2level_effects, reliability_summary,
     simulation_statistics, warmup_diagnostic, bbox_collision_check, flow_distance,
@@ -12,12 +12,9 @@ from industrial_platform_excellence import (
 )
 
 def test_tiers_and_matrix():
-    assert canonical_tier("Starter Tier") == "Starter"
-    assert canonical_tier("Professional Tier ($129)") == "Professional"
-    assert canonical_tier("Enterprise Plus Tier ($399)") == "Enterprise Plus"
     assert tier_allows("Enterprise Plus Tier", "Enterprise")
     assert not tier_allows("Research Pack", "Enterprise Plus")  # Research Pack is an add-on, not Enterprise Plus.
-    assert tier_allows("Research Pack", "Enterprise")
+    assert not tier_allows("Research Pack", "Enterprise")
     assert tier_allows("Research Pack", "Research")
     assert not tier_allows("Enterprise Plus", "Research")
     assert not tier_allows("Starter", "Enterprise")

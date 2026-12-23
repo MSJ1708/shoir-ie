@@ -26,6 +26,7 @@ import threading
 import time
 import zlib
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Iterator
 
 SHARED_DB = "enterprise_full_workspace.db"
@@ -42,13 +43,18 @@ SHARED_TABLES = frozenset({
     "affiliate_referrals", "audit_trail", "enterprise_users", "license_codes", "login_attempts", "pending_payments",
     "saved_projects", "security_events", "system_settings", "users", "workspace_members", "workspace_states",
 })
-_SYNC_TABLE = "_records_sync"
+# What the app itself keeps in an account's file. No record table has a name that starts like this.
+_INTERNAL = "_records_"
+_STORED_TABLE, _SENT_TABLE = "_records_stored", "_records_sent"
 _OWNER_COLUMNS = ("created_by", "username", "owner", "actor")
 _VISITOR = "visitor:"  # Free access without an account: one file per browser session.
 _VISITOR_FILE_SECONDS = 24 * 3600
 # All tables of one account together. Saving and opening use the same limit, so nothing is stored that cannot be opened.
 _MAX_UNPACKED_BYTES = 64_000_000
-_MAX_SENT = 20
+# How long a save may stay on its way after a newer one was confirmed.
+_LATE_ARRIVAL_SECONDS = 3600
+# Columns that say when a row was made. Two rows with one number but different times are two records.
+_MADE_AT = ("created_at", "event_time", "observed_at", "ts", "tested_at")
 
 _creating = threading.Lock()
 _account_locks: dict[str, threading.RLock] = {}
@@ -273,7 +279,7 @@ def _pack_tables(conn: sqlite3.Connection, also_empty: Iterable[str] = ()) -> tu
     """
     counts = {
         table: conn.execute(f"SELECT COUNT(*) FROM {_quote(table)}").fetchone()[0]
-        for table in _tables(conn) if table not in NOT_KEPT and table not in SHARED_TABLES and table != _SYNC_TABLE
+        for table in _tables(conn) if table not in NOT_KEPT and table not in SHARED_TABLES and not table.startswith(_INTERNAL)
     }
     packed, too_large, remaining = {}, [], _MAX_UNPACKED_BYTES
     for table in sorted(counts, key=lambda name: (counts[name], name)):
@@ -298,8 +304,7 @@ def export_records(username: str) -> tuple[dict[str, dict[str, Any]], list[str]]
         return {}, []
     with contextlib.closing(sqlite3.connect(path, timeout=30)) as conn:
         conn.execute("BEGIN")  # One consistent view of all tables.
-        versions = _versions(conn)
-        return _pack_tables(conn, versions[0]["stored"] if versions else ())
+        return _pack_tables(conn, (_last_stored(conn) or {"stored": ()})["stored"])
 
 
 def digests(tables: dict[str, Any]) -> dict[str, str]:
@@ -308,20 +313,37 @@ def digests(tables: dict[str, Any]) -> dict[str, str]:
 
 # --- what the storage service holds --------------------------------------------
 #
-# The account's file remembers which version of the records was stored last, and which versions were sent since without
-# an answer. Each version has two parts: ``exported``, the digest of every table then in the file, and ``stored``, the
-# digests of those that fitted into the workspace.
+# The account's file remembers which version of the records was stored last: ``stored`` has the digest of every table in
+# it, ``exported`` the digest of every table that was then in the file, also of those that did not fit. It also has a
+# list of all versions that it sent. A save can arrive although its answer was lost, or arrive late.
 
-def _versions(conn: sqlite3.Connection) -> list[dict[str, dict[str, str]]]:
-    if _SYNC_TABLE not in _tables(conn):
-        return []
-    row = conn.execute(f"SELECT versions FROM {_SYNC_TABLE}").fetchone()
-    return json.loads(row[0]) if row else []
+def _last_stored(conn: sqlite3.Connection) -> dict[str, dict[str, str]] | None:
+    if _STORED_TABLE not in _tables(conn):
+        return None
+    row = conn.execute(f"SELECT version FROM {_STORED_TABLE}").fetchone()
+    return json.loads(row[0]) if row else None
 
 
-def _write_versions(conn: sqlite3.Connection, versions: list[dict[str, dict[str, str]]]) -> None:
-    conn.execute(f"CREATE TABLE IF NOT EXISTS {_SYNC_TABLE}(id INTEGER PRIMARY KEY CHECK(id=1), versions TEXT NOT NULL)")
-    conn.execute(f"INSERT OR REPLACE INTO {_SYNC_TABLE} VALUES(1,?)", (json.dumps(versions),))
+def _version_name(stored: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(stored, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _was_sent(conn: sqlite3.Connection, stored: dict[str, str]) -> bool:
+    return _SENT_TABLE in _tables(conn) and conn.execute(
+        f"SELECT 1 FROM {_SENT_TABLE} WHERE name=?", (_version_name(stored),),
+    ).fetchone() is not None
+
+
+def _add_sent(conn: sqlite3.Connection, stored: dict[str, str]) -> None:
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {_SENT_TABLE}(name TEXT PRIMARY KEY, sent_at REAL NOT NULL)")
+    conn.execute(f"INSERT OR REPLACE INTO {_SENT_TABLE} VALUES(?,?)", (_version_name(stored), time.time()))
+
+
+def _set_last_stored(conn: sqlite3.Connection, exported: dict[str, str], stored: dict[str, str]) -> None:
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {_STORED_TABLE}(id INTEGER PRIMARY KEY CHECK(id=1), version TEXT NOT NULL)")
+    conn.execute(f"INSERT OR REPLACE INTO {_STORED_TABLE} VALUES(1,?)", (json.dumps({"exported": exported, "stored": stored}),))
+    _add_sent(conn, stored)
+    conn.execute(f"DELETE FROM {_SENT_TABLE} WHERE sent_at < ?", (time.time() - _LATE_ARRIVAL_SECONDS,))
 
 
 def stored_version(username: str) -> dict[str, dict[str, str]] | None:
@@ -330,38 +352,42 @@ def stored_version(username: str) -> dict[str, dict[str, str]] | None:
     if not os.path.exists(path):
         return None
     with contextlib.closing(sqlite3.connect(path, timeout=30)) as conn:
-        versions = _versions(conn)
-    return versions[0] if versions else None
+        return _last_stored(conn)
 
 
-def note_sent(username: str, exported: dict[str, str], stored: dict[str, str]) -> None:
+def note_sent(username: str, stored: dict[str, str]) -> None:
     """Remember a version before it is sent: it may arrive although its answer is lost."""
     with contextlib.closing(sqlite3.connect(records_path_for(username), timeout=30)) as conn, conn:
-        versions = _versions(conn) or [{"exported": {}, "stored": {}}]
-        _write_versions(conn, [versions[0], *versions[1:][1 - _MAX_SENT:], {"exported": exported, "stored": stored}])
+        _add_sent(conn, stored)
 
 
 def mark_stored(username: str, exported: dict[str, str], stored: dict[str, str]) -> None:
     """Remember a version that the storage service confirmed."""
     with contextlib.closing(sqlite3.connect(records_path_for(username), timeout=30)) as conn, conn:
-        _write_versions(conn, [{"exported": exported, "stored": stored}])
+        _set_last_stored(conn, exported, stored)
 
 
-def import_records(username: str, stored: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Bring stored records into the account's file.
+@dataclass
+class Restored:
+    """What happened to the stored tables that did not simply replace the local ones."""
 
-    Returns the stored tables that could not be read, and the earlier contents of local tables in which a stored row
-    replaced a different unsaved one. The caller keeps both.
+    unread: dict[str, Any] = field(default_factory=dict)  # Stored tables that could not be opened.
+    replaced: dict[str, Any] = field(default_factory=dict)  # The version that lost where one record had two.
+    combined: list[str] = field(default_factory=list)  # Tables with rows from here and from the stored workspace.
+
+
+def import_records(username: str, stored: dict[str, Any]) -> Restored:
+    """Bring stored records into the account's file. The caller keeps ``unread`` and ``replaced``.
 
     * If this server sent the stored version, its file is as new or newer and stays as it is.
-    * A table that has not changed here since the last save is replaced by the stored one.
-    * In a table that has, stored rows replace rows with the same key and other rows stay.
+    * A local table is replaced only when the storage service confirmed exactly those rows.
+    * Otherwise the rows of both are combined.
     * A table that cannot be read, or that the stored workspace does not mention, changes nothing.
     """
     with account_lock(username), acting_for(username):
         path = records_path()
         with contextlib.closing(sqlite3.connect(path, timeout=30)) as conn:
-            untouched = not _versions(conn) and not any(
+            untouched = _last_stored(conn) is None and not any(
                 conn.execute(f"SELECT 1 FROM {_quote(table)} LIMIT 1").fetchone() for table in _tables(conn)
             )
         create_record_tables()
@@ -376,24 +402,23 @@ def import_records(username: str, stored: dict[str, Any]) -> tuple[dict[str, Any
                 raise
 
 
-def _merge(conn: sqlite3.Connection, stored: dict[str, Any], untouched: bool) -> tuple[dict[str, Any], dict[str, Any]]:
-    incoming, versions = digests(stored), _versions(conn)
-    for version in reversed(versions):
-        if version["stored"] == incoming:
-            _write_versions(conn, [version])
-            return {}, {}
-    last = versions[0] if versions else {"exported": {}, "stored": {}}
-    here, _ = _pack_tables(conn, last["exported"])
-    exported = dict(last["exported"])
+def _merge(conn: sqlite3.Connection, stored: dict[str, Any], untouched: bool) -> Restored:
+    incoming, result = digests(stored), Restored()
+    if _was_sent(conn, incoming):
+        _set_last_stored(conn, incoming, incoming)
+        return result
+    last = (_last_stored(conn) or {"stored": {}})["stored"]
+    here, too_large = _pack_tables(conn, last)
+    local = digests(here)
+    exported: dict[str, str] = {}
     taken: list[str] = []
-    unread: dict[str, Any] = {}
-    replaced: dict[str, Any] = {}
     remaining = _MAX_UNPACKED_BYTES
-    known = set(_tables(conn)) - SHARED_TABLES - NOT_KEPT - {_SYNC_TABLE}
+    known = {table for table in _tables(conn) if not table.startswith(_INTERNAL)} - SHARED_TABLES - NOT_KEPT
     for table, item in stored.items():
-        if incoming[table] and incoming[table] == last["stored"].get(table):
+        if incoming[table] and incoming[table] == last.get(table):
+            exported[table] = incoming[table]  # Not changed elsewhere.
             continue
-        changed_here = not untouched and digests(here).get(table) != last["exported"].get(table)
+        unsaved = not untouched and (table in too_large or table in local and local[table] != last.get(table))
         conn.execute("SAVEPOINT one_table")
         try:
             if table not in known:
@@ -402,32 +427,71 @@ def _merge(conn: sqlite3.Connection, stored: dict[str, Any], untouched: bool) ->
             columns, rows = _read_rows(raw)
             if not set(columns) <= set(_columns(conn, table)):
                 raise ValueError("This release lacks a stored column.")
-            if not changed_here:
+            if unsaved:
+                complete = _combine(conn, table, columns, rows, keep_local=table in too_large)
+            else:
                 conn.execute(f"DELETE FROM {_quote(table)}")
-            conn.executemany(
-                f"INSERT OR REPLACE INTO {_quote(table)} ({', '.join(map(_quote, columns))}) "
-                f"VALUES ({', '.join('?' * len(columns))})",
-                rows,
-            )
+                conn.executemany(_insert(table, columns), rows)
             remaining -= len(raw)
         except Exception:
             conn.execute("ROLLBACK TO one_table")
-            unread[table] = item
+            result.unread[table] = item
         else:
-            if changed_here:
+            if unsaved:
                 exported[table] = incoming[table]
-                if table in here:
-                    replaced[table] = here[table]
+                result.combined.append(table)
+                if not complete:
+                    result.replaced[table] = item if table in too_large else here[table]
             else:
                 taken.append(table)
         conn.execute("RELEASE one_table")
-    after = _pack_tables(conn, stored)[0]
-    exported.update({table: digest for table, digest in digests(after).items() if table in taken or table in unread})
-    for table in list(replaced):
-        if set(_unpack(replaced[table]).split(b"\n")) <= set(_unpack(after[table]).split(b"\n") if table in after else ()):
-            del replaced[table]  # Every local row is still there.
-    _write_versions(conn, [{"exported": exported, "stored": incoming}])
-    return unread, replaced
+    after = digests(_pack_tables(conn, stored)[0])
+    exported.update({table: after[table] for table in taken if table in after})
+    _set_last_stored(conn, exported, incoming)
+    return result
+
+
+def _insert(table: str, columns: list[str], how: str = "INSERT") -> str:
+    return f"{how} INTO {_quote(table)} ({', '.join(map(_quote, columns))}) VALUES ({', '.join('?' * len(columns))})"
+
+
+def _combine(
+    conn: sqlite3.Connection, table: str, columns: list[str], rows: Iterable[list[Any]], *, keep_local: bool,
+) -> bool:
+    """Add stored rows to a table that has unsaved ones. False means that one record had two versions and one is gone.
+
+    Rows that the app numbers itself, such as events, can have the same number in two places without being the same
+    record. The local one then gets a new number. ``keep_local`` decides which version of one record stays.
+    """
+    numbered = conn.execute(
+        "SELECT name FROM pragma_table_info(?) WHERE pk>0 AND UPPER(type)='INTEGER' "
+        "AND (SELECT COUNT(*) FROM pragma_table_info(?) WHERE pk>0)=1", (table, table),
+    ).fetchone()
+    number = columns.index(numbered[0]) if numbered and numbered[0] in columns else None
+    made_at = next((columns.index(name) for name in _MADE_AT if name in columns), None)
+    add, replace = _insert(table, columns, "INSERT OR IGNORE"), _insert(table, columns, "INSERT OR REPLACE")
+    same = f"SELECT 1 FROM {_quote(table)} WHERE " + " AND ".join(f"{_quote(name)} IS ?" for name in columns)
+    complete = True
+    for row in rows:
+        if conn.execute(add, row).rowcount or conn.execute(same, row).fetchone():
+            continue
+        if number is not None and made_at is not None:
+            name = _quote(columns[number])
+            other = conn.execute(f"SELECT {_quote(columns[made_at])} FROM {_quote(table)} WHERE {name}=?", (row[number],)).fetchone()
+            if other and other[0] != row[made_at]:
+                conn.execute(f"UPDATE {_quote(table)} SET {name}=(SELECT MAX({name})+1 FROM {_quote(table)}) WHERE {name}=?", (row[number],))
+                if conn.execute(add, row).rowcount:
+                    continue
+        complete = False
+        if not keep_local:
+            conn.execute(replace, row)
+    return complete
+
+
+def read_table(item: Any) -> tuple[list[str], list[list[Any]]]:
+    """Return the columns and rows of a table in stored form."""
+    columns, rows = _read_rows(_unpack(item))
+    return columns, list(rows)
 
 
 def create_record_tables() -> None:

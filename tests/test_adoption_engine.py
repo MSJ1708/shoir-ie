@@ -103,11 +103,26 @@ def test_runtime_selection_is_capability_aware():
     assert "Pandas" in runtime["available_runtimes"]
 
 
-def test_cpk_uses_sample_standard_deviation():
+def test_cpk_uses_short_term_and_ppk_uses_overall_variation():
     values = [9.8, 10.0, 10.1, 10.2, 9.9, 10.0]
-    sigma = np.std(values, ddof=1)
-    expected = min((10.5 - np.mean(values)) / (3 * sigma), (np.mean(values) - 9.5) / (3 * sigma))
-    assert np.isclose(evaluate_engineering_function("CPK", [values, 9.5, 10.5]), expected)
+    # Moving ranges 0.2, 0.1, 0.1, 0.3, 0.1: average 0.16, so sigma = 0.16 / 1.128. Overall s = sqrt(0.10 / 5).
+    assert np.isclose(evaluate_engineering_function("CPK", [values, 9.5, 10.5]), 0.5 / (3 * 0.16 / 1.128))
+    assert np.isclose(evaluate_engineering_function("PPK", [values, 9.5, 10.5]), 0.5 / (3 * np.sqrt(0.02)))
+
+
+def test_workbook_and_spc_module_give_the_same_cpk():
+    from industrial_platform import capability
+
+    values = [10.1, 9.7, 10.4, 10.0, 10.2, 9.9, 10.3, 10.6]
+    result = capability(values, 9, 11)
+    assert np.isclose(evaluate_engineering_function("CPK", [values, 9, 11]), result["Cpk"])
+    assert np.isclose(evaluate_engineering_function("PPK", [values, 9, 11]), result["Ppk"])
+
+
+@pytest.mark.parametrize("mixture", [[0.92, 95, 0.99], [92, 0.95, 99], [101, 95, 99]])
+def test_oee_refuses_a_mixture_of_fractions_and_percentages(mixture):
+    with pytest.raises(ValueError):
+        evaluate_engineering_function("OEE", mixture)
 
 
 def test_conditional_formatting_is_non_destructive():

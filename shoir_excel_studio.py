@@ -14,12 +14,13 @@ import json
 import re
 import zipfile
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 from shoir_table_checks import duplicated_rows
+from shoir_safe_export import chart_text, excel_writer, safe_csv
 
 
 ERROR_TOKENS = {"#N/A", "#VALUE!", "#DIV/0!", "#REF!", "#NAME?", "#NULL!", "#NUM!"}
@@ -369,9 +370,8 @@ def build_ultimate_workbook(
 ) -> bytes:
     """Create a navigable, traceable and presentation-ready XLSX workbook."""
     buf = io.BytesIO()
-    with pd.ExcelWriter(
+    with excel_writer(
         buf,
-        engine="xlsxwriter",
         datetime_format="yyyy-mm-dd hh:mm",
         date_format="yyyy-mm-dd",
     ) as writer:
@@ -549,7 +549,7 @@ def build_ultimate_workbook(
                     "categories": [clean_name, 5, cat_idx, 4 + len(df), cat_idx],
                     "values": [clean_name, 5, y_idx, 4 + len(df), y_idx],
                 })
-                chart.set_title({"name": f"{y} by {cat_col}"})
+                chart.set_title({"name": chart_text(f"{y} by {cat_col}")})
                 chart.set_legend({"none": True})
                 chart.set_size({"width": 700, "height": 340})
                 ws.insert_chart(3, len(df.columns) + 2, chart)
@@ -1421,7 +1421,7 @@ def build_ultimate_workbook(
     cross_sheet_map = cross_sheet_map or []
 
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="xlsxwriter", datetime_format="yyyy-mm-dd hh:mm", date_format="yyyy-mm-dd") as writer:
+    with excel_writer(buf, datetime_format="yyyy-mm-dd hh:mm", date_format="yyyy-mm-dd") as writer:
         workbook = writer.book
         workbook.set_properties({
             "title": title,
@@ -1651,7 +1651,7 @@ def build_ultimate_workbook(
                     x_idx = list(df.columns).index(x)
                     chart = workbook.add_chart({"type": "line" if pd.api.types.is_datetime64_any_dtype(df[x]) else "column"})
                     chart.add_series({"name": [clean_name, 5, y_idx], "categories": [clean_name, 6, x_idx, 5 + len(df), x_idx], "values": [clean_name, 6, y_idx, 5 + len(df), y_idx]})
-                    chart.set_title({"name": f"{y} by {x}"}); chart.set_legend({"none": True}); chart.set_size({"width": 720, "height": 330})
+                    chart.set_title({"name": chart_text(f"{y} by {x}")}); chart.set_legend({"none": True}); chart.set_size({"width": 720, "height": 330})
                     ws.insert_chart("A" + str(8), chart)
 
         # Backward-compatible aliases for downstream consumers that still look
@@ -1706,15 +1706,15 @@ def build_ultimate_bundle(
         zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
         zf.writestr("cleaning_audit.json", json.dumps(audits, indent=2, ensure_ascii=False))
         zf.writestr("quality_profiles.json", json.dumps(profiles, indent=2, ensure_ascii=False))
-        zf.writestr("field_intelligence.csv", pd.DataFrame(field_intelligence).to_csv(index=False))
-        zf.writestr("validation_review.csv", pd.DataFrame(review_register).to_csv(index=False))
-        zf.writestr("source_metadata.csv", pd.DataFrame(source_metadata).to_csv(index=False))
+        zf.writestr("field_intelligence.csv", safe_csv(pd.DataFrame(field_intelligence), index=False))
+        zf.writestr("validation_review.csv", safe_csv(pd.DataFrame(review_register), index=False))
+        zf.writestr("source_metadata.csv", safe_csv(pd.DataFrame(source_metadata), index=False))
         for name, frame in cleaned_sheets.items():
             safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name)).strip("_") or "sheet"
-            zf.writestr(f"clean_csv/{safe}.csv", frame.to_csv(index=False, date_format="%Y-%m-%dT%H:%M:%S"))
+            zf.writestr(f"clean_csv/{safe}.csv", safe_csv(frame, index=False, date_format="%Y-%m-%dT%H:%M:%S"))
         for name, frame in raw_sheets.items():
             safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name)).strip("_") or "sheet"
-            zf.writestr(f"raw_csv/{safe}.csv", frame.to_csv(index=False))
+            zf.writestr(f"raw_csv/{safe}.csv", safe_csv(frame, index=False))
         zf.writestr("README.txt", (
             f"{title}\n\n"
             "This package contains a presentation-ready XLSX plus machine-readable evidence files.\n"
@@ -2029,12 +2029,14 @@ def _enhanced_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.DataF
                 dtype=object,
                 sep=delimiter,
                 keep_default_na=False,
+                na_values=[""],
             )
         }
     if lower.endswith((".xlsx", ".xlsm")):
         book = pd.ExcelFile(io.BytesIO(raw), engine="openpyxl")
         return {
-            str(sheet): pd.read_excel(book, sheet_name=sheet, header=None, dtype=object)
+            # Only empty cells are blank here. Text such as "N/A" is handled, and recorded, by the cleaning step.
+            str(sheet): pd.read_excel(book, sheet_name=sheet, header=None, dtype=object, keep_default_na=False, na_values=[""])
             for sheet in book.sheet_names
         }
     raise ValueError("Only .xlsx, .xlsm and .csv files are supported.")
@@ -2633,12 +2635,15 @@ def _append_governance_plus_to_workbook(xlsx_bytes: bytes, result: dict[str, Any
                 frame = pd.DataFrame([{"Status": "No automated findings for this workbook."}])
             for c_idx, col in enumerate(frame.columns, 1):
                 cell = ws.cell(1, c_idx, str(col))
+                cell.data_type = "s"  # openpyxl makes a formula of text that starts with "=".
                 cell.font = Font(bold=True, color="FFFFFF")
                 cell.fill = PatternFill("solid", fgColor="163A5F")
                 cell.alignment = Alignment(vertical="center")
             for r_idx, row in enumerate(frame.itertuples(index=False, name=None), 2):
                 for c_idx, value in enumerate(row, 1):
                     cell = ws.cell(r_idx, c_idx, None if _cell_is_na(value) else value)
+                    if isinstance(value, str):
+                        cell.data_type = "s"
                     cell.alignment = Alignment(vertical="top", wrap_text=True)
             ws.auto_filter.ref = ws.dimensions
             for col_cells in ws.columns:
@@ -2753,9 +2758,11 @@ def _definitive_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.Dat
     raise ValueError("Only .xlsx, .xlsm and .csv files are supported.")
 
 
-def _definitive_process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
+def _definitive_process_uploaded_workbook(
+    raw: bytes, filename: str, read: Callable[[bytes, str], dict[str, pd.DataFrame]] = _definitive_read_raw_workbook,
+) -> dict[str, Any]:
     signature = hashlib.sha256(raw).hexdigest()
-    raw_sheets = _definitive_read_raw_workbook(raw, filename)
+    raw_sheets = read(raw, filename)
     cleaned: dict[str, pd.DataFrame] = {}
     audits: dict[str, list[dict[str, str]]] = {}
     profiles: dict[str, dict[str, Any]] = {}
@@ -3515,7 +3522,7 @@ def _excel_export_clean_csv(result: dict[str, Any]) -> bytes:
     buf = io.StringIO()
     for sheet, frame in result.get("cleaned_sheets", {}).items():
         buf.write(f"### SHEET: {sheet}\n")
-        buf.write(frame.to_csv(index=False))
+        buf.write(safe_csv(frame, index=False))
     return buf.getvalue().encode("utf-8")
 
 def _excel_export_parquet(result: dict[str, Any]) -> bytes | None:
@@ -3758,14 +3765,8 @@ def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
     raise ValueError("Supported imports are .xlsx, .xlsm, .xls, .csv, .tsv and .txt.")
 
 def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
-    # Temporarily replace the reader used by the existing definitive pipeline.
-    global _definitive_read_raw_workbook
-    previous = _definitive_read_raw_workbook
-    try:
-        _definitive_read_raw_workbook = _excel_engine_read
-        result = _definitive_process_uploaded_workbook(raw, filename)
-    finally:
-        _definitive_read_raw_workbook = previous
+    # The reader is an argument, not a shared variable: other customers may import at the same moment.
+    result = _definitive_process_uploaded_workbook(raw, filename, read=_excel_engine_read)
     result["_raw_bytes"] = raw
     result["import_diagnostics"] = {
         "Source type": ("XLSX/XLSM" if str(filename).lower().endswith((".xlsx", ".xlsm")) else

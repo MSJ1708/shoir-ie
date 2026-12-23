@@ -49,6 +49,8 @@ from industrial_experience import (
     render_module_run_history,
     save_module_analysis_run,
 )
+from shoir_lineage import activate_dataset, release, table_fingerprint
+from shoir_safe_export import safe_csv
 
 LARGE_TABLE_ROWS = 50_000
 
@@ -350,7 +352,9 @@ def _init_state(module: str) -> dict[str, str]:
     return keys
 
 
-def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str]:
+def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str, str]:
+    """Return the sheets, the file hash, and a note when the usual cleaning could not be done."""
+    note = ""
     raw = uploaded.getvalue()
     signature = cached_bytes_sha256(raw)
     try:
@@ -366,13 +370,13 @@ def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str]:
             if isinstance(frame, pd.DataFrame) and not frame.empty
         }
         signature = str(processed.get("signature") or signature)
-    except Exception:
-        # Keep the fast cached reader as a compatibility fallback if the full
-        # governance pipeline is unavailable for a specific file.
+    except Exception as exc:
+        # A plain reader may still open the file, but then nothing was cleaned, so say so.
         books = cached_workbook_read(raw, uploaded.name)
+        note = f"The file was read without the usual cleaning and header detection ({exc}). Check the columns before you use it."
     if not books:
         raise ValueError("The uploaded workbook contains no readable sheets.")
-    return books, signature
+    return books, signature, note
 
 
 def _store_import(module: str, raw_df: pd.DataFrame, filename: str, sheet: str, signature: str) -> None:
@@ -391,17 +395,8 @@ def _store_import(module: str, raw_df: pd.DataFrame, filename: str, sheet: str, 
 
     # Publish the same uploaded table to the shared data contract so the rest
     # of Shoir-IE can consume it without forcing a second upload.
-    st.session_state["universal_active_dataset"] = raw_df.copy(deep=True)
-    st.session_state["excel_studio_visual_df"] = raw_df.copy(deep=True)
-    st.session_state["data_platform_latest_df"] = raw_df.copy(deep=True)
-    st.session_state["unified_data"] = raw_df.copy(deep=True)
-    st.session_state["industrial_workbook_current_df"] = raw_df.copy(deep=True)
-    st.session_state["shoir_data_status"] = "IMPORTED"
-    st.session_state["shoir_data_source_key"] = "upload"
-    st.session_state["shoir_data_source"] = f"{filename} · {sheet}" if sheet else str(filename)
-    st.session_state["shoir_data_version"] = str(signature)[:12]
-    st.session_state["shoir_data_hash"] = str(signature)
-    st.session_state["shoir_active_workbook_sheet"] = str(sheet)
+    # The signature is "<file hash>:<sheet>"; only the file hash describes the file.
+    activate_dataset(st.session_state, raw_df, source=filename, sheet=sheet, file_hash=str(signature).split(":")[0])
 
 
 def _apply_module_edit(module: str, edited: pd.DataFrame) -> None:
@@ -459,7 +454,7 @@ def _build_export_zip(
     safe = _slug(module) or "module"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(f"{safe}_data.csv", df.to_csv(index=False).encode("utf-8"))
+        zf.writestr(f"{safe}_data.csv", safe_csv(df, index=False).encode("utf-8"))
         zf.writestr(f"{safe}_validation.json", json.dumps(validation, indent=2, default=_json_default).encode("utf-8"))
         serializable_results = {
             k: (v.to_dict(orient="records") if isinstance(v, pd.DataFrame) else v)
@@ -475,7 +470,7 @@ def _build_export_zip(
             analysis = playbook_record["analysis"]
             zf.writestr(
                 f"{safe}_module_specific_analysis.csv",
-                apply_display_labels(analysis["result"], get_module_profile(st.session_state, module, str(st.session_state.get("current_user", "unknown")))).to_csv(index=False).encode("utf-8"),
+                safe_csv(apply_display_labels(analysis["result"], get_module_profile(st.session_state, module, str(st.session_state.get("current_user", "unknown")))), index=False).encode("utf-8"),
             )
             zf.writestr(
                 f"{safe}_module_analysis_metrics.json",
@@ -514,6 +509,9 @@ def _build_export_zip(
             "observation_columns": int(len(df.columns)),
             "data_quality_score": validation.get("score"),
             "module_profile_included": True,
+            "table_sha256": table_fingerprint(df),
+            "table_source": {key: value or "Not recorded" for key, value in (st.session_state.get(parity_keys(module)["meta"]) or {}).items()},
+            "release": release(),
         }
         zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"))
 
@@ -561,7 +559,9 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
 
     if up is not None:
         try:
-            books, signature = _import_workbook(up)
+            books, signature, import_note = _import_workbook(up)
+            if import_note:
+                st.warning(import_note)
             st.session_state[keys["workbook"]] = books
             sheet_names = list(books.keys())
             current_sheet = st.selectbox("Workbook sheet", sheet_names, key=f"module_parity_sheet_{token}")
@@ -862,7 +862,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                             st.caption(f"Visualization: {actual_chart} · configured for this module profile.")
                             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "responsive": True})
                         if cached_playbook.get("run_id"):
-                            st.caption(f"Saved run: {cached_playbook['run_id']} · Input SHA-256: {cached_playbook.get('input_hash', 'unavailable')}")
+                            st.caption(f"Saved run: {cached_playbook['run_id']} · Analysed table SHA-256: {cached_playbook.get('input_hash', 'unavailable')}")
                 st.warning(analysis.get("guardrail", blueprint["guardrail"]))
                 st.caption("Calculated output is based on the selected result table, not an independent verification of real-world performance.")
 
@@ -926,7 +926,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                 )
         with eb:
             if st.button("📄 Prepare CSV", use_container_width=True, key=f"module_parity_prepare_csv_{token}"):
-                st.session_state[csv_key] = result_df.to_csv(index=False).encode("utf-8")
+                st.session_state[csv_key] = safe_csv(result_df, index=False).encode("utf-8")
             if isinstance(st.session_state.get(csv_key), (bytes, bytearray)):
                 st.download_button(
                     "📄 Download CSV results",
@@ -969,7 +969,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
             if xlsx_bytes is not None:
                 st.download_button("📥 Download Excel evidence", data=xlsx_bytes, file_name=f"shoir_ie_{_slug(module)}_parity.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True, key=f"module_parity_xlsx_{token}")
         with eb:
-            st.download_button("📄 Download CSV results", data=result_df.to_csv(index=False).encode("utf-8"), file_name=f"shoir_ie_{_slug(module)}_results.csv", mime="text/csv", use_container_width=True, key=f"module_parity_csv_{token}")
+            st.download_button("📄 Download CSV results", data=safe_csv(result_df, index=False).encode("utf-8"), file_name=f"shoir_ie_{_slug(module)}_results.csv", mime="text/csv", use_container_width=True, key=f"module_parity_csv_{token}")
         with ec:
             zip_bytes = _build_export_zip(module, result_df, validation, summary, xlsx_bytes or b"", figure_json if isinstance(figure_json, str) else None)
             st.download_button("🗂️ Download evidence bundle", data=zip_bytes, file_name=f"shoir_ie_{_slug(module)}_evidence.zip", mime="application/zip", use_container_width=True, key=f"module_parity_zip_{token}")

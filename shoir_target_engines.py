@@ -4123,6 +4123,18 @@ def analyze_crossed_gage_rr(
     warnings = []
     if truncated:
         warnings.append("Negative raw variance-component estimate(s) were truncated at zero: " + ", ".join(truncated) + ". Consider study design and method suitability.")
+    # The interaction term always stays in the model here. Many procedures pool it with repeatability when it is
+    # not significant, so that figure is given as well.
+    interaction_p = float(f.sf(ms_interaction / ms_repeat, df_interaction, df_repeat)) if ms_repeat > 0 else None
+    pooled_ms = (ss_interaction + ss_repeat) / (df_interaction + df_repeat)
+    pooled_grr = pooled_ms + max(0.0, (ms_operator - pooled_ms) / (p * r))
+    pooled_total = pooled_grr + max(0.0, (ms_part - pooled_ms) / (o * r))
+    pooled_percent = math.sqrt(pooled_grr / pooled_total) * 100 if pooled_total > 0 else None
+    if interaction_p is not None and interaction_p > 0.05 and pooled_percent is not None:
+        warnings.append(
+            f"The part × operator interaction is not significant at the 5% level (p = {interaction_p:.3f}). It is kept as a separate term here. "
+            f"If your procedure pools it with repeatability, Gage R&R is {pooled_percent:.2f}% of study variation."
+        )
     if tolerance_value is None:
         pct_tolerance = None
     else:
@@ -4130,7 +4142,7 @@ def analyze_crossed_gage_rr(
     ndc = int(math.floor(1.41 * part_sd / grr_sd)) if grr_sd > 0 else None
     return {
         "status": "CROSSED_GAGE_RR_SCREENED",
-        "method": "Balanced crossed Gage R&R variance-component screening (two-way random-effects ANOVA)",
+        "method": "Balanced crossed Gage R&R variance-component screening (two-way random-effects ANOVA, part × operator interaction always kept)",
         "part_count": p,
         "operator_count": o,
         "repeat_count": r,
@@ -4142,6 +4154,8 @@ def analyze_crossed_gage_rr(
         "total_study_sd": math.sqrt(total_variance),
         "gage_rr_percent_variance": grr_variance / total_variance * 100,
         "gage_rr_percent_study_variation": grr_sd / math.sqrt(total_variance) * 100,
+        "interaction_p_value": interaction_p,
+        "gage_rr_percent_study_variation_if_pooled": pooled_percent,
         "part_percent_variance": part_variance / total_variance * 100,
         "number_of_distinct_categories": ndc,
         "tolerance": tolerance_value,

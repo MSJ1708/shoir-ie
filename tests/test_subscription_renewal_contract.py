@@ -80,8 +80,7 @@ def test_visible_subscription_countdown_and_renewal_controls_exist():
     assert _source_contract_contains(EDGE_SOURCE, 'Administrator subscription is not eligible for customer renewal.')
     assert _source_contract_contains(EDGE_SOURCE, 'createBucket(PAYMENT_PROOF_BUCKET')
     assert _source_contract_contains(EDGE_SOURCE, 'public: false')
-    assert 'Enterprise Plus Tier ($399)' in APP_SOURCE
-    assert 'Research Pack ($30 add-on)' in APP_SOURCE
+    assert APP_SOURCE.count('choose_plan(') == 3  # The function and both renewal forms.
 
 
 def test_admin_tier_change_does_not_rewrite_identity_or_expiry():

@@ -26,6 +26,9 @@ import plotly.graph_objects as go
 from shoir_table_checks import duplicated_rows
 
 from shoir_live_visuals import build_visualization_suite, figure_fingerprint
+from shoir_safe_export import safe_csv
+from shoir_search import find_modules, method_note, recommend
+from shoir_tier_capabilities import MODULE_REQUIREMENTS
 
 
 WORKFLOW_STEPS = [
@@ -65,40 +68,20 @@ def classify_request(prompt: str) -> dict[str, str]:
 
 
 def recommend_module(prompt: str, modules: list[str], current_module: str | None = None) -> tuple[str | None, str]:
-    if not modules:
-        return current_module, "No module catalog was supplied."
-    p = _normalise_text(prompt)
-    # Use token overlap rather than hard-coded winner logic. This is a routing
-    # mechanism, not an evaluative ranking of engineering modules.
-    aliases = {
-        "forecast": ("forecast", "demand", "predict", "time series"),
-        "inventory": ("inventory", "safety stock", "reorder", "stockout"),
-        "quality": ("quality", "defect", "cpk", "control chart", "fmea"),
-        "maintenance": ("maintenance", "vibration", "asset health"),
-        "simulation": ("simulation", "digital twin", "discrete event", "monte carlo"),
-        "optimization": ("optimize", "optimization", "milp", "allocation", "routing", "schedule"),
-        "scenario": ("scenario", "compare", "baseline", "before and after"),
-        "sustainability": ("carbon", "energy", "sustainability", "emissions"),
-        "economics": ("npv", "irr", "payback", "capex", "cost benefit"),
-        "research": ("research", "hypothesis", "experiment", "statistical"),
-    }
-    scored: list[tuple[int, str]] = []
-    for module in modules:
-        name = _normalise_text(module)
-        score = 0
-        for group in aliases.values():
-            if any(term in p for term in group) and any(term in name for term in group):
-                score += 2
-        if current_module and _normalise_text(current_module) == name:
-            score += 1
-        if score:
-            scored.append((score, module))
-    if scored:
-        scored.sort(key=lambda item: (-item[0], item[1]))
-        selected = scored[0][1]
-        return selected, "Selected from the live module catalog using request-to-module capability overlap."
-    return current_module or modules[0], "No specific module intent was detected; using the current workflow context."
+    """Return the module that fits the request and the reason.
 
+    If nothing fits, the module that is already open stays open. Without one, the result is None: no module is guessed.
+    """
+    matches = find_modules(prompt, modules, some_words=False)
+    best = recommend(prompt)
+    better = ""
+    if best is not None and best not in modules:
+        better = f"{best} also matches and needs the {MODULE_REQUIREMENTS[best]} plan."
+    if matches:
+        selected = current_module if current_module in matches else matches[0]
+        return selected, " ".join(filter(None, ("The request names work that this module does.", better, method_note(prompt))))
+    reason = better or "No module matches this request."
+    return current_module, reason + (" The current module stays open." if current_module else "")
 
 
 # Curated natural-language routes for the conversational Copilot. These routes
@@ -512,7 +495,7 @@ def build_export_bundle(
         zf.writestr("run_id.txt", str(run_id).encode("utf-8"))
         zf.writestr("inspection.json", json.dumps(dict(inspection), indent=2, default=str).encode("utf-8"))
         zf.writestr("method.json", json.dumps(dict(method), indent=2, default=str).encode("utf-8"))
-        zf.writestr("results.csv", result.to_csv(index=False).encode("utf-8"))
+        zf.writestr("results.csv", safe_csv(result, index=False).encode("utf-8"))
         zf.writestr("explanation.md", explanation.encode("utf-8"))
         if evidence_manifest:
             zf.writestr("evidence_manifest.json", json.dumps(dict(evidence_manifest), indent=2, default=str).encode("utf-8"))
@@ -532,8 +515,9 @@ def build_export_bundle(
 
 
 
-def build_workflow_plan(prompt: str, module: str, df: pd.DataFrame, knowledge_documents: int = 0) -> dict[str, Any]:
+def build_workflow_plan(prompt: str, module: str | None, df: pd.DataFrame, knowledge_documents: int = 0) -> dict[str, Any]:
     """Create the visible, reviewable execution plan before any analysis runs."""
+    module = module or "AI Copilot"
     inspection = inspect_data(df)
     intent = classify_request(prompt)
     method = choose_method(intent["intent"], inspection)
@@ -664,7 +648,8 @@ def stage_copilot_decision(
     return did
 
 
-def run_orchestration(prompt: str, module: str, df: pd.DataFrame, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def run_orchestration(prompt: str, module: str | None, df: pd.DataFrame, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    module = module or "AI Copilot"  # no module matched, so the run belongs to the screen it was started from
     run_id = "COP-" + uuid.uuid4().hex[:12].upper()
     inspection = inspect_data(df)
     intent_info = classify_request(prompt)

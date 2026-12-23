@@ -154,6 +154,11 @@ def solve_transport_allocation(
     suppliers, demands = _filled_rows(suppliers), _filled_rows(demands)
     s = _clean_table(suppliers, supplier_required)
     d = _clean_table(demands, demand_required)
+    # A blank cost, risk or carbon value must not make a supplier look best: rank it as the worst one known.
+    unknown = {field: _reading(suppliers, field).isna().to_numpy() for field in ("Unit Cost", "Risk %", "Carbon kg/unit")}
+    for field, missing in unknown.items():
+        if missing.any() and not missing.all():
+            s.loc[missing, field] = s.loc[~missing, field].max()
     d_names = d["Destination"].astype(str).tolist() if "Destination" in d.columns else [f"Destination {i+1}" for i in range(len(d))]
     raw_demand = _number(d, "Demand").to_numpy() * max(0.0, float(demand_scale))
     if integer_units:
@@ -308,9 +313,10 @@ def solve_transport_allocation(
             if qty > 1e-6:
                 routes.append({
                     "Supplier": s_names[i], "Destination": d_names[j], "Allocated units": qty,
-                    "Unit cost": float(s.iloc[i]["Unit Cost"]), "Lead days": float(lead_days[i]), "Due days": float(due[j]),
+                    "Unit cost": math.nan if unknown["Unit Cost"][i] else float(s.iloc[i]["Unit Cost"]), "Lead days": float(lead_days[i]), "Due days": float(due[j]),
                     "Arrival": "On time" if on_time[i, j] else ("Late" if timing_known[i, j] else "Timing unknown"),
-                    "Risk %": float(s.iloc[i]["Risk %"]), "Carbon kg/unit": float(s.iloc[i]["Carbon kg/unit"]),
+                    "Risk %": math.nan if unknown["Risk %"][i] else float(s.iloc[i]["Risk %"]),
+                    "Carbon kg/unit": math.nan if unknown["Carbon kg/unit"][i] else float(s.iloc[i]["Carbon kg/unit"]),
                     "Local share %": float(s.iloc[i]["Local Share %"]), "Weighted route score": float(c_ship[i * nd + j]),
                 })
     route_df = pd.DataFrame(routes, columns=["Supplier", "Destination", "Allocated units", "Unit cost", "Lead days", "Due days", "Arrival", "Risk %", "Carbon kg/unit", "Local share %", "Weighted route score"])
@@ -340,8 +346,9 @@ def solve_transport_allocation(
     carbon = 0.0
     cost = 0.0
     if not route_df.empty:
-        carbon = float((route_df["Allocated units"] * route_df["Carbon kg/unit"]).sum())
-        cost = float((route_df["Allocated units"] * route_df["Unit cost"]).sum())
+        # Not known when any supplier in use has no value.
+        carbon = float((route_df["Allocated units"] * route_df["Carbon kg/unit"]).sum(skipna=False))
+        cost = float((route_df["Allocated units"] * route_df["Unit cost"]).sum(skipna=False))
     on_time_total = float(on_time_by_dest.sum())
     late_total = float(late_by_dest.sum())
     # With a blank demand the real need is unknown, so no overall percentage is given.
@@ -904,6 +911,12 @@ def _json_value(value: Any) -> Any:
     return value
 
 
+def disrupted_capacity_share(disruption_pct: float, replaced_pct: float) -> float:
+    """Share of normal capacity left: what is not lost, plus the part of the loss that alternatives replace."""
+    lost = float(np.clip(disruption_pct, 0.0, 100.0)) / 100.0
+    return 1.0 - lost * (1.0 - float(np.clip(replaced_pct, 0.0, 100.0)) / 100.0)
+
+
 def _late_choice(st: Any, module: str) -> bool:
     return st.checkbox(
         "Allow deliveries after the due date", value=False, key=_state_key(module, "allow_late"),
@@ -925,7 +938,8 @@ def _allocation_notes(st: Any, model: Mapping[str, Any]) -> None:
         st.warning(
             "Values are missing: " + "; ".join(gaps[:12]) + (" and more" if len(gaps) > 12 else "") + ". "
             "Without a lead time and a due date a delivery is not counted as on time. Without a demand, overall service is not known. "
-            "Other blank values count as zero."
+            "A supplier with a blank cost, risk or carbon value is ranked like the worst one in the table, and the total is not shown. "
+            "A blank capacity counts as zero."
         )
     unreachable = list(model.get("unreachable_on_time") or [])
     if unreachable:
@@ -948,7 +962,7 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
         with c3:
             edge_mode = st.toggle("Use edge-buffered mode", value=True, key=_state_key(module, "edge_mode"))
         with c4:
-            recovery = st.slider("Alternative capacity contribution (%)", 0, 100, 65, 5, key=_state_key(module, "recovery"))
+            recovery = st.slider("Lost capacity replaced by alternatives (%)", 0, 100, 65, 5, key=_state_key(module, "recovery"))
         l1, l2, l3 = st.columns(3)
         with l1:
             vibration_limit = st.number_input("General vibration alarm limit (mm/s RMS)", min_value=0.1, max_value=100.0, value=STARTING_VIBRATION_LIMIT_MM_S, step=0.1, key=_state_key(module, "vibration_limit"))
@@ -999,7 +1013,7 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
             demands = _get_editor(st, module, "demands", demand_defaults)
         disabled = st.selectbox("Simulated unavailable supplier", ["None"] + suppliers.get("Supplier", pd.Series(dtype=str)).astype(str).tolist(), key=_state_key(module, "disabled_supplier"))
         allow_late = _late_choice(st, module)
-        model = solve_transport_allocation(suppliers, demands, disabled_suppliers=[] if disabled == "None" else [disabled], capacity_scale=max(0.1, 1.0 - disruption / 100.0) * (1.0 + recovery / 100.0 * 0.25), allow_late_routes=allow_late)
+        model = solve_transport_allocation(suppliers, demands, disabled_suppliers=[] if disabled == "None" else [disabled], capacity_scale=disrupted_capacity_share(disruption, recovery), allow_late_routes=allow_late)
         baseline_model = solve_transport_allocation(suppliers, demands, allow_late_routes=allow_late)
         st.session_state["akdt_supply_routes_df"] = model["routes"].copy(deep=True)
         st.session_state["akdt_supply_shortages_df"] = model["shortages"].copy(deep=True)

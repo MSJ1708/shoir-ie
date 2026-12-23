@@ -104,7 +104,7 @@ def current_module_frames(module: str) -> list[tuple[str, pd.DataFrame]]:
     keys = list(CAPABILITY_STATE.get(module, []))
     out: list[tuple[str, pd.DataFrame]] = []
     seen: set[str] = set()
-    for key in keys + list(st.session_state.keys()):
+    for key in keys + sorted(st.session_state.keys(), key=str):  # Streamlit's own order is random.
         if str(key) in seen or str(key).startswith(("_", "password", "token", "secret", "otp")):
             continue
         value = st.session_state.get(key)
@@ -269,7 +269,7 @@ def build_control_tower_health() -> pd.DataFrame:
     rows = []
     for domain, tokens in domains.items():
         candidate = None
-        for key, value in st.session_state.items():
+        for key, value in sorted(st.session_state.items(), key=lambda item: str(item[0])):
             if str(key).startswith(("_", "password", "token", "secret", "otp")):
                 continue
             if isinstance(value, (pd.DataFrame, list, dict)) and any(tok in str(key).lower() for tok in tokens):

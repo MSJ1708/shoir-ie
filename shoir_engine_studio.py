@@ -23,6 +23,7 @@ import pulp
 
 from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band
 from shoir_optimization import pareto_mask, solve_quadratic_program
+from shoir_safe_export import safe_csv
 
 
 # ---------------------------------------------------------------------------
@@ -92,7 +93,7 @@ def build_factorial_design(
 
     base = pd.DataFrame(rows)
     base = pd.concat([base] * replications, ignore_index=True)
-    base["Replication"] = np.tile(np.arange(1, replications + 1), int(math.ceil(len(base) / replications)))[:len(base)]
+    base["Replication"] = np.repeat(np.arange(1, replications + 1), len(rows))  # each replication is one full set of runs
     base["Run"] = np.arange(1, len(base) + 1)
     rng = np.random.default_rng(int(seed))
     base["RandomizedOrder"] = rng.permutation(np.arange(1, len(base) + 1))
@@ -633,24 +634,37 @@ def robust_stochastic_scenario_analysis(
     required = {decision_col, state_col, *metrics}
     if not required <= set(df.columns):
         raise ValueError(f"Scenario table is missing required columns: {sorted(required - set(df.columns))}")
-    d = df.copy()
-    for m in metrics:
+    d = df.dropna(how="all").copy()
+    if d.empty:
+        raise ValueError("Enter at least one decision.")
+    weighted = bool(probability_col) and probability_col in d.columns
+    for m in [*metrics, *([probability_col] if weighted else [])]:
         d[m] = pd.to_numeric(d[m], errors="coerce")
-    d = d.dropna(subset=list(metrics))
-    if probability_col and probability_col in d.columns:
-        d[probability_col] = pd.to_numeric(d[probability_col], errors="coerce").fillna(0)
+        gaps = d[~np.isfinite(d[m])]
+        if len(gaps):
+            # Leaving the row out would drop a scenario, often the bad one, and flatter that decision.
+            raise ValueError(f"{m} is missing for: " + ", ".join(f"{a} / {b}" for a, b in zip(gaps[decision_col], gaps[state_col])) + ".")
+    if d[[decision_col, state_col]].isna().any().any() or d.duplicated([decision_col, state_col]).any():
+        raise ValueError("Each row needs a decision and a scenario, and each pair may appear once.")
+    states = {decision: set(g[state_col]) for decision, g in d.groupby(decision_col, sort=False)}
+    if len({frozenset(s) for s in states.values()}) > 1:
+        raise ValueError("Every decision needs the same scenarios, or the comparison is not fair.")
+    if weighted and (d[probability_col] < 0).any():
+        raise ValueError("A probability cannot be negative.")
     groups = []
     for decision, g in d.groupby(decision_col, sort=False):
-        weights = g[probability_col].to_numpy(float) if probability_col and probability_col in g.columns else np.ones(len(g))
-        if weights.sum() <= 0:
-            weights = np.ones(len(g))
+        weights = g[probability_col].to_numpy(float) if weighted else np.full(len(g), 1.0 / len(g))
+        if weighted and abs(weights.sum() - 1.0) > 0.01:
+            raise ValueError(f"The probabilities for {decision} add up to {weights.sum():.3g}. They must add up to 1.")
         weights = weights / weights.sum()
         row: dict[str, Any] = {decision_col: decision}
         for metric in metrics:
             vals = g[metric].to_numpy(float)
             row[f"Expected {metric}"] = float(np.dot(weights, vals))
             row[f"Worst {metric}"] = float(np.max(vals) if minimize.get(metric, True) else np.min(vals))
-            row[f"P95 {metric}"] = float(np.quantile(vals, 0.95))
+            # Smallest value whose cumulative probability reaches 95%.
+            rising = np.argsort(vals, kind="stable")
+            row[f"P95 {metric}"] = float(vals[rising][np.searchsorted(np.cumsum(weights[rising]), 0.95 - 1e-12)])
         groups.append(row)
     summary = pd.DataFrame(groups)
     normalized = summary.copy()
@@ -699,7 +713,7 @@ def _save_experiment_evidence(name: str, scenarios: Any, results: Any, username:
 def _df_download(df: pd.DataFrame, filename: str) -> None:
     st.download_button(
         "📥 Download CSV evidence",
-        data=df.to_csv(index=False).encode("utf-8"),
+        data=safe_csv(df, index=False).encode("utf-8"),
         file_name=filename,
         mime="text/csv",
         use_container_width=True,

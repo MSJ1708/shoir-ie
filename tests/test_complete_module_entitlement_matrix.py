@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs" / "MODULE_TIER_INVENTORY.csv"
 ORDINARY_TIERS = ("Starter", "Mid-Tier Pro", "Professional", "Enterprise", "Enterprise Plus")
 ALL_TIERS = (*ORDINARY_TIERS, "Research Pack")
-RESEARCH_PACK_BASE_TIERS = {"Starter", "Mid-Tier Pro", "Professional", "Enterprise", "Research Pack"}
+RESEARCH_PACK_ALONE = {"Starter", "Research Pack"}
 
 
 def load_inventory() -> list[dict[str, str]]:
@@ -28,7 +28,7 @@ def load_inventory() -> list[dict[str, str]]:
 def expected_policy_decision(current: str, required: str) -> bool:
     """Independent entitlement truth table; Research Pack is not tier six."""
     if current == "Research Pack":
-        return required in RESEARCH_PACK_BASE_TIERS
+        return required in RESEARCH_PACK_ALONE
     if required == "Research Pack":
         return False
     return ORDINARY_TIERS.index(current) >= ORDINARY_TIERS.index(required)
@@ -79,8 +79,8 @@ def test_every_module_decision_matches_independent_truth_table_for_every_tier():
 
 
 def test_research_pack_is_an_add_on_not_implicit_enterprise_plus():
-    for required in ("Starter", "Mid-Tier Pro", "Professional", "Enterprise"):
-        assert tier_allows("Research Pack", required)
+    for required in ("Mid-Tier Pro", "Professional", "Enterprise"):
+        assert not tier_allows("Research Pack", required)
     assert tier_allows("Research Pack", "Research Pack")
     assert not tier_allows("Research Pack", "Enterprise Plus")
     assert not tier_allows("Enterprise Plus", "Research Pack")

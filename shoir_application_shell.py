@@ -11,16 +11,19 @@ import hashlib
 import html
 import json
 import math
-import re
 import sqlite3
 from datetime import datetime, timezone
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+from shoir_safe_export import safe_csv
 from shoir_table_checks import duplicated_rows
+from shoir_lineage import NOT_RECORDED, activate_dataset
 from shoir_records import connect_records
+from shoir_search import find_modules, method_note
+from shoir_tier_capabilities import MODULE_REQUIREMENTS
 
 SHELL_VERSION = "3.3"
 
@@ -221,7 +224,7 @@ def _first_dataframe() -> tuple[pd.DataFrame, str]:
         if isinstance(value, pd.DataFrame) and not value.empty:
             return value, key
 
-    for key, value in list(st.session_state.items()):
+    for key, value in sorted(st.session_state.items(), key=lambda item: str(item[0])):  # Streamlit's own order is random.
         if isinstance(value, pd.DataFrame) and not value.empty:
             return value, str(key)
         if isinstance(value, Mapping):
@@ -386,20 +389,24 @@ def _global_tool_button_key(tool_id: str) -> str:
 
 
 def _open_workbench_tool(tool: Mapping[str, Any], tier: str) -> bool:
-    """Open a named specialist tool in Workbench after checking its real entitlement."""
-    from shoir_tool_registry import tier_allows_tool
+    """Open a tool on the screen that runs it, a module or the Workbench, after checking the plan."""
+    from shoir_tool_registry import tier_opens_tool, tool_app_module, tool_required_plan
 
     tool_id = str(tool.get("tool_id") or "").strip().upper()
     name = str(tool.get("canonical_name") or "").strip()
     if not tool_id or not name:
         st.error("This engineering-tool result is missing its registry identity.")
         return False
-    if not tier_allows_tool(tier, tool_id):
+    if not tier_opens_tool(tier, tool_id):
         st.warning(
-            f"{name} requires the {tool.get('target_minimum_tier', 'configured')} package. "
+            f"{name} requires the {tool_required_plan(tool_id)} package. "
             "The tool is visible for discovery but cannot be launched on this account."
         )
         return False
+    module = tool_app_module(tool_id)
+    if module:
+        open_module(module, st.session_state.get("shoir_shell_module_metadata"))
+        return True
 
     # Set every widget value before changing pages. The Workbench reads this
     # exact friendly-name selection and opens the directory automatically.
@@ -410,6 +417,46 @@ def _open_workbench_tool(tool: Mapping[str, Any], tier: str) -> bool:
     st.session_state["shoir_expand_target_directory"] = True
     st.switch_page("pages/Industrial_Engineering_Workbench.py")
     return True
+
+
+def open_module(name: str, module_metadata: Mapping[str, Any] | None = None) -> None:
+    """Open a module of the application in the section that lists it, then run the page again."""
+    st.session_state["_shoir_requested_module"] = name
+    # Keep both the transient route request and the durable shell selection
+    # aligned so a stale widget cannot restore an old module.
+    st.session_state["selected_module"] = name
+    st.session_state["shoir_shell_section"] = _module_target_section(name, module_metadata)
+    # Clear keyed widget state on the following run, before it is
+    # instantiated; changing it after rendering causes Streamlit errors.
+    st.session_state["_shoir_clear_global_search_before_render"] = True
+    st.session_state["_shoir_clear_module_search_before_render"] = True
+    st.rerun()
+
+
+def _render_tool_results(tools: Sequence[Mapping[str, Any]], tier: str, key_of: Callable[[str], str]) -> None:
+    """List tools: a button if the plan includes the tool, or else the plan it needs."""
+    from shoir_tool_registry import tier_opens_tool, tool_required_plan
+
+    for tool in tools:
+        tool_id = str(tool.get("tool_id") or "")
+        name = str(tool.get("canonical_name") or tool_id)
+        if tool.get("implementation_status") == "FOUNDATION_ONLY":
+            st.caption(f"{name} · Not built yet")
+        elif not tier_opens_tool(tier, tool_id):
+            st.caption(f"🔒 {name} · Requires {tool_required_plan(tool_id)}")
+        elif st.button(f"Open · {name}", key=key_of(tool_id), use_container_width=True):
+            _open_workbench_tool(tool, tier)
+
+
+def _render_locked_modules(
+    query: str, allowed_modules: Sequence[str], module_metadata: Mapping[str, Any] | None = None, limit: int = 3
+) -> int:
+    """List the best matching modules that need another plan, and return how many are shown."""
+    allowed = {str(name) for name in allowed_modules}
+    locked = [name for name in find_modules(query, MODULE_REQUIREMENTS, module_metadata) if name not in allowed][:limit]
+    for name in locked:
+        st.caption(f"🔒 {name} · Requires {MODULE_REQUIREMENTS[name]}")
+    return len(locked)
 
 
 def _ensure_requested_module_choice(
@@ -437,34 +484,35 @@ def _resolve_requested_module_selection(
     return str(selected_label) if selected_label is not None else None
 
 
-_MODULE_SEARCH_STOP_WORDS = frozenset({"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"})
+# Account pages that app.py shows itself, and their value of "selected_nav".
+ACCOUNT_PAGES = {"edit_account": "Edit Account", "referral": "Become an affiliate", "feedback": "Feedback"}
+
+# These are not pages to work in: two only say that a list is empty, and the others leave the page at once.
+_PASSING_SURFACES = {"navigation_empty", "search_empty", "workbench", "logout"}
 
 
-def _module_search_matches(
-    query: str,
-    module: str,
-    module_metadata: Mapping[str, Any] | None = None,
-) -> bool:
-    """Match a module by its name, category, descriptive metadata, or all query terms."""
-    normalized_query = re.sub(r"[^a-z0-9]+", " ", str(query or "").casefold()).strip()
-    if not normalized_query:
-        return True
+def close_shell_page() -> None:
+    """Leave the open page, so that the next run shows the selected module."""
+    st.session_state.pop("shoir_shell_surface", None)
+    st.session_state.pop("shoir_shell_open_page", None)
 
-    metadata = (module_metadata or {}).get(str(module), {})
-    candidates = [str(module), module_group(str(module), module_metadata)]
-    if isinstance(metadata, Mapping):
-        for key in ("category", "description", "summary", "when", "example", "keywords", "aliases", "route", "group", "tags"):
-            value = metadata.get(key)
-            if isinstance(value, (list, tuple, set)):
-                candidates.extend(str(item) for item in value if item is not None)
-            elif value is not None:
-                candidates.append(str(value))
-    elif metadata:
-        candidates.append(str(metadata))
 
-    haystack = re.sub(r"[^a-z0-9]+", " ", " ".join(candidates).casefold()).strip()
-    terms = [term for term in normalized_query.split() if term not in _MODULE_SEARCH_STOP_WORDS]
-    return normalized_query in haystack or bool(terms) and all(term in haystack for term in terms)
+def _keep_page_open(surface: str | None, place: list[str], explicit_module_request: bool) -> str | None:
+    """Keep a page open while someone works in it, until they go somewhere else in the menus.
+
+    Every click runs the application again. Without this, the first click inside a page, such as "Save" on the account
+    page, closed the page before the click was handled.
+    """
+    if explicit_module_request or surface in _PASSING_SURFACES:
+        st.session_state.pop("shoir_shell_open_page", None)
+    elif surface:
+        st.session_state["shoir_shell_open_page"] = {"surface": surface, "place": place}
+    else:
+        page = st.session_state.get("shoir_shell_open_page")
+        if page and page["place"] == place:
+            return page["surface"]
+        st.session_state.pop("shoir_shell_open_page", None)
+    return surface
 
 
 def _resolve_empty_module_search_surface(
@@ -499,10 +547,7 @@ def render_global_search(
     if not query.strip():
         return
     term = query.strip().lower()
-    module_hits = [
-        m for m in allowed_modules
-        if _module_search_matches(query, str(m), module_metadata)
-    ]
+    module_hits = find_modules(query, allowed_modules, module_metadata)
     tool_search_error = None
     try:
         from shoir_tool_registry import find_tool
@@ -536,39 +581,21 @@ def render_global_search(
         ).any(axis=1)]
 
     with st.expander("⌘ Search results", expanded=True):
+        note = method_note(query)
+        if note:
+            st.info(note)
         if module_hits:
             st.markdown("**Modules**")
             for name in module_hits[:12]:
                 if st.button(f"Open · {name}", key=_global_module_button_key(name), use_container_width=True):
-                    st.session_state["_shoir_requested_module"] = str(name)
-                    # Keep both the transient route request and the durable shell
-                    # selection aligned so a stale widget cannot restore an old module.
-                    st.session_state["selected_module"] = str(name)
-                    st.session_state["shoir_shell_section"] = _module_target_section(str(name), module_metadata)
-                    # Clear keyed widget state on the following run, before it is
-                    # instantiated; changing it after rendering causes Streamlit errors.
-                    st.session_state["_shoir_clear_global_search_before_render"] = True
-                    st.rerun()
+                    open_module(name, module_metadata)
+        locked_modules = _render_locked_modules(query, allowed_modules, module_metadata)
         if tool_search_error:
             st.error("Engineering-tool search is unavailable because the tool registry failed to load.")
             st.caption(f"Search diagnostic: {tool_search_error}")
         elif tool_hits:
             st.markdown(f"**Engineering tools — {len(tool_hits)} matches**")
-            for tool in tool_hits[:12]:
-                tool_id = str(tool.get("tool_id") or "")
-                tool_name = str(tool.get("canonical_name") or tool_id)
-                required_tier = str(tool.get("target_minimum_tier") or "Configured")
-                from shoir_tool_registry import tier_allows_tool
-                can_open = tier_allows_tool(tier, tool_id)
-                if can_open:
-                    if st.button(
-                        f"Open · {tool_name}",
-                        key=_global_tool_button_key(tool_id),
-                        use_container_width=True,
-                    ):
-                        _open_workbench_tool(tool, tier)
-                else:
-                    st.caption(f"🔒 {tool_name} · Requires {required_tier}")
+            _render_tool_results(tool_hits[:12], tier, _global_tool_button_key)
         if not dataset_hits.empty:
             st.markdown("**Datasets**")
             st.dataframe(dataset_hits.head(20), use_container_width=True, hide_index=True)
@@ -578,7 +605,7 @@ def render_global_search(
         if not decision_hits.empty:
             st.markdown("**Decisions**")
             st.dataframe(decision_hits.head(20), use_container_width=True, hide_index=True)
-        if not module_hits and not tool_hits and not tool_search_error and dataset_hits.empty and run_hits.empty and decision_hits.empty:
+        if not module_hits and not locked_modules and not tool_hits and not tool_search_error and dataset_hits.empty and run_hits.empty and decision_hits.empty:
             st.info("No matching modules, specialist tools, datasets, runs or decisions were found.")
 
 
@@ -589,7 +616,9 @@ def _module_choices(
     module_metadata: Mapping[str, Any] | None = None,
 ) -> list[str]:
     modules = [str(x) for x in allowed_modules]
-    q = str(search or "").strip().lower()
+    if str(search or "").strip():
+        # A search looks across every module of the plan, best match first, whatever section is open.
+        return find_modules(search, modules, module_metadata)
 
     def in_section(name: str) -> bool:
         group = module_group(name, module_metadata)
@@ -628,16 +657,8 @@ def _module_choices(
             return any(k in low for k in ("admin", "security", "governance", "subscription", "persistence", "connectivity", "rbac", "audit"))
         return True
 
-    filtered = [
-        x for x in modules
-        if in_section(x)
-        and (not q or _module_search_matches(q, x, module_metadata))
-    ]
-    # A search may intentionally look across the whole accessible catalog. Without
-    # a search term, never silently show every module under an unrelated section.
-    if not filtered and q:
-        filtered = [x for x in modules if _module_search_matches(q, x, module_metadata)]
-    return filtered
+    # Never silently show every module under an unrelated section.
+    return [x for x in modules if in_section(x)]
 
 
 def _badge(label: str, tone: str = "neutral") -> str:
@@ -796,11 +817,11 @@ def _trust_metrics(username: str, tier: str) -> dict[str, Any]:
         h = health_snapshot()
         s = feature_matrix_stats()
         result["platform_health"] = float(h.get("score", 0.0))
-        result["verified_capabilities"] = int(s.get("verified", 0))
+        result["implemented_capabilities"] = int(s.get("implemented", 0))
         result["capabilities"] = int(s.get("total", 160))
     except Exception:
         result["platform_health"] = 0.0
-        result["verified_capabilities"] = 0
+        result["implemented_capabilities"] = 0
         result["capabilities"] = 160
     return result
 
@@ -817,7 +838,7 @@ def render_inspector(module: str, username: str, tier: str) -> None:
         st.markdown(f"**Readiness:** `{metrics['data_readiness']:.1f}%`")
         st.markdown(f"**Rows × columns:** `{len(df):,} × {len(df.columns):,}`")
         st.markdown(f"**Assumptions:** `{metrics['assumptions']}`")
-        st.markdown(f"**Platform health:** `{metrics['platform_health']:.0f}%`")
+        st.markdown(f"**Set-up checks passed:** `{metrics['platform_health']:.0f}%`")
         st.markdown(f"**Run ID:** `{st.session_state.get('shoir_latest_run_id') or st.session_state.get('last_run_id') or 'not assigned'}`")
         st.markdown(f"**Version:** `{st.session_state.get('shoir_data_version', 'session/latest')}`")
         if metrics["warnings"]:
@@ -828,13 +849,13 @@ def render_inspector(module: str, username: str, tier: str) -> None:
             snapshot = pd.DataFrame([
                 {"Signal":"Data readiness","Value":f"{metrics['data_readiness']:.1f}%","Evidence":"Deterministic dataset completeness/duplicate checks"},
                 {"Signal":"Provenance","Value":metrics["provenance"],"Evidence":"Explicit workspace data-state contract"},
-                {"Signal":"Platform health","Value":f"{metrics['platform_health']:.1f}%","Evidence":"Recorded platform health snapshot"},
-                {"Signal":"Verified capabilities","Value":f"{metrics['verified_capabilities']}/{metrics['capabilities']}","Evidence":"Capability evidence matrix"},
+                {"Signal":"Set-up checks passed","Value":f"{metrics['platform_health']:.1f}%","Evidence":"Tables exist and four built-in functions return the expected value"},
+                {"Signal":"Capabilities marked Implemented","Value":f"{metrics['implemented_capabilities']}/{metrics['capabilities']}","Evidence":"Product team's own description, not a test result"},
                 {"Signal":"Assumptions","Value":str(metrics['assumptions']),"Evidence":"Workspace assumption records"},
             ])
             st.download_button(
                 "📥 Export evidence snapshot",
-                data=snapshot.to_csv(index=False).encode("utf-8"),
+                data=safe_csv(snapshot, index=False).encode("utf-8"),
                 file_name="shoir_ie_knowledge_trust_snapshot.csv",
                 mime="text/csv",
                 use_container_width=True,
@@ -859,32 +880,9 @@ def render_inspector(module: str, username: str, tier: str) -> None:
 
 
 
-def _activate_shared_dataset(
-    df: pd.DataFrame,
-    *,
-    filename: str,
-    sheet: str,
-    signature: str = "",
-) -> None:
+def _activate_shared_dataset(df: pd.DataFrame, *, filename: str, sheet: str, signature: str = "") -> None:
     """Publish one imported/cleaned table as the shared Shoir-IE active dataset."""
-    if not isinstance(df, pd.DataFrame):
-        raise TypeError("The active dataset must be a pandas DataFrame.")
-    active = df.copy(deep=True)
-    digest = str(signature or "")
-    if not digest:
-        import hashlib
-        digest = hashlib.sha256(active.to_csv(index=False).encode("utf-8", errors="replace")).hexdigest()
-    st.session_state["universal_active_dataset"] = active
-    st.session_state["excel_studio_visual_df"] = active
-    st.session_state["data_platform_latest_df"] = active
-    st.session_state["unified_data"] = active
-    st.session_state["industrial_workbook_current_df"] = active
-    st.session_state["shoir_data_status"] = "IMPORTED"
-    st.session_state["shoir_data_source_key"] = "upload"
-    st.session_state["shoir_data_source"] = f"{filename} · {sheet}" if sheet else str(filename)
-    st.session_state["shoir_data_version"] = str(digest)[:12]
-    st.session_state["shoir_data_hash"] = str(digest)
-    st.session_state["shoir_active_workbook_sheet"] = str(sheet)
+    activate_dataset(st.session_state, df, source=filename, sheet=sheet, file_hash=signature)
 
 
 def _process_home_upload(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str]:
@@ -1147,6 +1145,9 @@ def render_application_shell(
         st.session_state["_shoir_shell_previous_section"] = section
 
         st.markdown("#### Module Launcher")
+        if st.session_state.pop("_shoir_clear_module_search_before_render", False):
+            # Otherwise the old search would replace the opened module on the next click.
+            st.session_state["shoir_shell_module_search"] = ""
         search = st.text_input(
             "⌕ Search modules and tools",
             value="",
@@ -1162,7 +1163,7 @@ def render_application_shell(
         sidebar_registry_size = None
         sidebar_tool_search_error = None
         try:
-            from shoir_tool_registry import TOOL_TARGETS, find_tool, tier_allows_tool
+            from shoir_tool_registry import TOOL_TARGETS, find_tool
             sidebar_registry_size = len(TOOL_TARGETS)
         except Exception as exc:
             sidebar_tool_search_error = type(exc).__name__
@@ -1190,24 +1191,16 @@ def render_application_shell(
                         f"Engineering tool matches · {len(sidebar_tool_hits)} of "
                         f"{sidebar_registry_size} indexed"
                     )
-                    for tool in sidebar_tool_hits[:5]:
-                        tool_id = str(tool.get("tool_id") or "")
-                        tool_name = str(tool.get("canonical_name") or tool_id)
-                        required_tier = str(tool.get("target_minimum_tier") or "Configured")
-                        if tier_allows_tool(tier, tool_id):
-                            if st.button(
-                                f"Open · {tool_name}",
-                                key="shoir_sidebar_tool_" + tool_id,
-                                use_container_width=True,
-                            ):
-                                _open_workbench_tool(tool, tier)
-                        else:
-                            st.caption(f"🔒 {tool_name} · Requires {required_tier}")
+                    _render_tool_results(sidebar_tool_hits[:5], tier, lambda tool_id: "shoir_sidebar_tool_" + tool_id)
                 else:
                     st.caption(
                         f"No specialist tool matched that wording · "
                         f"{sidebar_registry_size} tools indexed"
                     )
+                note = method_note(search)
+                if note:
+                    st.caption(note)
+                _render_locked_modules(search, allowed_modules, module_metadata)
 
         recent = _recent_modules(allowed_modules)
         recent_choice = "—"
@@ -1254,7 +1247,7 @@ def render_application_shell(
             # An empty filtered list is a real empty state. Never open the first
             # unrelated module just because the current section has no matches.
             selected_label = None
-            st.caption(f"No modules match this section and search for the {tier} plan. Clear the search or switch sections.")
+            st.caption(f"No modules match this section or search for the {tier} plan. Clear the search or switch sections.")
 
         st.markdown("---")
         if st.button(
@@ -1303,8 +1296,11 @@ def render_application_shell(
             st.markdown(f"**Role:** {st.session_state.get('user_role', 'Engineer')}")
             st.markdown(f"**Email:** {st.session_state.get('user_email', 'N/A')}")
             if st.button("Edit Account / Profile", use_container_width=True, key="shoir_shell_edit_account"):
-                st.session_state["selected_nav"] = "Edit Account"
                 st.session_state["shoir_shell_surface"] = "edit_account"
+            if st.button("Referral programme", use_container_width=True, key="shoir_shell_referral"):
+                st.session_state["shoir_shell_surface"] = "referral"
+            if st.button("Feedback and support", use_container_width=True, key="shoir_shell_feedback_page"):
+                st.session_state["shoir_shell_surface"] = "feedback"
 
         if st.button("Lock / Logout Workspace", use_container_width=True, key="shoir_shell_logout"):
             st.session_state["shoir_shell_logout_requested"] = True
@@ -1321,14 +1317,8 @@ def render_application_shell(
         specialist_tool_hits=sidebar_tool_hits,
     )
 
-    if surface == "edit_account":
-        st.session_state["selected_nav"] = "Edit Account"
+    if surface == "admin" and not is_admin:
         surface = None
-    elif surface == "admin" and not is_admin:
-        st.session_state["selected_nav"] = "Dashboard"
-        surface = None
-    else:
-        st.session_state["selected_nav"] = "Dashboard"
 
     # Explicit module requests (including Open Industrial Workbook) always win
     # over section landing surfaces. This fixes the former "button does nothing"
@@ -1353,6 +1343,8 @@ def render_application_shell(
         surface = "new_study"
     if st.session_state.pop("shoir_shell_logout_requested", False):
         surface = "logout"
+    surface = _keep_page_open(surface, [section, str(selected_label), search, recent_choice], explicit_module_request)
+    st.session_state["selected_nav"] = ACCOUNT_PAGES.get(surface, "Dashboard")
 
     if surface in {"navigation_empty", "search_empty"} and not explicit_module_request:
         selected_module = ""
@@ -1367,6 +1359,8 @@ def render_application_shell(
         )
 
     render_application_header(username, tier, selected_module)
+    if "shoir_shell_open_page" in st.session_state and selected_module:
+        st.button(f"← Go to {selected_module}", key="shoir_shell_close_page", on_click=close_shell_page)
     render_global_search(allowed_modules, module_metadata, tier=tier)
     return selected_module, surface
 
@@ -1435,7 +1429,7 @@ def render_data_catalog(username: str, tier: str) -> None:
         st.markdown(f"**Source key:** `{source_key or 'none'}`")
         st.markdown(f"**Source:** `{st.session_state.get('shoir_data_source', 'not declared')}`")
         st.markdown(f"**Version:** `{st.session_state.get('shoir_data_version', 'session/latest')}`")
-        st.markdown(f"**Hash:** `{st.session_state.get('shoir_data_hash', 'not available')}`")
+        st.markdown(f"**Source file SHA-256:** `{st.session_state.get('shoir_data_hash') or 'not recorded'}`")
         st.caption("The catalog is additive and reuses the existing dataset registry rather than creating a competing storage model.")
 
 
@@ -1444,7 +1438,7 @@ def render_run_center(username: str, tier: str) -> None:
     st.caption("Durable computation history, diagnostics and reproducibility context.")
 
     runs = _query_df(
-        """SELECT run_id,module,job_type,status,progress,message,duration_ms,owner,created_at,updated_at
+        """SELECT run_id,module,job_type,status,progress,message,duration_ms,owner,created_at,updated_at,payload_json
            FROM os160_runs ORDER BY created_at DESC LIMIT 300"""
     )
     if runs.empty:
@@ -1460,7 +1454,7 @@ def render_run_center(username: str, tier: str) -> None:
     status_values = sorted(runs["status"].dropna().astype(str).unique())
     status_filter = st.multiselect("Status", status_values, default=status_values, key="shoir_run_status")
     shown = runs[runs["status"].astype(str).isin(status_filter)] if status_filter else runs.iloc[0:0]
-    st.dataframe(shown, use_container_width=True, hide_index=True)
+    st.dataframe(shown.drop(columns="payload_json"), use_container_width=True, hide_index=True)
 
     selected = st.selectbox("Inspect run", shown["run_id"].tolist() if not shown.empty else runs["run_id"].tolist(), key="shoir_run_select")
     one = runs[runs["run_id"] == selected]
@@ -1469,8 +1463,10 @@ def render_run_center(username: str, tier: str) -> None:
         with st.expander("Run evidence & replay context", expanded=True):
             try:
                 payload = json.loads(row["payload_json"]) if row["payload_json"] else {}
-            except Exception:
+            except ValueError:
                 payload = {"raw_payload": str(row["payload_json"])}
+            # Only what was stored with the run. The data open now may be different.
+            recorded = payload.pop("data_context", None) if isinstance(payload, dict) else None
             manifest = {
                 "shell_version": SHELL_VERSION,
                 "run_id": str(row["run_id"]),
@@ -1483,12 +1479,11 @@ def render_run_center(username: str, tier: str) -> None:
                 "owner": str(row["owner"]),
                 "created_at": str(row["created_at"]),
                 "updated_at": str(row["updated_at"]),
-                "data_state": infer_provenance(),
-                "data_source": st.session_state.get("shoir_data_source"),
-                "data_version": st.session_state.get("shoir_data_version"),
-                "data_hash": st.session_state.get("shoir_data_hash"),
+                "data_at_run_time": recorded or NOT_RECORDED,
                 "payload": payload,
             }
+            if not recorded:
+                st.caption("This run was saved before the app recorded the data in use, so its data source is not known.")
             st.json(manifest)
             st.download_button(
                 "📦 Download reproducibility manifest",
@@ -1660,8 +1655,8 @@ def render_trust_center(username: str, tier: str) -> None:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Data readiness", f"{metrics['data_readiness']:.0f}%")
     c2.metric("Current data state", provenance)
-    c3.metric("Platform health", f"{metrics['platform_health']:.0f}%")
-    c4.metric("Verified capabilities", f"{metrics['verified_capabilities']}/{metrics['capabilities']}")
+    c3.metric("Set-up checks passed", f"{metrics['platform_health']:.0f}%")
+    c4.metric("Capabilities marked Implemented", f"{metrics['implemented_capabilities']}/{metrics['capabilities']}", help="The product team's own description, not a test result.")
 
     tabs = st.tabs(["Overview", "Knowledge Library", "Evidence & Lineage", "Capability Coverage"])
 
@@ -1682,7 +1677,7 @@ def render_trust_center(username: str, tier: str) -> None:
                 st.markdown(
                     f"<div class='kt-note'><b>Trace:</b> {html.escape(source_key)} · "
                     f"<b>version:</b> {html.escape(str(st.session_state.get('shoir_data_version','session/latest')))} · "
-                    f"<b>hash:</b> {html.escape(str(st.session_state.get('shoir_data_hash','not recorded'))[:20])}…</div>",
+                    f"<b>source file hash:</b> {html.escape(str(st.session_state.get('shoir_data_hash') or 'not recorded')[:20])}</div>",
                     unsafe_allow_html=True,
                 )
             for warning in metrics["warnings"]:
@@ -1763,17 +1758,9 @@ def render_trust_center(username: str, tier: str) -> None:
             fig.update_layout(height=420, xaxis_title="", yaxis_title="Capabilities", legend_title="State")
             st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
             st.dataframe(by_area, use_container_width=True, hide_index=True)
-        st.markdown("#### Verified capability index")
-        matrix = feature_matrix()
-        verified = matrix[matrix["coverage"].astype(str).str.casefold().eq("verified")]
-        if verified.empty:
-            st.info("No capabilities are currently marked Verified in the evidence matrix.")
-        else:
-            st.dataframe(
-                verified[["id","name","area","state","coverage","evidence"]],
-                use_container_width=True,
-                hide_index=True,
-            )
+        st.markdown("#### Capability list")
+        st.caption("This is the product team's own description of each capability, not a test result.")
+        st.dataframe(feature_matrix(), use_container_width=True, hide_index=True)
 
     st.caption(
         "Trust is built from traceable evidence: the center reports observed data, provenance, capability records and governance context separately rather than using a single confidence score."
@@ -1833,7 +1820,7 @@ def render_presentation_mode(username: str, tier: str, module: str) -> None:
     )
 
     if st.button("← Return to engineering workspace", type="primary", use_container_width=True, key="shoir_presentation_return"):
-        st.session_state.pop("shoir_shell_surface", None)
+        close_shell_page()
         st.rerun()
 
 
@@ -1933,8 +1920,6 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
             st.error(f"Excellence Hub could not render safely: {exc}")
     elif surface == "admin" and is_admin:
         st.info("Administrative capabilities remain in the existing Admin Panel. The application shell keeps them visually separate from engineering workflows.")
-    elif surface == "edit_account":
-        st.session_state["selected_nav"] = "Edit Account"
 
 
 def render_post_module_context(module: str, username: str, tier: str) -> None:

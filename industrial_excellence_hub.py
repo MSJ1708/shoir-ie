@@ -39,6 +39,7 @@ from industrial_experience import (
     compute_evidence_roi,
     verification_snapshot,
 )
+from shoir_safe_export import safe_csv
 
 
 def _db():
@@ -284,7 +285,7 @@ def _benchmark_lab(username: str) -> None:
         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
         st.download_button(
             "📥 Download benchmark evidence (CSV)",
-            results.to_csv(index=False).encode("utf-8"),
+            safe_csv(results, index=False).encode("utf-8"),
             "shoir_ie_standard_benchmark_evidence.csv",
             "text/csv",
             use_container_width=True,

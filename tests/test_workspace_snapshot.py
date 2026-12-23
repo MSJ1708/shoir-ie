@@ -157,16 +157,57 @@ def test_a_badly_decoded_text_does_not_stop_saving():
 
 
 def test_items_kept_from_another_release_count_towards_the_limit():
-    kept = snapshot.keep_unread({"plan": {"__type__": "from-the-future", "value": "x" * 5000}})
+    kept = snapshot.keep_aside({"plan": {"__type__": "from-the-future", "value": "x" * 5000}})
     text, too_large, *_ = snapshot.build_snapshot({"note": "kept"}, snapshot.is_identity_key, 1000, kept)
     assert len(text.encode()) <= 1000 and too_large == list(kept)
 
 
 def test_a_kept_item_returns_to_its_own_name_when_that_is_free():
     plan, other = {"__type__": "dict", "value": {"a": 1}}, {"__type__": "from-the-future"}
-    kept = snapshot.keep_unread({"plan": plan, "other": other})
+    kept = snapshot.keep_aside({"plan": plan, "other": other})
     assert snapshot.reopen_kept({**kept, "other": 5}) == ({"plan": plan, "other": 5}, {k: v for k, v in kept.items() if "other" in k})
     assert snapshot.reopen_kept({"kept:": 1, "kept:x#1": "not json", "note": 2}) == ({"note": 2}, {"kept:": 1, "kept:x#1": "not json"})
+
+
+def test_an_earlier_version_of_records_never_returns_under_the_old_name():
+    earlier = snapshot.keep_aside({"records:mes_events": {"__type__": "records", "value": "old"}}, snapshot.EARLIER_PREFIX)
+    payload, kept = snapshot.reopen_kept({"note": 1, **earlier})
+    assert payload == {"note": 1} and kept == earlier
+    assert [*snapshot.earlier_records(kept, "records:").values()] == [("mes_events", {"__type__": "records", "value": "old"})]
+
+
+def test_earlier_versions_are_left_out_before_anything_in_use():
+    earlier = snapshot.keep_aside({"records:mes_events": "x" * 300}, snapshot.EARLIER_PREFIX)
+    text, too_large, *_ = snapshot.build_snapshot({"table": "y" * 600}, snapshot.is_identity_key, 900, earlier)
+    assert too_large == list(earlier) and "y" * 600 in text
+
+
+def test_a_small_snapshot_cannot_reserve_much_memory():
+    wide = {"__type__": "ndarray", "value": ["w" * 1000] + [""] * 50_000, "dtype": "<U1000", "shape": [50_001]}
+    empty = {"__type__": "dataframe", "exact": 1, "value": json.dumps({"columns": [], "index": [], "data": []}),
+             "dtypes": ["object"] * 15_000, "index": {"names": [None], "range": [0, 0, 1]},
+             "columns": {"names": [None], "range": [0, 15_000, 1]}}
+    old = {"__type__": "dataframe", "value": json.dumps({"columns": list(range(15_000)), "index": [], "data": []})}
+    tracemalloc.start()
+    values, unread = restore({"wide": wide, "one": empty, "two": empty, "three": old, "note": "kept"})
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert set(unread) == {"wide", "two", "three"} and values["note"] == "kept" and values["one"].shape == (0, 15_000)
+    assert peak < 150_000_000
+
+
+def test_a_table_with_too_many_columns_is_named_when_saving(monkeypatch):
+    monkeypatch.setattr(snapshot, "MAX_COLUMNS", 10)
+    payload, _, unsupported = build({"a": pd.DataFrame([range(6)]), "b": pd.DataFrame([range(6)]), "note": "kept"})
+    assert unsupported == ["b"] and {"a", "note"} <= set(payload)
+    assert restore({"a": payload["a"]})[0]["a"].shape == (1, 6)
+
+
+def test_ordinary_text_arrays_come_back_unchanged():
+    for items in (["a", "bb", ""], ["x" * 40] * 20, ["نص", "text"], ["long " * 10, "s"]):
+        array = np.array(items)
+        assert_same = snapshot.unpack(json.loads(json.dumps(snapshot.pack(array))))
+        assert assert_same.dtype == array.dtype and assert_same.tolist() == items
 
 
 def frame_item(dtype, **more):

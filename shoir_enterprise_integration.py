@@ -13,12 +13,14 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 from shoir_enterprise_layer import redact_connector_endpoint
+from shoir_lineage import activate_dataset, table_fingerprint
 from shoir_records import connect_records
 
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_safe_export import excel_writer, safe_csv
 
 
 DB_PATH = "enterprise_full_workspace.db"
@@ -242,21 +244,8 @@ def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str]:
     return {str(s):pd.read_excel(io.BytesIO(raw),sheet_name=s) for s in xls.sheet_names},""
 
 
-def _hash_df(df: pd.DataFrame) -> str:
-    import hashlib
-    return hashlib.sha256(df.to_csv(index=False).encode("utf-8",errors="replace")).hexdigest()
-
-
 def _publish_active(df: pd.DataFrame, filename: str, sheet: str, digest: str = "") -> None:
-    try:
-        from shoir_application_shell import _activate_shared_dataset
-        _activate_shared_dataset(df,filename=filename,sheet=sheet,signature=digest or _hash_df(df))
-    except Exception:
-        st.session_state["universal_active_dataset"]=df.copy(deep=True)
-        st.session_state["industrial_workbook_current_df"]=df.copy(deep=True)
-        st.session_state["shoir_data_status"]="IMPORTED"
-        st.session_state["shoir_data_source"]=f"{filename} · {sheet}"
-        st.session_state["shoir_data_source_key"]="upload"
+    activate_dataset(st.session_state, df, source=filename, sheet=sheet, file_hash=digest)
 
 
 def render_enterprise_integration(tier: str, username: str) -> None:
@@ -480,8 +469,8 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 df=frames[sheet]
                 if st.button("🔗 Publish sheet to shared workspace",type="primary",use_container_width=True,key="ei_publish_data"):
                     _publish_active(df,str(upload.name),sheet,digest)
-                    asset_id="DATA-"+_hash_df(df)[:14].upper()
-                    asset_hash = _hash_df(df)
+                    asset_hash = table_fingerprint(df)
+                    asset_id="DATA-"+asset_hash[:14].upper()
                     created_at = _now()
                     asset_row = {
                         "asset_id": asset_id,
@@ -598,10 +587,10 @@ def render_enterprise_integration(tier: str, username: str) -> None:
         ]
         st.dataframe(pd.DataFrame(audit_rows),use_container_width=True,hide_index=True)
         out=io.BytesIO()
-        with pd.ExcelWriter(out,engine="openpyxl") as writer:
+        with excel_writer(out) as writer:
             connectors.to_excel(writer,index=False,sheet_name="Connectors")
             assets.to_excel(writer,index=False,sheet_name="Shared_Assets")
             activity.to_excel(writer,index=False,sheet_name="Collaboration")
             pd.DataFrame(audit_rows).to_excel(writer,index=False,sheet_name="Audit")
         st.download_button("📥 Download Enterprise Workspace Pack",data=out.getvalue(),file_name="shoir_ie_enterprise_workspace.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="ei_export_pack")
-        st.download_button("📄 Download collaboration CSV",data=activity.to_csv(index=False).encode("utf-8"),file_name="enterprise_collaboration.csv",mime="text/csv",use_container_width=True,key="ei_export_collab")
+        st.download_button("📄 Download collaboration CSV",data=safe_csv(activity, index=False).encode("utf-8"),file_name="enterprise_collaboration.csv",mime="text/csv",use_container_width=True,key="ei_export_collab")

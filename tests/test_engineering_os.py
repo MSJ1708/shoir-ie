@@ -103,3 +103,10 @@ def test_operating_system_contract_does_not_claim_execution():
     report = operating_system_contract("Test", frame, session_state={})
     assert list(report["Stage"]) == list(WORKFLOW_STAGES)
     assert not bool(report.loc[report["Stage"].eq("Execute"), "Ready"].iloc[0])
+
+
+def test_a_comparison_leaves_out_the_column_that_names_the_scenarios():
+    frame = pd.DataFrame({"Line": [1, 2], "Cost": [10.0, 15.0]})
+    result = scenario_tradeoff_matrix(frame, "Line", ["Line", "Cost"])
+    assert list(result.columns) == ["Line", "Cost", "Cost Δ", "Cost Δ %"]
+    assert list(result["Cost Δ %"]) == [0.0, 50.0]

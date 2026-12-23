@@ -54,7 +54,8 @@ Store the following in the deployment's approved secret store or environment; do
 - `SHOIR_CONNECTOR_PLANT_TOKEN` — short-lived or rotatable least-privilege Bearer token, permitted only for approved health/read access.
 - `SHOIR_CONNECTOR_PLANT_HEALTH_PATH=health` — administrator-specified relative health path from the real provider contract.
 - `SHOIR_CONNECTOR_PLANT_READ_PATH=sample` — administrator-specified relative read-only JSON resource path from the real provider contract.
-- `SHOIR_CONNECTOR_ALLOWED_HOSTS=approved-host.example` — comma-separated exact hostnames or explicit `hostname:port` entries. Wildcards and arbitrary URLs are rejected.
+- `SHOIR_CONNECTOR_ALLOWED_HOSTS=approved-host.example` — comma-separated exact hostnames or explicit `hostname:port` entries. A hostname without a port allows port 443 only; any other port must be listed, for example `approved-host.example:8443`. Wildcards and arbitrary URLs are rejected.
+- `SHOIR_CONNECTOR_PLANT_OWNERS=username1,username2` — the accounts that may use this token on the connector pages. Without it, no account can use the token there. The T096 check in this section does not read it; it requires the Owner or Admin role instead.
 - `SHOIR_CONNECTOR_APPROVED_PRIVATE_CIDRS` — optional exact private industrial-network CIDRs only when an administrator approves them and deployment network policy restricts egress. Leave blank for public-only destinations.
 - `SHOIR_CONNECTOR_TIMEOUT_SECONDS=5` — optional request timeout between 0.5 and 10 seconds.
 
@@ -71,6 +72,20 @@ The endpoint host and port must exactly match the allowlist. HTTPS certificate v
 - `DATA_RETRIEVAL_VERIFIED`: proves only that the configured health path and read-only JSON path succeeded at the stated timestamp. The response hash, size, shape and keys are reported; sample rows are omitted by default. If an authorized administrator explicitly enables the preview, likely sensitive keys are redacted. This is not proof of vendor-wide functionality, write permission, ongoing availability or engineering data quality.
 
 To disable the connector, set `SHOIR_CONNECTOR_PLANT_ENABLED=false` or remove the enable setting, and revoke/rotate the token in the provider and secret store. There are no pooled long-lived sessions; each submitted check obtains current configuration and performs fresh requests. After rotation/revocation, repeat the negative test and confirm access is denied. Do not paste credentials into screenshots, reports, issues or chat.
+
+## Account service: naming the app server
+
+`SHOIR_APP_SERVER_SECRET` is optional. It lets the account service tell one visitor from another when it limits failed sign-ins.
+
+- Without it, the service limits sign-ins for each account only. Someone who tries many different accounts from one place is not slowed down.
+- With it, the service also limits sign-ins for each visitor. The app sends a keyed hash of the visitor's address, not the address.
+
+Use one long random value, and set it in both places:
+
+1. In the app: the environment variable `SHOIR_APP_SERVER_SECRET`, or `app_server_secret` under `[shoir]` in the Streamlit secrets.
+2. On the `shoir-persistence` edge function: a secret with the name `SHOIR_APP_SERVER_SECRET`.
+
+If the two values differ, the service ignores the visitor and limits by account only. The version of the edge function in this repository reads this setting; the deployed version does so only after the owner approves and deploys the update.
 
 ## T098 — Enterprise Identity and Audit Center configuration
 

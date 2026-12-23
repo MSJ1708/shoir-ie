@@ -32,7 +32,8 @@ def open_module(name: str, tier: str = "Enterprise Plus Tier", user: str = "synt
     at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120)
     for key, value in {
         "authenticated": True, "current_user": user, "user_tier": tier, "user_role": "User",
-        "remote_session_token": "synthetic-token", "_shoir_requested_module": name,
+        "remote_session_token": "synthetic-token", "subscription_expires_at": "2099-01-01T00:00:00+00:00",
+        "_shoir_requested_module": name,
         "shoir_shell_section": section or _module_target_section(name),
     }.items():
         at.session_state[key] = value

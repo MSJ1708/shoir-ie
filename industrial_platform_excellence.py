@@ -40,94 +40,60 @@ from shoir_records import connect_records
 
 from shoir_optimization import pareto_mask
 from shoir_target_engines import analyze_crossed_gage_rr, analyze_process_capability, analyze_spc_individuals
+from shoir_tier_capabilities import MODULE_REQUIREMENTS, RESEARCH_PACK, TIER_ORDER, tier_allows
 
-CANONICAL_TIERS = [
-    {
-        "key": "Starter",
-        "legacy": ["Starter", "Starter Tier"],
-        "label": "Starter",
-        "focus": "Core engineering, clean data, validation and guided analysis",
-        "module_limit": "Core",
-    },
-    {
-        "key": "Professional",
-        "legacy": ["Mid-Tier Pro", "Professional", "Professional Tier"],
-        "label": "Professional",
-        "focus": "Advanced planning, quality, workforce, economics and sustainability",
-        "module_limit": "Professional",
-    },
-    {
-        "key": "Operations",
-        "legacy": ["Operations", "Industrial Operations Tier"],
-        "label": "Industrial Operations",
-        "focus": "Connected manufacturing, simulation, control and operational execution",
-        "module_limit": "Enterprise",
-    },
-    {
-        "key": "Enterprise",
-        "legacy": ["Enterprise", "Enterprise Tier"],
-        "label": "Enterprise",
-        "focus": "Optimization, digital thread, governance, simulation and collaboration",
-        "module_limit": "Enterprise",
-    },
-    {
-        "key": "Enterprise Plus",
-        "legacy": ["Enterprise Plus", "Enterprise Plus Tier", "Industrial Enterprise"],
-        "label": "Enterprise Plus",
-        "focus": "Advanced Copilot, live twin, governance and enterprise-scale orchestration",
-        "module_limit": "Enterprise Plus",
-    },
-    {
-        "key": "Research",
-        "legacy": ["Research Pack", "Research & Innovation", "Research Tier"],
-        "label": "Research & Innovation",
-        "focus": "Experiments, reproducibility, advanced analytics and academic workflows",
-        "module_limit": "Enterprise + Research-only",
-    },
+# What each plan is for. The plan rules themselves are in shoir_tier_capabilities.
+TIER_FOCUS = {
+    "Starter": "Core engineering, clean data, validation and guided analysis",
+    "Mid-Tier Pro": "Routing, planning, quality, finance and network operations",
+    "Professional": "Advanced planning, quality, workforce, economics and sustainability",
+    "Enterprise": "Optimization, digital thread, governance, simulation and collaboration",
+    "Enterprise Plus": "Advanced Copilot, live twin, governance and enterprise-scale orchestration",
+    "Research Pack": "Experiments, reproducibility, advanced analytics and academic workflows",
+}
+
+_WORKBENCH_MODULES = [
+    ("Platform","Industrial Operating System"),
+    ("Core Platform","Engineering Validation Center"),
+    ("Core Platform","Excel Data Cleaning & Import"),
+    ("Digital Thread","Industrial Data Model & Digital Thread"),
+    ("Planning","Advanced Planning & Scheduling"),
+    ("Planning","Production Planning & Control (PPC)"),
+    ("Manufacturing","Manufacturing Execution System"),
+    ("Manufacturing","Lean Manufacturing & Shop Floor Operations"),
+    ("Quality","Quality Engineering & Reliability"),
+    ("Quality","Quality Control, Six Sigma & Reliability"),
+    ("Simulation","Industrial Simulation Lab"),
+    ("Simulation","Digital Twin & Discrete-Event Simulation"),
+    ("Facilities","3D Factory Designer"),
+    ("Connectivity","Industrial Connectivity Hub"),
+    ("Optimization","MILP Solvers"),
+    ("Optimization","Multi-Objective Optimization"),
+    ("Optimization","Robust & Resilient Optimization"),
+    ("Inventory","MEIO Matrix"),
+    ("Supply Chain","Fleet Routing"),
+    ("Supply Chain","Supplier Risk Matrix"),
+    ("Analytics","Advanced ML Demand Forecasting"),
+    ("Maintenance","Predictive Maintenance Hub"),
+    ("Maintenance","Predictive Maintenance Digital Twin"),
+    ("Economics","Capital Investment & Engineering Economics"),
+    ("Workforce","Workforce Engineering"),
+    ("Sustainability","Industrial Sustainability & LCA"),
+    ("Benchmarking","Benchmarking & Engineering Standards"),
+    ("Governance","Engineering Model Registry"),
+    ("Governance","Scenario Versioning & Comparison"),
+    ("Governance","Experiment Lab"),
+    ("Governance","Engineering Decision Center"),
+    ("Governance","Enterprise Security & Governance"),
+    ("Collaboration","Team Workspaces & RBAC"),
+    ("Reporting","Executive Report Center"),
+    ("Control","Industrial Control Center"),
+    ("AI","Advanced Engineering Copilot"),
+    ("AI","AI Copilot"),
+    ("Global","Localization & Multi-Currency"),
 ]
-
-TIER_ORDER = [x["key"] for x in CANONICAL_TIERS]
-
-MODULE_MATRIX = [
-    ("Platform","Industrial Operating System","Enterprise"),
-    ("Core Platform","Engineering Validation Center","Starter"),
-    ("Core Platform","Excel Data Cleaning & Import","Starter"),
-    ("Digital Thread","Industrial Data Model & Digital Thread","Professional"),
-    ("Planning","Advanced Planning & Scheduling","Professional"),
-    ("Planning","Production Planning & Control (PPC)","Professional"),
-    ("Manufacturing","Manufacturing Execution System","Operations"),
-    ("Manufacturing","Lean Manufacturing & Shop Floor Operations","Professional"),
-    ("Quality","Quality Engineering & Reliability","Professional"),
-    ("Quality","Quality Control, Six Sigma & Reliability","Professional"),
-    ("Simulation","Industrial Simulation Lab","Enterprise"),
-    ("Simulation","Digital Twin & Discrete-Event Simulation","Enterprise"),
-    ("Facilities","3D Factory Designer","Enterprise"),
-    ("Connectivity","Industrial Connectivity Hub","Enterprise"),
-    ("Optimization","MILP Solvers","Starter"),
-    ("Optimization","Multi-Objective Optimization","Enterprise"),
-    ("Optimization","Robust & Resilient Optimization","Enterprise"),
-    ("Inventory","MEIO Matrix","Professional"),
-    ("Supply Chain","Fleet Routing","Professional"),
-    ("Supply Chain","Supplier Risk Matrix","Professional"),
-    ("Analytics","Advanced ML Demand Forecasting","Enterprise"),
-    ("Maintenance","Predictive Maintenance Hub","Enterprise"),
-    ("Maintenance","Predictive Maintenance Digital Twin","Enterprise Plus"),
-    ("Economics","Capital Investment & Engineering Economics","Professional"),
-    ("Workforce","Workforce Engineering","Professional"),
-    ("Sustainability","Industrial Sustainability & LCA","Professional"),
-    ("Benchmarking","Benchmarking & Engineering Standards","Professional"),
-    ("Governance","Engineering Model Registry","Enterprise"),
-    ("Governance","Scenario Versioning & Comparison","Professional"),
-    ("Governance","Experiment Lab","Enterprise"),
-    ("Governance","Engineering Decision Center","Enterprise"),
-    ("Governance","Enterprise Security & Governance","Enterprise Plus"),
-    ("Collaboration","Team Workspaces & RBAC","Enterprise"),
-    ("Reporting","Executive Report Center","Enterprise"),
-    ("Control","Industrial Control Center","Enterprise"),
-    ("AI","Advanced Engineering Copilot","Enterprise Plus"),
-    ("AI","AI Copilot","Enterprise"),
-    ("Global","Localization & Multi-Currency","Professional"),
-]
+# (category, module, lowest plan that opens it)
+MODULE_MATRIX = [(category, module, MODULE_REQUIREMENTS[module]) for category, module in _WORKBENCH_MODULES]
 
 UNIT_DIMENSIONS = {
     "kg": "mass", "g": "mass", "lb": "mass",
@@ -137,14 +103,6 @@ UNIT_DIMENSIONS = {
     "usd": "currency", "eur": "currency", "sar": "currency",
     "%": "ratio", "pct": "ratio",
     "units": "count", "unit": "count",
-}
-
-ROLE_PERMISSIONS = {
-    "Owner": {"read","write","execute","approve","admin"},
-    "Planner": {"read","write","execute"},
-    "Engineer": {"read","write","execute"},
-    "Manager": {"read","write","execute","approve"},
-    "Viewer": {"read"},
 }
 
 @dataclass(frozen=True)
@@ -160,47 +118,15 @@ def _now() -> str:
 def _norm(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", str(value or "").strip().lower()).strip()
 
-def canonical_tier(value: str) -> str:
-    v = _norm(value)
-    for tier in CANONICAL_TIERS:
-        if any(_norm(alias) == v for alias in tier["legacy"]):
-            return tier["key"]
-    if "enterprise plus" in v or "industrial enterprise" in v:
-        return "Enterprise Plus"
-    if "enterprise" in v:
-        return "Enterprise"
-    if "operations" in v:
-        return "Operations"
-    if "professional" in v or "mid tier pro" in v or v == "pro":
-        return "Professional"
-    if "research" in v:
-        return "Research"
-    return "Starter"
-
-def tier_allows(current: str, required: str) -> bool:
-    """Check legacy Workbench module access without conflating the Research add-on.
-
-    Research Pack inherits ordinary modules through Enterprise plus its Research
-    capability. It is not a higher cumulative tier than Enterprise Plus.
-    """
-    c = canonical_tier(current)
-    r = canonical_tier(required)
-    if c == "Research":
-        return r in {"Starter", "Professional", "Operations", "Enterprise", "Research"}
-    if r == "Research":
-        return c == "Research"
-    return TIER_ORDER.index(c) >= TIER_ORDER.index(r)
-
 def tier_matrix() -> pd.DataFrame:
-    rows = []
-    for t in CANONICAL_TIERS:
-        rows.append({
-            "Tier": t["label"],
-            "Focus": t["focus"],
-            "Level": TIER_ORDER.index(t["key"]) + 1,
-            "Module Limit": t["module_limit"],
-        })
-    return pd.DataFrame(rows)
+    return pd.DataFrame([
+        {
+            "Tier": tier,
+            "Focus": TIER_FOCUS[tier],
+            "Includes": "Research tools only. Added to a base plan." if tier == RESEARCH_PACK else "This plan and every plan above it in this table.",
+        }
+        for tier in TIER_ORDER
+    ])
 
 def module_matrix() -> pd.DataFrame:
     return pd.DataFrame(MODULE_MATRIX, columns=["Category","Module","Required Tier"])
@@ -601,6 +527,8 @@ def capability_extended(values: Sequence[float], lsl: float, usl: float, target:
         within = analyze_spc_individuals(x)["estimated_within_sigma"]
         basis = "average moving range / 1.128"
     else:
+        if len(x) != len(list(values)):
+            raise ValueError("A reading is blank. Leaving it out would move later readings into the wrong subgroup, so complete or remove that subgroup first.")
         within = analyze_process_capability(x, lsl, usl, subgroup_size=int(subgroup_size))["within_sigma"]
         basis = f"pooled within consecutive subgroups of {int(subgroup_size)}"
     mean, sd = float(np.mean(x)), float(np.std(x, ddof=1))
@@ -840,14 +768,25 @@ def workforce_scenario(staff: int, minutes_per_shift: float, productive_pct: flo
     return {"Effective Staff":effective_staff,"Productive Minutes":productive_minutes,
             "Overtime Minutes":overtime_minutes,"Estimated Labor Cost":labor_cost}
 
-def sustainability_scenario(df: pd.DataFrame) -> dict:
+def emissions_table(df: pd.DataFrame) -> pd.DataFrame:
+    """Tonnes CO2e for each activity: quantity x factor (kg CO2e per unit) / 1000. Nothing missing counts as zero."""
     req={"Activity","Scope","Quantity","EmissionFactor"}
     if not req.issubset(df.columns):
         raise ValueError(f"Sustainability table requires {sorted(req)}")
-    d=df.copy()
-    d["Quantity"]=pd.to_numeric(d["Quantity"],errors="coerce").fillna(0)
-    d["EmissionFactor"]=pd.to_numeric(d["EmissionFactor"],errors="coerce").fillna(0)
+    d=df.dropna(how="all").copy()
+    if d.empty:
+        raise ValueError("Enter at least one activity.")
+    for col in ("Quantity","EmissionFactor"):
+        d[col]=pd.to_numeric(d[col],errors="coerce")
+        bad=~(np.isfinite(d[col]) & (d[col]>=0))
+        if bad.any():
+            names=", ".join(d.loc[bad,"Activity"].fillna("a row without a name").astype(str))
+            raise ValueError(f"Enter {col} as a number of zero or more for: {names}. Report removals and offsets separately.")
     d["tCO2e"]=d["Quantity"]*d["EmissionFactor"]/1000
+    return d
+
+def sustainability_scenario(df: pd.DataFrame) -> dict:
+    d=emissions_table(df)
     scope=d.groupby("Scope",dropna=False)["tCO2e"].sum().reset_index()
     total=float(d["tCO2e"].sum())
     return {"detail":d,"scope_summary":scope,"total_tCO2e":total}
@@ -899,9 +838,6 @@ def record_approval(decision_id: str, actor: str, action: str, note: str="",
         c.commit()
     audit_event(actor,"decision_approval",{"decision_id":decision_id,"action":action},db_path)
     return ApprovalState(action,actor,_now(),note)
-
-def permission_check(role: str, permission: str) -> bool:
-    return permission in ROLE_PERMISSIONS.get(role,set())
 
 def connector_validation(name: str, system_type: str, endpoint: str) -> dict:
     stype=_norm(system_type)

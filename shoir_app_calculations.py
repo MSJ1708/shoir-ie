@@ -139,6 +139,29 @@ def capability_from_parameters(mean: float, standard_deviation: float, lsl: floa
     }
 
 
+def murrell_rest_minutes_per_hour(work_kcal_min: float, limit_kcal_min: float) -> float:
+    """Murrell's rest allowance, R = 60 (E - S) / (E - 1.5): the rest that brings the average down to S.
+
+    E is the energy spent while working, S the average that is acceptable, and 1.5 kcal/min the rate at rest.
+    """
+    work, limit = _finite_number(work_kcal_min, "Energy expenditure"), _finite_number(limit_kcal_min, "Acceptable average")
+    if limit <= 1.5:
+        raise ValueError("The acceptable average must be above 1.5 kcal/min, the rate at rest.")
+    if work <= 0:
+        raise ValueError("Energy expenditure must be greater than zero.")
+    return 0.0 if work <= limit else 60.0 * (work - limit) / (work - 1.5)
+
+
+def kanban_cards(daily_demand: float, lead_time_days: float, safety_fraction: float, container_units: float) -> int:
+    """Whole cards that cover demand during the lead time plus the safety share."""
+    demand, lead = _finite_number(daily_demand, "Daily demand"), _finite_number(lead_time_days, "Lead time")
+    safety, container = _finite_number(safety_fraction, "Safety share"), _finite_number(container_units, "Container size")
+    if min(demand, lead, safety) < 0 or container <= 0:
+        raise ValueError("Demand, lead time and safety share cannot be negative, and the container must hold at least one unit.")
+    # Without the small allowance, a result that is exactly whole can gain a card from rounding in the computer.
+    return math.ceil(demand * lead * (1 + safety) / container - 1e-9)
+
+
 def rank_biserial(u_first: float, n_first: int, n_second: int) -> float:
     """Rank-biserial correlation from the Mann-Whitney U of the first group.
 
@@ -592,6 +615,8 @@ def freight_plan(hubs: Sequence[Mapping[str, Any]], markets: Sequence[Mapping[st
     }
     if not distance:
         raise ValueError("Add at least one hub and one market.")
+    if len({str(hub["name"]) for hub in hubs}) < len(hubs) or len({str(market["market"]) for market in markets}) < len(markets):
+        raise ValueError("Give every hub and every market its own name.")
     demand = {str(market["market"]): _finite_number(market["demand_tons_yr"], "Annual demand") for market in markets}
     result = optimize_supply_chain_network(
         [{"supplier": hub["name"], "supply_capacity": hub["capacity_tons"]} for hub in hubs],
@@ -982,6 +1007,8 @@ def _demand_sample(shape: str, mean: float, sd: float, size: int, seed: int) -> 
     if sd == 0:
         return np.full(size, mean)
     if shape == "Normal":
+        if sd > mean / 2:
+            raise ValueError("With a standard deviation above half the mean, normal demand would often be negative. Choose Lognormal or Gamma.")
         return np.maximum(0.0, rng.normal(mean, sd, size))
     if shape == "Lognormal":
         variance = math.log(1 + (sd / mean) ** 2)
@@ -989,6 +1016,8 @@ def _demand_sample(shape: str, mean: float, sd: float, size: int, seed: int) -> 
     if shape == "Gamma":
         return rng.gamma((mean / sd) ** 2, sd**2 / mean, size)
     if shape == "Uniform":
+        if sd * math.sqrt(3) > mean:
+            raise ValueError("With this standard deviation, uniform demand would go below zero. Choose Lognormal or Gamma.")
         return np.maximum(0.0, rng.uniform(mean - sd * math.sqrt(3), mean + sd * math.sqrt(3), size))
     raise ValueError(f"Choose one of: {', '.join(DEMAND_SHAPES)}.")
 

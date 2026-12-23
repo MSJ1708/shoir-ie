@@ -295,7 +295,7 @@ def scenario_tradeoff_matrix(
     if not scenario_col:
         raise KeyError("A Scenario/Alternative/Option column is required.")
     numeric = _numeric_columns(df)
-    chosen = [str(c) for c in (metrics or numeric) if str(c) in numeric]
+    chosen = [str(c) for c in (metrics or numeric) if str(c) in numeric and str(c) != str(scenario_col)]
     if not chosen:
         raise ValueError("At least one numeric scenario metric is required.")
     work = df[[scenario_col, *chosen]].copy()
@@ -472,14 +472,16 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
         if frame.empty:
             st.info("Load or produce a scenario table first.")
         else:
+            named = [str(c) for c in frame.columns if str(c).lower() in {"scenario", "alternative", "option"}]
             scenario_col = st.selectbox(
-                "Scenario field",
-                [str(c) for c in frame.columns if str(c).lower() in {"scenario", "alternative", "option"}] or list(map(str, frame.columns)),
-                key="ieos_scenario_col",
+                "Column that names the scenario", named or list(map(str, frame.columns)),
+                index=0 if named else None, placeholder="Choose a column", key="ieos_scenario_col",
             )
-            metrics = [c for c in _numeric_columns(frame)]
+            metrics = [c for c in _numeric_columns(frame) if c != scenario_col]
             chosen = st.multiselect("Metrics", metrics, default=metrics[:3], key="ieos_scenario_metrics")
-            if chosen:
+            if scenario_col is None:
+                st.info("No column in this table is named Scenario, Alternative or Option. Choose the one that tells the alternatives apart.")
+            elif chosen:
                 try:
                     comparison = scenario_tradeoff_matrix(frame, scenario_col, chosen)
                     st.dataframe(comparison, use_container_width=True, hide_index=True)

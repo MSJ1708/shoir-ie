@@ -18,6 +18,16 @@ TIER_ORDER = [
 MODULE_EXPLORER_TIERS = ("All capabilities", *TIER_ORDER)
 
 __all__ = [
+    "BASE_TIERS",
+    "PLAN_LABELS",
+    "RESEARCH_PACK",
+    "RESEARCH_PACK_LABEL",
+    "RESEARCH_PACK_PRICE",
+    "TIER_ORDER",
+    "plan_at_sign_in",
+    "plan_label",
+    "plan_parts",
+    "plan_price",
     "MODULE_EXPLORER_TIERS",
     "MODULE_REQUIREMENTS",
     "COPILOT_TOOL_REQUIREMENTS",
@@ -219,39 +229,93 @@ COPILOT_TOOL_REQUIREMENTS = {
 }
 
 
+RESEARCH_PACK = "Research Pack"
+BASE_TIERS = tuple(TIER_ORDER[:-1])
+# What each base plan is called where it is sold and in the account record, and its price for 30 days.
+PLAN_LABELS = {
+    "Starter": "Starter Tier ($29)",
+    "Mid-Tier Pro": "Mid-Tier Pro ($79)",
+    "Professional": "Professional Tier ($129)",
+    "Enterprise": "Enterprise Tier ($199)",
+    "Enterprise Plus": "Enterprise Plus Tier ($399)",
+}
+PLAN_PRICES = {"Starter": 29, "Mid-Tier Pro": 79, "Professional": 129, "Enterprise": 199, "Enterprise Plus": 399}
+RESEARCH_PACK_LABEL = "Research Pack ($30 add-on)"
+RESEARCH_PACK_PRICE = 30
+
+# Every name a plan has had. Names are compared whole: "Not Enterprise" is not "Enterprise".
+_PLAN_NAMES = {
+    "starter": "Starter", "starter tier": "Starter",
+    "mid-tier pro": "Mid-Tier Pro", "mid-tier pro tier": "Mid-Tier Pro", "mid-tier": "Mid-Tier Pro", "pro": "Mid-Tier Pro",
+    "free trial": "Mid-Tier Pro",
+    "professional": "Professional", "professional tier": "Professional",
+    "enterprise": "Enterprise", "enterprise tier": "Enterprise",
+    "operations": "Enterprise", "industrial operations tier": "Enterprise",
+    "enterprise plus": "Enterprise Plus", "enterprise plus tier": "Enterprise Plus",
+    "industrial enterprise": "Enterprise Plus", "industrial enterprise tier": "Enterprise Plus",
+    "research pack": RESEARCH_PACK, "research pack tier": RESEARCH_PACK, "research": RESEARCH_PACK,
+    "research tier": RESEARCH_PACK, "research & innovation": RESEARCH_PACK,
+}
+_PRICE = re.compile(r"\(\s*\+?\$\s*\d[^()]*\)")
+
+
+def _known_names(label: object) -> list[str | None]:
+    """Canonical name of each part of a plan label such as "Enterprise Tier ($199) + Research Pack"."""
+    parts = _PRICE.sub(" ", str(label or "")).split("+")
+    return [_PLAN_NAMES.get(" ".join(part.casefold().split())) for part in parts]
+
+
+def plan_parts(label: object) -> tuple[str, bool]:
+    """Return (base plan, has the Research Pack). A label with an unknown part gives Starter only."""
+    names = _known_names(label)
+    bases = [name for name in names if name != RESEARCH_PACK]
+    if None in names or len(bases) > 1:
+        return "Starter", False
+    return (bases[0] if bases else "Starter"), RESEARCH_PACK in names
+
+
+def plan_label(base: str, research_pack: bool = False) -> str:
+    """The label stored for a base plan, with or without the Research Pack."""
+    return PLAN_LABELS[base] + (f" + {RESEARCH_PACK_LABEL}" if research_pack else "")
+
+
+def plan_price(base: str, research_pack: bool = False) -> int:
+    """Price in US dollars for 30 days."""
+    return PLAN_PRICES[base] + (RESEARCH_PACK_PRICE if research_pack else 0)
+
+
+def plan_at_sign_in(stored_label: object) -> str:
+    """Return the plan to use for an account record.
+
+    Until this release the Research Pack was stored in place of the base plan and opened everything
+    up to Enterprise. Such a record no longer says which base plan the customer had, so the customer
+    keeps that access until the paid period ends. Renewals name a base plan, which ends this rule.
+    """
+    if _known_names(stored_label) == [RESEARCH_PACK]:
+        return plan_label("Enterprise", True)
+    return str(stored_label or "Starter Tier")
+
+
 def normalize_tier(value: str) -> str:
-    v = str(value or "Starter").strip().lower()
-    if "research" in v:
-        return "Research Pack"
-    if "enterprise plus" in v or "industrial enterprise" in v:
-        return "Enterprise Plus"
-    if "enterprise" in v:
-        return "Enterprise"
-    if "professional" in v:
-        return "Professional"
-    if "pro" in v:
-        return "Mid-Tier Pro"
-    return "Starter"
+    """Return the canonical plan name: a base plan, "Research Pack", or "<base plan> + Research Pack"."""
+    if _known_names(value) == [RESEARCH_PACK]:
+        return RESEARCH_PACK
+    base, research_pack = plan_parts(value)
+    return f"{base} + {RESEARCH_PACK}" if research_pack else base
 
 
 def tier_allows(current: str, required: str) -> bool:
-    """Enforce the product menu: Research Pack inherits Enterprise, plus research.
+    """Base plans are cumulative. The Research Pack opens research tools only and needs its own purchase.
 
-    Research Pack is an add-on package in the app, not a grant of the
-    Enterprise Plus-only tier. Keep research entitlement independent from
-    the ordinary tier ladder so one package never implies another add-on.
+    A requirement that is not a known plan name is refused.
     """
-    current_tier = normalize_tier(current)
-    required_tier = normalize_tier(required)
-
-    if current_tier == "Research Pack":
-        return required_tier in {
-            "Starter", "Mid-Tier Pro", "Professional", "Enterprise", "Research Pack"
-        }
-    if required_tier == "Research Pack":
-        return current_tier == "Research Pack"
-
-    return TIER_ORDER.index(current_tier) >= TIER_ORDER.index(required_tier)
+    base, research_pack = plan_parts(current)
+    needed = _known_names(required)
+    if len(needed) != 1 or needed[0] is None:
+        return False
+    if needed[0] == RESEARCH_PACK:
+        return research_pack
+    return BASE_TIERS.index(base) >= BASE_TIERS.index(needed[0])
 
 
 def module_required_tier(module: str) -> Optional[str]:

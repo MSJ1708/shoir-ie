@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_safe_export import safe_csv
 
 
 # Canonical entity vocabulary for the Industrial Decision Operating System.
@@ -337,7 +338,7 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
             kpi_count += 1
 
         result_keys = [
-            key for key in st.session_state.keys()
+            key for key in sorted(st.session_state.keys(), key=str)  # Streamlit's own order is random.
             if not str(key).startswith(("_", "password", "token", "secret", "otp"))
             and any(term in str(key).lower() for term in ("result", "forecast", "optimization", "model", "schedule", "prediction"))
         ]
@@ -779,8 +780,8 @@ def _export_bundle(project: dict[str, Any], nodes: pd.DataFrame, edges: pd.DataF
     }
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("project.json", json.dumps(project, indent=2, default=str).encode("utf-8"))
-        zf.writestr("digital_thread_nodes.csv", nodes.to_csv(index=False).encode("utf-8"))
-        zf.writestr("digital_thread_edges.csv", edges.to_csv(index=False).encode("utf-8"))
+        zf.writestr("digital_thread_nodes.csv", safe_csv(nodes, index=False).encode("utf-8"))
+        zf.writestr("digital_thread_edges.csv", safe_csv(edges, index=False).encode("utf-8"))
         zf.writestr("manifest.json", json.dumps(manifest, indent=2).encode("utf-8"))
     return buf.getvalue()
 

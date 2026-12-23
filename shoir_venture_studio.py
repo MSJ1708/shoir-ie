@@ -16,6 +16,7 @@ import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from shoir_lineage import activate_dataset
 from shoir_records import connect_records
 
 import numpy as np
@@ -1241,17 +1242,13 @@ def _render_demo(owner:str)->None:
     st.progress((step_index + 1) / len(DEMO_STORY))
     st.info(f"**{timebox} · {title}**\n\n{narrative}")
     if st.button("🚀 Load deterministic demo into Shoir-IE", type="primary", use_container_width=True, key="venture_demo_load"):
-        st.session_state["universal_active_dataset"] = data["clean"].copy()
-        st.session_state["industrial_workbook_current_df"] = data["clean"].copy()
+        activate_dataset(st.session_state, data["clean"], source="Deterministic Venture Demo · seed 2026", status="DEMO", source_key="demo", version="demo-2026")
         st.session_state["copilot_workbook"] = {
             "DEMO_RAW": data["raw"].copy(),
             "DEMO_CLEAN": data["clean"].copy(),
             "DEMO_FLOW": data["flow"].copy(),
             "DEMO_SCENARIOS": data["scenarios"].copy(),
         }
-        st.session_state["shoir_data_status"] = "DEMO"
-        st.session_state["shoir_data_source"] = "Deterministic Venture Demo · seed 2026"
-        st.session_state["shoir_data_version"] = "demo-2026"
         track_event(owner, "demo_loaded", "End-to-End Demo Mode", details={"seed": 2026, "rows": int(len(data["clean"]))})
         st.success("Deterministic demo is loaded into the shared Shoir-IE workspace. Open Industrial Workbook next to continue the story.")
     tabs=st.tabs(["Raw Excel","Data Quality","Industrial Workbook","Facility / Flow","Engineering","Scenario","ROI / Report"])

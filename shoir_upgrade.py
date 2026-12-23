@@ -11,6 +11,10 @@ from typing import Any, Iterable, Optional, Tuple, Sequence
 import pandas as pd
 import numpy as np
 
+from shoir_safe_export import chart_text, excel_writer
+from shoir_search import method_note, recommend
+from shoir_tier_capabilities import MODULE_REQUIREMENTS
+
 EXCEL_FUNCTIONS = [
     ("TRIM", "Remove leading/trailing spaces and collapse repeated spaces."),
     ("CLEAN", "Remove non-printing control characters."),
@@ -305,7 +309,7 @@ def _excel_column_width(series: pd.Series, header: Any) -> int:
 def build_excel_report(title: str, tables: Iterable[Tuple[str,pd.DataFrame]], figures=None, audit=None, function_reference=True) -> bytes:
     figures=figures or []; audit=audit or []
     buf=io.BytesIO()
-    with pd.ExcelWriter(buf,engine="xlsxwriter") as writer:
+    with excel_writer(buf) as writer:
         workbook=writer.book
         title_fmt=workbook.add_format({"bold":True,"font_size":18,"font_color":"1E3A8A"})
         subtitle_fmt=workbook.add_format({"italic":True,"font_color":"64748B"})
@@ -327,8 +331,8 @@ def build_excel_report(title: str, tables: Iterable[Tuple[str,pd.DataFrame]], fi
                 chart=workbook.add_chart({"type":"column"})
                 for col_idx in numeric_cols:
                     chart.add_series({"name":[safe_name,3,col_idx],"categories":[safe_name,4,0,3+len(safe),0],"values":[safe_name,4,col_idx,3+len(safe),col_idx]})
-                chart.set_title({"name":f"{safe_name} — Numeric Metrics"})
-                chart.set_x_axis({"name":str(safe.columns[0])})
+                chart.set_title({"name":chart_text(f"{safe_name} — Numeric Metrics")})
+                chart.set_x_axis({"name":chart_text(safe.columns[0])})
                 chart.set_y_axis({"name":"Value"})
                 chart.set_legend({"position":"bottom"})
                 ws.insert_chart(3,len(safe.columns)+2,chart,{"x_scale":1.25,"y_scale":1.1})
@@ -369,33 +373,14 @@ def build_workbook_bundle(title: str, tables: Iterable[Tuple[str,pd.DataFrame]],
     return bundle.getvalue()
 
 def copilot_module_recommendation(prompt: str) -> str:
-    p=str(prompt or "").lower()
-    rules=[
-        (["kpi studio","kpi formula","calculate kpi","oee","otif","fpy"],"KPI Studio","Enterprise"),
-        (["method","equation","which method","which technique","ie formula"],"Engineering Methods & Equation Library","Enterprise"),
-        (["compare","comparison","delta","difference between scenarios"],"Compare Anything","Enterprise"),
-        (["scenario version","scenario git","branch scenario","baseline version"],"Scenario Git","Enterprise"),
-        (["process mining","process variant","conformance","event log"],"Process Mining & Conformance","Enterprise"),
-        (["drift","data drift","model drift","psi","distribution shift"],"Model & Data Drift Monitor","Enterprise"),
-        (["verify decision","predicted vs actual","prediction error","decision verification"],"Decision Verification","Enterprise"),
-        (["dmaic","a3","continuous improvement","define measure analyze improve control"],"DMAIC / A3 Continuous Improvement","Enterprise"),
-        (["template","starter model","industrial template"],"Industrial Template Library","Enterprise"),
-        (["platform health","diagnostics","runtime health","system health"],"Platform Health & Diagnostics","Enterprise"),
-        (["forecast","seasonality","promotion","weather","macro"],"Advanced ML Demand Forecasting","Enterprise"),
-        (["monte carlo","stochastic","uncertainty","lead time variance","disruption"],"Stochastic & Monte Carlo Risk Modeling","Enterprise"),
-        (["sap","oracle","erp","wms","api connector"],"ERP & WMS API Connectors","Enterprise"),
-        (["multi echelon","meio"],"MEIO Matrix","Mid-Tier Pro"),
-        (["carbon","esg","emissions"],"Carbon Accounting","Mid-Tier Pro"),
-        (["scenario compare","scenario version","baseline vs"],"Scenario Versioning","Mid-Tier Pro"),
-        (["workspace","rbac","team access","role based"],"Team Workspaces & RBAC","Enterprise"),
-        (["board report","executive report","powerpoint","pdf report"],"Executive Report Center","Enterprise"),
-        (["queue simulation","discrete event","machine starvation","des canvas"],"Interactive DES Simulation Canvas","Enterprise"),
-        (["predictive maintenance","remaining useful life","rul","machine failure"],"Predictive Maintenance Digital Twin","Enterprise"),
-        (["currency","multi currency","trade compliance"],"Localization & Multi-Currency","Mid-Tier Pro"),
-        (["excel","spreadsheet","workbook","csv","clean table"],"Excel Data Cleaning & Import","Starter"),
-    ]
-    for keys,module,tier in rules:
-        if any(k in p for k in keys):
-            return f"Recommended module: **{module}**. Required tier: **{tier}**."
-    return "I need a little more detail about the outcome you want. Describe the data or decision you are trying to improve."
+    """Name the module that fits the request and the plan it needs, or say that none matches."""
+    module = recommend(prompt)
+    note = method_note(prompt)
+    if module is None:
+        return " ".join(filter(None, (
+            "No module matches this request.", note,
+            "Name the calculation or problem, for example OEE, line balancing or late suppliers.",
+        )))
+    # app.py reads the plan from the text after "Required tier:", so the plan comes last and has no markup.
+    return " ".join(filter(None, (f"Recommended module: **{module}**.", note, f"Required tier: {MODULE_REQUIREMENTS[module]}.")))
 

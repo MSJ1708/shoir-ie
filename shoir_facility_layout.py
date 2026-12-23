@@ -18,6 +18,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_safe_export import excel_writer, safe_csv
 
 
 DB_PATH = "enterprise_full_workspace.db"
@@ -854,7 +855,7 @@ def _import_data(
 
 def _export_workbook(depts: pd.DataFrame, flows: pd.DataFrame, slp: pd.DataFrame) -> bytes:
     out = io.BytesIO()
-    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+    with excel_writer(out) as writer:
         depts.to_excel(writer, index=False, sheet_name="Departments")
         flows.to_excel(writer, index=False, sheet_name="From_To_Flows")
         slp.to_excel(writer, index=False, sheet_name="SLP_Relationships")
@@ -1129,7 +1130,7 @@ def render_facility_layout(tier: str, username: str) -> None:
         st.markdown("#### Export current facility model")
         export=_export_workbook(depts,flows,slp)
         st.download_button("📥 Download Facility Model Workbook",data=export,file_name="shoir_ie_facility_layout.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="fl_export_workbook")
-        st.download_button("📄 Download From-To CSV",data=flows.to_csv(index=False).encode("utf-8"),file_name="facility_from_to.csv",mime="text/csv",use_container_width=True,key="fl_export_fromto")
+        st.download_button("📄 Download From-To CSV",data=safe_csv(flows, index=False).encode("utf-8"),file_name="facility_from_to.csv",mime="text/csv",use_container_width=True,key="fl_export_fromto")
         st.caption("The workbook contains Departments, From_To_Flows, SLP_Relationships and SLP_Matrix sheets.")
 
     # Keep the legacy state contract synchronized for older modules that read it.

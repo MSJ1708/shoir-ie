@@ -32,3 +32,19 @@ The 96 names are confirmed source catalog and subscription-feature declarations,
 ## Machine-readable module inventory
 
 See [`MODULE_TIER_INVENTORY.csv`](MODULE_TIER_INVENTORY.csv) for the full 96-name source-level inventory, the currently declared minimum subscription tier, which app tier list first introduces each name, the catalog source(s), and the authenticated-browser status. Every row intentionally remains `UNVERIFIED` for authenticated module walkthroughs until the per-module browser and functional matrix is actually completed. The regression suite checks that this inventory stays synchronized with the source catalog and tier lists.
+
+## One set of rules
+
+`shoir_tier_capabilities.py` holds the plan names, prices and rules. The application, the Workbench, the tool registry
+and the Copilot all call `tier_allows()` there. The account service keeps its own list of plans that can be requested
+(`isPlanOnSale` in `supabase/functions/shoir-persistence/security.ts`), and a test compares the two lists.
+
+- Base plans are cumulative. The Research Pack is stored after the base plan, for example
+  `Enterprise Tier ($199) + Research Pack ($30 add-on)`, so buying it no longer replaces the base plan.
+- A plan name is compared whole. A name that is not known gives Starter access.
+- An account that still holds only `Research Pack ($30 add-on)` comes from an earlier release, which stored the pack in
+  place of the base plan and opened everything up to Enterprise. That customer keeps this access until the paid period
+  ends (`plan_at_sign_in`). The renewal form then asks for a base plan.
+
+Before deployment, list the stored plan names (`select tier, count(*) from shoir_accounts group by tier`) and confirm
+that each one is in `_PLAN_NAMES`. An unlisted name would fall back to Starter.

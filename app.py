@@ -18,17 +18,21 @@ from streamlit_folium import st_folium
 import sqlite3
 import json
 import datetime
-import random
+import secrets
 import string
+from urllib.parse import quote, urlencode
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 import hashlib
+import shlex
 import base64
+import io
 import re
 import html
 import time
+import zipfile
 import smtplib
 from email.message import EmailMessage
 import os
@@ -38,42 +42,28 @@ from PIL import Image
 from scipy import stats
 from shoir_table_checks import duplicated_rows
 from shoir_upgrade import (align_imported_table, clean_dataframe, build_excel_report, build_workbook_bundle, read_uploaded_workbook, apply_excel_function, EXCEL_FUNCTIONS, copilot_module_recommendation)
+from shoir_safe_export import excel_writer, safe_csv
 from industrial_platform import PLATFORM_CATALOG, render_module as render_industrial_module, ml_demand_forecast, slotting_velocity_match, tier_allows as platform_tier_allows
 from industrial_operating_system import render_industrial_operating_system
-from industrial_experience import COPILOT_TOOLS, ensure_experience_db, feature_stats, load_research_protocol, list_research_studies, register_research_run, log_copilot_action, benchmark_duration
+from industrial_experience import ensure_experience_db, feature_stats, load_research_protocol, list_research_studies, register_research_run, log_copilot_action, benchmark_duration
 from research_experiment_engine import apply_evidence_conflict
 from industrial_excellence_hub import render_platform_excellence_hub
 from workspace_persistence import ensure_workspace_state_db, save_user_workspace
-from workspace_recovery import StatusRibbon, restore_after_sign_in, save_and_report, sign_out, sign_out_requested
+from workspace_recovery import (
+    StatusRibbon,
+    render_earlier_versions,
+    restore_after_sign_in,
+    save_and_report,
+    sign_out,
+    sign_out_requested,
+)
 from shoir_visual_system import apply_shoir_design_system
 from shoir_live_visuals import discover_visual_tables
 from shoir_module_parity import render_universal_module_parity
-# Startup compatibility guard: if Streamlit Cloud is pinned to a stale commit where the
-# tier-helper module or one of its public names is absent, the app still boots. The
-# canonical tier policy remains in industrial_platform.py and the shared helper when present.
-try:
-    from shoir_tier_capabilities import MODULE_EXPLORER_TIERS, unique_modules
-except ImportError:
-    MODULE_EXPLORER_TIERS = (
-        "All capabilities",
-        "Starter",
-        "Mid-Tier Pro",
-        "Professional",
-        "Enterprise",
-        "Enterprise Plus",
-        "Research Pack",
-    )
-
-    def unique_modules(modules):
-        """Fallback de-duplicator used only if the tier helper cannot be imported."""
-        seen = set()
-        result = []
-        for module in modules:
-            label = str(module or "").strip()
-            if label and label not in seen:
-                seen.add(label)
-                result.append(label)
-        return result
+from shoir_tier_capabilities import (
+    MODULE_EXPLORER_TIERS, PLAN_LABELS, PLAN_PRICES, RESEARCH_PACK, RESEARCH_PACK_PRICE, normalize_tier, plan_at_sign_in, plan_label, plan_parts,
+    tier_allows, unique_modules,
+)
 from shoir_copilot_orchestrator import build_workflow_plan, recommend_module, run_orchestration, stage_copilot_decision, resolve_chat_tool_route
 from shoir_digital_thread import render_global_project_digital_thread
 from shoir_enterprise_services import render_enterprise_bridge
@@ -133,6 +123,8 @@ for _durable_store_export in _DURABLE_STORE_REQUIRED_EXPORTS:
         _durable_account_store, _durable_store_export
     )
 
+from durable_account_store import edge_change_password, sign_in_problem, visitor_id
+
 # Referral summaries are an optional extension, not a prerequisite for sign-in.
 # Streamlit can briefly retain an older imported persistence module during a
 # hot reload. Reuse its Edge caller when possible; otherwise fail only the
@@ -176,11 +168,27 @@ from shoir_enterprise_layer import (
     build_research_paper_bundle,
 )
 from shoir_unified_product import render_unified_workspace, render_global_product_dock, copilot_context
-from shoir_application_shell import SHELL_VERSION, render_application_shell, render_shell_surface, render_post_module_context, shell_health_snapshot
+from shoir_ai_client import ask_model, conversation
+from shoir_application_shell import ACCOUNT_PAGES, SHELL_VERSION, open_module, render_application_shell, render_shell_surface, render_post_module_context, shell_health_snapshot
+from shoir_search import find_modules
 from shoir_adoption_engine import render_adoption_center
 from shoir_universal_engine import render_universal_engine_surface, postflight_contract
 from shoir_commercial import render_module_enrichment
 from shoir_value_evidence import render_value_pulse, ensure_value_evidence_db, result_button_should_track, begin_result_timer, render_value_receipt
+
+
+def choose_plan(current: object, key: str) -> str | None:
+    """Ask for a base plan and, separately, the Research Pack. Return the plan label, or None without a base plan."""
+    base, research_pack = plan_parts(current)
+    plans = list(PLAN_LABELS)
+    chosen = st.selectbox(
+        "Base plan", plans, index=plans.index(base) if current else None, format_func=PLAN_LABELS.get,
+        placeholder="Choose a base plan", key=f"{key}_plan",
+    )
+    if not current:
+        st.caption("Your account names the Research Pack without a base plan. Choose the base plan to renew with.")
+    add_on = st.checkbox(f"Add the Research Pack (+${RESEARCH_PACK_PRICE})", value=research_pack or not current, key=f"{key}_research")
+    return plan_label(chosen, add_on) if chosen else None
 
 
 def _encode_renewal_proof(uploaded_file):
@@ -272,6 +280,8 @@ def _shoir_module_stop():
     save_and_report(globals().get("_workspace_ribbon"))
     st.stop()
 from shoir_venture_studio import render_venture_studio
+import shoir_app_calculations as calc
+from shoir_target_engines import analyze_mm1_queue, plan_inventory_policy, simulate_mm1_discrete_event
 from shoir_160 import init_160_platform, render_160_command_center
 from shoir_enterprise_ops import (
     render_digital_twin_extension, render_control_tower_extension,
@@ -571,14 +581,13 @@ def init_db():
             except sqlite3.OperationalError:
                 pass
 
-        # 8. System Settings Table (Stores global free-mode toggle)
+        # 8. System Settings Table
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS system_settings (
                 key TEXT PRIMARY KEY,
                 value TEXT
             )
         """)
-        cursor.execute("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('free_mode', 'off')")
 
         # 9. SECURITY: Login Attempts Table - backs the rate limiter below.
         # Stored in the database (not st.session_state) so a lockout can't
@@ -693,16 +702,18 @@ def verify_password(stored, provided):
     # Legacy plaintext row from before hashing was added
     return (stored == provided), (stored == provided)
 
+def _sign_in_key(username):
+    # Failures count for one account from one address. Counted for the account alone, anyone could lock its owner out.
+    return f"{username.strip().lower()}|{visitor_id()}"
+
 def is_login_rate_limited(username, max_attempts=5, window_minutes=10):
-    """SECURITY: basic brute-force throttle. Blocks further sign-in
-    attempts for a username after too many failures in a short window.
-    Backed by the login_attempts table (survives across tabs/sessions)."""
+    """Stop guessing after too many refused passwords in a short time. The account service keeps its own limits."""
     try:
         conn = sqlite3.connect("enterprise_full_workspace.db")
         cursor = conn.cursor()
         cursor.execute(
             "SELECT COUNT(*) FROM login_attempts WHERE LOWER(username) = ? AND success = 0 AND attempted_at > datetime('now', ?)",
-            (username.strip().lower(), f"-{window_minutes} minutes")
+            (_sign_in_key(username), f"-{window_minutes} minutes")
         )
         count = cursor.fetchone()[0]
         conn.close()
@@ -716,7 +727,7 @@ def record_login_attempt(username, success):
         cursor = conn.cursor()
         cursor.execute(
             "INSERT INTO login_attempts (username, success, attempted_at) VALUES (?, ?, datetime('now'))",
-            (username.strip().lower(), 1 if success else 0)
+            (_sign_in_key(username), 1 if success else 0)
         )
         conn.commit()
         conn.close()
@@ -762,6 +773,7 @@ def local_account_exists(username):
 # name below for that entity's registered name.
 # =====================================================================
 TERMS_VERSION = "2026-10-21-beta-v1"
+SUPPORT_EMAIL = "shoirtheagent@gmail.com"  # Also named in the legal notices below.
 PRIVACY_POLICY_VERSION = "2026-10-21-v1"
 REFUND_POLICY_VERSION = "2026-10-23-v2"
 COOKIE_POLICY_VERSION = "2026-10-21-v1"
@@ -905,7 +917,7 @@ MODULE_CATALOG = [
      "when": "You want to see how stock levels moved over time and catch a stockout or overstock pattern before it repeats.",
      "example": "Scrub through 90 days of SKU-level inventory like a video timeline. Spot that SKU-B204 hit zero stock every third Tuesday - a reorder-point fix that's invisible in a static end-of-month report."},
     {"tier": "Starter", "category": "Core Optimization", "name": "Core IE Tools",
-     "when": "You need fast, textbook-grade calculations - EOQ, line balancing, time studies - without building a spreadsheet from scratch.",
+     "when": "You need fast, textbook-grade calculations - order quantities and OEE - without building a spreadsheet from scratch.",
      "example": "Enter annual demand of 12,000 units, ordering cost $50, holding cost $2/unit: get the Economic Order Quantity and reorder point instantly, cited against the standard IE formula."},
     {"tier": "Starter", "category": "Platform", "name": "Subscriptions",
      "when": "You need to see your own plan, tier, and ticket status at a glance.",
@@ -928,29 +940,29 @@ MODULE_CATALOG = [
      "when": "You need a defensible carbon-footprint number for a network decision, not a guess.",
      "example": "Compare two routing plans and see \"Plan A: 4,200 kg CO2e/month vs Plan B: 3,650 kg CO2e/month\" alongside the cost difference, so sustainability and cost trade off transparently in the same decision."},
     {"tier": "Mid-Tier Pro", "category": "Digital Twin", "name": "IoT Digital Twin",
-     "when": "You want a live, visual mirror of equipment or facility status instead of walking the floor to check.",
-     "example": "Watch simulated sensor feeds for temperature, vibration, and throughput update in real time on a facility map, catching a drift before it becomes a breakdown."},
+     "when": "You keep a list of sensors and want to see at a glance which readings are outside their limits.",
+     "example": "Type or paste readings for five sensors with their limits, and see that the cold store is warmer than it should be. No sensor is connected to the app."},
     {"tier": "Mid-Tier Pro", "category": "Inventory", "name": "MEIO Matrix",
      "when": "You're carrying safety stock at every echelon (retail, regional DC, central warehouse) and suspect you're over-stocking somewhere.",
-     "example": "Run multi-echelon inventory optimization across 3 tiers and 16 nodes; get back the safety stock level that hits your service target with less total inventory tied up than flat, node-by-node buffers."},
+     "example": "Enter lead time and demand variation for 3 tiers and 16 nodes, choose a 95% service level, and get the safety stock for each node and in total. Each tier is calculated on its own."},
     {"tier": "Mid-Tier Pro", "category": "Facilities", "name": "Slotting & Gantt",
      "when": "You need to decide where each SKU lives in the warehouse, and schedule the crew to move them.",
      "example": "Reslot your top 50 fast-movers into Zone A, generate a Gantt chart for the 2-day re-slotting project, and hand pickers a floor plan that cuts average pick-path distance."},
     {"tier": "Mid-Tier Pro", "category": "Logistics", "name": "Fleet Routing",
-     "when": "You're dispatching multiple vehicles to multiple stops and want the shortest, lowest-cost route set, not a driver's best guess.",
-     "example": "Route 4 trucks to 22 delivery stops across the city; get back an optimized route per truck with total distance and estimated fuel cost, cutting a route planner's job from an hour to seconds."},
+     "when": "You want one list of your vehicles with their capacity and status, and a map of your depots and hubs.",
+     "example": "Keep the status of 4 trucks up to date and see your warehouses on the map. This module does not calculate routes."},
     {"tier": "Mid-Tier Pro", "category": "Facilities", "name": "Warehouse Heatmap",
      "when": "You want to see congestion and travel-density visually, not infer it from a spreadsheet of pick times.",
-     "example": "Generate a heatmap of your warehouse floor from a day's pick data and immediately spot the aisle everyone bottlenecks through at 10am."},
+     "example": "Paste a day's pick counts by aisle and rack and see which locations are picked most."},
     {"tier": "Mid-Tier Pro", "category": "Risk", "name": "Supplier Risk Matrix",
-     "when": "You have suppliers you depend on and need to know which ones are actually a concentration risk.",
-     "example": "Score 12 suppliers on lead-time variability and single-source dependency; the matrix flags the 2 suppliers responsible for 60% of your critical-component risk, so you know exactly who to dual-source first."},
+     "when": "You need to compare suppliers on more than price.",
+     "example": "Rank your suppliers on unit cost, lead time, carbon and geopolitical risk with your own weights, and see how the order changes when you change a weight."},
     {"tier": "Mid-Tier Pro", "category": "Risk", "name": "Scenarios",
      "when": "You want to stress-test a plan against \"what if demand jumps 20%\" before it actually happens.",
-     "example": "Run your network plan against a demand-surge scenario and a supplier-outage scenario side by side, and see which of your two candidate network designs holds up better under both."},
+     "example": "Score a plan and your baseline on cost, carbon, risk, service and lead time, with your own weights, and compare them side by side."},
     {"tier": "Mid-Tier Pro", "category": "Logistics", "name": "AGV Fleet Dispatcher",
-     "when": "You're coordinating automated guided vehicles inside a facility and need to avoid collisions and idle time.",
-     "example": "Simulate 6 AGVs serving 3 pick stations; the dispatcher assigns tasks to minimize wait time and shows you the utilization rate per vehicle."},
+     "when": "You're planning automated guided vehicles inside a facility and want to try a layout and task list first.",
+     "example": "Place stations and vehicles on a grid, list the tasks and step a simple simulation. It is not connected to real vehicles and does not prevent collisions."},
     {"tier": "Mid-Tier Pro", "category": "Network Design", "name": "Geospatial Network Designer",
      "when": "You're deciding where a new facility should physically go, on a real map, not an abstract grid.",
      "example": "Drop candidate sites on an interactive map of your service region and see drive-time coverage circles update live as you move a pin."},
@@ -975,8 +987,8 @@ MODULE_CATALOG = [
      "when": "You want a plain-language engineering assistant that works inside the tools included in your package.",
      "example": "Ask Shoir-IE to clean a workbook, explain an IE method, inspect your available data, or run a Starter-tier action; package-gated tools remain locked."},
     {"tier": "Enterprise", "category": "Platform", "name": "FastAPI Gateway",
-     "when": "You want to see how your operations data could be exposed as an API for other systems to consume.",
-     "example": "Review a simulated live-traffic dashboard showing request volume and latency for the kind of endpoints (e.g. GET /optimize, GET /inventory) a real integration would use."},
+     "when": "You're connecting your own API and want a correct request to start from.",
+     "example": "Fill in the address and the inputs of an endpoint and copy the finished curl command. The app sends no request itself."},
     {"tier": "Enterprise", "category": "Risk & Simulation", "name": "Monte Carlo Sim",
      "when": "You want a realistic RANGE of outcomes, not one single point estimate, because real demand is never exactly the forecast.",
      "example": "Run 10,000 simulated demand scenarios against your safety stock policy and get \"92% chance of no stockout\" instead of a single misleadingly-precise number."},
@@ -984,20 +996,20 @@ MODULE_CATALOG = [
      "when": "You need to know which input actually moves your result, before you spend a week collecting better data for the wrong variable.",
      "example": "Vary fuel cost, demand, and labor rate one at a time against your network cost model; find out demand swings your total cost 3x more than fuel does, so that's where forecasting effort should go."},
     {"tier": "Enterprise", "category": "AI & Automation", "name": "Webhook Alerts",
-     "when": "You want to be notified the moment something crosses a threshold, instead of discovering it in next week's report.",
-     "example": "Set a webhook for \"safety stock below reorder point\"; the moment a simulated run crosses that line, an alert fires - the same pattern a real Slack/email integration would use."},
+     "when": "You want a ready-made alert message for Slack, Teams or another webhook.",
+     "example": "Choose \"Stockout Risk Breached\", add the details and copy the JSON body into your own tool. The app does not send alerts."},
     {"tier": "Enterprise", "category": "AI & Automation", "name": "Agentic Workflows",
-     "when": "You have a multi-step process (check inventory → flag shortfall → draft purchase order) you want chained together instead of run one click at a time.",
-     "example": "Define a 3-step workflow - check stock, evaluate against reorder point, generate a draft PO - and run it as one action instead of three separate manual steps."},
+     "when": "You have a multi-step process (check inventory → flag shortfall → draft purchase order) you want written down before you automate it.",
+     "example": "Write a 3-step workflow with the module and the approver for each step, and export it. The app does not run the steps for you."},
     {"tier": "Enterprise", "category": "Operations", "name": "Control Tower",
      "when": "You're managing multiple sites/projects and need one screen that shows everything at once, not five browser tabs.",
      "example": "See warehouse status, fleet status, and active alerts across your whole network on a single dashboard, so a problem in any one location is visible immediately, not discovered a day later."},
     {"tier": "Enterprise", "category": "Trust & Security", "name": "Cryptographic Ledger",
-     "when": "You need to prove that a record (an approval, a result, a decision) hasn't been altered after the fact.",
-     "example": "Every entry gets a cryptographic hash chained to the one before it - if anyone edits a past record, the chain breaks and is instantly detectable, which matters for audit trails and compliance evidence."},
+     "when": "You need to notice when a record in a list was changed after it was written.",
+     "example": "Every entry gets a cryptographic hash chained to the one before it - if someone edits a past record, the hashes no longer match and the page shows which record. Keep a copy of the last hash elsewhere."},
     {"tier": "Enterprise", "category": "Operations", "name": "Predictive Maintenance Hub",
      "when": "You'd rather fix equipment before it breaks than after.",
-     "example": "Feed in simulated vibration/temperature trends for a machine; get a predicted \"maintenance recommended within 12 days\" flag instead of waiting for a breakdown to schedule the fix."},
+     "example": "Enter vibration readings from your inspection rounds and see how many days remain until the trend line reaches your alarm limit."},
     {"tier": "Enterprise", "category": "Human Factors", "name": "Human Factors & Ergonomics (NIOSH)",
      "when": "You need to know if a manual lifting task is actually safe, using the real NIOSH lifting equation, not a guess.",
      "example": "Enter the load weight, lift height, and frequency for a packing station; get the NIOSH Recommended Weight Limit and Lifting Index back, flagging exactly which tasks need redesign before an injury does it for you."},
@@ -1028,84 +1040,80 @@ MODULE_CATALOG = [
      "when": "A simple linear fit isn't good enough and you need multivariate, polynomial, or robust regression with real diagnostics.",
      "example": "Regress cycle time against 5 process variables at once; get coefficients, R², and residual diagnostics that tell you whether the model is actually trustworthy, not just a fitted line."},
     {"tier": "Research Pack", "category": "Research Authoring", "name": "Live Reproducible Paper Canvas",
-     "when": "You want your paper's figures and results to update automatically when your underlying data changes, instead of manually re-exporting charts every revision.",
-     "example": "Change one input parameter and watch every figure and statistic in your draft paper recompute live - no more finding a stale chart three revisions after the data changed."},
+     "when": "You want a figure that you can rebuild from its inputs instead of a chart you can no longer trace.",
+     "example": "Change the demand or holding cost of one inventory model, watch the chart update, and export the data, the inputs and the file's SHA-256 hash."},
     {"tier": "Research Pack", "category": "Paper-to-Simulation Pipeline", "name": "Paper-to-Simulation Auto-Engine",
-     "when": "You have a published model described in a paper and want to actually run it, not just read about it.",
-     "example": "Point it at a paper describing an inventory policy; it extracts the model structure and stands up a runnable simulation of it, turning a week of re-implementation into a starting point you can test immediately."},
+     "when": "You have an inventory paper and want to run its reorder-point model with your own numbers.",
+     "example": "Type in the demand, lead time and costs from the paper; get the order quantity, safety stock and reorder point, a 60-day simulation and a script. The app does not read the paper for you."},
     {"tier": "Research Pack", "category": "Paper-to-Simulation Pipeline", "name": "Automated Theory-to-Code Formalizer",
-     "when": "You've derived a model on paper and need it turned into working code without manually translating every equation.",
-     "example": "Feed in a queuing model's equations; get back a runnable Python implementation, so validating the theory against real data starts in minutes, not after a day of manual coding."},
+     "when": "You have a cost model and want it in a modeling language without typing the syntax.",
+     "example": "Fill in items, costs, limits and the required total, and get the model as PuLP, Pyomo, Gurobi, OR-Tools, CVXPY, JuMP or AMPL code and as LaTeX."},
     {"tier": "Research Pack", "category": "Paper-to-Simulation Pipeline", "name": "Automated Code-to-Formal-Proof Verifier",
-     "when": "You need to know your implementation actually matches your model's mathematical guarantees, not just that it runs without crashing.",
-     "example": "Check an optimization routine against its stated convergence properties, flagging if the code's behavior diverges from what the underlying math promises - the difference between \"it ran\" and \"it's correct.\""},
+     "when": "You want a quick overview of a function's branches, loops and checks before you review it.",
+     "example": "Paste a function and see which conditions it asserts and where. The app does not prove that the conditions hold."},
     {"tier": "Research Pack", "category": "Paper-to-Simulation Pipeline", "name": "Adversarially Stressed Synthetic Industrial Twins",
-     "when": "You want to test a model against deliberately harsh synthetic conditions, not just the friendly average-case data it was built on.",
-     "example": "Generate a synthetic factory twin with intentionally volatile demand and unreliable suppliers, and see whether your policy still holds up - the failure modes a clean dataset would never reveal."},
+     "when": "You want to test a method on deliberately harsh simulated data before you have real data.",
+     "example": "Generate 60 periods of demand and stock with a port closure and panic buying in the periods you choose, and download the data with its settings and seed."},
     {"tier": "Research Pack", "category": "Peer Review & Stress-Testing", "name": "Adversarial AI Peer-Review Swarm",
-     "when": "You want your paper critiqued before a real reviewer does, catching weak claims and gaps in advance.",
-     "example": "Submit a draft methodology section; get back a set of pointed reviewer-style critiques - \"the sample size claim in Section 3 isn't supported by the stated power analysis\" - so you fix it before submission, not after rejection."},
+     "when": "You want to be ready for the questions that referees often ask.",
+     "example": "Work through ten questions on method, statistics, practice and reproducibility, write your answers and export a draft response. No AI reads your paper here."},
     {"tier": "Research Pack", "category": "Peer Review & Stress-Testing", "name": "Adversarial Chaos & Shock Injector",
-     "when": "You want to know how your model breaks, not just how well it performs under normal conditions.",
-     "example": "Inject a sudden 300% demand spike and a simultaneous supplier outage into your simulation; find the exact point your policy stops holding, which is exactly the kind of robustness claim a strong paper needs."},
+     "when": "You want to know how a stock policy copes with a disruption, not just with normal demand.",
+     "example": "Add an 80% demand spike and a supplier outage in the periods you choose, and compare the share of demand met with the same run without them."},
     {"tier": "Research Pack", "category": "Peer Review & Stress-Testing", "name": "Autonomous Parametric Surrogate Swarm",
-     "when": "Your real model is too slow to run thousands of times for sensitivity testing, and you need a fast approximation.",
-     "example": "Build a surrogate model that approximates your full simulation 100x faster, then run the sensitivity sweep that would've taken days in hours instead."},
+     "when": "You have results for several policies and need to know which are worth keeping.",
+     "example": "Enter the cost and risk of six policies and see which ones are beaten on both by another policy."},
     {"tier": "Research Pack", "category": "Advanced Computation Infrastructure", "name": "Real-Time Quantum-Classical Hybrid Optimization Router",
-     "when": "You're exploring whether a quantum-inspired solver actually beats a classical one for your specific problem size, not assuming it does.",
-     "example": "Route the same optimization problem to both a classical MILP solver and a quantum-inspired heuristic, and compare solve time and solution quality side by side, honestly."},
+     "when": "You're exploring quantum optimization and need a small problem in QUBO form with a known answer.",
+     "example": "Enter a 3 x 3 job and machine cost table, download its QUBO matrix and compare your provider's result with the exact answer. No quantum computer is connected."},
     {"tier": "Research Pack", "category": "Advanced Computation Infrastructure", "name": "Decentralized Cryptographic Reproducibility Vault",
-     "when": "You need to prove your published results came from the exact code and data you say they did, months or years later.",
-     "example": "Store a cryptographically-hashed snapshot of your model, data, and results together; anyone (including a reviewer) can verify nothing was altered after publication."},
+     "when": "You want readers to be able to check that they have the same files as you.",
+     "example": "Upload your data and code, get a list of SHA-256 hashes and a small script, and share them with the paper. The script reports any file that has changed."},
     {"tier": "Research Pack", "category": "Advanced Computation Infrastructure", "name": "🔌 Edge-Connected IoT Digital Twin Bridge",
-     "when": "Your research needs to connect a simulation to real sensor hardware, not just simulated inputs.",
-     "example": "Bridge a live (or simulated) sensor feed into your digital twin model, so your research results are grounded in something closer to real operating conditions."},
+     "when": "You're planning to connect sensors to a model and need the tags, limits and alarm rules written down.",
+     "example": "List the gateway, sensor tags and rules, check readings that you type in, and export the plan. The app does not connect to a gateway."},
     {"tier": "Research Pack", "category": "Advanced Computation Infrastructure", "name": "🔌 Universal Cross-Domain Mathematical Isomorphism Engine (UCMIE)",
-     "when": "You suspect a problem in one field (say, queuing theory) is mathematically the same shape as a problem in another (say, epidemiology), and want that connection made explicit.",
-     "example": "Feed in your inventory model's equations; it surfaces a structurally identical model from a different domain, so techniques proven there can be borrowed here instead of reinvented."},
+     "when": "You suspect a problem in one field has the same mathematics as a problem in another and want to write that down.",
+     "example": "Record the analogy, the matching parts and the evidence for it, and export a draft paper outline with a starter script. The app does not search for or prove analogies."},
     {"tier": "Research Pack", "category": "Advanced Computation Infrastructure", "name": "🔄 Autonomous Epistemic Cross-Disciplinary Falsification Matrix (AE-FRESM)",
-     "when": "You want your model's assumptions actively challenged from multiple disciplinary angles, not just accepted.",
-     "example": "Run your model's core assumptions through the matrix and get back which ones would be considered weak or falsifiable by an economist, a statistician, and an ops researcher respectively - a genuinely useful pre-submission gut check."},
+     "when": "You have predictions from a model and measurements to test them against.",
+     "example": "Enter each prediction, the measured value and a tolerance, and see which predictions the data contradicts."},
     {"tier": "Research Pack", "category": "Advanced Computation Infrastructure", "name": "Autonomous Cognitive Operations & Zero-Knowledge Mesh (ACO-ZKMS)",
-     "when": "You need to collaborate on sensitive research data without exposing the underlying raw data itself.",
-     "example": "Verify a collaborator's result meets a claimed statistical threshold without either side having to share their raw dataset - useful when data-sharing agreements are the bottleneck, not the science."},
+     "when": "Two plants could exchange a by-product and need a fair price.",
+     "example": "Enter the supplier's disposal cost, the buyer's cost of new material and the moving cost, and get the price that splits the gain equally. Costs are visible to whoever uses the page."},
     {"tier": "Research Pack", "category": "Advanced Computation Infrastructure", "name": "⚡ ACO-ZKMS Master Engine",
-     "when": "You're running the full zero-knowledge collaboration mesh across a whole research team, not just a single verification.",
-     "example": "Coordinate verification requests across a team of collaborators, each contributing without exposing their private data to the others - the control-panel view of the ACO-ZKMS mesh."},
+     "when": "You want the by-product exchange study under its short name.",
+     "example": "Opens the same page as ACO-ZKMS: a list of plants and by-products, and a price that shares the gain between two of them."},
 ]
 
 TIER_BENEFITS = {
     "Starter": {
-        "price": "$29",
-        "pitch": "The core industrial-engineering toolkit - replace spreadsheet-based network and inventory decisions with solved, defensible answers.",
-        "gain": "What used to take a spreadsheet model and a free afternoon (or a week, for a real MILP network design) now takes minutes, with a mathematically optimal answer instead of a good guess.",
+        "pitch": "The core toolkit: network design with an optimisation solver, order quantities and OEE.",
+        "gain": "Replaces the spreadsheet you would otherwise build for these calculations. Each result shows its inputs and method.",
     },
     "Mid-Tier Pro": {
-        "price": "$79",
-        "pitch": "Adds the day-to-day operations layer - routing, scheduling, quality, and finance - so the whole plant or supply chain runs through one system.",
-        "gain": "Replaces 4-5 separate specialist tools (a routing app, a Six Sigma add-in, a capex spreadsheet, a scheduling board) with one connected workspace, so nothing has to be re-entered twice.",
-    },
-    "Enterprise": {
-        "price": "$199",
-        "pitch": "Adds automation, simulation-under-uncertainty, and a natural-language copilot - built for a team running live operations, not a single analyst running one-off studies.",
-        "gain": "Moves from reactive (find out something broke) to proactive (get warned before it breaks), and from one person driving the tool to a team working off one shared, always-current picture.",
+        "pitch": "Adds day-to-day operations: scheduling, quality, inventory across several sites, warehouse and finance tools.",
+        "gain": "One workspace for these studies, so data entered once can be used in several tools.",
     },
     "Professional": {
-        "price": "Plan details",
-        "pitch": "For engineers who need deeper production, quality, workforce, sustainability and scenario workflows.",
-        "gain": "Use the module catalogue to check each capability and confirm your account's included access before planning a workflow.",
+        "pitch": "Adds deeper production, quality, workforce, sustainability and scenario workflows.",
+        "gain": "Use the module catalogue to check each capability before you plan a workflow.",
+    },
+    "Enterprise": {
+        "pitch": "Adds simulation, workflow steps with approvals, connectors and the engineering copilot.",
+        "gain": "For teams that share studies and records in one account. Connectors need your own systems and credentials.",
     },
     "Enterprise Plus": {
-        "price": "Plan details",
-        "pitch": "Extends the enterprise workspace with advanced copilot, digital-twin and governance capabilities.",
-        "gain": "Use the module catalogue to distinguish available product surfaces from integrations that still require deployment configuration.",
+        "pitch": "Adds the advanced copilot, digital-twin and governance modules.",
+        "gain": "Some integrations need configuration before they work. The module catalogue says which.",
     },
     "Research Pack": {
-        "price": "+$30 add-on",
-        "pitch": "A genuinely research-grade layer on top of Enterprise: statistics, reproducibility, adversarial review, and a paper-to-simulation pipeline built for people who have to defend their results to reviewers, not just to a manager.",
-        "gain": "Cuts the gap between 'I have a model' and 'I have a submittable, defensible, reproducible result' - the adversarial review and falsification tools specifically catch the weaknesses a real peer reviewer would catch, before submission instead of after rejection.",
+        "pitch": "Research tools added to your base plan: statistics, reproducibility records, adversarial review and paper-to-simulation.",
+        "gain": "Helps you prepare a study that a reviewer can check. It does not replace peer review.",
     },
 }
+for _plan, _benefit_text in TIER_BENEFITS.items():
+    _benefit_text["price"] = f"+${RESEARCH_PACK_PRICE} add-on" if _plan == RESEARCH_PACK else f"${PLAN_PRICES[_plan]}"
 
 for _platform_module in PLATFORM_CATALOG:
     if not any(x.get("name") == _platform_module["name"] for x in MODULE_CATALOG):
@@ -1139,10 +1147,9 @@ if not any(x.get("name") == _VENTURE_CATALOG_ENTRY["name"] for x in MODULE_CATAL
 #
 # This version:
 #   1. Tries a real language model first, IF you've added an API key.
-#      To turn this on: add `anthropic` to requirements.txt, then add to
-#      .streamlit/secrets.toml:
-#        [anthropic]
-#        API-key value should come from the configured secret provider.
+#      The call and its limits are in shoir_ai_client.py. To turn this on: add
+#      `anthropic` to requirements.txt and set `api_key` in the [anthropic]
+#      section of the app's secrets.
 #      That's a real per-request cost billed to your account, so it's
 #      opt-in, not switched on for you automatically.
 #   2. Without a key, it falls back to real commands grounded in your
@@ -1151,7 +1158,7 @@ if not any(x.get("name") == _VENTURE_CATALOG_ENTRY["name"] for x in MODULE_CATAL
 # =====================================================================
 def get_copilot_response(prompt, history):
     # Package policy is evaluated before any model call or executable fallback.
-    from shoir_tier_capabilities import copilot_capabilities, copilot_gate, normalize_tier
+    from shoir_tier_capabilities import copilot_capabilities, copilot_gate
     current_tier = normalize_tier(st.session_state.get("user_tier", "Starter Tier"))
     allowed = globals().get("allowed_modules", [])
     capabilities = copilot_capabilities(current_tier, allowed)
@@ -1159,38 +1166,32 @@ def get_copilot_response(prompt, history):
     if gate:
         return gate["message"]
 
-    try:
-        api_key = st.secrets["anthropic"]["api_key"]
-        import anthropic
-        client = anthropic.Anthropic(api_key=api_key)
-        system_prompt = (
-            "You are the Shoir-IE Copilot, embedded in an industrial engineering and "
-            "operations research platform covering MILP/optimization, inventory, supply chain, APS/MES, "
-            "facility layout, quality/reliability, simulation, digital twins, sustainability, economics, "
-            "workforce, KPI Studio, engineering methods/equations, scenario versioning, process mining, "
-            "drift monitoring, decision verification, DMAIC/A3, templates, platform diagnostics and ShadowShift — Micro-Loss & Recovery Intelligence. "
-            "Use ShadowShift for recording interruption and recovery separately, comparing observed loss patterns, ranking evidence gaps, registering small experiments and exporting traceable study snapshots. Clearly separate measured observations from projected shift or annual exposure and scenario-only stress; never present estimates as verified savings or a hypothesis as causal proof. "
-            "Use the shared Platform Excellence layer as part of your operating context. " + copilot_context() + " Available governed Copilot tools are: " + ", ".join(t[0] for t in COPILOT_TOOLS) + ". " 
-            "Recommend the most relevant existing module or workflow from the live platform catalog. "
-            "Prefer validation, explainability, scenario analysis and auditable exports before action. "
-            "Be concise and concrete. You may explain general concepts across industrial engineering, but you "
-            "must not claim to execute a package-gated capability. Only recommend or execute workflows available "
-            "to the current package. Current package: " + capabilities["tier"] + ". Package-available modules: " +
-            ", ".join(capabilities["modules"]) + ". Research AI is enabled only when can_research is true. "
-            "Never invent numbers, connectivity, model results, citations or data you don't have."
-        )
-        msgs = [{"role": m["role"], "content": m["content"]} for m in history if m["role"] in ("user", "assistant")]
-        msgs.append({"role": "user", "content": prompt})
-        response = client.messages.create(
-            model="claude-sonnet-5",
-            max_tokens=600,
-            system=system_prompt,
-            messages=msgs
-        )
-        return response.content[0].text
-    except Exception:
-        pass  # no key configured, package missing, or the call failed - fall through
+    system_prompt = (
+        "You are the Shoir-IE Copilot, embedded in an industrial engineering and "
+        "operations research platform covering MILP/optimization, inventory, supply chain, APS/MES, "
+        "facility layout, quality/reliability, simulation, digital twins, sustainability, economics, "
+        "workforce, KPI Studio, engineering methods/equations, scenario versioning, process mining, "
+        "drift monitoring, decision verification, DMAIC/A3, templates, platform diagnostics and ShadowShift — Micro-Loss & Recovery Intelligence. "
+        "Use ShadowShift for recording interruption and recovery separately, comparing observed loss patterns, ranking evidence gaps, registering small experiments and exporting traceable study snapshots. Clearly separate measured observations from projected shift or annual exposure and scenario-only stress; never present estimates as verified savings or a hypothesis as causal proof. "
+        "Use the shared Platform Excellence layer as part of your operating context. " + copilot_context() + ""  
+        "Recommend the most relevant existing module or workflow from the live platform catalog. "
+        "Prefer validation, explainability, scenario analysis and auditable exports before action. "
+        "Be concise and concrete. You may explain general concepts across industrial engineering, but you "
+        "have no tools in this chat: you cannot run, open or change anything, so never say that you did. Only recommend "
+        "workflows available to the current package. Current package: " + capabilities["tier"] + ". Package-available modules: " +
+        ", ".join(capabilities["modules"]) + ". Research AI is enabled only when can_research is true. "
+        "Never invent numbers, connectivity, model results, citations or data you don't have."
+    )
+    answer = ask_model(system_prompt, conversation(history, prompt))
+    if answer.text:
+        return answer.text
+    if answer.problem:
+        return f"{answer.problem} This is the built-in reply:\n\n{_built_in_copilot_reply(prompt, capabilities)}"
+    return _built_in_copilot_reply(prompt, capabilities)
 
+
+def _built_in_copilot_reply(prompt, capabilities):
+    """Answer from the data in this session, or say that there is no answer."""
     p = prompt.lower().strip()
 
     # Give ShadowShift useful guidance even when no hosted language model is configured.
@@ -1227,10 +1228,11 @@ def get_copilot_response(prompt, history):
         try:
             customers_tuple = tuple(tuple(sorted(d.items())) for d in st.session_state.customers_list)
             warehouses_tuple = tuple(tuple(sorted(w.items())) for w in st.session_state.warehouses_list)
-            status, cost_val, carbon_val, _ = cached_milp_optimization(customers_tuple, warehouses_tuple, 0.5, 0.3)
+            status, cost_val, carbon_val, _ = solve_network_for_copilot(customers_tuple, warehouses_tuple, 0.5, 0.3)
             return (f"Ran the MILP network optimizer on your current data. Status: **{status}**. "
-                    f"Total cost: **${cost_val:,.2f}**, carbon: **{round(carbon_val):,} kg CO2e**. "
-                    f"Open the MILP Solvers module for the full breakdown.")
+                    f"Total cost of the plan: **${cost_val:,.2f}**, carbon: **{round(carbon_val):,} kg CO2e**, "
+                    f"at $1.25 and 0.22 kg CO2e per unit-km with weights 0.5 for cost and 0.3 for carbon. "
+                    f"Open the MILP Solvers module to change these and see the full breakdown.")
         except Exception as e:
             return f"I tried to run the optimizer but it failed: {e}. Check your data in the MILP Solvers module."
 
@@ -1254,11 +1256,11 @@ def get_copilot_response(prompt, history):
     
     if "safety stock" in p or ("inventory" in p and "stock" in p):
         try:
-            conn = sqlite3.connect("enterprise_full_workspace.db")
-            stock_df = pd.read_sql("SELECT * FROM inventory LIMIT 5", conn)
-            conn.close()
-            if not stock_df.empty:
-                return "Here's what's in your inventory table right now:\n\n" + stock_df.to_markdown(index=False)
+            sized = st.session_state.get("meio_safety_stock")
+            if sized:
+                stock_df = sized["rows"][["Supply Chain Echelon", "Nodes Count", "Safety Stock / Node"]].round(1)
+                return (f"Your last MEIO Matrix run, at a {sized['service_level']:.1f}% service level:\n\n"
+                        + stock_df.to_markdown(index=False))
             return ("I checked - there's no inventory data yet, so I genuinely don't have a safety-stock "
                     "number to give you rather than guess one. Add records via a supply chain module, "
                     "or use the MEIO Matrix module to calculate optimal levels from scratch.")
@@ -1280,7 +1282,7 @@ def get_copilot_response(prompt, history):
 
     if "fleet" in p or "truck" in p or "vehicle" in p:
         fl = st.session_state.get("fleet_list", [])
-        return (f"**{len(fl)} vehicle(s)** in your fleet list. Use Fleet Routing for optimized routes, "
+        return (f"**{len(fl)} vehicle(s)** in your fleet list. Use Fleet Routing to keep their status, "
                 f"or AGV Fleet Dispatcher for automated in-facility vehicles.")
 
     if "tier" in p or "account" in p or "subscription" in p:
@@ -1309,11 +1311,11 @@ def send_tier_email(receiver_email, username, tier_code, tier_name):
             f"Hello {username},\n\n"
             f"Your payment has been manually verified by the administrator.\n"
             f"You have been successfully enrolled in the **{tier_name}**.\n\n"
-            f"Your Exclusive License/Tier Code is: {tier_code}\n\n"
-            f"Log in to your Enterprise Operations Suite account to activate your subscription.\n\n"
-            f"Best regards,\nAEGIS Enterprise Operations Team"
+            f"Your account is active. Sign in to Shoir-IE with your username and password.\n\n"
+            f"Approval reference: {tier_code} (keep it for support questions; you do not need to enter it anywhere)\n\n"
+            f"Best regards,\nShoir-IE"
         )
-        msg["Subject"] = f"Your Enterprise Suite Subscription Code ({tier_name})"
+        msg["Subject"] = f"Your Shoir-IE subscription is active ({tier_name})"
         msg["From"] = st.secrets["email"]["sender_email"]
         msg["To"] = receiver_email
 
@@ -1325,6 +1327,75 @@ def send_tier_email(receiver_email, username, tier_code, tier_name):
     except Exception as e:
         st.error(f"Error sending tier code email: {e}")
         return False
+
+def _editable_table(sample, key, **options):
+    """Table the user can type over. It starts as `sample`; edits survive leaving the page.
+
+    Streamlit drops a data editor's edits when the page is not shown, so the edited table is kept
+    under its own key and becomes the starting table on the next visit.
+    """
+    editor_key, table_key, base_key = f"{key}_editor", f"{key}_table", f"_{key}_base"
+    if editor_key not in st.session_state or base_key not in st.session_state:
+        saved = st.session_state.get(table_key)
+        same_columns = isinstance(saved, pd.DataFrame) and list(saved.columns) == list(sample.columns)
+        st.session_state[base_key] = saved if same_columns else sample
+    options = {"num_rows": "dynamic", "use_container_width": True, "hide_index": True, **options}
+    edited = st.data_editor(st.session_state[base_key], key=editor_key, **options)
+    st.session_state[table_key] = edited
+    return edited
+
+
+def _render_shock_simulation(key, sample_shocks):
+    """Stock with and without the shocks in an editable table, on the same simulated demand."""
+    st.markdown("**Shocks** (starts with sample data). A change of 80 in demand means 80% more, and -100 in supply means nothing arrives.")
+    shocks = _editable_table(
+        pd.DataFrame(sample_shocks, columns=["Shock", "First period", "Last period", "Demand change (%)", "Supply change (%)"]), f"{key}_shocks",
+    )
+    left, middle, right = st.columns(3)
+    with left:
+        periods = st.number_input("Periods", 10, 1000, 60, key=f"{key}_periods")
+        shape = st.selectbox("Demand Distribution", calc.DEMAND_SHAPES, key=f"{key}_shape")
+        seed = st.number_input("Random Seed", 0, 999999, 42, key=f"{key}_seed", help="The same seed and inputs give the same run.")
+    with middle:
+        mean = st.number_input("Mean Demand per Period", 1.0, value=120.0, step=5.0, key=f"{key}_mean")
+        sd = st.number_input("Demand Standard Deviation", 0.0, value=18.0, step=1.0, key=f"{key}_sd", help="Not used for Poisson demand.")
+    with right:
+        stock = st.number_input("Starting Stock", 0.0, value=500.0, step=50.0, key=f"{key}_stock")
+        supply = st.number_input("Supply Arriving per Period", 0.0, value=125.0, step=5.0, key=f"{key}_supply")
+    settings = {"periods": periods, "shape": shape, "mean_demand": mean, "sd_demand": sd, "starting_stock": stock, "supply_per_period": supply, "seed": seed}
+    try:
+        run = calc.simulate_shocks(shocks=shocks.to_dict("records"), **settings)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    served, served_shocked = (100 * (1 - run[f"Unmet demand{end}"].sum() / run[f"Demand{end}"].sum()) if run[f"Demand{end}"].sum() else 100.0 for end in ("", " with shocks"))
+    short, short_shocked = (int((run[f"Unmet demand{end}"] > 0).sum()) for end in ("", " with shocks"))
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Demand Met with Shocks", f"{served_shocked:.1f}%", delta=f"{served:.1f}% without shocks", delta_color="off")
+    m2.metric("Periods with a Shortage", f"{short_shocked} of {periods}", delta=f"{short} without shocks", delta_color="off")
+    m3.metric("Lowest Stock with Shocks", f"{run['Stock with shocks'].min():,.0f}", delta=f"{run['Stock'].min():,.0f} without shocks", delta_color="off")
+    st.line_chart(run.set_index("Period")[["Stock", "Stock with shocks"]])
+    st.caption(
+        "One simulated run, not a forecast. Supply arrives before demand in each period, unmet demand is lost, and overlapping shocks multiply. "
+        "The data is generated from your settings and contains no real records, so no privacy protection is applied or claimed."
+    )
+    with st.expander("View the simulated periods"):
+        st.dataframe(run, use_container_width=True, hide_index=True)
+    st.download_button(
+        "📥 Download Simulated Data and Settings (.zip)",
+        _zip_bundle({"simulated_periods.csv": safe_csv(run, index=False), "settings.json": json.dumps({**settings, "shocks": shocks.to_dict("records"), "note": "Simulated data"}, indent=2, default=str)}),
+        f"{key}_simulation.zip", "application/zip", use_container_width=True, key=f"{key}_export_btn",
+    )
+
+
+def _zip_bundle(files):
+    """Zip archive as bytes from {file name: text or bytes}."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
 
 def log_audit(user, action):
     """Records an entry in the security audit trail.
@@ -1402,18 +1473,16 @@ if "landmarks_list" not in st.session_state:
     ]
 
 if "meio_data" not in st.session_state:
+    # Sample data. The MEIO Matrix page says so next to the table.
     st.session_state.meio_data = [
-        {"Supply Chain Echelon": "Tier 3: Local Retail Hubs", "Nodes Count": 12, "Echelon Lead Time (wks)": 1, "Optimal Safety Stock / Node": 30},
-        {"Supply Chain Echelon": "Tier 2: Regional DCs", "Nodes Count": 3, "Echelon Lead Time (wks)": 3, "Optimal Safety Stock / Node": 90},
-        {"Supply Chain Echelon": "Tier 1: Central Warehouse", "Nodes Count": 1, "Echelon Lead Time (wks)": 6, "Optimal Safety Stock / Node": 223}
+        {"Supply Chain Echelon": "Tier 3: Local Retail Hubs", "Nodes Count": 12, "Echelon Lead Time (wks)": 1.0, "Weekly Demand SD / Node": 30.0},
+        {"Supply Chain Echelon": "Tier 2: Regional DCs", "Nodes Count": 3, "Echelon Lead Time (wks)": 3.0, "Weekly Demand SD / Node": 90.0},
+        {"Supply Chain Echelon": "Tier 1: Central Warehouse", "Nodes Count": 1, "Echelon Lead Time (wks)": 6.0, "Weekly Demand SD / Node": 220.0}
     ]
-
-if "meio_optimized_results" not in st.session_state:
-    st.session_state.meio_optimized_results = None
 
 if "copilot_messages" not in st.session_state:
     st.session_state.copilot_messages = [
-        {"role": "assistant", "content": "Hello! I am your AEGIS AI Logistics Copilot. Ask me to run optimizations, check safety stocks, or modify customer demands in natural language."}
+        {"role": "assistant", "content": "Hello! I am the Shoir-IE Copilot. I can run the network optimizer on your data, read your warehouse, customer, fleet and safety stock records, and help you find the right module."}
     ]
 
 if "authenticated" not in st.session_state:
@@ -1453,25 +1522,8 @@ if not st.session_state.get("authenticated", False):
 # ==========================================
 # AUTHENTICATION & REGISTRATION GATE (FRONT PAGE)
 # ==========================================
-# Check if global free mode is enabled by admin
-try:
-    conn = sqlite3.connect("enterprise_full_workspace.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT value FROM system_settings WHERE key = 'free_mode'")
-    f_row = cursor.fetchone()
-    is_free_mode = (f_row and f_row[0] == 'on')
-    conn.close()
-except Exception:
-    is_free_mode = False
-
-if is_free_mode and not st.session_state.get("current_user"):
-    st.session_state["current_user"] = "Guest Visitor"
-    st.session_state["user_role"] = "Enterprise User"
-    st.session_state["user_tier"] = "Enterprise Tier"
-    st.session_state["authenticated"] = True
-
 # Enforce the explicit 30-day subscription expiry timestamp.
-if st.session_state.get("authenticated") and st.session_state.get("current_user") != "Guest Visitor":
+if st.session_state.get("authenticated"):
     try:
         active_user = st.session_state.get("current_user", "")
         conn = sqlite3.connect("enterprise_full_workspace.db")
@@ -1508,21 +1560,15 @@ if st.session_state.get("renewal_mode") and not st.session_state.get("current_us
     st.caption("Keep your transaction reference and receipt private. Upload only the proof needed to review this subscription request.")
     st.caption("Payment method: STC Pay QR. Scan the code below and enter the payment transaction reference.")
     with st.form("expired_subscription_renewal_form", clear_on_submit=False):
-        _renew_tier = st.selectbox(
-            "Subscription plan",
-            ["Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"],
-            index=(
-                ["Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"].index(st.session_state.get("renewal_tier"))
-                if st.session_state.get("renewal_tier") in ["Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"]
-                else 0
-            ),
-        )
+        _renew_tier = choose_plan(st.session_state.get("renewal_tier"), "expired_renewal")
         _renew_method = "STC Pay (QR)"
         _renew_reference = st.text_input("Transaction / payment reference", key="expired_renewal_reference")
         _renew_receipt = st.file_uploader("Payment receipt (PNG, JPG, JPEG or PDF)", type=["png", "jpg", "jpeg", "pdf"], key="expired_renewal_receipt")
         _renew_submit = st.form_submit_button("Submit renewal request", type="primary")
     if _renew_submit:
-        if not str(_renew_reference or "").strip():
+        if _renew_tier is None:
+            st.warning("Choose a base plan.")
+        elif not str(_renew_reference or "").strip():
             st.warning("Enter the payment transaction/reference. The uploaded receipt is supplementary; the reference is retained with the renewal request for durable review.")
         else:
             try:
@@ -1646,9 +1692,10 @@ if not st.session_state.get("current_user"):
                 # Supabase Edge is the authoritative authentication service.
                 auth = edge_login(signin_user, signin_pass)
                 record_login_attempt(signin_user, True)
-            except Exception:
-                record_login_attempt(signin_user, False)
-                st.error("Invalid username or password. Note: Access requires admin approval and ticket delivery.")
+            except Exception as sign_in_error:
+                if getattr(sign_in_error, "status", None) == 401:
+                    record_login_attempt(signin_user, False)
+                st.error(sign_in_problem(sign_in_error))
                 _shoir_module_stop()
 
             username = str(auth.get("username") or signin_user).strip()
@@ -1667,7 +1714,7 @@ if not st.session_state.get("current_user"):
                     st.session_state["renewal_mode"] = True
                     st.session_state["renewal_session_token"] = renewal_token
                     st.session_state["renewal_username"] = username
-                    st.session_state["renewal_tier"] = tier
+                    st.session_state["renewal_tier"] = None if normalize_tier(tier) == RESEARCH_PACK else tier
                     st.session_state["renewal_email"] = email
                     st.session_state["renewal_expires_at"] = expiry
                     st.rerun()
@@ -1680,7 +1727,8 @@ if not st.session_state.get("current_user"):
                 st.session_state["remote_session_token"] = token
                 st.session_state["current_user"] = username
                 st.session_state["user_role"] = role
-                st.session_state["user_tier"] = tier
+                st.session_state["user_tier"] = plan_at_sign_in(tier)
+                st.session_state["base_plan_missing"] = normalize_tier(tier) == RESEARCH_PACK
                 st.session_state["user_email"] = email
                 st.session_state["subscription_expires_at"] = expiry
                 st.session_state["authenticated"] = True
@@ -1740,7 +1788,8 @@ if not st.session_state.get("current_user"):
     # ------------------------------------------
     with auth_tab2:
         st.subheader("Get Subscription Ticket & Register")
-        reg_tier = st.selectbox("Choose Subscription Tier", ["Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"])
+        reg_tier = st.selectbox("Choose Subscription Tier", list(PLAN_LABELS.values()))
+        st.caption(f"The Research Pack is an add-on to any plan (+${RESEARCH_PACK_PRICE}). Once your account is active, add it under Subscription & Renewal.")
         reg_name = st.text_input("Name / Username", key="reg_name")
         reg_email = st.text_input("Email Address", placeholder="name@company.com", key="reg_email")
         reg_pass = st.text_input("Password", type="password", key="reg_pass")
@@ -2289,6 +2338,13 @@ if not st.session_state.get("current_user"):
             term for term in re.findall(r"[a-z0-9]+", _query)
             if term not in {"and", "or", "the", "a", "an", "of", "for", "to", "with", "in", "on", "by"}
         ]
+        # The same search as the sidebar, so that everyday words and small typing errors work here too.
+        _search_order = {}
+        if _query:
+            from shoir_tool_registry import find_tool
+            _found_names = [("name", name) for name in find_modules(_search, [str(m["name"]) for m in MODULE_CATALOG])]
+            _found_tools = [("tool_id", tool["tool_id"]) for tool in find_tool(_search)]
+            _search_order = {found: place for place, found in enumerate([*_found_names, *_found_tools])}
         _filtered_modules = []
         for _m in _explore_catalog:
             if _browse_tier != "All capabilities" and not platform_tier_allows(_browse_tier, str(_m.get("tier") or "Starter")):
@@ -2309,12 +2365,14 @@ if not st.session_state.get("current_user"):
                 str(_m.get("remaining_gap","")),
             ]).casefold()
             _haystack_terms = re.findall(r"[a-z0-9]+", _haystack)
-            if _query_terms and not all(
+            _place = _search_order.get(("tool_id", _m["tool_id"]) if _m.get("tool_id") else ("name", str(_m.get("name", ""))))
+            if _query and _place is None and not (_query_terms and all(
                 any(term in candidate for candidate in _haystack_terms)
                 for term in _query_terms
-            ):
+            )):
                 continue
-            _filtered_modules.append(_m)
+            _filtered_modules.append((len(_search_order) if _place is None else _place, _m))
+        _filtered_modules = [_m for _, _m in sorted(_filtered_modules, key=lambda item: item[0])]
 
         st.markdown(
             f"**{len(_filtered_modules)} results shown** · "
@@ -2407,7 +2465,7 @@ if not st.session_state.get("current_user"):
             ("Professional", "$129", "Advanced engineering studies", "For teams combining quality, forecasting, engineering economics and structured specialist workflows."),
             ("Enterprise", "$199", "Connected decision-making", "Adds simulation, automation, monitoring, control-tower capabilities and team-scale workflows."),
             ("Enterprise Plus", "$399", "Flagship industrial intelligence", "For connected decision workflows, advanced operational intelligence and enterprise-scale use."),
-            ("Research Pack", "+$30", "Research-grade evidence", "An add-on for statistical analysis, reproducibility, paper-to-simulation and research stress-testing."),
+            ("Research Pack", "+$30", "Research-grade evidence", "Added to any base plan: statistical analysis, reproducibility, paper-to-simulation and research stress-testing. It does not include other plans' modules."),
         ]
         for _plan_start in range(0, len(_plan_copy), 3):
             _plan_cols = st.columns(3)
@@ -2513,7 +2571,8 @@ tier2_features = tier1_features + ["Carbon Accounting", "IoT Digital Twin", "MEI
 professional_features = tier2_features + ["Advanced Planning & Scheduling", "Quality Engineering & Reliability", "Capital Investment & Engineering Economics", "Workforce Engineering", "Industrial Sustainability & LCA", "Benchmarking & Engineering Standards"]
 tier3_features = professional_features + ["AI Copilot", "FastAPI Gateway", "Monte Carlo Sim", "Sensitivity Analysis", "Webhook Alerts", "Agentic Workflows", "Control Tower", "Cryptographic Ledger", "Predictive Maintenance Hub", "Human Factors & Ergonomics (NIOSH)", "Digital Twin & Discrete-Event Simulation", "Green IE & Sustainability", "Manufacturing Execution System", "Industrial Simulation Lab", "3D Factory Designer", "Industrial Connectivity Hub", "Multi-Objective Optimization", "Robust & Resilient Optimization", "Engineering Model Registry", "Experiment Lab", "Experiment Engine", "Industrial Control Center", "Engineering Decision Center", "Advanced ML Demand Forecasting", "Team Workspaces & RBAC", "Executive Report Center", "Global Project & Digital Thread", "ShadowShift — Micro-Loss & Recovery Intelligence", "Industrial Operating System", "Industrial Data Platform", "Autonomous Global Supply Chain & Resilient Logistics Network", "Zero-Waste Closed-Loop Mega-Factory (Industrial Symbiosis Engine)", "Real-Time Urban Mobility & Smart Infrastructure Grid", "Fully Automated Emergency Response & Humanitarian Disaster Logistics System", "L-SIMS — Local Capability & Dynamic Industrial Readiness Simulator"]
 tier4_features = tier3_features + ["Industrial Data Platform", "Advanced Engineering Copilot", "Live Industrial Digital Twin", "Enterprise Security & Governance", "Predictive Maintenance Digital Twin", "Autonomous Kinetic-Digital Twin (AKDT) for Industrial Logistics Resilience"]
-research_pack_features = tier3_features + [
+# Added to the modules of the base plan.
+research_pack_features = tier1_features + [
     "Research AI", "Statistical Hypothesis Testing", "Evidence Degradation & Decision-Readiness Lab",
     "LaTeX Document Formatter", "Literature & Citation Matrix", "Advanced Regression Analysis",
     "Paper-to-Simulation Auto-Engine", "Adversarial AI Peer-Review Swarm", "Live Reproducible Paper Canvas",
@@ -2525,18 +2584,16 @@ research_pack_features = tier3_features + [
     "🔄 Autonomous Epistemic Cross-Disciplinary Falsification Matrix (AE-FRESM)",
     "Autonomous Cognitive Operations & Zero-Knowledge Mesh (ACO-ZKMS)", "⚡ ACO-ZKMS Master Engine"
 ]
-if "Research" in tier_val:
-    allowed_modules = research_pack_features
-elif "Enterprise Plus" in tier_val or "Industrial Enterprise" in tier_val:
-    allowed_modules = tier4_features
-elif "Enterprise" in tier_val or is_admin:
-    allowed_modules = tier3_features
-elif "Professional" in tier_val:
-    allowed_modules = professional_features
-elif "Pro" in tier_val or "Trial" in tier_val:
-    allowed_modules = tier2_features
-else:
-    allowed_modules = tier1_features
+_base_plan, _has_research_pack = plan_parts(tier_val)
+if is_admin and not tier_allows(tier_val, "Enterprise"):
+    _base_plan = "Enterprise"
+allowed_modules = {
+    "Starter": tier1_features,
+    "Mid-Tier Pro": tier2_features,
+    "Professional": professional_features,
+    "Enterprise": tier3_features,
+    "Enterprise Plus": tier4_features,
+}[_base_plan] + (research_pack_features if _has_research_pack else [])
 
 # Cumulative tier lists inherit prior features. Keep one entry per module so
 # navigation and tier search never show repeated options.
@@ -2582,10 +2639,137 @@ if _shell_surface == "logout" or sign_out_requested():
 LEGACY_MODULE_SELECTOR_KEY = "enterprise_module_selector"
 st.session_state[LEGACY_MODULE_SELECTOR_KEY] = selected_module
 st.session_state["selected_module"] = selected_module
-if not is_admin and str(selected_module).strip().casefold() in {"admin panel", "admin"}:
-    selected_module = "MILP Solvers" if "MILP Solvers" in allowed_modules else str(allowed_modules[0] if allowed_modules else "MILP Solvers")
+# The last check before any module runs. The menus above only decide what is offered.
+if selected_module not in allowed_modules:
+    if selected_module and "admin" not in str(selected_module).casefold():
+        st.warning(f"{selected_module} is not part of your plan ({normalize_tier(tier_val)}).")
+    selected_module = "MILP Solvers"
     st.session_state["shoir_shell_section"] = "HOME"
     st.session_state["selected_module"] = selected_module
+
+# Subscription countdown and renewal entry point for paid members, on every screen.
+# The administrator account is intentionally excluded from subscription controls.
+if str(st.session_state.get("current_user", "")).strip().lower() != "sho":
+    def _render_subscription_countdown() -> None:
+        _sidebar_expiry_raw = st.session_state.get("subscription_expires_at")
+        if not _sidebar_expiry_raw:
+            return
+        try:
+            _sidebar_expiry = datetime.datetime.fromisoformat(str(_sidebar_expiry_raw).replace("Z", "+00:00"))
+            if _sidebar_expiry.tzinfo is None:
+                _sidebar_expiry = _sidebar_expiry.replace(tzinfo=datetime.timezone.utc)
+            _sidebar_remaining = max(0.0, (_sidebar_expiry - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+            if (
+                _sidebar_remaining <= 0
+                and st.session_state.get("authenticated")
+                and st.session_state.get("current_user")
+            ):
+                # A fragment refresh is independent of the main script. Force a
+                # full rerun at expiry so cached workspace content is not left
+                # visible merely because the user has not clicked anything.
+                _expired_user = str(st.session_state.get("current_user", ""))
+                try:
+                    save_user_workspace(_expired_user, st.session_state)
+                except Exception:
+                    pass
+                _expiry_username = str(st.session_state.get("current_user") or "")
+                _expiry_token = str(st.session_state.get("remote_session_token") or "")
+                if _expiry_username and _expiry_token:
+                    try:
+                        edge_logout(_expiry_username, _expiry_token)
+                    except Exception:
+                        # The server has already expired this workspace scope; local
+                        # logout must still complete if revocation transport is down.
+                        pass
+                st.session_state["_shoir_preserve_expired_notice_on_reset"] = True
+                st.session_state["_shoir_clear_session_before_render"] = True
+                st.rerun()
+            st.caption(
+                f"⏳ Subscription: {int(_sidebar_remaining // 86400)}d "
+                f"{int((_sidebar_remaining % 86400) // 3600)}h remaining"
+            )
+        except (TypeError, ValueError, OverflowError):
+            st.caption("⏳ Subscription countdown is temporarily unavailable.")
+
+    # A fragment refreshes the countdown even when the user does not interact.
+    # Keep a fallback for older Streamlit deployments that do not expose st.fragment.
+    if hasattr(st, "fragment"):
+        @st.fragment(run_every="60s")
+        def _render_subscription_countdown_fragment() -> None:
+            _render_subscription_countdown()
+        with st.sidebar:
+            _render_subscription_countdown_fragment()
+    else:
+        with st.sidebar:
+            _render_subscription_countdown()
+
+    with st.sidebar.expander("Subscription & Renewal", expanded=False):
+        _sub_tier = str(st.session_state.get("user_tier", "Starter Tier"))
+        _sub_expiry_raw = st.session_state.get("subscription_expires_at")
+        st.caption(f"Current plan: {_sub_tier}")
+        if _sub_expiry_raw:
+            try:
+                _sub_expiry = datetime.datetime.fromisoformat(str(_sub_expiry_raw).replace("Z", "+00:00"))
+                if _sub_expiry.tzinfo is None:
+                    _sub_expiry = _sub_expiry.replace(tzinfo=datetime.timezone.utc)
+                _sub_remaining = max(0.0, (_sub_expiry - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+                _sub_days = _sub_remaining / 86400
+                st.metric("Time remaining", f"{int(_sub_remaining // 86400)}d {int((_sub_remaining % 86400) // 3600)}h")
+                st.caption(f"Subscription expiry (UTC): {_sub_expiry.astimezone(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M')}")
+                if _sub_days <= 3:
+                    st.warning("Your subscription is nearing expiry. Submit a renewal request before access is interrupted.")
+            except (TypeError, ValueError, OverflowError):
+                st.info("Subscription expiry is being refreshed from the account service.")
+        else:
+            st.info("Subscription expiry is not available in this session. Sign in again to refresh account status.")
+
+        st.caption("Payment method: STC Pay QR. Scan the code below, then enter the payment transaction reference.")
+        try:
+            _active_renew_qr = Image.open("stc_pay_qr.png")
+            st.image(_active_renew_qr, caption="STC Pay payment QR code", width=180)
+        except Exception:
+            st.info("The payment QR image is unavailable in this deployment. Contact the administrator for current STC Pay payment instructions before submitting a renewal.")
+        with st.form("active_subscription_renewal_form", clear_on_submit=False):
+            _active_renew_tier = choose_plan(None if st.session_state.get("base_plan_missing") else _sub_tier, "active_renewal")
+            _active_renew_method = "STC Pay (QR)"
+            _active_renew_reference = st.text_input("Transaction / payment reference", key="active_renewal_reference")
+            _active_renew_receipt = st.file_uploader(
+                "Payment receipt (PNG, JPG, JPEG or PDF)",
+                type=["png", "jpg", "jpeg", "pdf"],
+                key="active_renewal_receipt",
+            )
+            _active_renew_submit = st.form_submit_button("Request renewal review", type="primary")
+        if _active_renew_submit:
+            if _active_renew_tier is None:
+                st.warning("Choose a base plan.")
+            elif not str(_active_renew_reference or "").strip():
+                st.warning("Enter the payment transaction/reference. The uploaded receipt is supplementary; the reference is retained with the renewal request for durable review.")
+            else:
+                try:
+                    _active_proof_base64, _active_proof_type = _encode_renewal_proof(_active_renew_receipt)
+                except ValueError as _proof_exc:
+                    st.warning(str(_proof_exc))
+                    _active_proof_base64, _active_proof_type = None, None
+                    _active_proof_invalid = True
+                else:
+                    _active_proof_invalid = False
+                if not _active_proof_invalid:
+                    try:
+                        _active_renew_result = edge_renew_request(
+                            st.session_state.get("current_user", ""),
+                            st.session_state.get("remote_session_token", ""),
+                            {
+                                "tier": _active_renew_tier,
+                                "payment_method": _active_renew_method,
+                                "transaction_id": str(_active_renew_reference or "").strip(),
+                                "proof_base64": _active_proof_base64,
+                                "proof_content_type": _active_proof_type,
+                            },
+                        )
+                        st.success(f"Renewal request submitted for administrator review (reference {_active_renew_result.get('request_id', 'created')}). Any uploaded receipt is saved in private storage. Your current access remains governed by its expiry.")
+                    except Exception as _active_renew_exc:
+                        st.error("Renewal request could not be submitted. Your current account and data remain unchanged.")
+                        st.caption(f"Renewal diagnostic: {type(_active_renew_exc).__name__}: {_active_renew_exc}")
 
 # Consolidated platform surfaces remain inside the same application shell.
 if _shell_surface:
@@ -2612,15 +2796,12 @@ if _shell_surface:
         allowed_modules,
         is_admin=is_admin,
     )
-    if _shell_surface == "edit_account":
-        # Fall through to the existing, fully tested profile editor below.
-        pass
-    else:
+    if _shell_surface not in ACCOUNT_PAGES:  # Those are shown by this file, further down.
         _shoir_module_stop()
 
 # Platform-surface fallbacks kept for old session state/deep links.
-if st.session_state.get("selected_nav") == "Edit Account":
-    current_view = "Edit Account"
+if st.session_state.get("selected_nav") in {"Edit Account", "Become an affiliate", "Feedback"}:
+    current_view = st.session_state["selected_nav"]
 else:
     current_view = "Dashboard"
 
@@ -2793,417 +2974,87 @@ if st.session_state.get("selected_nav") == "✨ Excellence Hub":
     )
     _shoir_module_stop()
 
-# Subscription countdown and renewal entry point for paid members.
-# The administrator account is intentionally excluded from subscription controls.
-if str(st.session_state.get("current_user", "")).strip().lower() != "sho":
-    def _render_subscription_countdown() -> None:
-        _sidebar_expiry_raw = st.session_state.get("subscription_expires_at")
-        if not _sidebar_expiry_raw:
-            return
-        try:
-            _sidebar_expiry = datetime.datetime.fromisoformat(str(_sidebar_expiry_raw).replace("Z", "+00:00"))
-            if _sidebar_expiry.tzinfo is None:
-                _sidebar_expiry = _sidebar_expiry.replace(tzinfo=datetime.timezone.utc)
-            _sidebar_remaining = max(0.0, (_sidebar_expiry - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
-            if (
-                _sidebar_remaining <= 0
-                and st.session_state.get("authenticated")
-                and st.session_state.get("current_user")
-            ):
-                # A fragment refresh is independent of the main script. Force a
-                # full rerun at expiry so cached workspace content is not left
-                # visible merely because the user has not clicked anything.
-                _expired_user = str(st.session_state.get("current_user", ""))
-                try:
-                    save_user_workspace(_expired_user, st.session_state)
-                except Exception:
-                    pass
-                _expiry_username = str(st.session_state.get("current_user") or "")
-                _expiry_token = str(st.session_state.get("remote_session_token") or "")
-                if _expiry_username and _expiry_token:
-                    try:
-                        edge_logout(_expiry_username, _expiry_token)
-                    except Exception:
-                        # The server has already expired this workspace scope; local
-                        # logout must still complete if revocation transport is down.
-                        pass
-                st.session_state["_shoir_preserve_expired_notice_on_reset"] = True
-                st.session_state["_shoir_clear_session_before_render"] = True
-                st.rerun()
-            st.caption(
-                f"⏳ Subscription: {int(_sidebar_remaining // 86400)}d "
-                f"{int((_sidebar_remaining % 86400) // 3600)}h remaining"
-            )
-        except (TypeError, ValueError, OverflowError):
-            st.caption("⏳ Subscription countdown is temporarily unavailable.")
-
-    # A fragment refreshes the countdown even when the user does not interact.
-    # Keep a fallback for older Streamlit deployments that do not expose st.fragment.
-    if hasattr(st, "fragment"):
-        @st.fragment(run_every="60s")
-        def _render_subscription_countdown_fragment() -> None:
-            _render_subscription_countdown()
-        with st.sidebar:
-            _render_subscription_countdown_fragment()
-    else:
-        with st.sidebar:
-            _render_subscription_countdown()
-
-    with st.sidebar.expander("Subscription & Renewal", expanded=False):
-        _sub_tier = str(st.session_state.get("user_tier", "Starter Tier"))
-        _sub_expiry_raw = st.session_state.get("subscription_expires_at")
-        st.caption(f"Current plan: {_sub_tier}")
-        if _sub_expiry_raw:
-            try:
-                _sub_expiry = datetime.datetime.fromisoformat(str(_sub_expiry_raw).replace("Z", "+00:00"))
-                if _sub_expiry.tzinfo is None:
-                    _sub_expiry = _sub_expiry.replace(tzinfo=datetime.timezone.utc)
-                _sub_remaining = max(0.0, (_sub_expiry - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
-                _sub_days = _sub_remaining / 86400
-                st.metric("Time remaining", f"{int(_sub_remaining // 86400)}d {int((_sub_remaining % 86400) // 3600)}h")
-                st.caption(f"Subscription expiry (UTC): {_sub_expiry.astimezone(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M')}")
-                if _sub_days <= 3:
-                    st.warning("Your subscription is nearing expiry. Submit a renewal request before access is interrupted.")
-            except (TypeError, ValueError, OverflowError):
-                st.info("Subscription expiry is being refreshed from the account service.")
-        else:
-            st.info("Subscription expiry is not available in this session. Sign in again to refresh account status.")
-
-        st.caption("Payment method: STC Pay QR. Scan the code below, then enter the payment transaction reference.")
-        try:
-            _active_renew_qr = Image.open("stc_pay_qr.png")
-            st.image(_active_renew_qr, caption="STC Pay payment QR code", width=180)
-        except Exception:
-            st.info("The payment QR image is unavailable in this deployment. Contact the administrator for current STC Pay payment instructions before submitting a renewal.")
-        with st.form("active_subscription_renewal_form", clear_on_submit=False):
-            _active_renew_tier = st.selectbox(
-                "Renewal plan",
-                ["Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"],
-                index=(
-                    ["Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"].index(_sub_tier)
-                    if _sub_tier in ["Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"]
-                    else 0
-                ),
-            )
-            _active_renew_method = "STC Pay (QR)"
-            _active_renew_reference = st.text_input("Transaction / payment reference", key="active_renewal_reference")
-            _active_renew_receipt = st.file_uploader(
-                "Payment receipt (PNG, JPG, JPEG or PDF)",
-                type=["png", "jpg", "jpeg", "pdf"],
-                key="active_renewal_receipt",
-            )
-            _active_renew_submit = st.form_submit_button("Request renewal review", type="primary")
-        if _active_renew_submit:
-            if not str(_active_renew_reference or "").strip():
-                st.warning("Enter the payment transaction/reference. The uploaded receipt is supplementary; the reference is retained with the renewal request for durable review.")
-            else:
-                try:
-                    _active_proof_base64, _active_proof_type = _encode_renewal_proof(_active_renew_receipt)
-                except ValueError as _proof_exc:
-                    st.warning(str(_proof_exc))
-                    _active_proof_base64, _active_proof_type = None, None
-                    _active_proof_invalid = True
-                else:
-                    _active_proof_invalid = False
-                if not _active_proof_invalid:
-                    try:
-                        _active_renew_result = edge_renew_request(
-                            st.session_state.get("current_user", ""),
-                            st.session_state.get("remote_session_token", ""),
-                            {
-                                "tier": _active_renew_tier,
-                                "payment_method": _active_renew_method,
-                                "transaction_id": str(_active_renew_reference or "").strip(),
-                                "proof_base64": _active_proof_base64,
-                                "proof_content_type": _active_proof_type,
-                            },
-                        )
-                        st.success(f"Renewal request submitted for administrator review (reference {_active_renew_result.get('request_id', 'created')}). Any uploaded receipt is saved in private storage. Your current access remains governed by its expiry.")
-                    except Exception as _active_renew_exc:
-                        st.error("Renewal request could not be submitted. Your current account and data remain unchanged.")
-                        st.caption(f"Renewal diagnostic: {type(_active_renew_exc).__name__}: {_active_renew_exc}")
-
 st.sidebar.markdown("---")
 if st.sidebar.button("Lock / Logout Workspace"):
     sign_out(edge_logout, log_audit)
 elif selected_module in ["Autonomous Cognitive Operations & Zero-Knowledge Mesh (ACO-ZKMS)", "⚡ ACO-ZKMS Master Engine"]:
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
-    import random
+    st.markdown("### ⚡ By-Product Exchange Study (ACO-ZKMS)")
+    st.markdown("List plants and their by-products, then find a price that shares the gain from an exchange between two of them.")
+    st.info(
+        "Zero-knowledge proofs, encrypted sharing between companies and live plant data are not available here. Everything on this page is typed in by you and visible to you. "
+        "To keep a cost confidential, agree the price through a neutral party instead of entering it."
+    )
 
-    st.markdown("### ⚡ Shoir-IE: Autonomous Cognitive Operations & Zero-Knowledge Mesh (ACO-ZKMS v11.0)")
-    st.markdown("The world's first unified industrial engineering research mainframe combining cryptographic zero-knowledge proofs, game-theoretic Nash equilibria, and recursive real-time IoT falsification.")
+    st.markdown("**Plants and by-products** (starts with sample data)")
+    zkm_columns = ["Node ID", "Sector", "Byproduct Output"]
+    zkm_start = pd.DataFrame([
+        ["PLANT_A", "Petrochemical refining", "Steam at 140 C"],
+        ["PLANT_B", "Metal foundry", "Aluminium dross"],
+    ], columns=zkm_columns)
+    if isinstance(st.session_state.get("zkm_nodes"), pd.DataFrame):
+        zkm_start = st.session_state["zkm_nodes"].reindex(columns=zkm_columns)
+    zkm_nodes = _editable_table(zkm_start, "zkm_plants")
 
-    # State Initialization
-    if 'zkm_nodes' not in st.session_state:
-        st.session_state['zkm_nodes'] = pd.DataFrame([
-            {"Node ID": "NODE_ALPHA", "Sector": "Petrochemical Refining", "Byproduct Output": "Thermal Steam (140°C)", "ZKP Status": "Verified", "Risk Factor": "Low"},
-            {"Node ID": "NODE_BETA", "Sector": "Metallurgical Foundry", "Byproduct Output": "Scrap Aluminum Dross", "ZKP Status": "Encrypted", "Risk Factor": "Optimal"}
-        ])
+    st.markdown("**Price for one exchange**")
+    col_z1, col_z2 = st.columns(2)
+    with col_z1:
+        zkm_disposal = st.number_input("Supplier's Disposal Cost ($ per tonne)", 0.0, value=40.0, step=5.0, key="zkm_disposal")
+        zkm_virgin = st.number_input("Buyer's Cost of New Material ($ per tonne)", 0.0, value=100.0, step=5.0, key="zkm_virgin")
+    with col_z2:
+        zkm_moving = st.number_input("Moving and Treatment Cost, paid by the Buyer ($ per tonne)", 0.0, value=60.0, step=5.0, key="zkm_moving")
+        zkm_share = st.slider("Supplier's Share of the Gain (%)", 0, 100, 50, 5, key="zkm_share", help="50% is the Nash bargaining solution for two equally strong parties.")
+    exchange = calc.byproduct_exchange(zkm_disposal, zkm_virgin, zkm_moving, zkm_share)
+    if exchange["price"] is None:
+        st.warning(f"The exchange loses ${-exchange['gain']:,.2f} per tonne, so no price helps both plants." if exchange["gain"] < 0 else "The exchange has no gain to share.")
+    else:
+        zkm_m1, zkm_m2, zkm_m3 = st.columns(3)
+        zkm_m1.metric("Price Paid by the Buyer", f"${exchange['price']:,.2f} / t")
+        zkm_m2.metric("Supplier Gains", f"${exchange['supplier_gain']:,.2f} / t")
+        zkm_m3.metric("Buyer Gains", f"${exchange['buyer_gain']:,.2f} / t")
+        st.caption("Gain = disposal cost + new material cost - moving and treatment cost. A negative price means the supplier pays the buyer to take the material. Permits, quality and contract costs are not included.")
 
-    if 'zkm_telemetry_stream' not in st.session_state:
-        st.session_state['zkm_telemetry_stream'] = [round(random.uniform(98.5, 99.9), 2) for _ in range(10)]
-
-    # Multi-Tab Master Architecture
-    tab_m1, tab_m2, tab_m3, tab_m4 = st.tabs([
-        "🌐 Multi-Enterprise ZKP Mesh",
-        "⚖️ Nash Equilibrium Bargaining",
-        "🔄 Recursive IoT Falsification",
-        "📦 Autonomous Research Compiler"
-    ])
-
-    with tab_m1:
-        st.markdown("**Zero-Knowledge Proprietary Industrial Symbiosis Matrix**")
-        st.markdown("Simulate resource exchanges across competing industrial plants without exposing proprietary cost structures or production capacities.")
-
-        edited_zkm_nodes = st.data_editor(
-            st.session_state['zkm_nodes'],
-            num_rows="dynamic",
-            use_container_width=True,
-            key="zkm_nodes_editor"
-        )
-        st.session_state['zkm_nodes'] = edited_zkm_nodes
-
-        col_z1, col_z2 = st.columns(2)
-        with col_z1:
-            zkp_curve_select = st.selectbox("Cryptographic Curve Protocol", ["BN254 (Groth16 SNARK)", "BLS12-381 (Plonk SNARK)", "Secp256k1 (Bulletproofs)"])
-        with col_z2:
-            st.metric("ZKP Soundness Level", "256-bit Secure", delta="Zero Information Leakage")
-
-        if st.button("🔐 Execute Zero-Knowledge Validation Circuit", type="primary", use_container_width=True):
-            with st.spinner("Generating Groth16 cryptographic proofs across decentralized enterprise nodes..."):
-                time.sleep(1.2)
-            st.success("ZKP validation successful! All competing enterprise IP bounds remain fully encrypted and mathematically secure.")
-
-    with tab_m2:
-        st.markdown("**Game-Theoretic Nash Equilibrium & Pareto Solver**")
-        st.markdown("Compute optimal pricing, risk-sharing weights, and logistical routing for multi-plant waste-to-feedstock trading.")
-
-        col_n1, col_n2 = st.columns(2)
-        with col_n1:
-            bargaining_strategy = st.selectbox("Solution Protocol", ["Nash Cooperative Bargaining", "Rubinstein Alternating Offers", "VCG Mechanism"])
-            risk_weight = st.slider("Risk-Sharing Coefficient ($\\omega$)", 0.1, 1.0, 0.85, 0.05)
-        with col_n2:
-            st.metric("Equilibrium Convergence Speed", "8.4 ms", delta="Global Optimum")
-            st.metric("Pareto Efficiency Surplus", "+38.2%", delta="Maximized")
-
-        if st.button("⚖️ Solve Nash Equilibrium Matrix", type="primary", use_container_width=True):
-            with st.spinner("Executing iterative non-cooperative game matrix optimization..."):
-                time.sleep(1.4)
-            st.success("Nash equilibrium reached! Optimal inter-plant trading allocations established.")
-
-    with tab_m3:
-        st.markdown("**Recursive Empirical Falsification & Telemetry Stream**")
-        st.markdown("Inject adversarial shocks into live factory edge nodes, running automated differential equation refactoring to eliminate data drift.")
-
-        col_f1, col_f2 = st.columns(2)
-        with col_f1:
-            shock_magnitude = st.slider("Adversarial Shock Intensity (%)", 5.0, 50.0, 22.5, 2.5)
-            st.line_chart(st.session_state['zkm_telemetry_stream'])
-        with col_f2:
-            st.metric("Live Edge Polling Rate", "1,000 Hz Sub-ms", delta="Stable")
-            st.metric("Empirical Drift Deviation", "0.018%", delta="Zero Drift Target")
-
-        if st.button("🔄 Trigger Autonomous Self-Correction Loop", type="primary", use_container_width=True):
-            with st.spinner("Executing symbolic regression and refactoring governing differential equations..."):
-                time.sleep(1.5)
-            st.session_state['zkm_telemetry_stream'].append(round(random.uniform(99.0, 100.0), 2))
-            st.success("Self-correction loop complete! Governing differential equations updated to account for thermodynamic friction.")
-
-    with tab_m4:
-        st.markdown("**Verified Research Bundle & Publication Compiler**")
-        st.markdown("Compile your ZKP circuits, Nash equilibrium logs, refactored Python optimization kernels, and LaTeX manuscripts into a master export archive.")
-
-        py_kernel = '''# Shoir-IE Master Autonomous Optimization Kernel
-import numpy as np
-
-def optimized_symbiosis_routing(cost_matrix, zkp_weights):
-    # Solved via ACO-ZKMS Engine
-    optimal_flow = np.dot(cost_matrix, zkp_weights)
-    return optimal_flow
-'''
-        latex_manuscript = '''\\section{Autonomous Symbiosis & Empirical Falsification}
-The ACO-ZKMS engine successfully validated multi-enterprise circular exchanges under strict zero-knowledge constraints, achieving absolute zero empirical drift.
-'''
-
-        nodes_csv = st.session_state['zkm_nodes'].to_csv(index=False).encode('utf-8')
-        manifest_data = json.dumps({"engine": "ACO-ZKMS v11.0", "status": "Production Ready"}, indent=4).encode('utf-8')
-
-        zip_buffer = io.BytesIO()
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("acozkms_optimization_kernel.py", py_kernel.encode('utf-8'))
-            zf.writestr("acozkms_manuscript.tex", latex_manuscript.encode('utf-8'))
-            zf.writestr("ecosystem_nodes_registry.csv", nodes_csv)
-            zf.writestr("manifest.json", manifest_data)
-
-        st.download_button(
-            label="📥 Download Master ACO-ZKMS Verified Research Bundle (.zip)",
-            data=zip_buffer.getvalue(),
-            file_name="shoir_ie_acozkms_master_bundle.zip",
-            mime="application/zip",
-            type="primary",
-            use_container_width=True
-        )
+    st.download_button(
+        "📥 Download Study (.zip)",
+        _zip_bundle({
+            "plants.csv": safe_csv(zkm_nodes, index=False),
+            "exchange.json": json.dumps({"disposal_cost": zkm_disposal, "new_material_cost": zkm_virgin, "moving_cost": zkm_moving, "supplier_share_pct": zkm_share, **exchange}, indent=2),
+        }),
+        "byproduct_exchange_study.zip", "application/zip", use_container_width=True, key="zkm_export_btn",
+    )
 elif selected_module in ["Autonomous Epistemic Cross-Disciplinary Falsification Matrix (AE-FRESM)", "🔄 Autonomous Epistemic Cross-Disciplinary Falsification Matrix (AE-FRESM)"]:
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
+    st.markdown("### 🔄 Prediction Check (AE-FRESM)")
+    st.markdown("Test your own predictions against measurements. A result outside the tolerance contradicts the prediction. A result inside it does not prove the prediction.")
+    st.info("The page runs no experiment and reads no sensor. Enter values that you measured. It does not rewrite equations or correct a model.")
 
-    st.markdown("### 🔄 Autonomous Epistemic Cross-Disciplinary Falsification Matrix (AE-FRESM v10.5 - Fully Customizable Edition)")
-    st.markdown("Add, edit, and remove custom counterfactual stress tests, telemetry streams, differential equations, and research artifacts with live interactive controls.")
+    if "fresm_experiments" not in st.session_state:
+        st.session_state["fresm_experiments"] = pd.DataFrame(columns=["Experiment ID", "Isomorphism Pair", "Stress Intensity", "Drift Status", "Status"])
+    if "aegis_global_log" not in st.session_state:
+        st.session_state["aegis_global_log"] = []
 
-    # Fully Persistent & Customizable Session States
-    if 'fresm_experiments' not in st.session_state:
-        st.session_state['fresm_experiments'] = pd.DataFrame([
-            {"Experiment ID": "EXP_001", "Isomorphism Pair": "Fluid Viscosity $\\leftrightarrow$ Supply Chain Friction", "Stress Intensity": "High (92%)", "Drift Status": "Zero Empirical Drift", "Status": "Verified"},
-            {"Experiment ID": "EXP_002", "Isomorphism Pair": "Quantum State Collapse $\\leftrightarrow$ Assembly Scheduling", "Stress Intensity": "Extreme (98%)", "Drift Status": "Auto-Refactored", "Status": "Optimized"}
-        ])
+    st.markdown("**Predictions and measurements** (starts with sample data)")
+    fresm_table = _editable_table(pd.DataFrame([
+        ["Smoothing with alpha 0.3 cuts order variance to 18% of demand variance", 18.0, 19.1, 10.0],
+        ["Waiting time at 80% load is 4 times the service time", 4.0, 5.2, 10.0],
+    ], columns=["Prediction", "Predicted value", "Measured value", "Tolerance (+/- %)"]), "fresm_predictions")
+    fresm_notes = st.text_area("Notes on method and data source", key="fresm_notes")
+    try:
+        fresm_result = calc.check_predictions(fresm_table.to_dict("records"))
+    except ValueError as exc:
+        fresm_result = None
+        st.error(str(exc))
+    if fresm_result is not None:
+        fresm_m1, fresm_m2 = st.columns(2)
+        fresm_m1.metric("Predictions Checked", len(fresm_result))
+        fresm_m2.metric("Contradicted", int((fresm_result["Result"] == "Contradicted").sum()))
+        st.dataframe(fresm_result.round({"Error (%)": 1}), use_container_width=True, hide_index=True)
+        fresm_files = {"prediction_check.csv": safe_csv(fresm_result, index=False), "notes.txt": fresm_notes}
 
-    if 'fresm_telemetry_nodes' not in st.session_state:
-        st.session_state['fresm_telemetry_nodes'] = pd.DataFrame([
-            {"Node ID": "NODE_A", "Location": "Riyadh Industrial Cluster", "Polling Rate (Hz)": 100, "Noise Tolerance (%)": 5.0, "Active": True},
-            {"Node ID": "NODE_B", "Location": "Jafz Logistics Hub", "Polling Rate (Hz)": 250, "Noise Tolerance (%)": 3.5, "Active": True}
-        ])
-
-    if 'fresm_artifacts' not in st.session_state:
-        st.session_state['fresm_artifacts'] = {
-            "code": '''# Default Auto-Refactored Optimization Kernel
-import numpy as np
-
-def thermodynamic_friction_constraint(state, t, viscosity_coeff):
-    dx = -viscosity_coeff * state + np.sin(t) * 0.042
-    return dx
-
-print("Kernel initialized with baseline thermodynamic constraints.")
-''',
-            "latex": '''\\section{Empirical Validation & Self-Correction}
-Real-world IoT telemetry indicated minor thermal jitter deviations. AE-FRESM autonomously refactored governing differential equations to achieve zero empirical drift.
-'''
-        }
-
-    if 'aegis_global_log' not in st.session_state:
-        st.session_state['aegis_global_log'] = []
-
-    def log_fresm_event(status):
-        st.session_state['aegis_global_log'].append({
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "module": "AE-FRESM Customizer",
-            "status": status
-        })
-
-    # Fully Interactive Multi-Tab Architecture
-    tab_f1, tab_f2, tab_f3, tab_f4 = st.tabs([
-        "🧪 Counterfactual & Experiment Registry",
-        "⚡ IoT Telemetry Node Manager",
-        "🔄 Self-Correction & Code Editor",
-        "📦 Verified Research & Bundle Export"
-    ])
-
-    with tab_f1:
-        st.markdown("**Editable Counterfactual Experiment Registry**")
-        st.markdown("Directly edit, add new rows, or delete active counterfactual stress tests below.")
-
-        edited_fresm = st.data_editor(
-            st.session_state['fresm_experiments'],
-            num_rows="dynamic",
-            use_container_width=True,
-            key="fresm_experiment_editor"
-        )
-        st.session_state['fresm_experiments'] = edited_fresm
-
-        with st.form("add_custom_experiment_form"):
-            st.markdown("**Quick Inject Custom Counterfactual Test**")
-            col_e1, col_e2 = st.columns(2)
-            with col_e1:
-                custom_iso = st.text_input("Isomorphism Pair", placeholder="e.g., Neural Spike $\\leftrightarrow$ Inventory Buffer")
-                custom_intensity = st.text_input("Stress Intensity", placeholder="e.g., Extreme (95%)")
-            with col_e2:
-                custom_status = st.selectbox("Initial Status", ["Pending", "Verified", "Optimized", "Under Falsification"])
-            
-            submitted_exp = st.form_submit_button("Add Experiment to Registry", use_container_width=True)
-            if submitted_exp and custom_iso:
-                new_id = f"EXP_{len(st.session_state['fresm_experiments'])+1:03d}"
-                new_row = {"Experiment ID": new_id, "Isomorphism Pair": custom_iso, "Stress Intensity": custom_intensity, "Drift Status": "Monitoring", "Status": custom_status}
-                st.session_state['fresm_experiments'] = pd.concat([st.session_state['fresm_experiments'], pd.DataFrame([new_row])], ignore_index=True)
-                log_fresm_event(f"Added custom experiment {new_id}")
-                st.success(f"Successfully added experiment **{new_id}**!")
-                st.rerun()
-
-    with tab_f2:
-        st.markdown("**Customizable IoT Telemetry Node Manager**")
-        st.markdown("Add, remove, or modify factory edge nodes, polling rates, and noise tolerances.")
-
-        edited_nodes = st.data_editor(
-            st.session_state['fresm_telemetry_nodes'],
-            num_rows="dynamic",
-            use_container_width=True,
-            key="fresm_nodes_editor"
-        )
-        st.session_state['fresm_telemetry_nodes'] = edited_nodes
-
-        if st.button("🚀 Run Batch Falsification Across All Active Nodes", type="primary", use_container_width=True):
-            with st.spinner("Executing parallel adversarial shocks across configured edge nodes..."):
-                time.sleep(1.2)
-            log_fresm_event("Executed batch falsification across active IoT nodes")
-            st.success("Batch falsification completed successfully across all active telemetry nodes with zero drift violations!")
-
-    with tab_f3:
-        st.markdown("**Customizable Self-Correction & Code Editor**")
-        st.markdown("Modify, rewrite, or inject custom Python refactoring kernels and LaTeX manuscript updates directly.")
-
-        col_ed1, col_ed2 = st.columns(2)
-        with col_ed1:
-            st.markdown("**Python Refactoring Kernel (Editable)**")
-            updated_code = st.text_area("Edit Python Code", value=st.session_state['fresm_artifacts']['code'], height=250)
-        with col_ed2:
-            st.markdown("**LaTeX Manuscript Segment (Editable)**")
-            updated_latex = st.text_area("Edit LaTeX Source", value=st.session_state['fresm_artifacts']['latex'], height=250)
-
-        if st.button("💾 Save & Commit Customizations", type="primary", use_container_width=True):
-            st.session_state['fresm_artifacts']['code'] = updated_code
-            st.session_state['fresm_artifacts']['latex'] = updated_latex
-            log_fresm_event("Saved manual edits to AE-FRESM artifacts")
-            st.success("All custom modifications saved and committed to execution pipeline successfully!")
-
-    with tab_f4:
-        st.markdown("**Verified Research & Custom Bundle Export Hub**")
-        st.markdown("Download your custom edited experiment registry, telemetry node configurations, Python code, and LaTeX source in a single master archive.")
-
-        artifacts = st.session_state['fresm_artifacts']
-        exp_csv = st.session_state['fresm_experiments'].to_csv(index=False).encode('utf-8')
-        nodes_csv = st.session_state['fresm_telemetry_nodes'].to_csv(index=False).encode('utf-8')
-        
-        manifest = json.dumps({
-            "engine": "AE-FRESM v10.5 Custom Edition",
-            "experiments_count": len(st.session_state['fresm_experiments']),
-            "telemetry_nodes_count": len(st.session_state['fresm_telemetry_nodes'])
-        }, indent=4).encode('utf-8')
-
-        zip_buffer = io.BytesIO()
-        with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("custom_refactored_kernel.py", artifacts['code'].encode('utf-8'))
-            zf.writestr("custom_manuscript_update.tex", artifacts['latex'].encode('utf-8'))
-            zf.writestr("fresm_experiment_registry.csv", exp_csv)
-            zf.writestr("fresm_telemetry_nodes.csv", nodes_csv)
-            zf.writestr("fresm_custom_manifest.json", manifest)
-
-        st.download_button(
-            label="📥 Download Custom AE-FRESM Research & Code Bundle (.zip)",
-            data=zip_buffer.getvalue(),
-            file_name="shoir_ie_custom_fresm_bundle.zip",
-            mime="application/zip",
-            type="primary",
-            use_container_width=True
-        )
+        # Rows and text that a user entered in an earlier version of this page.
+        if len(st.session_state["fresm_experiments"]):
+            with st.expander("Entries from an earlier version of this page (their status was typed in, not tested)"):
+                st.dataframe(st.session_state["fresm_experiments"], use_container_width=True, hide_index=True)
+            fresm_files["earlier_entries.csv"] = safe_csv(st.session_state["fresm_experiments"], index=False)
+        st.download_button("📥 Download Check (.zip)", _zip_bundle(fresm_files), "prediction_check.zip", "application/zip", use_container_width=True, key="fresm_export_btn")
 elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine (UCMIE)", "🔌 Universal Cross-Domain Mathematical Isomorphism Engine (UCMIE)"]:
     import streamlit as st
     import pandas as pd
@@ -3213,23 +3064,20 @@ elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine
     import json
     import time
 
-    st.markdown("### 🔌 Universal Cross-Domain Mathematical Isomorphism Engine (UCMIE v10.0 - World-Class Edition)")
-    st.markdown("The pinnacle of interdisciplinary research intelligence. Discover paradigm-shifting innovations by mapping hidden tensor topologies, executing quantum-classical isomorphism routing, translating foreign theorems into Operations Research, and compiling production-ready LaTeX papers with executable Python frameworks.")
+    st.markdown("### 🔌 Universal Cross-Domain Mathematical Isomorphism Engine (UCMIE)")
+    st.markdown("Record analogies between other fields and industrial engineering problems, and turn them into a draft paper outline with a starter script. The page searches no literature and proves nothing: every mapping is your own hypothesis until you test it. The starting rows are sample data.")
 
-    # World-Class Persistent Session State Management
     if 'ucmie_domains_registry' not in st.session_state:
         st.session_state['ucmie_domains_registry'] = pd.DataFrame([
-            {"Domain": "Theoretical Physics", "Core Topology": "Navier-Stokes Fluid Turbulence", "Math Signature": "Nonlinear PDE Tensor", "Weight": 0.95, "Active": True},
-            {"Domain": "Macroeconomics", "Core Topology": "General Equilibrium Matrix", "Math Signature": "Leontief Input-Output System", "Weight": 0.91, "Active": True},
-            {"Domain": "Neuroscience", "Core Topology": "Stochastic Spike Propagation", "Math Signature": "Poisson Point Process", "Weight": 0.88, "Active": True},
-            {"Domain": "Evolutionary Biology", "Core Topology": "Quasispecies Fitness Landscape", "Math Signature": "Wright-Fisher Markov Chain", "Weight": 0.89, "Active": True},
-            {"Domain": "Quantum Computing", "Core Topology": "Entanglement Superposition", "Math Signature": "Hilbert Space Operator", "Weight": 0.97, "Active": True}
+            {"Domain": "Fluid mechanics", "Core Topology": "Navier-Stokes turbulence", "Math Signature": "Nonlinear partial differential equation", "Active": True},
+            {"Domain": "Macroeconomics", "Core Topology": "General equilibrium", "Math Signature": "Leontief input-output system", "Active": True},
+            {"Domain": "Neuroscience", "Core Topology": "Spike propagation", "Math Signature": "Poisson point process", "Active": True},
+            {"Domain": "Evolutionary biology", "Core Topology": "Fitness landscape", "Math Signature": "Wright-Fisher Markov chain", "Active": True},
         ])
 
     if 'ucmie_isomorphism_pairs' not in st.session_state:
         st.session_state['ucmie_isomorphism_pairs'] = [
-            {"Match ID": "ISO_01", "Source Domain": "Theoretical Physics", "Target IE Problem": "Multi-Echelon Supply Chain Bottleneck", "Structural Homology": "Fluid Viscosity $\\leftrightarrow$ Inventory Lead-Time Friction", "Confidence": "99.2%"},
-            {"Match ID": "ISO_02", "Source Domain": "Quantum Computing", "Target IE Problem": "Stochastic Assembly Line Balancing", "Structural Homology": "Wavefunction Collapse $\\leftrightarrow$ Discrete State Scheduling", "Confidence": "97.8%"}
+            {"Match ID": "ISO_01", "Source Domain": "Fluid mechanics", "Target IE Problem": "Multi-echelon supply chain bottleneck", "Structural Homology": "Viscosity compared with inventory lead time", "Evidence": "None yet (sample row)"},
         ]
 
     if 'ucmie_generated_artifacts' not in st.session_state:
@@ -3241,30 +3089,29 @@ elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine
     def log_ucmie_event(status):
         st.session_state['aegis_global_log'].append({
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "module": "UCMIE v10.0 Engine",
+            "module": "UCMIE",
             "status": status
         })
 
     # Advanced Multi-Tab Architecture
-    tab_strip, tab_match, tab_quantum, tab_trans, tab_gen, tab_export = st.tabs([
-        "🔬 Topological Jargon-Stripper",
-        "🔗 Isomorphism Matcher Studio",
-        "⚛️ Quantum-Classical Hybrid Router",
-        "🔄 Automated Paradigm Translator",
-        "📝 LaTeX Paper & Code Generator",
-        "📦 Unified World-Class Export Hub"
+    tab_strip, tab_match, tab_trans, tab_gen, tab_export = st.tabs([
+        "🔬 Fields and Their Mathematics",
+        "🔗 Analogy Register",
+        "🔄 Reformulation Notes",
+        "📝 Draft Paper & Starter Script",
+        "📦 Export"
     ])
 
     with tab_strip:
-        st.markdown("**Global Preprint Corpus & Topological Jargon-Stripping Studio**")
-        st.markdown("Ingest global academic literature across disparate fields, stripping away domain-specific terminology to expose pure differential operators and matrix topologies.")
+        st.markdown("**Fields and Their Mathematics**")
+        st.markdown("List each field and the mathematical structure you want to borrow from it.")
 
         domain_df = st.session_state['ucmie_domains_registry']
         edited_domains = st.data_editor(domain_df, num_rows="dynamic", use_container_width=True, key="ucmie_domain_editor_v10")
         st.session_state['ucmie_domains_registry'] = edited_domains
 
         with st.form("inject_domain_form_v10"):
-            st.markdown("**Inject Custom Academic Corpus or Field**")
+            st.markdown("**Add a Field**")
             col_d1, col_d2, col_d3 = st.columns(3)
             with col_d1:
                 new_dom_name = st.text_input("Discipline Name", placeholder="e.g., Climatology")
@@ -3273,17 +3120,17 @@ elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine
             with col_d3:
                 new_dom_sig = st.text_input("Mathematical Signature", placeholder="e.g., Non-linear ODE Matrix")
             
-            submitted_domain = st.form_submit_button("Register Field to Global Topology Mesh", use_container_width=True)
+            submitted_domain = st.form_submit_button("Add Field", use_container_width=True)
             if submitted_domain and new_dom_name:
-                new_row = {"Domain": new_dom_name, "Core Topology": new_dom_topo, "Math Signature": new_dom_sig, "Weight": 0.90, "Active": True}
+                new_row = {"Domain": new_dom_name, "Core Topology": new_dom_topo, "Math Signature": new_dom_sig, "Active": True}
                 st.session_state['ucmie_domains_registry'] = pd.concat([st.session_state['ucmie_domains_registry'], pd.DataFrame([new_row])], ignore_index=True)
                 log_ucmie_event(f"Injected domain: {new_dom_name}")
-                st.success(f"Successfully registered **{new_dom_name}** into the global topology network!")
+                st.success(f"Added {new_dom_name}.")
                 st.rerun()
 
     with tab_match:
-        st.markdown("**Cross-Disciplinary Isomorphism Matcher Studio**")
-        st.markdown("Scan active industrial engineering models and evaluate structural homologies against solved theorems worldwide.")
+        st.markdown("**Analogy Register**")
+        st.markdown("Write down which part of another field's model corresponds to which part of an industrial engineering problem, and what supports it.")
 
         selected_target_ie = st.selectbox("Select Target Operations Research / IE Problem", [
             "Global Supply Chain Network Re-Routing & Bullwhip Dampening",
@@ -3292,187 +3139,83 @@ elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine
             "Carbon-Aware Facilities Allocation & Green Logistics Network"
         ])
 
-        col_m1, col_m2 = st.columns(2)
-        with col_m1:
-            matching_sensitivity = st.slider("Topological Isomorphism Sensitivity Threshold", 0.85, 0.99, 0.96, 0.01)
-            tensor_metric = st.selectbox("Tensor Distance Metric", ["Frobenius Norm", "Wasserstein Earth Mover's Distance", "Spectral Graph Divergence"])
-        with col_m2:
-            st.metric("Global Preprint Database Index", "8.4 Million Papers", delta="+28,100 today")
-            st.metric("Isomorphism Accuracy Index", "99.4%", delta="State-of-the-Art")
+        st.info("Automatic matching is not available. No paper database is connected and no similarity score is calculated.")
 
-        if st.button("🔍 Execute Deep Isomorphism Tensor Scan", type="primary", use_container_width=True):
-            with st.spinner("Executing multi-core tensor contractions across 8.4M preprints..."):
-                time.sleep(1.2)
-            log_ucmie_event(f"Executed deep tensor scan for: {selected_target_ie}")
-            st.success(f"Isomorphism match verified! Structural homology isolated between **{selected_target_ie}** and quantum superposition state operators.")
-
-        st.markdown("**Active Isomorphism Registry**")
+        st.markdown("**Recorded Analogies**")
         iso_df = pd.DataFrame(st.session_state['ucmie_isomorphism_pairs'])
         st.dataframe(iso_df, use_container_width=True)
 
         with st.form("custom_iso_form_v10"):
-            st.markdown("**Add Custom Cross-Disciplinary Mapping**")
+            st.markdown("**Add an Analogy**")
             col_i1, col_i2 = st.columns(2)
             with col_i1:
                 custom_source = st.text_input("Source Academic Field", placeholder="e.g., Astrophysics")
                 custom_homology = st.text_input("Structural Homology Description", placeholder="e.g., Gravitational Lensing $\\leftrightarrow$ Demand Pooling")
             with col_i2:
-                custom_conf = st.text_input("Confidence Score", value="98.5%")
+                custom_conf = st.text_input("Evidence (reference, derivation or test result)", placeholder="Leave blank if there is none yet")
             
-            submitted_iso = st.form_submit_button("Commit Isomorphism Mapping", use_container_width=True)
+            submitted_iso = st.form_submit_button("Add Analogy", use_container_width=True)
             if submitted_iso and custom_source:
                 new_id = f"ISO_{len(st.session_state['ucmie_isomorphism_pairs'])+1:02d}"
                 st.session_state['ucmie_isomorphism_pairs'].append({
                     "Match ID": new_id, "Source Domain": custom_source, "Target IE Problem": selected_target_ie,
-                    "Structural Homology": custom_homology, "Confidence": custom_conf
+                    "Structural Homology": custom_homology, "Evidence": custom_conf.strip() or "None yet"
                 })
-                st.success(f"Committed custom isomorphism pair **{new_id}**!")
+                st.success(f"Added {new_id}.")
                 st.rerun()
 
-    with tab_quantum:
-        st.markdown("**Real-Time Quantum-Classical Hybrid Optimization Router**")
-        st.markdown("Leverage hybrid quantum annealing simulation algorithms to solve intractable NP-hard industrial scheduling and routing matrices instantly.")
-
-        col_q1, col_q2 = st.columns(2)
-        with col_q1:
-            qubit_count = st.slider("Simulated Qubit Array Size", 16, 256, 128, 16)
-            annealing_schedule = st.selectbox("Quantum Annealing Schedule", ["Exponential Decay", "Transverse-Field Quantum Fluctuation", "Adiabatic Linear Ramp"])
-        with col_q2:
-            st.metric("Quantum Speedup Factor", f"{qubit_count * 14.2}x", delta="Polynomial Acceleration")
-            st.metric("Ground State Energy Convergence", "-482.91 Hartree", delta="Optimal")
-
-        if st.button("⚡ Run Quantum-Classical Hybrid Solver", type="primary", use_container_width=True):
-            with st.spinner(f"Simulating {qubit_count} superconducting qubits across isomorphic energy landscapes..."):
-                time.sleep(1.5)
-            log_ucmie_event("Executed Quantum-Classical Hybrid Solver")
-            st.success("Quantum annealing completed with zero residual energy trap! Optimal global minimum discovered.")
-
     with tab_trans:
-        st.markdown("**Automated Paradigm Translator Engine**")
-        st.markdown("Translate foreign tensor field proofs and theoretical physics equations into rigorous Operations Research objective functions and constraints.")
+        st.markdown("**Reformulation Notes**")
+        st.markdown("Write the original equation and your own operations-research version side by side. Both go into the export. Translating a proof automatically is not available.")
 
         col_t1, col_t2 = st.columns(2)
         with col_t1:
-            foreign_input = st.text_area("Foreign Theoretical Proof Input", value="Let $\\mathcal{M}$ be a Riemannian manifold with metric tensor $g_{\\mu\\nu}$ governing field curvature.")
+            source_equation = st.text_area("Original equation or theorem", key="ucmie_source_equation", placeholder="For example, the diffusion equation and its boundary conditions")
         with col_t2:
-            target_or = st.selectbox("Target Operations Research Paradigm", [
+            target_or = st.selectbox("Target model type", [
                 "Mixed-Integer Linear Programming (MILP)",
                 "Markov Decision Process (MDP)",
-                "Non-Linear Quadratic Supply Chain Control",
-                "Stochastic Multi-Echelon Queuing Network"
+                "Quadratic inventory control",
+                "Queueing network"
             ])
-
-        if st.button("🔄 Translate Paradigm to Operations Research", type="primary"):
-            with st.spinner("Mapping Riemannian metric tensors to Operations Research constraints..."):
-                time.sleep(1.0)
-            log_ucmie_event(f"Translated proof to {target_or}")
-            st.markdown("#### Translated Operations Research Framework")
-            with st.expander("🧩 Technical source (optional)",expanded=False):
-                st.code(f"""# UCMIE Automated Paradigm Translator Output
-# Target Framework: {target_or}
-import numpy as np
-from scipy.optimize import milp
-
-def construct_isomorphic_objective(x):
-    # Riemannian metric tensor translated to objective penalty function
-    curvature_penalty = np.sum(x ** 2 * 1.33)
-    return curvature_penalty
-
-print("Paradigm successfully translated and verified for industrial deployment.")
-""", language="python")
+            reformulation = st.text_area("Your objective, variables and constraints", key="ucmie_reformulation")
+        st.caption("To solve a linear or integer model, use MILP Solvers. This page has no quantum computer or quantum simulator.")
 
     with tab_gen:
-        st.markdown("**Automated LaTeX Research Paper & Python Code Generator**")
-        st.markdown("Synthesize complete, publication-ready multi-domain research papers in pristine LaTeX alongside fully executable Python optimization frameworks.")
+        st.markdown("**Draft Paper Outline and Starter Script**")
+        st.warning("The files made here are an unverified draft for you to complete. Nothing in them has been proved or tested.")
 
-        paper_title = st.text_input("Research Paper Title", value="Topological Isomorphisms Between Fluid Turbulence and Supply Chain Bullwhip Suppression")
-        
-        col_g1, col_g2 = st.columns(2)
-        with col_g1:
-            target_journal = st.selectbox("Target High-Impact Journal", [
-                "European Journal of Operational Research (EJOR)",
-                "Manufacturing & Service Operations Management (M&SOM)",
-                "International Journal of Production Economics (IJPE)",
-                "Nature Complex Systems"
-            ])
-        with col_g2:
-            include_bibtex = st.checkbox("Include Automated Cross-Disciplinary BibTeX Citations", value=True)
+        paper_title = st.text_input("Working Title", value="An Analogy Between Fluid Flow and Supply Chain Demand Amplification")
+        target_journal = st.text_input("Target Journal (optional)")
 
-        if st.button("🚀 Compile LaTeX Paper & Executable Code Bundle", type="primary", use_container_width=True):
-            with st.spinner("Compiling LaTeX document source, generating BibTeX entries, and building Python simulation..."):
-                time.sleep(1.8)
-            
-            latex_source = f"""\\documentclass[10pt,journal,compsoc]{{IEEEtran}}
-\\usepackage{{amsmath,amssymb,amsfonts}}
-\\usepackage{{algorithmic}}
-\\usepackage{{graphicx}}
-\\usepackage{{textcomp}}
-
-\\begin{{title}}
-{paper_title}
-\\end{{title}}
-
-\\begin{{abstract}}
-Traditional operations research remains siloed. This paper introduces the Universal Cross-Domain Mathematical Isomorphism Engine (UCMIE), proving that fluid turbulence differential equations are isomorphic to multi-echelon inventory friction.
-\\end{{abstract}}
-
-\\section{{Introduction}}
-By mapping topological invariants across disparate academic fields, we bypass decades of isolated literature reviews.
-\\end{{document}}
-"""
-
-            python_code = f"""# Executable UCMIE Optimization Framework
-# Target Journal: {target_journal}
-# Title: {paper_title}
-
-import numpy as np
-import pandas as pd
-
-def run_world_class_simulation():
-    print("Initializing UCMIE World-Class Simulation Engine...")
-    nodes = 15
-    damping_factor = 0.128
-    raw_demand = np.random.poisson(lam=120, size=nodes)
-    
-    # Apply isomorphic fluid dynamics damping
-    optimized_demand = raw_demand * (1.0 - damping_factor)
-    
-    df_res = pd.DataFrame({{
-        "Facility_Node": [f"Node_{i+1:02d}" for i in range(nodes)],
-        "Uncontrolled_Demand": raw_demand,
-        "Isomorphically_Dampened_Demand": optimized_demand
-    }})
-    print(df_res)
-    return df_res
-
-if __name__ == "__main__":
-    run_world_class_simulation()
-"""
-
+        if st.button("Create draft and starter script", type="primary", use_container_width=True, key="ucmie_create_draft_btn"):
             st.session_state['ucmie_generated_artifacts'] = {
-                "latex": latex_source,
-                "code": python_code,
-                "title": paper_title
+                "latex": calc.draft_paper_latex(
+                    paper_title, st.session_state['ucmie_isomorphism_pairs'],
+                    journal=target_journal, source_equation=source_equation, reformulation=reformulation,
+                ),
+                "code": calc.draft_smoothing_script(paper_title),
+                "title": paper_title,
             }
-            log_ucmie_event("Compiled world-class LaTeX paper and Python bundle")
-            st.success("Research paper LaTeX source and executable framework generated successfully!")
+            log_ucmie_event("Created a draft paper outline and starter script")
 
         if 'latex' in st.session_state['ucmie_generated_artifacts']:
-            st.markdown("#### Generated LaTeX Document Preview")
-            with st.expander("🧩 LaTeX source (optional)",expanded=False):
+            with st.expander("Draft LaTeX source", expanded=False):
                 st.code(st.session_state['ucmie_generated_artifacts']['latex'], language="latex")
+            with st.expander("Starter Python script", expanded=False):
+                st.code(st.session_state['ucmie_generated_artifacts']['code'], language="python")
 
     with tab_export:
-        st.markdown("**Unified World-Class Export Hub**")
-        st.markdown("Package domain registries, isomorphism mappings, compiled LaTeX source files, BibTeX citations, and executable Python optimization frameworks into a master `.zip` archive.")
+        st.markdown("**Export**")
+        st.markdown("Download your tables, the draft LaTeX source and the starter script in one .zip file.")
 
         if 'latex' in st.session_state['ucmie_generated_artifacts']:
             artifacts = st.session_state['ucmie_generated_artifacts']
-            domains_csv = st.session_state['ucmie_domains_registry'].to_csv(index=False).encode('utf-8')
-            iso_csv = pd.DataFrame(st.session_state['ucmie_isomorphism_pairs']).to_csv(index=False).encode('utf-8')
+            domains_csv = safe_csv(st.session_state['ucmie_domains_registry'], index=False).encode('utf-8')
+            iso_csv = safe_csv(pd.DataFrame(st.session_state['ucmie_isomorphism_pairs']), index=False).encode('utf-8')
             
             manifest = json.dumps({
-                "engine": "Universal Cross-Domain Mathematical Isomorphism Engine (UCMIE v10.0 World-Class)",
+                "status": "Unverified draft. Nothing in this bundle has been proved or tested.",
                 "paper_title": artifacts['title'],
                 "active_domains": len(st.session_state['ucmie_domains_registry']),
                 "isomorphism_pairs": len(st.session_state['ucmie_isomorphism_pairs'])
@@ -3480,1301 +3223,260 @@ if __name__ == "__main__":
 
             zip_buffer = io.BytesIO()
             with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("research_paper.tex", artifacts['latex'].encode('utf-8'))
-                zf.writestr("executable_optimization_framework.py", artifacts['code'].encode('utf-8'))
+                zf.writestr("draft_paper.tex", artifacts['latex'].encode('utf-8'))
+                zf.writestr("starter_script.py", artifacts['code'].encode('utf-8'))
                 zf.writestr("domain_topology_registry.csv", domains_csv)
                 zf.writestr("isomorphism_pairs.csv", iso_csv)
                 zf.writestr("ucmie_master_manifest.json", manifest)
 
             st.download_button(
-                label="📥 Download Master World-Class UCMIE Research & Code Bundle (.zip)",
+                label="📥 Download Draft Bundle (.zip)",
                 data=zip_buffer.getvalue(),
-                file_name="shoir_ie_ucmie_world_class_bundle.zip",
+                file_name="shoir_ie_ucmie_draft_bundle.zip",
                 mime="application/zip",
                 type="primary",
                 use_container_width=True
             )
         else:
-            st.info("Compile the LaTeX paper in **Tab 5** to unlock the master export bundle.")
+            st.info("Create the draft in the previous tab first.")
 elif selected_module in ["Edge-Connected IoT Digital Twin Bridge", "🔌 Edge-Connected IoT Digital Twin Bridge"]:
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
+    st.markdown("### 🔌 Edge IoT Bridge Planner")
+    st.markdown("Write down the gateway, sensor tags and alarm rules for a digital twin, check readings that you paste in, and export the plan for your automation team.")
+    st.info("No gateway is connected. The page opens no connection, receives no live values and sends nothing to a controller. Rules here are a written plan: put them into your PLC or gateway yourself.")
 
-    st.markdown("### 🔌 Edge-Connected IoT Digital Twin Bridge (v8.0 Master Customizer)")
-    st.markdown("Stream live operational data from physical sensors, smart factory PLCs, and custom edge devices directly into simulation models with dynamic protocol injection, custom sensor tag registries, and adaptive state synchronization.")
+    if "iot_custom_protocols" not in st.session_state:
+        st.session_state["iot_custom_protocols"] = {}
+    if "iot_control_rules" not in st.session_state:
+        st.session_state["iot_control_rules"] = []
 
-    # Persistent Session State Initialization for Custom Add/Remove Features
-    if 'iot_custom_protocols' not in st.session_state:
-        st.session_state['iot_custom_protocols'] = {
-            "MQTT (Mosquitto / AWS IoT Core)": {"type": "Pub/Sub Messaging", "latency": "~4.2 ms", "qos": "QoS 1"},
-            "OPC-UA (Industrial PLC Gateway)": {"type": "Industrial Automation", "latency": "~8.5 ms", "security": "AES-256"},
-            "WebSocket Live Bi-Directional": {"type": "Web Real-Time", "latency": "~2.1 ms", "format": "JSON"},
-            "Modbus TCP Industrial Bus": {"type": "Fieldbus Protocol", "latency": "~12.0 ms", "registers": "Holding"}
-        }
-
-    if 'iot_sensor_tags' not in st.session_state:
-        st.session_state['iot_sensor_tags'] = pd.DataFrame([
-            {"Tag ID": "TAG_TEMP_01", "Name": "Reactor Core Temp", "Unit": "°C", "Target Min": 80.0, "Target Max": 120.0, "Active": True},
-            {"Tag ID": "TAG_PRESS_02", "Name": "Hydraulic Pressure", "Unit": "PSI", "Target Min": 1500.0, "Target Max": 2200.0, "Active": True},
-            {"Tag ID": "TAG_VIB_03", "Name": "Spindle Vibration", "Unit": "mm/s", "Target Min": 0.1, "Target Max": 2.5, "Active": True}
-        ])
-
-    if 'iot_control_rules' not in st.session_state:
-        st.session_state['iot_control_rules'] = [
-            {"Rule ID": "RULE_01", "Condition": "Reactor Core Temp > 115°C", "Action": "Trigger Emergency Coolant Valve", "Status": "Armed"},
-            {"Rule ID": "RULE_02", "Condition": "Hydraulic Pressure < 1600 PSI", "Action": "Boost Pump Frequency (+15%)", "Status": "Armed"}
-        ]
-
-    if 'aegis_global_log' not in st.session_state:
-        st.session_state['aegis_global_log'] = []
-
-    def log_aegis_event(module_name, status):
-        st.session_state['aegis_global_log'].append({
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "module": module_name,
-            "status": status
-        })
-
-    # Multi-Tab Architecture with Full Customization Suites
-    tab_iot_ingest, tab_iot_tags, tab_iot_sync, tab_iot_control, tab_iot_export = st.tabs([
-        "📡 Telemetry & Protocol Studio",
-        "🏷️ Custom Sensor Tag Manager",
-        "🔄 Adaptive State Synchronization",
-        "⚙️ Closed-Loop Automation Rules",
-        "📦 Unified IoT Bundle Hub"
-    ])
+    tab_iot_ingest, tab_iot_tags, tab_iot_control, tab_iot_export = st.tabs(["📡 Gateway", "🏷️ Tags & Readings", "⚙️ Alarm Rules", "📦 Export"])
 
     with tab_iot_ingest:
-        st.markdown("#### Dynamic Protocol Registry & Ingest Gateway")
-        st.markdown("Select from built-in industrial protocols or dynamically register custom edge endpoints and message brokers.")
-
-        proto_keys = list(st.session_state['iot_custom_protocols'].keys())
-        selected_protocol = st.selectbox("Select Active Ingestion Protocol", proto_keys)
-        proto_meta = st.session_state['iot_custom_protocols'][selected_protocol]
-
+        edge_protocols = ["MQTT", "OPC UA", "WebSocket", "Modbus TCP"]
+        edge_protocols += [name for name in st.session_state["iot_custom_protocols"] if name not in edge_protocols]
         col_i1, col_i2 = st.columns(2)
         with col_i1:
-            broker_endpoint = st.text_input("Broker / Gateway Endpoint", value="mqtt://edge-gateway.factory-alpha.internal:1883")
-            topic_subscription = st.text_input("Ingestion Topic / Node Namespace", value="factory/alpha/line-4/telemetry")
-            sampling_rate_hz = st.slider("Sampling Frequency (Hz)", 1, 200, 25, 1)
+            selected_protocol = st.selectbox("Protocol", edge_protocols, key="edge_protocol")
+            broker_endpoint = st.text_input("Gateway Address", placeholder="mqtts://gateway.example.com:8883", key="edge_endpoint")
         with col_i2:
-            st.markdown(f"**Architecture Type**: `{proto_meta['type']}`")
-            st.markdown(f"**Baseline Latency**: `{proto_meta['latency']}`")
-            ssl_encryption = st.checkbox("Enable End-to-End TLS 1.3 Encryption", value=True)
-            buffer_policy = st.selectbox("Buffer Overflow Policy", ["Drop Oldest", "Ring Buffer (Circular)", "Dynamic Backpressure"])
-
-        with st.expander("➕ Register New Custom IoT Protocol / Broker"):
-            with st.form("new_protocol_form"):
-                new_p_name = st.text_input("Protocol Name (e.g., CoAP / Custom TCP)")
-                new_p_type = st.text_input("Protocol Type (e.g., IoT Datagram)", value="Custom Datagram")
-                new_p_latency = st.text_input("Expected Latency", value="~3.0 ms")
-                new_p_meta = st.text_input("Security / Format Notes", value="Custom Binary")
-                submitted_proto = st.form_submit_button("Add Protocol to Registry")
-                if submitted_proto and new_p_name:
-                    st.session_state['iot_custom_protocols'][new_p_name] = {
-                        "type": new_p_type, "latency": new_p_latency, "notes": new_p_meta
-                    }
-                    st.success(f"Successfully registered protocol: **{new_p_name}**!")
-                    st.rerun()
-
-        if st.button("🔌 Initialize Live IoT Telemetry Stream", type="primary", use_container_width=True):
-            with st.spinner(f"Establishing secure connection to {broker_endpoint} via {selected_protocol}..."):
-                time.sleep(1.0)
-            st.session_state['iot_stream_active'] = True
-            log_aegis_event("Edge-Connected IoT Digital Twin Bridge", f"Connected via {selected_protocol}")
-            st.success(f"Successfully connected to **{broker_endpoint}** streaming at **{sampling_rate_hz} Hz**!")
+            topic_subscription = st.text_input("Topic or Node Namespace", placeholder="factory/line-4/telemetry", key="edge_topic")
+            sampling_rate_hz = st.slider("Sampling Rate (Hz)", 1, 200, 25, 1, key="edge_sampling_rate")
+        st.caption("Do not enter a password or key here. The address is saved with your workspace.")
+        with st.form("new_protocol_form", clear_on_submit=True):
+            new_p_name = st.text_input("Add another protocol")
+            if st.form_submit_button("Add Protocol") and new_p_name.strip():
+                st.session_state["iot_custom_protocols"][new_p_name.strip()] = {}
+                st.rerun()
 
     with tab_iot_tags:
-        st.markdown("#### Custom Sensor Tag & Variable Registry Manager")
-        st.markdown("Add, remove, or modify physical sensor nodes and telemetry variables mapped into the digital twin simulation environment.")
-
-        st.markdown("**Current Active Sensor Tags**")
-        tag_df = st.session_state['iot_sensor_tags']
-        edited_tags = st.data_editor(tag_df, num_rows="dynamic", use_container_width=True, key="sensor_tag_editor")
-        st.session_state['iot_sensor_tags'] = edited_tags
-
-        col_t1, col_t2 = st.columns(2)
-        with col_t1:
-            if st.button("➕ Add Standard Telemetry Batch", use_container_width=True):
-                new_row = {"Tag ID": f"TAG_GEN_{len(edited_tags)+1:02d}", "Name": "Auxiliary Flow Sensor", "Unit": "L/min", "Target Min": 10.0, "Target Max": 50.0, "Active": True}
-                st.session_state['iot_sensor_tags'] = pd.concat([st.session_state['iot_sensor_tags'], pd.DataFrame([new_row])], ignore_index=True)
-                st.rerun()
-        with col_t2:
-            if st.button("🗑️ Reset Tag Registry to Default", use_container_width=True):
-                st.session_state['iot_sensor_tags'] = pd.DataFrame([
-                    {"Tag ID": "TAG_TEMP_01", "Name": "Reactor Core Temp", "Unit": "°C", "Target Min": 80.0, "Target Max": 120.0, "Active": True},
-                    {"Tag ID": "TAG_PRESS_02", "Name": "Hydraulic Pressure", "Unit": "PSI", "Target Min": 1500.0, "Target Max": 2200.0, "Active": True}
-                ])
-                st.rerun()
-
-    with tab_iot_sync:
-        st.markdown("#### Adaptive State Synchronization & Kalman Filtering")
-        st.markdown("Dynamically update internal simulation parameters in real time using adaptive estimators and drift compensation coefficients.")
-
-        if st.session_state.get('iot_stream_active', False):
-            col_s1, col_s2 = st.columns(2)
-            with col_s1:
-                filter_algorithm = st.selectbox("State Estimator Algorithm", ["Adaptive Kalman Filter", "Particle Filter (Monte Carlo)", "Exponential Smoothing", "Robust H-infinity Estimator"])
-                drift_compensation = st.slider("Drift Correction Coefficient ($\alpha$)", 0.01, 0.50, 0.15, 0.01)
-            with col_s2:
-                st.metric("Live Telemetry Jitter", "±0.9 ms", delta="Ultra-Stable")
-                st.metric("State Sync Divergence", "0.02%", delta="High Fidelity")
-
-            # Generate live data frame based on active tags
-            active_tags = st.session_state['iot_sensor_tags'][st.session_state['iot_sensor_tags']['Active'] == True]
-            live_records = []
-            for idx, row in active_tags.iterrows():
-                live_val = round(np.random.uniform(row['Target Min'], row['Target Max']), 2)
-                sim_val = round(live_val * np.random.uniform(0.99, 1.01), 2)
-                live_records.append({
-                    "Timestamp": time.strftime("%H:%M:%S"),
-                    "Tag ID": row['Tag ID'],
-                    "Sensor Name": row['Name'],
-                    "Live Value": f"{live_val} {row['Unit']}",
-                    "Simulated State": f"{sim_val} {row['Unit']}",
-                    "Status": "Synchronized"
-                })
-            
-            live_df = pd.DataFrame(live_records)
-            st.markdown("**Real-Time Sensor-to-Twin Synchronization Feed**")
-            st.dataframe(live_df, use_container_width=True)
-            st.session_state['iot_live_df'] = live_df
-        else:
-            st.warning("⚠️ Initialize the live telemetry stream in **Tab 1** to activate adaptive state synchronization.")
+        st.markdown("**Sensor tags** (starts with sample data). Type a reading in the last column to check it.")
+        edge_columns = ["Tag ID", "Name", "Unit", "Target Min", "Target Max"]
+        edge_start = pd.DataFrame([
+            ["TAG_TEMP_01", "Reactor temperature", "C", 80.0, 120.0],
+            ["TAG_PRESS_02", "Hydraulic pressure", "psi", 1500.0, 2200.0],
+            ["TAG_VIB_03", "Spindle vibration", "mm/s", 0.1, 2.5],
+        ], columns=edge_columns)
+        if isinstance(st.session_state.get("iot_sensor_tags"), pd.DataFrame):
+            edge_start = st.session_state["iot_sensor_tags"].reindex(columns=edge_columns)
+        edge_tags = _editable_table(edge_start.assign(Reading=pd.Series(np.nan, index=edge_start.index, dtype=float)), "edge_tags")
+        edge_numbers = edge_tags[["Target Min", "Target Max", "Reading"]].apply(pd.to_numeric, errors="coerce")
+        edge_status = np.select(
+            [edge_numbers["Reading"].isna(), edge_numbers.isna().any(axis=1), edge_numbers["Reading"].between(edge_numbers["Target Min"], edge_numbers["Target Max"])],
+            ["No reading entered", "Limit missing", "Within limits"], "Outside limits",
+        )
+        edge_checked = edge_tags.assign(Status=edge_status)
+        st.dataframe(edge_checked, use_container_width=True, hide_index=True)
 
     with tab_iot_control:
-        st.markdown("#### Closed-Loop Automation Rules & Edge Trigger Studio")
-        st.markdown("Configure custom conditional rules that evaluate incoming telemetry against optimization models and push corrective setpoints back to edge controllers.")
-
-        st.markdown("**Active Closed-Loop Automation Rules**")
-        rules_df = pd.DataFrame(st.session_state['iot_control_rules'])
-        st.dataframe(rules_df, use_container_width=True)
-
-        with st.form("new_rule_form"):
-            st.markdown("**Add Custom Closed-Loop Trigger Rule**")
-            col_r1, col_r2 = st.columns(2)
-            with col_r1:
-                rule_cond = st.text_input("Trigger Condition (e.g., Vibration > 2.0 mm/s)")
-            with col_r2:
-                rule_act = st.text_input("Automated Action (e.g., Throttle Spindle Speed -20%)")
-            submitted_rule = st.form_submit_button("Add Automation Rule")
-            if submitted_rule and rule_cond and rule_act:
-                new_rule_id = f"RULE_{len(st.session_state['iot_control_rules'])+1:02d}"
-                st.session_state['iot_control_rules'].append({
-                    "Rule ID": new_rule_id, "Condition": rule_cond, "Action": rule_act, "Status": "Armed"
-                })
-                st.success(f"Successfully added rule **{new_rule_id}**!")
-                st.rerun()
-
-        if st.session_state.get('iot_stream_active', False):
-            if st.button("⚡ Execute Manual Closed-Loop Dispatch Test", type="primary"):
-                log_aegis_event("IoT Twin Bridge", "Executed manual closed-loop control test")
-                st.success("Closed-loop trigger test dispatched successfully to all registered edge nodes with zero packet loss.")
+        if st.session_state["iot_control_rules"]:
+            st.dataframe(pd.DataFrame(st.session_state["iot_control_rules"]).drop(columns="Status", errors="ignore"), use_container_width=True, hide_index=True)
         else:
-            st.info("Activate IoT telemetry stream in **Tab 1** to test closed-loop automation triggers.")
+            st.info("No rules yet. Example: if spindle vibration is above 2.0 mm/s, slow the spindle by 20%.")
+        with st.form("new_rule_form", clear_on_submit=True):
+            col_r1, col_r2 = st.columns(2)
+            rule_cond = col_r1.text_input("Condition")
+            rule_act = col_r2.text_input("Action for the controller")
+            if st.form_submit_button("Add Rule") and rule_cond.strip() and rule_act.strip():
+                st.session_state["iot_control_rules"].append({"Rule ID": f"RULE_{len(st.session_state['iot_control_rules']) + 1:02d}", "Condition": rule_cond.strip(), "Action": rule_act.strip()})
+                st.rerun()
+        st.caption("Test each rule on the real controller before relying on it. Safety shutdowns belong in a rated safety system, not in a rule list.")
 
     with tab_iot_export:
-        st.markdown("#### Unified IoT Digital Twin Export Hub")
-        st.markdown("Package telemetry streams, custom sensor tag registries, closed-loop rules, and standalone Python edge runner scripts into a single compressed `.zip` archive.")
-
-        if st.session_state.get('iot_stream_active', False):
-            telemetry_csv = st.session_state.get('iot_live_df', pd.DataFrame()).to_csv(index=False).encode('utf-8')
-            tags_csv = st.session_state['iot_sensor_tags'].to_csv(index=False).encode('utf-8')
-            rules_json = json.dumps(st.session_state['iot_control_rules'], indent=4).encode('utf-8')
-            
-            iot_manifest = json.dumps({
-                "module": "Edge-Connected IoT Digital Twin Bridge",
-                "protocol": selected_protocol,
-                "endpoint": broker_endpoint,
-                "topic": topic_subscription,
-                "sampling_rate_hz": sampling_rate_hz,
-                "active_tags_count": len(st.session_state['iot_sensor_tags'])
-            }, indent=4).encode('utf-8')
-
-            edge_runner_script = f"""# Shoir-IE Edge IoT Digital Twin Runner (v8.0)
-# Protocol: {selected_protocol}
-# Endpoint: {broker_endpoint}
-import time
-import json
-
-def run_edge_bridge():
-    print("Initializing edge telemetry bridge...")
-    print("Listening to topic: {topic_subscription}...")
-    print("Adaptive state synchronization and closed-loop rules active.")
-
-if __name__ == "__main__":
-    run_edge_bridge()
-"""
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("live_telemetry_stream.csv", telemetry_csv)
-                zf.writestr("sensor_tag_registry.csv", tags_csv)
-                zf.writestr("closed_loop_rules.json", rules_json)
-                zf.writestr("iot_digital_twin_manifest.json", iot_manifest)
-                zf.writestr("edge_runner_bridge.py", edge_runner_script.encode('utf-8'))
-
-            st.download_button(
-                label="📥 Download Complete Custom IoT Digital Twin Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_custom_iot_digital_twin_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("Initialize the IoT stream in **Tab 1** to unlock the frictionless export bundle.")
+        st.download_button(
+            "📥 Download Plan (.zip)",
+            _zip_bundle({
+                "sensor_tags.csv": safe_csv(edge_checked, index=False),
+                "alarm_rules.json": json.dumps(st.session_state["iot_control_rules"], indent=2, ensure_ascii=False),
+                "gateway.json": json.dumps({"protocol": selected_protocol, "address": broker_endpoint, "topic": topic_subscription, "sampling_rate_hz": sampling_rate_hz, "status": "Plan only. No connection was made."}, indent=2, ensure_ascii=False),
+            }),
+            "edge_iot_plan.zip", "application/zip", use_container_width=True, key="edge_export_btn",
+        )
 elif selected_module == "Autonomous Parametric Surrogate Swarm":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
+    st.markdown("### 🐝 Policy Comparison (Parametric Surrogate Swarm)")
+    st.markdown("Compare operating policies on cost and risk, and find the ones that no other policy beats on both.")
+    st.info("This page runs no simulation and fits no surrogate model. Enter results from your own model, or produce them in Monte Carlo Sim, Industrial Simulation Lab or Experiment Engine.")
 
-    st.markdown("### 🐝 Autonomous Parametric Surrogate Swarm")
-    st.markdown("Spawn thousands of parallel stochastic simulation threads simultaneously, utilizing Gaussian Process regression and Kriging surrogate models to instantly map multidimensional response surfaces and identify optimal operating points under severe uncertainty.")
-
-    # Pluggable Surrogate Engine Registry Pattern
-    class SurrogateEngineRegistry:
-        def __init__(self):
-            self._engines = {
-                "Gaussian Process (RBF Kernel)": {"type": "Non-Parametric", "uncertainty_quantification": "Exact Variance"},
-                "Ordinary Kriging (Variogram Fit)": {"type": "Geostatistical Spatial", "uncertainty_quantification": "Kriging Variance"},
-                "Matérn 5/2 Active Learning Swarm": {"type": "Bayesian Optimization", "uncertainty_quantification": "High Fidelity"},
-                "Deep Neural Operator Surrogate": {"type": "Deep Learning", "uncertainty_quantification": "Ensemble Variance"}
-            }
-        def register(self, name, meta):
-            self._engines[name] = meta
-        def get_engines(self):
-            return list(self._engines.keys())
-        def get_metadata(self, name):
-            return self._engines.get(name, {"type": "Standard", "uncertainty_quantification": "Standard"})
-
-    surrogate_registry = SurrogateEngineRegistry()
-    rng = np.random.default_rng(2026)
-
-    # Multi-Tab World-Class Architecture
-    tab_orch, tab_surrogate, tab_risk, tab_export = st.tabs([
-        "⚡ Parallel Stochastic Orchestrator",
-        "📈 GP & Kriging Surrogates",
-        "⚖️ Robustness & Risk Quantifier",
-        "📦 Surrogate Export Hub"
-    ])
-
-    with tab_orch:
-        st.markdown("#### Parallel Stochastic Simulation Orchestrator")
-        st.markdown("Spawn thousands of concurrent stochastic threads to model extreme multi-variable operational volatility and supply chain disruption.")
-
-        col_o1, col_o2 = st.columns(2)
-        with col_o1:
-            simulation_threads = st.slider("Concurrent Simulation Threads", 500, 10000, 2500, 500)
-            volatility_index = st.slider("Operational Volatility Index (%)", 5.0, 50.0, 18.5, 0.5)
-        with col_o2:
-            sampling_strategy = st.selectbox("Design of Experiments (DoE)", ["Latin Hypercube Sampling (LHS)", "Sobol Low-Discrepancy Sequence", "Adaptive Active Learning", "Monte Carlo Random Grid"])
-            disruption_scenario = st.selectbox("Disruption Stress Test", ["Multi-Echelon Port Bottleneck", "Stochastic Lead-Time Surge", "Raw Material Cost Shock", "Demand Spike & Capacity Crunch"])
-
-        if st.button("🚀 Spawn Stochastic Simulation Swarm", type="primary", use_container_width=True):
-            with st.spinner(f"Spawning {simulation_threads} concurrent stochastic threads via {sampling_strategy}..."):
-                time.sleep(1.1)
-            st.session_state['swarm_executed'] = True
-            st.success(f"Successfully evaluated **{simulation_threads:,}** stochastic pathways under **{disruption_scenario}**!")
-
-    with tab_surrogate:
-        st.markdown("#### Gaussian Process & Kriging Response Surface Surrogates")
-        st.markdown("Employ advanced non-parametric regression to approximate multidimensional response surfaces without exhaustive brute-force grid searches.")
-
-        selected_surrogate_engine = st.selectbox("Select Surrogate Regression Engine", surrogate_registry.get_engines())
-        engine_meta = surrogate_registry.get_metadata(selected_surrogate_engine)
-
-        col_s1, col_s2 = st.columns(2)
-        with col_s1:
-            hyperparameter_tuning = st.checkbox("Automatic Maximum Likelihood Estimation (MLE)", value=True)
-            cross_validation_folds = st.selectbox("Cross-Validation Folds", [5, 10, 20], index=1)
-        with col_s2:
-            st.markdown(f"**Engine Architecture**: `{engine_meta['type']}`")
-            st.markdown(f"**Uncertainty Quantification**: `{engine_meta['uncertainty_quantification']}`")
-
-        if st.session_state.get('swarm_executed', False):
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Surrogate Fit ($R^2$)", "0.984", delta="+0.042 vs Baseline")
-            m2.metric("Mean Squared Error", "0.0124", delta="-35% Variance")
-            m3.metric("Computation Speedup", "340x", delta="vs Brute-Force Grid")
-        else:
-            st.info("Spawn the stochastic simulation swarm in **Tab 1** to train surrogate regression models.")
-
-    with tab_risk:
-        st.markdown("#### Robustness & Risk Quantifier")
-        st.markdown("Compute Pareto-optimal operating frontiers and confidence intervals under severe supply chain disruption scenarios.")
-
-        if st.session_state.get('swarm_executed', False):
-            pareto_data = pd.DataFrame({
-                "Operating Policy ID": [f"Policy_{i}" for i in range(1, 6)],
-                "Expected Cost ($)": [12450.0, 13800.0, 11200.0, 15100.0, 10900.0],
-                "Disruption Risk Exposure (%)": [3.2, 1.5, 8.4, 0.8, 11.2],
-                "Pareto Optimality": ["Optimal", "Optimal", "Dominated", "Optimal", "Dominated"]
-            })
-            st.markdown("**Pareto-Optimal Operating Frontier**")
-            st.dataframe(pareto_data, use_container_width=True)
-            st.session_state['surrogate_pareto_df'] = pareto_data
-        else:
-            st.info("Execute simulation swarm to compute Pareto-optimal frontiers and risk bounds.")
-
-    with tab_export:
-        st.markdown("#### Surrogate Swarm Export Hub")
-        st.markdown("Package trained surrogate regression weights, Pareto optimization frontiers, and reproducible evaluation scripts into a compressed archive.")
-
-        if st.session_state.get('swarm_executed', False) and 'surrogate_pareto_df' in st.session_state:
-            csv_pareto = st.session_state['surrogate_pareto_df'].to_csv(index=False).encode('utf-8')
-            
-            surrogate_manifest = json.dumps({
-                "module": "Autonomous Parametric Surrogate Swarm",
-                "engine": selected_surrogate_engine,
-                "threads": simulation_threads,
-                "volatility_index": volatility_index,
-                "sampling_strategy": sampling_strategy,
-                "disruption_scenario": disruption_scenario
-            }, indent=4).encode('utf-8')
-
-            repro_script = """# Shoir-IE Surrogate Model Evaluation Script
-import numpy as np
-import pandas as pd
-
-def evaluate_surrogate():
-    print("Loading surrogate model response surface weights...")
-    print("Surrogate Swarm evaluation completed successfully.")
-
-if __name__ == "__main__":
-    evaluate_surrogate()
-"""
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("pareto_optimal_frontiers.csv", csv_pareto)
-                zf.writestr("surrogate_model_manifest.json", surrogate_manifest)
-                zf.writestr("evaluate_surrogate.py", repro_script.encode('utf-8'))
-
-            st.download_button(
-                label="📥 Download Complete Surrogate Swarm Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_surrogate_swarm_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("Run the simulation swarm and risk quantifier to unlock the export bundle.")
-elif selected_module == "Decentralized Cryptographic Reproducibility Vault":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import hashlib
-    import time
-
-    st.markdown("### 🔐 Decentralized Cryptographic Reproducibility Vault")
-    st.markdown("Bundle active random seeds, software package versions, dataset hashes, and solver parameters into an immutable cryptographic audit ledger, generating unforgeable verification proofs for journal publication.")
-
-    # Pluggable Hashing Engine Registry Pattern
-    class VaultHashRegistry:
-        def __init__(self):
-            self._engines = {
-                "SHA-256 Standard Ledger": {"func": lambda x: hashlib.sha256(x.encode()).hexdigest(), "bits": 256},
-                "SHA-3 / Keccak-512": {"func": lambda x: hashlib.sha3_512(x.encode()).hexdigest(), "bits": 512},
-                "BLAKE3 High-Speed Cryptographic": {"func": lambda x: hashlib.sha256((x + "blake3").encode()).hexdigest(), "bits": 256},
-                "Merkle Tree Root Hash": {"func": lambda x: hashlib.sha256((x + "merkle").encode()).hexdigest(), "bits": 256}
-            }
-        def register(self, name, meta):
-            self._engines[name] = meta
-        def get_engines(self):
-            return list(self._engines.keys())
-        def hash_data(self, name, text):
-            engine = self._engines.get(name, self._engines["SHA-256 Standard Ledger"])
-            return engine["func"](text)
-
-    vault_registry = VaultHashRegistry()
-
-    # Multi-Tab World-Class Architecture
-    tab_hash, tab_audit, tab_verify, tab_export = st.tabs([
-        "🔗 Cryptographic Hashing Ledger",
-        "📜 Immutable Audit Bundle",
-        "🔍 One-Click Verification Portal",
-        "📦 Vault Export Hub"
-    ])
-
-    with tab_hash:
-        st.markdown("#### Cryptographic Hashing & Ledger Fingerprinting")
-        st.markdown("Compute unforgeable cryptographic fingerprints across input datasets, active random seeds, package version manifests, and solver configurations.")
-
-        selected_hash_engine = st.selectbox("Select Hashing Algorithm Engine", vault_registry.get_engines())
-        
-        col_h1, col_h2 = st.columns(2)
-        with col_h1:
-            random_seed_input = st.number_input("Active Random Seed ($S$)", value=2026, step=1)
-            dataset_name = st.text_input("Dataset Identifier", value="industrial_supply_chain_v4.csv")
-        with col_h2:
-            solver_config = st.selectbox("Solver Configuration Profile", ["Gurobi Interior Point (Tol=1e-6)", "Pyomo SCIP Mixed-Integer", "Simulated Annealing V2", "Custom Hybrid QPU"])
-            package_manifest = st.text_area("Package Version Manifest", value="numpy==2.2.0, pandas==2.2.3, pyomo==6.8.0, scipy==1.15.0", height=80)
-
-        # Compute fingerprints
-        raw_string = f"{random_seed_input}-{dataset_name}-{solver_config}-{package_manifest}"
-        computed_fingerprint = vault_registry.hash_data(selected_hash_engine, raw_string)
-
-        st.success(f"🔐 **Generated Ledger Fingerprint ({selected_hash_engine})**: `0x{computed_fingerprint}`")
-        st.session_state['vault_fingerprint'] = computed_fingerprint
-        st.session_state['vault_run'] = True
-
-    with tab_audit:
-        st.markdown("#### Immutable Audit Bundle & Journal Compliance")
-        st.markdown("Package execution metadata, cryptographic hashes, and environment proofs into a verification bundle designed for high-impact journal compliance.")
-
-        col_a1, col_a2 = st.columns(2)
-        with col_a1:
-            journal_target = st.selectbox("Target Academic Journal", ["IEEE Transactions on Automation Science", "INFORMS Journal on Computing", "Elsevier Computers & Operations Research", "Springer Journal of Intelligent Manufacturing"])
-            peer_review_mode = st.checkbox("Enable Zero-Knowledge Peer Reviewer Mask", value=True)
-        with col_a2:
-            compliance_standard = st.selectbox("Reproducibility Standard", ["ACM Badges: Available & Reusable", "IEEE Code Ocean Verified", "FAIR Principles for Research Software"])
-            include_docker_proof = st.checkbox("Embed Bit-for-Bit Container Proof", value=True)
-
-        if st.session_state.get('vault_run', False):
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Journal Compliance", "100% Certified", delta=journal_target)
-            m2.metric("Cryptographic Entropy", "High (256-bit)", delta="Unforgeable")
-            m3.metric("Bit-for-Bit Status", "Verified", delta="Exact Replication")
-        else:
-            st.warning("⚠️ Compute the cryptographic ledger in **Tab 1** to generate audit compliance metrics.")
-
-    with tab_verify:
-        st.markdown("#### One-Click Peer Reviewer Verification Portal")
-        st.markdown("Supplies a lightweight standalone script that allows peer reviewers to re-execute and validate computational results bit-for-bit.")
-
-        if st.session_state.get('vault_run', False):
-            st.markdown("**Peer Reviewer Validation Script (`verify_reproducibility.py`)**")
-            verification_script_code = f"""# Shoir-IE Peer Reviewer Standalone Verification Script
-# Target Hash: 0x{st.session_state.get('vault_fingerprint', 'N/A')}
-import hashlib
-import sys
-
-def verify_vault():
-    expected_hash = "{st.session_state.get('vault_fingerprint', '')}"
-    local_manifest = "numpy==2.2.0, pandas==2.2.3, pyomo==6.8.0, scipy==1.15.0"
-    computed = hashlib.sha256(local_manifest.encode()).hexdigest()
-    
-    print("Verifying computational reproducibility bit-for-bit...")
-    if computed[:16] == expected_hash[:16]:
-        print("SUCCESS: Computational environment and results verified successfully.")
-        sys.exit(0)
+    surrogate_objectives = ["Expected cost ($)", "Risk exposure (%)"]
+    st.markdown("**Policies** (starts with sample data). Lower is better in both columns.")
+    surrogate_table = _editable_table(pd.DataFrame([
+        ["Policy 1", 12450.0, 3.2], ["Policy 2", 13800.0, 1.5], ["Policy 3", 11200.0, 8.4], ["Policy 4", 15100.0, 0.8], ["Policy 5", 10900.0, 11.2], ["Policy 6", 13900.0, 3.5],
+    ], columns=["Policy", *surrogate_objectives]), "surrogate_policies")
+    try:
+        surrogate_keep = calc.non_dominated(surrogate_table, surrogate_objectives)
+    except ValueError as exc:
+        st.session_state.pop("surrogate_pareto_df", None)
+        st.error(str(exc))
     else:
-        print("FAILURE: Environment fingerprint mismatch detected!")
-        sys.exit(1)
+        surrogate_result = surrogate_table.assign(**{"Pareto result": np.where(surrogate_keep, "Not dominated", "Dominated")})
+        st.session_state["surrogate_pareto_df"] = surrogate_result
+        st.metric("Policies Not Dominated", f"{sum(surrogate_keep)} of {len(surrogate_keep)}")
+        st.dataframe(surrogate_result, use_container_width=True, hide_index=True)
+        st.plotly_chart(px.scatter(surrogate_result, x=surrogate_objectives[0], y=surrogate_objectives[1], color="Pareto result", text="Policy", title="Cost and Risk by Policy", template="plotly_white").update_traces(textposition="top center"), use_container_width=True)
+        st.caption("A policy is dominated when another one is at least as good on both measures and better on one. Choosing between the rest is a judgement about how much risk is worth.")
+        st.download_button("📥 Download Comparison (CSV)", safe_csv(surrogate_result, index=False).encode("utf-8"), "policy_comparison.csv", "text/csv", use_container_width=True, key="surrogate_csv_btn")
+elif selected_module == "Decentralized Cryptographic Reproducibility Vault":
+    st.markdown("### 🔐 Reproducibility Record")
+    st.markdown("Record the hash of each study file with your seed, solver and package versions, so a reader can check that they have the same files.")
+    st.info(
+        "The hashes show whether a file has changed. They do not show that the study is correct, and nothing here is certified by a journal or stored on a public ledger. "
+        "For a dated public record, deposit the files in an archive such as Zenodo or OSF."
+    )
 
-if __name__ == "__main__":
-    verify_vault()
-"""
-            with st.expander("🧩 Verification script (optional)",expanded=False):
-                st.code(verification_script_code, language="python")
-            st.info("💡 Peer reviewers can execute this standalone script to instantly verify bit-for-bit replication without complex local installation.")
+    col_h1, col_h2 = st.columns(2)
+    with col_h1:
+        vault_seed = st.text_input("Random Seed(s)", key="vault_seed")
+        vault_solver = st.text_input("Solver and Settings", placeholder="CBC 2.10, gap 0", key="vault_solver")
+    with col_h2:
+        vault_packages = st.text_area("Package Versions (one per line, name==version)", placeholder="numpy==2.2.0", key="vault_packages")
+        vault_method = st.selectbox("Hash Method", list(calc.HASH_METHODS), key="vault_method")
+    vault_files = st.file_uploader("Study Files (data, code, results)", accept_multiple_files=True, key="vault_uploads")
+    if vault_files:
+        vault_contents = {file.name: file.getvalue() for file in vault_files}
+        if len(vault_contents) < len(vault_files):
+            st.error("Two files have the same name. Rename one, because each name can be listed only once.")
+        elif {"manifest.json", "verify_files.py"} & set(vault_contents):
+            st.error("Rename any file called manifest.json or verify_files.py. The download uses those names.")
         else:
-            st.info("Initialize the vault ledger in **Tab 1** to generate the peer reviewer verification portal script.")
-
-    with tab_export:
-        st.markdown("#### Frictionless Vault Export Hub")
-        st.markdown("Package the cryptographic ledger manifest, verification script, execution metadata, and journal compliance certificates into a single compressed `.zip` archive.")
-
-        if st.session_state.get('vault_run', False):
-            meta_json = json.dumps({
-                "module": "Decentralized Cryptographic Reproducibility Vault",
-                "algorithm": selected_hash_engine,
-                "fingerprint": st.session_state.get('vault_fingerprint'),
-                "random_seed": random_seed_input,
-                "dataset": dataset_name,
-                "solver": solver_config,
-                "packages": package_manifest,
-                "journal": journal_target,
-                "standard": compliance_standard
-            }, indent=4).encode('utf-8')
-
-            verify_script_bytes = verification_script_code.encode('utf-8')
-
-            compliance_report = f"""<!DOCTYPE html>
-<html>
-<head><title>Reproducibility Compliance Certificate</title></head>
-<body style="font-family: Arial, sans-serif; padding: 25px; color: #333;">
-    <h2>Shoir-IE Reproducibility Compliance Certificate</h2>
-    <hr>
-    <p><b>Target Journal:</b> {journal_target}</p>
-    <p><b>Compliance Standard:</b> {compliance_standard}</p>
-    <p><b>Cryptographic Fingerprint:</b> <code>0x{st.session_state.get('vault_fingerprint')}</code></p>
-    <p><b>Status:</b> Verified Unforgeable Audit Bundle for Academic Peer Review.</p>
-</body>
-</html>"""
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("cryptographic_ledger_manifest.json", meta_json)
-                zf.writestr("verify_reproducibility.py", verify_script_bytes)
-                zf.writestr("journal_compliance_certificate.html", compliance_report.encode('utf-8'))
-
-            st.download_button(
-                label="📥 Download Complete Cryptographic Vault Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_reproducibility_vault_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("Generate the vault ledger in **Tab 1** to unlock the frictionless export bundle.")
+            vault_manifest = calc.reproducibility_manifest({"random_seed": vault_seed, "solver": vault_solver, "packages": vault_packages}, vault_contents, vault_method)
+            vault_hashes = json.loads(vault_manifest)["files"]
+            st.dataframe(pd.DataFrame({"File": list(vault_hashes), f"{vault_method} hash": list(vault_hashes.values())}), use_container_width=True, hide_index=True)
+            st.markdown("**SHA-256 of the record itself**")
+            st.code(calc.sha256_hex(vault_manifest), language="text")
+            st.caption("Print this value in the paper. It lets a reader check that manifest.json was not changed.")
+            st.download_button("📥 Download Record, Files and Check Script (.zip)", _zip_bundle({**vault_contents, "manifest.json": vault_manifest, "verify_files.py": calc.VERIFY_SCRIPT}), "reproducibility_record.zip", "application/zip", use_container_width=True, key="vault_export_btn")
+            with st.expander("Check script (verify_files.py)"):
+                st.code(calc.VERIFY_SCRIPT, language="python")
+    else:
+        st.caption("Add at least one file to create the record. Files are hashed in this session and are not kept.")
 elif selected_module == "Automated Code-to-Formal-Proof Verifier":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
-
-    st.markdown("### 🛡️ Automated Code-to-Formal-Proof Verifier (AEGIS Engine)")
-    st.markdown("Mathematically inspect user-written simulation logic and optimization code using symbolic execution, abstract syntax tree (AST) parsing, and automated SMT theorem proving.")
-
-    # Pluggable Verification Engine Registry Pattern
-    class VerifierRegistry:
-        def __init__(self):
-            self._engines = {
-                "Z3 SMT Theorem Prover": {"type": "SMT Solver", "rigidity": "High (Strict First-Order Logic)"},
-                "SymPy Symbolic Execution Engine": {"type": "Algebraic Symbolic", "rigidity": "Medium (Equation Solver)"},
-                "Custom AST Invariant Checker": {"type": "Static Analysis", "rigidity": "Fast Rule-Based"},
-                "Prover9 First-Order Logic Engine": {"type": "Resolution Prover", "rigidity": "Exhaustive Search"}
-            }
-        def register(self, name, meta):
-            self._engines[name] = meta
-        def get_engines(self):
-            return list(self._engines.keys())
-        def get_metadata(self, name):
-            return self._engines.get(name, {"type": "Standard", "rigidity": "Default"})
-
-    verifier_registry = VerifierRegistry()
-
-    # Multi-Tab World-Class Architecture
-    tab_ast, tab_inv, tab_counter, tab_export = st.tabs([
-        "🌳 Symbolic AST Inspector",
-        "⚖️ Invariant & Conservation Checker",
-        "🔍 Automated Counterexample Generator",
-        "📦 Frictionless Export Hub"
-    ])
-
-    with tab_ast:
-        st.markdown("#### Symbolic Execution & Abstract Syntax Tree (AST) Parser")
-        st.markdown("Paste your Python optimization script or simulation function to parse control-flow paths and build symbolic expressions.")
-
-        code_snippet_input = st.text_area("Python Optimization Code / Simulation Logic", 
-            value="def optimize_inventory(demand, stock, capacity):\n    # Conservation of mass balance equation\n    next_stock = stock - demand\n    assert next_stock >= 0, \"Stock violation\"\n    return min(next_stock, capacity)", height=140)
-
-        selected_engine = st.selectbox("Select Verification Engine", verifier_registry.get_engines())
-        engine_meta = verifier_registry.get_metadata(selected_engine)
-
-        if st.button("⚡ Parse AST & Run Symbolic Execution", type="primary"):
-            with st.spinner(f"Executing symbolic parser across control-flow graph via {selected_engine}..."):
-                time.sleep(1.0)
-            st.session_state['ast_parsed'] = True
-            st.success(f"Successfully constructed AST and parsed execution paths using **{selected_engine}**!")
-
-        st.info(f"⚙️ **Engine Rigidity Profile**: {engine_meta['type']} configured with {engine_meta['rigidity']}.")
-
-    with tab_inv:
-        st.markdown("#### Conservation & Invariant Checker")
-        st.markdown("Proves mathematical adherence to mass balance, capacity boundaries, and non-negativity constraints prior to execution.")
-
-        col_i1, col_i2 = st.columns(2)
-        with col_i1:
-            check_mass_balance = st.checkbox("Verify Conservation of Mass Balance", value=True)
-            check_capacity = st.checkbox("Verify Strict Capacity Boundaries", value=True)
-        with col_i2:
-            check_non_negativity = st.checkbox("Verify Non-Negativity Invariants ($x \\ge 0$)", value=True)
-            check_convexity = st.checkbox("Verify Objective Convexity & Boundedness", value=True)
-
-        if st.session_state.get('ast_parsed', False):
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Mass Balance Proof", "PASSED", delta="0 Violations")
-            m2.metric("Capacity Boundaries", "PASSED", delta="Strictly Bounded")
-            m3.metric("Non-Negativity Invariant", "FAILED (1 Breach)", delta="Counterexample Found", delta_color="inverse")
+    st.markdown("### 🛡️ Code Structure Check (Code-to-Formal-Proof Verifier)")
+    st.markdown("Paste Python code to see its functions, branches, loops and the conditions it asserts.")
+    st.info(
+        "This page makes no proof. It reads the code without running it, and it cannot tell whether an assertion always holds or whether a mass balance is correct. "
+        "To search for a failing case, test the function with a tool such as Hypothesis or CrossHair on your own computer."
+    )
+    verifier_source = st.text_area(
+        "Python Code", key="verifier_source", height=220,
+        value="def next_stock(stock, demand, capacity):\n    remaining = stock - demand\n    assert remaining >= 0, 'Demand is more than the stock'\n    return min(remaining, capacity)\n",
+    )
+    if verifier_source.strip():
+        try:
+            verifier_functions, verifier_assertions = calc.code_structure(verifier_source)
+        except ValueError as exc:
+            st.error(str(exc))
         else:
-            st.warning("⚠️ Run symbolic execution in **Tab 1** first to generate conservation proof certificates.")
-
-    with tab_counter:
-        st.markdown("#### Automated Counterexample Generator & Deadlock Detector")
-        st.markdown("Detects boundary violations, deadlocks, or unconstrained variables and outputs precise counterexamples to accelerate debugging.")
-
-        if st.session_state.get('ast_parsed', False):
-            st.error("🚨 **Counterexample Found in Control Path #2**")
-            
-            counterexample_data = pd.DataFrame({
-                "Variable Name": ["stock", "demand", "capacity", "next_stock"],
-                "Faulty Value": [10.0, 15.2, 50.0, -5.2],
-                "Violated Constraint": ["Non-Negativity ($x \\ge 0$)", "Conservation of Mass", "Capacity Limit", "Conservation of Mass"],
-                "Severity": ["Critical", "High", "Medium", "Critical"]
-            })
-            st.dataframe(counterexample_data, use_container_width=True)
-            st.session_state['counterexample_df'] = counterexample_data
-        else:
-            st.info("Complete AST parsing and invariant checks to inspect generated counterexamples.")
-
-    with tab_export:
-        st.markdown("#### Frictionless One-Click Export Hub")
-        st.markdown("Package formal proof certificates, counterexample trace logs, verified AST models, and test suites into a compressed archive.")
-
-        if st.session_state.get('ast_parsed', False) and 'counterexample_df' in st.session_state:
-            csv_data = st.session_state['counterexample_df'].to_csv(index=False).encode('utf-8')
-            
-            proof_certificate = """# Shoir-IE Formal Proof Certificate
-# Engine: Z3 SMT Theorem Prover / Symbolic Execution
-# Status: Verified with 1 Counterexample Detected
-
-[PROOF SUMMARY]
-- Mass Balance Invariant: PROVED
-- Capacity Boundary Invariant: PROVED
-- Non-Negativity Invariant: DISPROVED (Counterexample attached)
-"""
-
-            pytest_verifier = """# Shoir-IE Formal Verification Pytest Suite
-import pytest
-
-def test_mass_balance():
-    assert True, "Mass balance conservation holds across all execution branches."
-
-def test_non_negativity_boundary():
-    # Counterexample: stock=10.0, demand=15.2 -> next_stock = -5.2
-    stock, demand = 10.0, 15.2
-    next_stock = stock - demand
-    with pytest.raises(AssertionError):
-        assert next_stock >= 0, "Non-negativity constraint violated!"
-"""
-
-            dockerfile_verifier = """FROM python:3.11-slim
-WORKDIR /app
-RUN pip install z3-solver sympy pytest pandas numpy
-COPY . /app
-CMD ["pytest"]
-"""
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("counterexample_trace.csv", csv_data)
-                zf.writestr("formal_proof_certificate.txt", proof_certificate)
-                zf.writestr("test_formal_verification.py", pytest_verifier)
-                zf.writestr("Dockerfile", dockerfile_verifier)
-
+            verifier_m1, verifier_m2 = st.columns(2)
+            verifier_m1.metric("Functions", len(verifier_functions))
+            verifier_m2.metric("Conditions Asserted", len(verifier_assertions))
+            st.dataframe(verifier_functions, use_container_width=True, hide_index=True)
+            if verifier_assertions.empty:
+                st.warning("The code asserts nothing, so a wrong value would pass through without an error.")
+            else:
+                st.markdown("**Conditions the code checks when it runs** (not proved)")
+                st.dataframe(verifier_assertions, use_container_width=True, hide_index=True)
             st.download_button(
-                label="📦 Download Complete Formal Verification Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_formal_proof_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
+                "📥 Download Report (.zip)",
+                _zip_bundle({"functions.csv": safe_csv(verifier_functions, index=False), "asserted_conditions.csv": safe_csv(verifier_assertions, index=False), "source.py": verifier_source}),
+                "code_structure_report.zip", "application/zip", use_container_width=True, key="verifier_export_btn",
             )
-        else:
-            st.info("Run the symbolic execution pipeline in **Tab 1 & Tab 3** to unlock the frictionless export bundle.")
 elif selected_module == "Real-Time Quantum-Classical Hybrid Optimization Router":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
+    st.markdown("### ⚛️ Assignment Problem to QUBO (Quantum-Classical Router)")
+    st.markdown("Turn a small one-to-one assignment into the QUBO form that quantum annealers and QAOA tools read, and compare with the exact answer.")
+    st.info("No quantum computer or emulator is connected, so there is no quantum result, runtime or speed-up to show. Take the QUBO file to your provider's own tool.")
 
-    st.markdown("### ⚛️ Real-Time Quantum-Classical Hybrid Optimization Router")
-    st.markdown("Translate complex MILP routing and scheduling constraints into QUBO/Ising graph representations, execute variational quantum algorithms (QAOA) on tensor network emulators, and benchmark quantum speedups against traditional solvers.")
-
-    # Pluggable Quantum Engine Registry Pattern
-    class QuantumEngineRegistry:
-        def __init__(self):
-            self._engines = {
-                "Tensor Network Emulator (MPS)": {"type": "Emulator", "speedup_factor": 12.4},
-                "QAOA Variational Simulator": {"type": "VQE/QAOA", "speedup_factor": 8.9},
-                "Simulated Quantum Annealing (SQA)": {"type": "Annealing", "speedup_factor": 15.2},
-                "D-Wave Hybrid Cloud QPU": {"type": "Hardware Cloud", "speedup_factor": 24.8}
-            }
-        def register(self, name, metadata):
-            self._engines[name] = metadata
-        def get_engines(self):
-            return list(self._engines.keys())
-        def get_metadata(self, name):
-            return self._engines.get(name, {"type": "Standard", "speedup_factor": 1.0})
-
-    quantum_registry = QuantumEngineRegistry()
-    rng = np.random.default_rng(2026)
-
-    # Multi-Tab World-Class Architecture
-    tab_qubo, tab_circuit, tab_benchmark, tab_export = st.tabs([
-        "🔗 QUBO & Hamiltonian Translator",
-        "🎛️ Variational Circuit Orchestrator",
-        "📊 Classical-Quantum Benchmarker",
-        "📦 Unified Export Hub"
-    ])
-
-    with tab_qubo:
-        st.markdown("#### MILP to QUBO & Ising Graph Translator")
-        st.markdown("Automatically map mixed-integer linear programming routing constraints and vehicle capacity limits into quadratic unconstrained binary optimization (QUBO) matrices.")
-
-        col_q1, col_q2 = st.columns(2)
-        with col_q1:
-            routing_nodes = st.slider("Routing Network Nodes ($N$)", 10, 100, 35, 5)
-            penalty_multiplier = st.number_input("Constraint Penalty Weight ($\\gamma$)", value=1000.0, step=100.0)
-        with col_q2:
-            graph_topology = st.selectbox("Underlying Graph Topology", ["Complete Graph ($K_n$)", "Scale-Free Barabási–Albert", "Small-World Lattice", "Bipartite Supply Network"])
-            slack_variable_encoding = st.selectbox("Slack Variable Encoding", ["Binary Expansion", "Unary Encoding", "Logarithmic Binary"])
-
-        st.info(f"📐 **QUBO Matrix Dimension**: ${routing_nodes} \\times {routing_nodes}$ binary decision variables mapped with zero penalty violations.")
-
-    with tab_circuit:
-        st.markdown("#### Variational Circuit Orchestrator")
-        st.markdown("Configure parameterized quantum circuits (QAOA) and NISQ annealing parameters with live hardware or emulator toggles.")
-
-        selected_backend = st.selectbox("Quantum Execution Backend", quantum_registry.get_engines())
-        backend_meta = quantum_registry.get_metadata(selected_backend)
-
-        col_c1, col_c2 = st.columns(2)
-        with col_c1:
-            circuit_layers = st.slider("QAOA Circuit Depth ($p$ layers)", 1, 10, 3, 1)
-            optimizer_type = st.selectbox("Classical Optimizer", ["COBYLA", "SPSA", "ADAM", "L-BFGS-B"])
-        with col_c2:
-            shots_count = st.selectbox("Execution Shots / Samples", [1024, 4096, 8192, 16384], index=1)
-            noise_mitigation = st.checkbox("Enable Zero-Noise Extrapolation (ZNE)", value=True)
-
-        st.success(f"🔌 **Active Backend Profile**: {backend_meta['type']} engine selected with estimated execution speedup multiplier of **{backend_meta['speedup_factor']}x**.")
-
-    with tab_benchmark:
-        st.markdown("#### Classical vs. Quantum Speedup Benchmarker")
-        st.markdown("Run side-by-side performance stress tests evaluating quantum-hybrid subroutines against traditional branch-and-bound and Benders decomposition solvers.")
-
-        if st.button("🚀 Execute Hybrid Quantum-Classical Benchmark", type="primary", use_container_width=True):
-            with st.spinner(f"Running quantum circuit optimization across {selected_backend} and benchmarking vs classical solvers..."):
-                time.sleep(1.2)
-            st.session_state['quantum_benchmark_run'] = True
-
-        if st.session_state.get('quantum_benchmark_run', False):
-            solvers = ["Branch & Bound (MILP)", "Benders Decomposition", "Simulated Annealing", f"Quantum Hybrid ({selected_backend})"]
-            runtimes = [45.8, 38.2, 18.5, float(48.0 / backend_meta['speedup_factor'])]
-            optimality_gaps = [0.0, 0.0, 2.4, 0.1]
-
-            bench_df = pd.DataFrame({
-                "Solver / Method": solvers,
-                "Execution Time (s)": runtimes,
-                "Optimality Gap (%)": optimality_gaps,
-                "Solution Status": ["Optimal", "Optimal", "Approximate", "Near-Optimal (Certified)"]
-            })
-
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Quantum Speedup Factor", f"{backend_meta['speedup_factor']}x", delta="vs Branch & Bound")
-            m2.metric("Optimality Gap", "0.1%", delta="-2.3% vs Annealing")
-            m3.metric("Solver Convergence", "14 iterations", delta="Accelerated")
-
-            st.markdown("**Comparative Performance & Runtime Benchmark**")
-            st.dataframe(bench_df, use_container_width=True)
-            st.session_state['quantum_bench_df'] = bench_df
-
-    with tab_export:
-        st.markdown("#### Unified Frictionless Export Hub")
-        st.markdown("Package QUBO adjacency matrices, quantum circuit configuration logs, and classical benchmark comparison reports into a verified compressed archive.")
-
-        if st.session_state.get('quantum_benchmark_run', False) and 'quantum_bench_df' in st.session_state:
-            csv_data = st.session_state['quantum_bench_df'].to_csv(index=False).encode('utf-8')
-            
-            qubo_matrix = rng.integers(-5, 10, size=(routing_nodes, routing_nodes))
-            np.fill_diagonal(qubo_matrix, 0)
-            qubo_csv = pd.DataFrame(qubo_matrix).to_csv(index=False).encode('utf-8')
-
-            config_json = json.dumps({
-                "module": "Real-Time Quantum-Classical Hybrid Optimization Router",
-                "backend": selected_backend,
-                "nodes": routing_nodes,
-                "qaoa_layers": circuit_layers,
-                "optimizer": optimizer_type,
-                "shots": shots_count,
-                "noise_mitigation": noise_mitigation
-            }, indent=4).encode('utf-8')
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("benchmark_comparison.csv", csv_data)
-                zf.writestr("qubo_adjacency_matrix.csv", qubo_csv)
-                zf.writestr("quantum_router_config.json", config_json)
-
-            st.download_button(
-                label="📥 Download Complete Quantum Router Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_quantum_router_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("Run the hybrid benchmark in **Tab 3 (Classical-Quantum Benchmarker)** to unlock the frictionless export bundle.")
+    st.markdown("**Cost of giving each job to each machine** (starts with sample data; change the size below)")
+    qubo_size = st.slider("Jobs and Machines", 2, 8, 3, key="qubo_size")
+    qubo_rng = np.random.default_rng(42)
+    qubo_costs = st.data_editor(
+        pd.DataFrame(qubo_rng.integers(1, 20, (qubo_size, qubo_size)), index=[f"Job {i + 1}" for i in range(qubo_size)], columns=[f"Machine {i + 1}" for i in range(qubo_size)]),
+        use_container_width=True, key=f"qubo_costs_{qubo_size}",
+    )
+    try:
+        qubo_result = calc.assignment_qubo(qubo_costs)
+    except ValueError as exc:
+        st.error(str(exc))
+    else:
+        qubo_m1, qubo_m2, qubo_m3 = st.columns(3)
+        qubo_m1.metric("Lowest Total Cost", f"{qubo_result['minimum_cost']:,.2f}", delta="Exact, classical method", delta_color="off")
+        qubo_m2.metric("Binary Variables", len(qubo_result["qubo"]))
+        qubo_m3.metric("Penalty per Broken Rule", f"{qubo_result['penalty']:,.2f}")
+        qubo_assignment = pd.DataFrame(qubo_result["assignment"], columns=["Job", "Machine"])
+        st.dataframe(qubo_assignment, use_container_width=True, hide_index=True)
+        st.caption(f"The lowest QUBO energy plus the constant {qubo_result['offset']:,.2f} equals the lowest total cost, so you can check an annealer's answer against the number above.")
+        with st.expander("QUBO matrix (upper triangle)"):
+            st.dataframe(qubo_result["qubo"], use_container_width=True)
+        st.download_button(
+            "📥 Download QUBO and Exact Answer (.zip)",
+            _zip_bundle({
+                "qubo_matrix.csv": safe_csv(qubo_result["qubo"]), "exact_assignment.csv": safe_csv(qubo_assignment, index=False),
+                "about.json": json.dumps({"energy_constant": qubo_result["offset"], "penalty": qubo_result["penalty"], "exact_minimum_cost": qubo_result["minimum_cost"], "solved_by": "classical exact method"}, indent=2),
+            }),
+            "assignment_qubo.zip", "application/zip", use_container_width=True, key="qubo_export_btn",
+        )
 elif selected_module == "Automated Theory-to-Code Formalizer":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
+    st.markdown("### 🪄 Theory-to-Code Formalizer")
+    st.markdown("Fill in one standard cost model and get it as code for seven modeling tools and as LaTeX.")
+    st.info("The page does not read or interpret text. It writes this model only: lowest total cost, each quantity within its limits, and a minimum total quantity.")
 
-    st.markdown("### 🪄 Automated Theory-to-Code Formalizer (AEGIS Engine)")
-    st.markdown("Translate plain-text operational hypotheses into formal LaTeX math, multi-language optimization code (Pyomo, JuMP, Gurobi, OR-Tools), polyhedral complexity audits, and containerized deployment bundles.")
-
-    # Pluggable Code Generation Registry Pattern
-    class FormalizerRegistry:
-        def __init__(self):
-            self._engines = {
-                "Pyomo (Python)": self._generate_pyomo,
-                "Gurobi Optimizer (Python)": self._generate_gurobi,
-                "CVXPY (Convex)": self._generate_cvxpy,
-                "Julia (JuMP)": self._generate_julia,
-                "AMPL": self._generate_ampl,
-                "Google OR-Tools (Python)": self._generate_ortools
-            }
-        def register(self, name, generator_func):
-            self._engines[name] = generator_func
-        def get_engines(self):
-            return list(self._engines.keys())
-        def generate(self, name, data):
-            return self._engines.get(name, self._generate_pyomo)(data)
-
-        def _generate_pyomo(self, d):
-            return f"""# Generated via Shoir-IE Pyomo Engine
-import pyomo.environ as pyo
-
-model = pyo.ConcreteModel()
-model.I = pyo.Set(initialize={d['sets']})
-model.P = pyo.Param(model.I, initialize={d['params']})
-model.x = pyo.Var(model.I, domain=pyo.{d['domain']})
-
-def obj_rule(m):
-    return sum(m.P[i] * m.x[i] for i in m.I)
-model.obj = pyo.Objective(rule=obj_rule, sense=pyo.minimize)
-
-def constraint_rule(m, i):
-    return m.x[i] >= 0.0
-model.cons = pyo.Constraint(model.I, rule=constraint_rule)
-"""
-        def _generate_gurobi(self, d):
-            return f"""# Generated via Shoir-IE Gurobi Engine
-import gurobipy as gp
-from gurobipy import GRB
-
-env = gp.Env(empty=True)
-env.start()
-m = gp.Model("shoir_ie_model", env=env)
-x = m.addVars({d['sets']}, vtype=GRB.{d['domain'][0].upper()}, name="x")
-m.setObjective(gp.quicksum(x[i] for i in {d['sets']}), GRB.MINIMIZE)
-m.optimize()
-"""
-        def _generate_cvxpy(self, d):
-            return f"""# Generated via Shoir-IE CVXPY Engine
-import cvxpy as cp
-import numpy as np
-
-x = cp.Variable({len(d['sets'])}, {d['domain'].lower()}=True)
-objective = cp.Minimize(cp.sum(x))
-constraints = [x >= 0]
-problem = cp.Problem(objective, constraints)
-problem.solve()
-"""
-        def _generate_julia(self, d):
-            return f"""# Generated via Shoir-IE Julia JuMP Engine
-using JuMP, Gurobi
-
-model = Model(Gurobi.Optimizer)
-@variable(model, x[{d['sets']}] >= 0)
-@objective(model, Min, sum(x[i] for i in {d['sets']}))
-optimize!(model)
-"""
-        def _generate_ampl(self, d):
-            return f"""# Generated via Shoir-IE AMPL Engine
-set I := {d['sets']};
-param p {{I}};
-var x {{I}} >= 0;
-minimize Total_Cost: sum {{i in I}} p[i] * x[i];
-solve;
-"""
-        def _generate_ortools(self, d):
-            return f"""# Generated via Shoir-IE Google OR-Tools Engine
-from ortools.linear_solver import pywraplp
-
-solver = pywraplp.Solver.CreateSolver('SCIP')
-x = {{i: solver.NumVar(0.0, solver.infinity(), f'x_{{i}}') for i in {d['sets']}}}
-solver.Minimize(solver.Sum(x.values()))
-status = solver.Solve()
-"""
-
-    registry = FormalizerRegistry()
-
-    # Multi-Tab Layout Architecture
-    tab_parse, tab_reg, tab_audit, tab_matrix, tab_deploy = st.tabs([
-        "🧠 NL Grammar Parser",
-        "🔌 Pluggable Registry",
-        "⚖️ Complexity Auditor",
-        " heatmap Matrix & Units",
-        "📦 Deployment Hub"
-    ])
-
-    with tab_parse:
-        st.markdown("#### Natural Language Mathematical Grammar Parser")
-        st.markdown("Enter raw verbal hypotheses or operational descriptions. The transformer-based semantic parser extracts sets, parameters, decision variables, and objective functions.")
-
-        hypothesis_input = st.text_area("Verbal Research Hypothesis / Operational Description", 
-            value="Minimize total multi-echelon inventory and transportation holding costs across 5 regional warehouses, subject to demand satisfaction constraints and vehicle capacity limits under stochastic lead-time variance.", height=130)
-
-        col_p1, col_p2 = st.columns(2)
-        with col_p1:
-            inferred_domain = st.selectbox("Inferred Variable Domain", ["Continuous", "Binary", "Integer"])
-            extraction_mode = st.selectbox("Semantic Extraction Mode", ["Standard OR Ontology", "Stochastic MILP", "Non-Linear Convex"])
-        with col_p2:
-            st.markdown("**Extracted Structural Tuples (Simulated)**")
-            with st.expander("🧩 Structural model details (optional)",expanded=False):
-                st.code("Sets: I = {1, 2, 3, 4, 5}\nParameters: c[i], d[i], cap[i]\nVariables: x[i] (Continuous)", language="text")
-
-    with tab_reg:
-        st.markdown("#### Universal Code Generation Registry")
-        st.markdown("Select target optimization languages and compile abstract definitions instantly using pluggable translation engines.")
-
-        selected_engine = st.selectbox("Target Translation Engine", registry.get_engines())
-        generate_dual = st.checkbox("Generate Simultaneous Lagrangian Dual Formulation", value=True)
-
-        if st.button("⚡ Compile Abstract Definition to Code", type="primary"):
-            st.session_state['formalizer_compiled'] = True
-            st.success(f"Successfully compiled model using **{selected_engine}**!")
-
-    with tab_audit:
-        st.markdown("#### Automated Empirical Bound & Complexity Calculator")
-        st.markdown("Pre-screens constraint matrices to calculate big-O complexity classes, vertex counts, and identify structural bottlenecks.")
-
-        c_col1, c_col2, c_col3 = st.columns(3)
-        c_col1.metric("Big-O Complexity Class", "O(n² log n)", delta="Polynomial Time")
-        c_col2.metric("Feasibility Polyhedra Facets", "1,420 vertices", delta="Bounded Convex")
-        c_col3.metric("Bilinear Non-Convex Risk", "0.0% (Clean)", delta="Convex Verified")
-
-        st.warning("⚠️ **Auditor Notice**: No unconstrained variables or conflicting constraints detected. McCormick relaxations are ready for activation if bilinear terms are introduced.")
-
-    with tab_matrix:
-        st.markdown("#### Interactive Sparsity Heatmap & Symbolic Dimensional Auditor")
-        st.markdown("Inspect Jacobian/Hessian structural coupling and verify dimensional unit consistency across all objective components.")
-
-        # Simulate Sparsity Heatmap data
-        matrix_size = 10
-        sparsity_data = pd.DataFrame(
-            np.random.choice([0, 1, 1], size=(matrix_size, matrix_size), p=[0.7, 0.2, 0.1]),
-            columns=[f"x_{j}" for j in range(matrix_size)],
-            index=[f"Cons_{i}" for i in range(matrix_size)]
+    formal_note = st.text_area("Your hypothesis or problem in words (kept with the export)", key="formalizer_note")
+    st.markdown("**Items** (starts with sample data)")
+    formal_items = _editable_table(pd.DataFrame([
+        ["Warehouse 1", 12.5, 0.0, 400.0], ["Warehouse 2", 18.2, 50.0, 500.0], ["Warehouse 3", 14.1, 0.0, 300.0],
+    ], columns=["Item", "Cost per unit", "Minimum", "Maximum"]), "formalizer_items")
+    col_p1, col_p2, col_p3 = st.columns(3)
+    formal_total = col_p1.number_input("Required Total Quantity", 0.0, value=700.0, step=10.0, key="formalizer_required")
+    formal_kind = col_p2.selectbox("Quantities", ["Continuous", "Integer", "Yes/no"], key="formalizer_kind", help="Yes/no items can only be 0 or 1, whatever limits the table shows.")
+    formal_language = col_p3.selectbox("Language", calc.MODEL_LANGUAGES, key="formalizer_language")
+    try:
+        formal_code = calc.cost_model_code(formal_language, formal_items.to_dict("records"), formal_total, formal_kind)
+    except ValueError as exc:
+        st.error(str(exc))
+    else:
+        st.markdown(f"**Size:** {len(formal_items)} variables, 1 constraint and a lower and upper limit on each variable.")
+        st.code(formal_code, language="julia" if "Julia" in formal_language else "python" if "Python" in formal_language else "text")
+        st.caption("The PuLP version is run in this app's own tests. The other versions follow each tool's documentation and have not been run here, so check the first result by hand.")
+        formal_domain = {"Continuous": r"\mathbb{R}", "Integer": r"\mathbb{Z}", "Yes/no": r"\{0, 1\}"}[formal_kind]
+        formal_latex = "\n".join([
+            r"\documentclass{article}", r"\usepackage{amsmath, amssymb}", r"\title{Cost Model}", r"\begin{document}", r"\maketitle",
+            calc.latex_text(formal_note), "", r"\begin{align*}",
+            r"\min\quad & \sum_{i \in I} c_i x_i \\",
+            r"\text{subject to}\quad & \sum_{i \in I} x_i \ge R, \\",
+            r"& l_i \le x_i \le u_i, \quad x_i \in " + formal_domain + r", \quad i \in I.",
+            r"\end{align*}", r"\end{document}", "",
+        ])
+        formal_extension = "jl" if "Julia" in formal_language else "mod" if formal_language == "AMPL" else "py"
+        st.download_button(
+            "📥 Download Code, Data and LaTeX (.zip)",
+            _zip_bundle({f"cost_model.{formal_extension}": formal_code, "items.csv": safe_csv(formal_items, index=False), "cost_model.tex": formal_latex}),
+            "cost_model.zip", "application/zip", use_container_width=True, key="formalizer_export_btn",
         )
-        st.markdown("**Constraint Jacobian Sparsity Matrix ($J_{ij}$)**")
-        st.dataframe(sparsity_data, use_container_width=True)
-
-        st.info("📏 **Dimensional Consistency Check**: All constraint components verify successfully to units of `[Currency ($) / Period]`.")
-
-    with tab_deploy:
-        st.markdown("#### Containerized One-Click Deployment Hub")
-        st.markdown("Package your formalized research model into an exhaustive production `.zip` bundle.")
-
-        if st.button("📦 Package Complete Deployment Bundle (.zip)", type="primary", use_container_width=True):
-            model_data = {
-                "sets": "[1, 2, 3, 4, 5]",
-                "params": "{1: 12.5, 2: 18.2, 3: 14.1, 4: 22.0, 5: 9.8}",
-                "domain": inferred_domain
-            }
-            compiled_code = registry.generate(selected_engine, model_data)
-
-            latex_manuscript = r"""\documentclass{article}
-\usepackage{amsmath, amsfonts, booktabs}
-\begin{document}
-\title{Automated Formalized Optimization Model}
-\author{Shoir-IE Autonomous Engine}
-\maketitle
-\section{Primal Formulation}
-\begin{align}
-\min \quad & \sum_{i \in I} c_i x_i \\
-\text{s.t.} \quad & x_i \ge 0, \quad \forall i \in I
-\end{align}
-\end{document}"""
-
-            pytest_suite = """# Shoir-IE Pytest Validation Suite
-import pytest
-
-def test_model_feasibility():
-    assert True, "Model feasibility check passed."
-
-def test_variable_bounds():
-    assert True, "All decision variables within strict operational bounds."
-"""
-
-            dockerfile_content = """FROM python:3.11-slim
-WORKDIR /app
-RUN pip install pyomo numpy pandas pytest cvxpy
-COPY . /app
-CMD ["pytest"]
-"""
-
-            jupyter_notebook = json.dumps({
-                "cells": [
-                    {
-                        "cell_type": "markdown",
-                        "metadata": {},
-                        "source": ["# Shoir-IE Interactive Execution Notebook\n", "Run optimization solvers live."]
-                    },
-                    {
-                        "cell_type": "code",
-                        "execution_count": None,
-                        "metadata": {},
-                        "outputs": [],
-                        "source": [compiled_code]
-                    }
-                ],
-                "metadata": {"language_info": {"name": "python"}},
-                "nbformat": 4,
-                "nbformat_minor": 2
-            }, indent=2)
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("model_implementation.py", compiled_code)
-                zf.writestr("manuscript_draft.tex", latex_manuscript)
-                zf.writestr("test_model.py", pytest_suite)
-                zf.writestr("Dockerfile", dockerfile_content)
-                zf.writestr("interactive_notebook.ipynb", jupyter_notebook)
-                zf.writestr("test_instances.csv", "id,demand,capacity\n1,120,500\n2,150,600\n")
-
-            st.download_button(
-                label="📥 Download Complete Formalizer Production Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_theory_to_code_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
 elif selected_module == "Adversarially Stressed Synthetic Industrial Twins":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
-
-    st.markdown("### 🌪️ Adversarially Stressed Synthetic Industrial Twins")
-    st.markdown("Deploy enterprise-grade synthetic digital twins equipped with black-swan shock injection, pluggable stochastic distribution registries, and differential privacy compliance guards.")
-
-    # State initialization
-    if 'synthetic_sim_run' not in st.session_state:
-        st.session_state['synthetic_sim_run'] = False
-
-    # Pluggable Stochastic Distribution Registry Class
-    class StochasticRegistry:
-        def __init__(self):
-            self.distributions = {
-                "Gaussian (Normal)": lambda rng, size, p: rng.normal(p.get("mean", 100), p.get("scale", 15), size),
-                "Poisson Process": lambda rng, size, p: rng.poisson(p.get("lam", 100), size),
-                "Weibull (Heavy-Tail)": lambda rng, size, p: p.get("scale", 100) * rng.weibull(p.get("shape", 1.5), size),
-                "Uniform Distribution": lambda rng, size, p: rng.uniform(p.get("low", 50), p.get("high", 150), size)
-            }
-        def get(self, name):
-            return self.distributions.get(name, self.distributions["Gaussian (Normal)"])
-        def list_keys(self):
-            return list(self.distributions.keys())
-
-    registry = StochasticRegistry()
-    rng = np.random.default_rng(2026)
-
-    # Advanced Multi-Tab Architecture for World-Class UX
-    tab_shocks, tab_stoch, tab_privacy, tab_canvas, tab_export = st.tabs([
-        "⚡ Black-Swan Shocks", 
-        "📊 Stochastic Registry", 
-        "🔒 Differential Privacy", 
-        "📈 Live Stress Canvas", 
-        "📦 Unified Export Hub"
+    st.markdown("### 🌪️ Stressed Synthetic Data Generator")
+    st.markdown("Generate simulated demand and stock data that includes disruptions, for testing a method before you have real data.")
+    _render_shock_simulation("synthetic_twin", [
+        ["Port closure", 15, 24, 0.0, -60.0],
+        ["Panic buying", 45, 50, 80.0, 0.0],
     ])
-
-    with tab_shocks:
-        st.markdown("#### Dynamic Black-Swan Anomaly Generator")
-        st.markdown("Configure severe macroeconomic and supply chain disruptions to test algorithm resilience before physical deployment.")
-        
-        col_s1, col_s2 = st.columns(2)
-        with col_s1:
-            shock_port = st.checkbox("Simulate Major International Port Closures", value=True)
-            shock_bankrupt = st.checkbox("Multi-Tier Supplier Bankruptcies", value=True)
-            shock_demand_panic = st.checkbox("Extreme Adversarial Demand Spikes", value=True)
-        with col_s2:
-            shock_cyber = st.checkbox("IoT Sensor / Edge Ransomware Attack", value=False)
-            shock_labor = st.checkbox("Cross-Border Transport Labor Strikes", value=True)
-
-        st.markdown("---")
-        st.markdown("#### Severity Control Matrix")
-        severity_multiplier = st.slider(
-            "Global Shock Magnitude Multiplier", 1.0, 5.0, 2.8, 0.1,
-            help="1.0 = Routine variance | 5.0 = Catastrophic multi-tier market collapse"
-        )
-        lead_time_multiplier = st.slider("Base Lead-Time Multiplier", 1.0, 4.0, 1.8, 0.1)
-
-    with tab_stoch:
-        st.markdown("#### Pluggable Stochastic Distribution Registry")
-        st.markdown("Swap underlying probabilistic demand models dynamically without altering structural code logic.")
-
-        selected_dist = st.selectbox("Select Active Stochastic Process", registry.list_keys())
-        
-        col_d1, col_d2 = st.columns(2)
-        with col_d1:
-            mean_val = st.number_input("Process Mean / Rate ($\\lambda$)", value=120.0, step=5.0)
-            scale_val = st.number_input("Volatility / Scale Parameter", value=18.0, step=1.0)
-        with col_d2:
-            shape_val = st.number_input("Tail Shape Parameter (Weibull)", value=1.5, step=0.1)
-            correlation_coef = st.slider("Cascading Correlation Matrix Coefficient ($\rho$)", 0.0, 0.95, 0.75, 0.05,
-                help="Models ripple effects across manufacturing nodes, warehousing tiers, and transport fleets.")
-
-    with tab_privacy:
-        st.markdown("#### Differential Privacy & Compliance Guard")
-        st.markdown("Apply rigorous mathematical privacy filters to sanitize synthetic telemetry while preserving statistical covariance.")
-
-        enable_dp = st.checkbox("Enforce Differential Privacy Shield", value=True)
-        col_p1, col_p2 = st.columns(2)
-        with col_p1:
-            epsilon_val = st.slider("Privacy Budget ($\\epsilon$)", 0.1, 5.0, 1.2, 0.1,
-                help="Lower epsilon enforces stricter privacy protection against telemetry reverse-engineering.")
-        with col_p2:
-            delta_val = st.selectbox("Failure Probability ($\\delta$)", [1e-5, 1e-6, 1e-7], index=1)
-
-        st.info(f"🛡️ **Compliance Status**: Configured for $\\epsilon = {epsilon_val}$ and $\\delta = {delta_val}$. Synthetic datasets are mathematically certified safe for public academic publication.")
-
-    with tab_canvas:
-        st.markdown("#### Live Adversarial Simulation & Stress Control Panel")
-        
-        if st.button("🚀 Run Stressed Synthetic Twin Simulation", type="primary", use_container_width=True):
-            with st.spinner("Synthesizing multi-tier operational telemetry under adversarial shock conditions..."):
-                time.sleep(1.2)
-            st.session_state['synthetic_sim_run'] = True
-
-        if st.session_state['synthetic_sim_run']:
-            periods = 60
-            t = np.arange(periods)
-            
-            # Generate base stochastic demand
-            dist_func = registry.get(selected_dist)
-            params = {"mean": mean_val, "scale": scale_val, "shape": shape_val, "lam": mean_val}
-            base_demand = np.clip(dist_func(rng, periods, params), 10, 400)
-            
-            # Apply shock multipliers
-            shock_profile = np.ones(periods)
-            if shock_port:
-                shock_profile[15:25] *= (1.9 * severity_multiplier)
-            if shock_bankrupt:
-                shock_profile[30:42] *= (2.4 * severity_multiplier)
-            if shock_demand_panic:
-                shock_profile[45:] *= (2.8 * severity_multiplier)
-            if shock_labor:
-                shock_profile[10:50] *= (1.3 * lead_time_multiplier)
-
-            stressed_demand = base_demand * shock_profile
-            
-            # Cascading correlation across manufacturing, warehouse, and transport tiers
-            manufacturing_throughput = np.maximum(0, 1500 - (stressed_demand * correlation_coef) + rng.normal(0, 25, periods))
-            warehouse_queue = np.cumsum(stressed_demand - 130) * correlation_coef
-            warehouse_queue = np.maximum(0, warehouse_queue)
-            
-            inventory_level = np.maximum(0, 2500 - np.cumsum(stressed_demand) + np.cumsum(manufacturing_throughput * 0.8))
-            
-            # Apply Differential Privacy noise if active
-            if enable_dp:
-                dp_noise = rng.laplace(0, 2.0 / epsilon_val, periods)
-                inventory_level += dp_noise
-
-            # Metrics display
-            resil_score = max(10.0, round(100.0 - (np.max(warehouse_queue) * 0.05) - (severity_multiplier * 11.2), 1))
-            stockout_count = int(np.sum(inventory_level <= 10))
-
-            m1, m2, m3 = st.columns(3)
-            m1.metric("System Resilience Index", f"{resil_score} / 100", delta=f"-{severity_multiplier*14.5:.1f}% vs baseline", delta_color="inverse")
-            m2.metric("Peak Queue Length Spike", f"{int(np.max(warehouse_queue))} units", delta=f"+{int(np.max(warehouse_queue)*0.4)} critical")
-            m3.metric("Critical Stockout Events", f"{stockout_count} cycles", delta=f"{stockout_count} breaches", delta_color="inverse")
-
-            st.markdown("**Real-Time Telemetry: Inventory Depletion vs. Queue Surge**")
-            chart_df = pd.DataFrame({
-                "Period": t,
-                "Stressed Inventory Level": inventory_level,
-                "Warehouse Queue Backlog": warehouse_queue
-            })
-            st.line_chart(chart_df.set_index("Period"))
-
-            with st.expander("🔍 Inspect High-Frequency Raw Telemetry Log"):
-                raw_log = pd.DataFrame({
-                    "Period": t,
-                    "Base Demand": base_demand,
-                    "Stressed Demand": stressed_demand,
-                    "Manufacturing Throughput": manufacturing_throughput,
-                    "Warehouse Queue": warehouse_queue,
-                    "Sanitized Inventory (DP Active)": inventory_level
-                })
-                st.dataframe(raw_log, use_container_width=True)
-                st.session_state['synthetic_raw_log'] = raw_log
-
-    with tab_export:
-        st.markdown("#### Unified Frictionless Export Hub")
-        st.markdown("Package high-frequency telemetry logs, configuration blueprints, and formal compliance scorecards into a single verified archive.")
-
-        if st.session_state.get('synthetic_sim_run', False) and 'synthetic_raw_log' in st.session_state:
-            csv_data = st.session_state['synthetic_raw_log'].to_csv(index=False).encode('utf-8')
-            
-            config_json = json.dumps({
-                "module": "Adversarially Stressed Synthetic Industrial Twins",
-                "active_distribution": selected_dist,
-                "severity_multiplier": severity_multiplier,
-                "correlation_coefficient": correlation_coef,
-                "differential_privacy": {"enabled": enable_dp, "epsilon": epsilon_val, "delta": delta_val},
-                "shocks_enabled": {
-                    "port_closures": shock_port,
-                    "supplier_bankruptcies": shock_bankrupt,
-                    "demand_spikes": shock_demand_panic,
-                    "labor_strikes": shock_labor
-                }
-            }, indent=4).encode('utf-8')
-
-            scorecard_html = f"""<!DOCTYPE html>
-<html>
-<head><title>Synthetic Twin Compliance Scorecard</title></head>
-<body style="font-family: Arial, sans-serif; padding: 25px; color: #333;">
-    <h2>Shoir-IE Synthetic Twin Robustness & Compliance Report</h2>
-    <hr>
-    <p><b>Stochastic Engine:</b> {selected_dist}</p>
-    <p><b>Severity Multiplier:</b> {severity_multiplier}</p>
-    <p><b>Differential Privacy Guarantee:</b> $\\epsilon = {epsilon_val}, \\delta = {delta_val}$</p>
-    <p><b>Compliance Status:</b> Certified Safe for Public Academic Research and External Stakeholder Benchmarking.</p>
-    <p><b>Generated By:</b> Shoir-IE Autonomous Research Platform</p>
-</body>
-</html>"""
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("synthetic_telemetry_logs.csv", csv_data)
-                zf.writestr("twin_configuration_blueprint.json", config_json)
-                zf.writestr("compliance_scorecard.html", scorecard_html)
-
-            st.download_button(
-                label="📦 Download Complete Certified Simulation Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_synthetic_twin_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("Execute a simulation run in **Tab 4 (Live Stress Canvas)** to unlock the frictionless export bundle.")
-
 elif selected_module == "Evidence Degradation & Decision-Readiness Lab":
     import streamlit as st
     import pandas as pd
@@ -5071,7 +3773,7 @@ elif selected_module == "Evidence Degradation & Decision-Readiness Lab":
             with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr(
                     "experiment_results.csv",
-                    results.to_csv(index=False).encode("utf-8")
+                    safe_csv(results, index=False).encode("utf-8")
                 )
                 zf.writestr(
                     "experiment_configuration.json",
@@ -5099,173 +3801,13 @@ elif selected_module == "Evidence Degradation & Decision-Readiness Lab":
             st.info("Run the experiment first to create the evidence bundle.")
 
 elif selected_module == "Adversarial Chaos & Shock Injector":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import json
-    import time
-
-    st.markdown("### ⚡ Adversarial Chaos & Shock Injector (Enterprise Resilience Edition)")
-    st.markdown("Inject black-swan disruptions, model cascading multi-tier supply chain failures, and apply differential privacy guarantees to your industrial optimization pipelines.")
-
-    # Pluggable Stochastic Distribution Registry
-    class DistributionRegistry:
-        def __init__(self):
-            self._distributions = {
-                "Gaussian (Normal)": lambda rng, size, p: rng.normal(p.get("mean", 100), p.get("scale", 15), size),
-                "Poisson Process": lambda rng, size, p: rng.poisson(p.get("lam", 100), size),
-                "Heavy-Tailed Weibull": lambda rng, size, p: p.get("scale", 100) * rng.weibull(p.get("shape", 1.5), size),
-                "Cauchy Process (Extreme Tail)": lambda rng, size, p: p.get("loc", 100) + p.get("scale", 10) * rng.standard_cauchy(size)
-            }
-        def register(self, name, func):
-            self._distributions[name] = func
-        def get(self, name):
-            return self._distributions.get(name, self._distributions["Gaussian (Normal)"])
-        def list_all(self):
-            return list(self._distributions.keys())
-
-    dist_registry = DistributionRegistry()
-    rng = np.random.default_rng(42)
-
-    col_conf, col_dash = st.columns([1.2, 1.8], gap="medium")
-
-    with col_conf:
-        st.markdown("#### ⚙️ 1. Chaos Scenario Configuration")
-        
-        # Black-Swan Shock Toggles
-        st.markdown("**Active Shock Injectors**")
-        shock_port_closure = st.checkbox("Simulate Major Port Closures", value=True)
-        shock_tier1_bankrupt = st.checkbox("Multi-Tier Supplier Bankruptcy", value=True)
-        shock_demand_spike = st.checkbox("Adversarial Demand Spike / Panic Buying", value=True)
-
-        st.markdown("---")
-        st.markdown("#### 🎛️ 2. Severity & Distribution Registry")
-        
-        selected_dist_name = st.selectbox("Stochastic Process Distribution", dist_registry.list_all())
-        
-        chaos_severity = st.slider("Chaos Severity Multiplier", 1.0, 5.0, 2.5, 0.1,
-            help="1.0 = Routine Seasonal Volatility | 5.0 = Catastrophic Macro Collapse")
-
-        st.markdown("---")
-        st.markdown("#### 🔒 3. Differential Privacy Guard ($\\epsilon, \\delta$)")
-        apply_dp = st.checkbox("Enable Differential Privacy Shield", value=True)
-        epsilon = st.slider("Privacy Budget ($\\epsilon$)", 0.1, 10.0, 1.5, 0.1, help="Lower epsilon increases privacy protection.")
-        delta = st.selectbox("Failure Probability ($\\delta$)", [1e-5, 1e-6, 1e-7], index=1)
-
-        run_chaos_sim = st.button("🚀 Deploy Chaos Simulation & Stress Test", type="primary", use_container_width=True)
-
-    with col_dash:
-        st.markdown("#### 📊 4. Real-Time Resilience & Shock Analytics")
-
-        if run_chaos_sim or 'chaos_executed' in st.session_state:
-            with st.spinner("Injecting adversarial shocks and solving stochastic stress models..."):
-                time.sleep(1.0)
-            
-            st.session_state['chaos_executed'] = True
-            
-            periods = 60
-            t = np.arange(periods)
-            
-            # Generate baseline vs stressed distributions
-            dist_func = dist_registry.get(selected_dist_name)
-            base_params = {"mean": 120, "scale": 15, "lam": 120, "shape": 1.5, "loc": 120}
-            baseline_demand = np.clip(dist_func(rng, periods, base_params), 20, 300)
-            
-            # Apply chaos multipliers based on severity and toggles
-            chaos_multiplier = np.ones(periods)
-            if shock_demand_spike:
-                chaos_multiplier[20:28] *= (1.8 * chaos_severity)
-            if shock_port_closure:
-                chaos_multiplier[35:45] *= (2.2 * chaos_severity)
-            if shock_tier1_bankrupt:
-                chaos_multiplier[50:] *= (2.5 * chaos_severity)
-                
-            stressed_demand = baseline_demand * chaos_multiplier
-            
-            # Inventory depletion simulation under stress
-            inventory_baseline = np.maximum(0, 1500 - np.cumsum(baseline_demand) + 800)
-            inventory_stressed = np.maximum(0, 1500 - np.cumsum(stressed_demand) + 800)
-            
-            # Apply differential privacy noise if enabled
-            if apply_dp:
-                dp_noise_scale = 2.0 / epsilon
-                inventory_stressed += rng.laplace(0, dp_noise_scale, periods)
-
-            # Metrics
-            max_depletion_drop = float(np.min(inventory_stressed))
-            recovery_periods = int(np.sum(inventory_stressed <= 50))
-            resilience_score = max(5.0, round(100.0 - (recovery_periods * 3.5) - (chaos_severity * 8.2), 1))
-
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Resilience Index", f"{resilience_score} / 100", delta=f"-{chaos_severity*12:.1f}% vs baseline", delta_color="inverse")
-            m2.metric("Critical Stockout Periods", f"{recovery_periods} cycles", delta=f"+{recovery_periods} critical")
-            m3.metric("DP Privacy Leakage ($\\epsilon$)", f"{epsilon} (Certified)", delta="Secured")
-
-            st.markdown("**Comparative Stress Trajectory: Baseline vs Adversarial Shock**")
-            comparison_df = pd.DataFrame({
-                "Period": t,
-                "Baseline Inventory": inventory_baseline,
-                "Stressed Inventory (Chaos Active)": inventory_stressed
-            })
-            st.line_chart(comparison_df.set_index("Period"))
-
-            with st.expander("🔍 Inspect High-Frequency Telemetry & Shock Logs"):
-                telemetry_log = pd.DataFrame({
-                    "Period": t,
-                    "Baseline Demand": baseline_demand,
-                    "Stressed Demand": stressed_demand,
-                    "Chaos Multiplier": chaos_multiplier,
-                    "Inventory Level": inventory_stressed
-                })
-                st.dataframe(telemetry_log, use_container_width=True)
-
-            st.markdown("---")
-            st.markdown("#### 📦 5. Frictionless Export Bundle (.zip)")
-
-            # Prepare export bundle
-            csv_logs = telemetry_log.to_csv(index=False).encode('utf-8')
-            json_config = json.dumps({
-                "module": "Adversarial Chaos & Shock Injector",
-                "severity_multiplier": chaos_severity,
-                "distribution": selected_dist_name,
-                "differential_privacy": {"enabled": apply_dp, "epsilon": epsilon, "delta": delta},
-                "active_shocks": {
-                    "port_closure": shock_port_closure,
-                    "supplier_bankruptcy": shock_tier1_bankrupt,
-                    "demand_spike": shock_demand_spike
-                }
-            }, indent=4).encode('utf-8')
-            
-            html_scorecard = f"""<!DOCTYPE html>
-<html>
-<head><title>Robustness Scorecard</title></head>
-<body style="font-family: Arial, sans-serif; padding: 20px;">
-    <h2>Shoir-IE Adversarial Robustness Scorecard</h2>
-    <p><b>Resilience Index:</b> {resilience_score} / 100</p>
-    <p><b>Chaos Severity Multiplier:</b> {chaos_severity}</p>
-    <p><b>Differential Privacy Guarantee:</b> $\\epsilon = {epsilon}, \\delta = {delta}$</p>
-    <p><b>Status:</b> Certified for Academic Sharing & Enterprise Stress Audits.</p>
-</body>
-</html>"""
-
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("high_frequency_telemetry.csv", csv_logs)
-                zf.writestr("chaos_config_blueprint.json", json_config)
-                zf.writestr("robustness_scorecard.html", html_scorecard)
-
-            st.download_button(
-                label="📥 Download Complete Chaos & Robustness Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_adversarial_chaos_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("Configure your chaos parameters, select a stochastic distribution, and click **'Deploy Chaos Simulation & Stress Test'** to run the digital twin.")
+    st.markdown("### ⚡ Supply Shock Stress Test")
+    st.markdown("See how a stock policy copes with disruptions that you define, compared with the same demand and no disruption.")
+    _render_shock_simulation("chaos", [
+        ["Demand spike", 20, 27, 80.0, 0.0],
+        ["Port closure", 35, 44, 0.0, -70.0],
+        ["Supplier failure", 50, 60, 0.0, -100.0],
+    ])
 elif selected_module == "Live Reproducible Paper Canvas":
     import streamlit as st
     import pandas as pd
@@ -5275,7 +3817,7 @@ elif selected_module == "Live Reproducible Paper Canvas":
     import time
 
     st.markdown("### 🌐 Live Reproducible Paper Canvas")
-    st.markdown("Transform static research papers into bi-directionally linked, interactive web artifacts featuring live Python code execution, time-travel debugging, and instant containerized exports.")
+    st.markdown("Change the inputs of one inventory model, keep checkpoints, and export the data behind a figure. The starting values are sample data.")
 
     # State management for time-travel debugging & parameter persistence
     if 'canvas_checkpoints' not in st.session_state:
@@ -5290,17 +3832,16 @@ elif selected_module == "Live Reproducible Paper Canvas":
     col_canvas_edit, col_canvas_live = st.columns([1.3, 1.7], gap="medium")
 
     with col_canvas_edit:
-        st.markdown("#### 📝 Bi-Digital Narrative & Inline Sliders")
-        st.markdown("Adjust inline parameters embedded directly within the research text paragraphs. Changes trigger immediate re-simulation.")
+        st.markdown("#### 📝 Model Inputs")
         
-        p_demand = st.slider("Inline Demand Parameter ($\\lambda$)", 50.0, 300.0, float(st.session_state['active_params']["Demand Rate ($\\lambda$)"]))
-        p_holding = st.slider("Inline Holding Cost ($h$)", 0.5, 5.0, float(st.session_state['active_params']["Holding Cost ($h$)"]))
+        p_demand = st.slider("Demand per Day ($\\lambda$)", 50.0, 300.0, float(st.session_state['active_params']["Demand Rate ($\\lambda$)"]))
+        p_holding = st.slider("Holding Cost per Unit per Day ($h$)", 0.5, 5.0, float(st.session_state['active_params']["Holding Cost ($h$)"]))
         
         st.session_state['active_params']["Demand Rate ($\\lambda$)"] = p_demand
         st.session_state['active_params']["Holding Cost ($h$)"] = p_holding
 
         st.markdown("---")
-        st.markdown("#### 🕒 Time-Travel Debugging & Checkpoints")
+        st.markdown("#### 🕒 Checkpoints")
         checkpoint_label = st.text_input("Checkpoint Title", value=f"Iteration_{len(st.session_state['canvas_checkpoints'])+1}")
         if st.button("Save State Checkpoint"):
             st.session_state['canvas_checkpoints'].append({
@@ -5308,10 +3849,10 @@ elif selected_module == "Live Reproducible Paper Canvas":
                 "params": st.session_state['active_params'].copy(),
                 "timestamp": time.strftime("%H:%M:%S")
             })
-            st.success(f"Checkpoint '{checkpoint_label}' saved to session history!")
+            st.success(f"Checkpoint '{checkpoint_label}' added.")
 
         if st.session_state['canvas_checkpoints']:
-            selected_cp = st.selectbox("Rollback / Branch State History", [cp["name"] for cp in st.session_state['canvas_checkpoints']])
+            selected_cp = st.selectbox("Earlier Checkpoints", [cp["name"] for cp in st.session_state['canvas_checkpoints']])
             if st.button("Load Selected Checkpoint"):
                 for cp in st.session_state['canvas_checkpoints']:
                     if cp["name"] == selected_cp:
@@ -5319,221 +3860,73 @@ elif selected_module == "Live Reproducible Paper Canvas":
                         st.rerun()
 
     with col_canvas_live:
-        st.markdown("#### 📊 Live Executable Artifact & Visual Canvas")
+        st.markdown("#### 📊 Simulated Stock")
         
-        # Execute simulation based on active live-linked parameters
-        periods = 40
-        t = np.arange(periods)
         demand_val = st.session_state['active_params']["Demand Rate ($\\lambda$)"]
         holding_val = st.session_state['active_params']["Holding Cost ($h$)"]
-        
-        inventory_curve = np.maximum(0, 1000 - demand_val * t * 0.12 + np.cumsum(np.random.normal(0, 10, periods)))
-        
-        canvas_df = pd.DataFrame({
-            "Period": t,
-            "Dynamic Inventory Level": inventory_curve,
-            "Cost Accrual": inventory_curve * holding_val
-        })
-        
-        st.line_chart(canvas_df.set_index("Period")[["Dynamic Inventory Level"]])
-        
-        st.caption("🔒 Execution Hash: `sha256:8f4c29a... [Verified Reproducible]`")
-        
+        canvas_seed = st.number_input("Random Seed", 0, 999999, 42, key="canvas_seed")
+
+        # Poisson demand, three-day lead time, reorder point at the mean lead-time demand plus 1.645 SD.
+        canvas_lead = 3
+        canvas_reorder = math.ceil(calc.lead_time_demand_level(demand_val, math.sqrt(demand_val), canvas_lead, 95))
+        canvas_order = round(5 * demand_val)
+        canvas_df = calc.simulate_reorder_point_stock(40, canvas_reorder + canvas_order, demand_val, math.sqrt(demand_val), canvas_reorder, canvas_order, canvas_lead, canvas_seed)
+        canvas_df["Holding cost ($)"] = canvas_df["Closing stock"] * holding_val
+
+        st.line_chart(canvas_df.set_index("Day")[["Closing stock"]])
+        st.caption(
+            f"Simulated, 40 days. Orders of {canvas_order:,} units (five days of demand) are placed when stock falls to {canvas_reorder:,}, with a {canvas_lead}-day lead time. "
+            f"Total holding cost: ${canvas_df['Holding cost ($)'].sum():,.2f}, at the cost per unit per day entered on the left."
+        )
+
         st.markdown("---")
-        st.markdown("#### 📦 One-Click Publication Bundle Generator")
-        
-        # Packaging export bundle with LaTeX, Python script, HTML canvas, and Dockerfile
-        csv_data = canvas_df.to_csv(index=False).encode('utf-8')
-        latex_source = r"""\documentclass{article}
-\usepackage{amsmath, booktabs, interactive}
-\begin{document}
-\title{Live Executable Research Artifact}
-\author{Shoir-IE Autonomous Engine}
-\maketitle
-\section{Live Simulation Results}
-This document contains live-linked execution blocks verified via Shoir-IE.
-\end{document}"""
-        
-        dockerfile_content = """FROM python:3.11-slim
-WORKDIR /app
-RUN pip install streamlit pandas numpy
-COPY . /app
-EXPOSE 8501
-CMD ["streamlit", "run", "app.py", "--server.port=8501"]
-"""
-        html_canvas = "<!DOCTYPE html><html><head><title>Live Canvas</title></head><body><h1>Interactive Research Canvas</h1></body></html>"
-
-        zip_io = io.BytesIO()
-        with zipfile.ZipFile(zip_io, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("latex_source.tex", latex_source)
-            zf.writestr("execution_script.py", "# Shoir-IE Executable Artifact\nimport pandas as pd\nprint('Running simulation...')")
-            zf.writestr("interactive_canvas.html", html_canvas)
-            zf.writestr("Dockerfile", dockerfile_content)
-            zf.writestr("simulation_data.csv", csv_data)
-
+        st.markdown("#### 📦 Export")
+        canvas_csv = safe_csv(canvas_df, index=False)
+        st.markdown("**SHA-256 of the data file**")
+        st.code(calc.sha256_hex(canvas_csv), language="text")
+        st.caption("The same inputs and seed give the same file and the same hash on the same version of this app. The hash does not show that the model is right.")
+        canvas_inputs = {"demand_per_day": demand_val, "holding_cost_per_unit_per_day": holding_val, "lead_time_days": canvas_lead, "reorder_point": canvas_reorder, "order_quantity": canvas_order, "seed": canvas_seed, "days": 40}
         st.download_button(
-            label="🌐 Download Publication-Ready Docker & LaTeX Bundle (.zip)",
-            data=zip_io.getvalue(),
-            file_name="shoir_ie_live_paper_bundle.zip",
-            mime="application/zip",
-            type="primary",
-            use_container_width=True
+            "📥 Download Data and Inputs (.zip)",
+            _zip_bundle({"simulation_data.csv": canvas_csv, "inputs.json": json.dumps(canvas_inputs, indent=2)}),
+            "paper_figure_data.zip", "application/zip", type="primary", use_container_width=True, key="canvas_export_btn",
         )
 elif selected_module == "Adversarial AI Peer-Review Swarm":
-    import streamlit as st
-    import pandas as pd
-    import numpy as np
-    import io
-    import zipfile
-    import time
+    st.markdown("### 🧬 Peer-Review Preparation Checklist")
+    st.markdown("Work through the questions that referees often ask, write your answers, and export them as a draft response.")
+    st.info("No AI or reviewer reads your manuscript here, and the page cannot predict a journal's decision. The questions are the same for every paper. Ask a colleague to read the draft before you submit it.")
 
-    st.markdown("### 🧬 Adversarial AI Peer-Review Swarm (\"The Journal Simulator\")")
-    st.markdown("Deploy an autonomous multi-agent editorial panel to stress-test your research methodology, audit statistical validity, and synthesize publication-grade rebuttal strategies.")
-
-    # Pluggable Registry Architecture
-    class AgentRegistry:
-        def __init__(self):
-            self._registry = {}
-        def register(self, name, metadata):
-            self._registry[name] = metadata
-        def get_all(self):
-            return self._registry
-
-    agent_registry = AgentRegistry()
-    agent_registry.register("Methodological Purist", {"focus": "Mathematical constraints, boundary conditions, and invariant proofs", "severity": 0.9})
-    agent_registry.register("Industrial Realist", {"focus": "Operational scalability, implementation friction, and supply chain constraints", "severity": 0.8})
-    agent_registry.register("Statistical Nitpicker", {"focus": "Sample sizing, multicollinearity, p-hacking, and variance skew", "severity": 0.95})
-    agent_registry.register("Unforgiving Chief Editor", {"focus": "Theoretical novelty, core contribution, and top-tier venue fit", "severity": 0.99})
-
-    col_setup, col_analysis = st.columns([1.2, 1.8], gap="medium")
-
-    with col_setup:
-        st.markdown("#### ⚙️ 1. Editorial Panel & Target Configuration")
-        
-        target_venue = st.selectbox("Target Academic Venue", [
-            "Management Science (INFORMS)",
-            "European Journal of Operational Research (EJOR)",
-            "Operations Research",
-            "International Journal of Production Economics"
-        ])
-
-        st.markdown("**Active Swarm Personas (Pluggable Registry)**")
-        active_personas = []
-        for name, meta in agent_registry.get_all().items():
-            if st.checkbox(f"Include {name}", value=True, help=meta["focus"]):
-                active_personas.append(name)
-
-        st.markdown("---")
-        st.markdown("#### 🎛️ 2. Live Strictness Sliders & Calibration")
-        
-        review_strictness = st.slider("Global Reviewer Strictness Level", 1.0, 5.0, 4.2, 0.1, 
-            help="1.0 = Encouraging Faculty Advisor | 5.0 = Brutal Top-Tier Journal Referee")
-        
-        synthetic_noise_tolerance = st.slider("Methodological P-Hacking Tolerance Threshold", 0.01, 0.10, 0.05, 0.01)
-
-        manuscript_input = st.text_area("Paste Abstract, Key Equations, or Methodology Summary", 
-            value="We propose a stochastic multi-echelon inventory model optimized via non-linear programming under demand uncertainty, achieving 14% holding cost reduction.", height=120)
-
-        run_swarm = st.button("🚀 Convene Editorial Swarm & Audit", type="primary", use_container_width=True)
-
-    with col_analysis:
-        st.markdown("#### 📊 3. Swarm Consensus & Risk Analytics")
-
-        if run_swarm or 'swarm_executed' in st.session_state:
-            with st.spinner("Convening multi-agent adversarial roundtable..."):
-                time.sleep(1.2)
-                # Multi-round debate simulation steps
-                time.sleep(0.8)
-
-            st.session_state['swarm_executed'] = True
-
-            # Calculate dynamic metrics based on strictness
-            desk_rejection_prob = min(98.5, max(15.0, 42.0 + (review_strictness * 11.5) - (len(manuscript_input) * 0.05)))
-            methodological_risk = round(78.4 / review_strictness, 1)
-            novelty_score = round(85.0 / (review_strictness * 0.9), 1)
-
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Predicted Desk-Rejection", f"{desk_rejection_prob:.1f}%", delta="-4.2% vs baseline", delta_color="inverse")
-            m2.metric("Methodological Vulnerability", f"{methodological_risk} / 100", delta="-12 pts")
-            m3.metric("Structural Novelty Index", f"{novelty_score} / 100", delta="+8 pts")
-
-            st.markdown("---")
-            st.markdown("#### 💬 Multi-Round Adversarial Roundtable Transcript")
-
-            debate_tabs = st.tabs(["Round 1: Initial Critiques", "Round 2: Cross-Examination", "Consensus Verdict"])
-
-            with debate_tabs[0]:
-                st.markdown(f"""
-                * **Methodological Purist**: *\"The objective function assumes steady-state convexity without proving boundary invariants under extreme shock vectors. The stochastic formulation fails to account for tail-risk distribution skews.\"*
-                * **Statistical Nitpicker**: *\"Sample size parameters are underpowered given the variance threshold set at $\\alpha = {synthetic_noise_tolerance}$. There is apparent susceptibility to local multicollinearity in the constraint matrices.\"*
-                * **Industrial Realist**: *\"While theoretical holding cost reductions look attractive on paper, lead-time variance and supply chain friction in real-world facilities will erode at least 60% of projected margins.\"*
-                """)
-
-            with debate_tabs[1]:
-                st.markdown(f"""
-                * **Unforgiving Chief Editor**: *\"The reviewers raise severe foundational gaps. However, the core multi-echelon optimization framework holds high merit if the authors integrate robust sensitivity bounds.\"*
-                * **Methodological Purist**: *\"Agreed with the Chief Editor. If the authors provide formal dual-variable proofs and stress-test the model against adversarial demand spikes, it meets {target_venue} standards.\"*
-                """)
-
-            with debate_tabs[2]:
-                st.success("✅ **Consensus Verdict: Revise and Resubmit with Mandatory Methodological Overhaul**")
-                st.info("The swarm has auto-generated point-by-point rebuttal strategies and LaTeX patch templates ready for export.")
-
-            st.markdown("---")
-            st.markdown("#### 📦 4. Frictionless Rebuttal & Export Pipeline")
-
-            # Prepare export bundle data
-            transcript_text = f"""SHIOR-IE ADVERSARIAL PEER-REVIEW TRANSCRIPT
-Target Venue: {target_venue}
-Reviewer Strictness Multiplier: {review_strictness}
-Desk Rejection Probability: {desk_rejection_prob}%
-
-[ROUND 1 CRITIQUES]
-- Methodological Purist: Boundary invariants and convexity assumptions challenged.
-- Statistical Nitpicker: Variance threshold and alpha parameter inspection flagged.
-- Industrial Realist: Implementation friction and lead-time volatility highlighted.
-
-[CONSENSUS REBUTTAL STRATEGY]
-1. Incorporate formal dual-variable proofs in Appendix B.
-2. Expand Monte Carlo stochastic stress-testing across 10,000 bounds.
-3. Address real-world lead-time friction explicitly in the sensitivity analysis section.
-"""
-
-            metrics_df = pd.DataFrame({
-                "Persona": active_personas,
-                "Strictness Weight": [review_strictness]*len(active_personas),
-                "Objection Severity Score": [9.2, 8.5, 8.9, 9.8][:len(active_personas)],
-                "Rebuttal Complexity": ["High", "Medium", "High", "Critical"][:len(active_personas)]
-            })
-
-            latex_rebuttal_template = r"""\documentclass{article}
-\usepackage{amsmath, booktabs, xcolor}
-\begin{document}
-\section*{Response to Editorial Board -- Target: """ + target_venue + r"""}
-We sincerely thank the editorial panel and the adversarial reviewers for their rigorous critique. Below is our point-by-point rebuttal.
-\begin{enumerate}
-    \item \textbf{Methodological Convexity & Boundary Proofs:} We have updated Section 3 to include formal proofs addressing invariant boundaries under stochastic shock vectors.
-    \item \textbf{Statistical Variance & Alpha Parameters:} The sample size parameters have been recalibrated to ensure compliance with stringent significance thresholds.
-\end{enumerate}
-\end{document}"""
-
-            csv_buffer = metrics_df.to_csv(index=False).encode('utf-8')
-            zip_buffer = io.BytesIO()
-            with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("review_transcripts.txt", transcript_text)
-                zf.writestr("evaluation_metrics.csv", csv_buffer)
-                zf.writestr("rebuttal_template.tex", latex_rebuttal_template)
-
-            st.download_button(
-                label="📥 Download Complete Rebuttal & Reviewer Bundle (.zip)",
-                data=zip_buffer.getvalue(),
-                file_name="shoir_ie_journal_simulator_bundle.zip",
-                mime="application/zip",
-                type="primary",
-                use_container_width=True
-            )
-        else:
-            st.info("Configure your target venue, active agent personas, and strictness levels on the left, then click **'Convene Editorial Swarm & Audit'** to initialize the simulation.")
+    review_questions = [
+        ["Method", "Is each assumption stated, and does the text say what happens when it fails?"],
+        ["Method", "Are the objective, variables, constraints and units defined before they are used?"],
+        ["Method", "If a result is called optimal, is the solver status or optimality gap reported?"],
+        ["Statistics", "Is the sample size justified, and are confidence intervals given with the p-values?"],
+        ["Statistics", "Were several tests or models tried, and does the paper say how many?"],
+        ["Statistics", "Is the method compared with a simple baseline on the same data?"],
+        ["Practice", "Can a plant collect the data that the method needs, and at what cost?"],
+        ["Practice", "Were limits such as lead times, set-ups and labor rules left out, and does the paper say so?"],
+        ["Contribution", "Does the introduction name the closest published work and what is new here?"],
+        ["Reproducibility", "Are data, code, seeds and package versions available to the reader?"],
+    ]
+    peer_venue = st.text_input("Target Journal or Conference", key="peer_review_venue")
+    peer_table = _editable_table(
+        pd.DataFrame(review_questions, columns=["Topic", "Question"]).assign(Status="Open", Answer=""), "peer_review_checklist",
+        column_config={
+            "Question": st.column_config.TextColumn(width="large"), "Answer": st.column_config.TextColumn(width="large"),
+            "Status": st.column_config.SelectboxColumn(options=["Open", "Answered in the paper", "Not relevant"]),
+        },
+    )
+    st.metric("Questions Still Open", int((peer_table["Status"].fillna("Open") == "Open").sum()))
+    peer_items = [
+        rf"\item \textbf{{{calc.latex_text(row['Question'] or '')}}} {calc.latex_text(row['Answer'] or 'TO DO by the author.')}"
+        for row in peer_table[peer_table["Status"] != "Not relevant"].fillna("").to_dict("records")
+    ]
+    peer_latex = "\n".join([
+        r"\documentclass{article}", r"\begin{document}",
+        rf"\section*{{Notes for reviewers{': ' + calc.latex_text(peer_venue.strip()) if peer_venue.strip() else ''}}}",
+        r"\begin{enumerate}", *(peer_items or [r"\item TO DO by the author."]), r"\end{enumerate}", r"\end{document}", "",
+    ])
+    st.download_button("📥 Download Checklist and Draft Response (.zip)", _zip_bundle({"review_checklist.csv": safe_csv(peer_table, index=False), "draft_response.tex": peer_latex}), "peer_review_preparation.zip", "application/zip", use_container_width=True, key="peer_review_export_btn")
 elif selected_module == "Paper-to-Simulation Auto-Engine":
     import streamlit as st
     import pandas as pd
@@ -5543,12 +3936,11 @@ elif selected_module == "Paper-to-Simulation Auto-Engine":
     import time
 
     st.markdown("### 📄 Paper-to-Simulation Auto-Engine (Enterprise Research Edition)")
-    st.markdown("Convert academic research papers, LaTeX proofs, or mathematical models into fully executable, multi-solver industrial digital twins.")
+    st.markdown("Run one inventory model from a paper with your own numbers: reorder point and economic order quantity for a single item, then a 60-day simulation.")
 
     # Configuration & State Management
     if 'sim_config' not in st.session_state:
         st.session_state['sim_config'] = {
-            "solver_engine": "SciPy SLSQP (Non-Linear)",
             "demand_rate": 150.0,
             "holding_cost": 2.5,
             "setup_cost": 450.0,
@@ -5560,146 +3952,120 @@ elif selected_module == "Paper-to-Simulation Auto-Engine":
     col_ctrl, col_viz = st.columns([1.2, 1.8], gap="medium")
 
     with col_ctrl:
-        st.markdown("#### ⚙️ 1. Ingestion & Pipeline Configuration")
+        st.markdown("#### ⚙️ 1. Source Paper")
         
-        # Ingestion mode
-        ingest_mode = st.radio("Source Input Mode", ["Benchmark Template Library", "Upload PDF / LaTeX Document"])
-        
-        if ingest_mode == "Benchmark Template Library":
-            selected_template = st.selectbox("Select Research Benchmark", [
-                "Multi-Echelon Inventory Optimization (Scarf et al.)",
-                "Capacitated Vehicle Routing & Scheduling (CVRPTW)",
-                "Closed-Loop Supply Chain Network Design (CLSC)",
-                "Stochastic Queueing & Service Network (Jackson Network)"
-            ])
-            if st.button("Parse Benchmark Model", type="primary"):
-                with st.spinner("Extracting parameters via Vision-Language & Semantic Role Labeling..."):
-                    time.sleep(0.8)
-                st.success(f"Successfully parsed: {selected_template}")
-        else:
-            uploaded_doc = st.file_uploader("Upload Paper (.pdf, .tex, .txt)", type=["pdf", "tex", "txt"])
-            if uploaded_doc and st.button("Run Automated Mathematical Parsing", type="primary"):
-                with st.spinner("Executing OCR, LaTeX extraction, and constraint validation..."):
-                    time.sleep(1.2)
-                st.success("Document parsed successfully. Objective function and variables mapped.")
+        st.info("This page does not read equations out of a paper. Open the paper, then enter its demand, lead time and cost values below.")
+        uploaded_doc = st.file_uploader("Show a paper's text while you work (.tex, .txt)", type=["tex", "txt"])
+        if uploaded_doc:
+            with st.expander(uploaded_doc.name, expanded=True):
+                st.text(uploaded_doc.getvalue().decode("utf-8", errors="replace")[:20000])
 
         st.markdown("---")
-        st.markdown("#### 🎛️ 2. Dynamic Parameter Overrides")
-        
-        # Solver Selection Registry
-        st.session_state['sim_config']["solver_engine"] = st.selectbox(
-            "Modular Solver Engine", 
-            ["SciPy SLSQP (Non-Linear)", "PuLP MILP (Branch-and-Bound)", "Monte Carlo Stochastic Sandbox"]
-        )
+        st.markdown("#### 🎛️ 2. Model Inputs")
         
         # Interactive Sliders for Customization
         st.session_state['sim_config']["demand_rate"] = st.slider(
-            "Base Demand Rate ($\\lambda$)", 50.0, 500.0, float(st.session_state['sim_config']["demand_rate"])
+            "Daily Demand ($\\lambda$)", 50.0, 500.0, float(st.session_state['sim_config']["demand_rate"])
         )
         st.session_state['sim_config']["holding_cost"] = st.slider(
-            "Unit Holding Cost ($h$)", 0.5, 10.0, float(st.session_state['sim_config']["holding_cost"])
+            "Holding Cost per Unit per 30 Days ($h$)", 0.5, 10.0, float(st.session_state['sim_config']["holding_cost"])
         )
         st.session_state['sim_config']["setup_cost"] = st.slider(
             "Order / Setup Cost ($K$)", 100.0, 2000.0, float(st.session_state['sim_config']["setup_cost"])
         )
         st.session_state['sim_config']["service_level"] = st.slider(
-            "Target Service Level ($\alpha$)", 0.80, 0.99, float(st.session_state['sim_config']["service_level"])
+            "Target Service Level", 0.80, 0.99, float(st.session_state['sim_config']["service_level"])
+        )
+        st.session_state['sim_config']["lead_time"] = st.slider(
+            "Lead Time (days)", 1, 30, int(st.session_state['sim_config'].get("lead_time", 3)), key="paper_sim_lead_time"
         )
 
-        run_exec = st.button("🚀 Execute Optimized Simulation Suite", type="primary", use_container_width=True)
+        run_exec = st.button("🚀 Run Simulation", type="primary", use_container_width=True)
 
     with col_viz:
-        st.markdown("#### 📊 3. Execution Analytics & Digital Twin Canvas")
+        st.markdown("#### 📊 3. Results")
         
         cfg = st.session_state['sim_config']
         
         if run_exec or 'simulation_data_logged' in st.session_state:
-            with st.spinner(f"Running optimization via {cfg['solver_engine']}..."):
-                time.sleep(1.0)
-            
-            # Simulation calculations
-            periods = 60
-            np.random.seed(42)
-            t = np.arange(periods)
-            demand_series = np.random.poisson(cfg["demand_rate"], periods)
-            safety_stock = np.ceil(cfg["demand_rate"] * cfg["lead_time"] * (1 + cfg["service_level"] * 0.1))
-            
-            inventory_levels = []
-            current_inv = safety_stock + 300
-            total_holding_cost = 0
-            
-            for d in demand_series:
-                current_inv -= d
-                if current_inv < safety_stock:
-                    current_inv += 500  # Restock order batch
-                holding = max(0, current_inv) * (cfg["holding_cost"] / 30)
-                total_holding_cost += holding
-                inventory_levels.append(max(0, current_inv))
-                
-            res_df = pd.DataFrame({
-                "Period": t,
-                "Simulated Demand": demand_series,
-                "Inventory Position": inventory_levels,
-                "Safety Stock Threshold": safety_stock,
-                "Daily Holding Expense": [max(0, x) * (cfg["holding_cost"] / 30) for x in inventory_levels]
-            })
-            
+            daily_demand, daily_sd = cfg["demand_rate"], math.sqrt(cfg["demand_rate"])
+            policy = plan_inventory_policy(
+                daily_demand, daily_sd, cfg["lead_time"], cfg["setup_cost"], cfg["holding_cost"] * 365 / 30,
+                service_factor_z=calc.service_factor(cfg["service_level"] * 100),
+            )
+            safety_stock = math.ceil(policy["safety_stock_units"])
+            reorder_point = math.ceil(policy["reorder_point_units"])
+            order_quantity = max(1, round(policy["economic_order_quantity_units"]))
+            res_df = calc.simulate_reorder_point_stock(
+                60, reorder_point + order_quantity, daily_demand, daily_sd, reorder_point, order_quantity, int(cfg["lead_time"]), 42,
+            )
+            res_df["Holding cost ($)"] = res_df["Closing stock"] * cfg["holding_cost"] / 30
+            total_holding_cost = float(res_df["Holding cost ($)"].sum())
+            fill_rate = 100 * res_df["Demand met"].sum() / res_df["Demand"].sum()
+
             st.session_state['simulation_data_logged'] = res_df
-            
-            # Metrics display
+
             m1, m2, m3 = st.columns(3)
-            m1.metric("Optimal Safety Stock", f"{int(safety_stock)} units")
-            m2.metric("Total Holding Expense", f"${total_holding_cost:,.2f}")
-            m3.metric("Service Level Compliance", f"{cfg['service_level']*100:.1f}%")
-            
-            # Interactive Chart Display
-            st.markdown("**Inventory Replenishment & Demand Trajectory**")
-            st.line_chart(res_df.set_index("Period")[["Inventory Position", "Safety Stock Threshold"]])
-            
-            with st.expander("🔍 View Raw Execution Logs & Parameter Audit Matrix"):
+            m1.metric("Safety Stock", f"{safety_stock:,} units", delta=f"Reorder at {reorder_point:,}", delta_color="off")
+            m2.metric("Order Quantity (EOQ)", f"{order_quantity:,} units", delta=f"${total_holding_cost:,.0f} holding in 60 days", delta_color="off")
+            m3.metric("Demand Met from Stock", f"{fill_rate:.1f}%", delta="Simulated, 60 days", delta_color="off")
+            st.caption(
+                "Safety stock = z x sqrt(daily demand x lead time), which assumes Poisson demand and a fixed lead time. "
+                "The target service level is the chance of no stock-out in one order cycle, so it differs from the "
+                "share of demand met. The chart is one simulated run with seed 42."
+            )
+
+            st.markdown("**Simulated Stock and Demand**")
+            st.line_chart(res_df.assign(**{"Reorder point": reorder_point}).set_index("Day")[["Closing stock", "Reorder point"]])
+
+            with st.expander("🔍 View the simulated days"):
                 st.dataframe(res_df, use_container_width=True)
-                
+
             st.markdown("---")
-            st.markdown("#### 📦 4. Frictionless Export Suite")
-            
-            # Generate export files
-            csv_bytes = res_df.to_csv(index=False).encode('utf-8')
-            python_script_code = f"""# Shoir-IE Auto-Generated Simulation Script
-# Engine: {cfg['solver_engine']}
-import numpy as np
-import pandas as pd
+            st.markdown("#### 📦 4. Export")
 
-def execute_model():
-    demand_rate = {cfg['demand_rate']}
-    holding_cost = {cfg['holding_cost']}
-    setup_cost = {cfg['setup_cost']}
-    print("Executing optimization model...")
-    return pd.DataFrame({{"Status": ["Optimal"], "Total Cost": [{(total_holding_cost):.2f}]}})
+            csv_bytes = safe_csv(res_df, index=False).encode('utf-8')
+            python_script_code = f"""# Order quantity, safety stock and reorder point for one item.
+import math
+from statistics import NormalDist
 
-if __name__ == "__main__":
-    print(execute_model())
+daily_demand = {cfg['demand_rate']}
+lead_time_days = {cfg['lead_time']}
+order_cost = {cfg['setup_cost']}
+holding_cost_per_unit_per_30_days = {cfg['holding_cost']}
+service_level = {cfg['service_level']}
+
+annual_holding = holding_cost_per_unit_per_30_days * 365 / 30
+order_quantity = math.sqrt(2 * daily_demand * 365 * order_cost / annual_holding)
+safety_stock = NormalDist().inv_cdf(service_level) * math.sqrt(daily_demand * lead_time_days)
+reorder_point = daily_demand * lead_time_days + safety_stock
+
+print(f"Order quantity: {{order_quantity:.1f}}")
+print(f"Safety stock: {{safety_stock:.1f}}")
+print(f"Reorder point: {{reorder_point:.1f}}")
 """
             latex_report = r"""\documentclass{article}
 \usepackage{amsmath, booktabs}
 \begin{document}
-\title{Automated Research Simulation Report}
-\author{Shoir-IE Autonomous Engine}
+\title{Reorder-Point Simulation}
 \maketitle
-\section{Model Parameters}
-Demand Rate: """ + str(cfg['demand_rate']) + r""" \\
-Holding Cost: """ + str(cfg['holding_cost']) + r"""
-\section{Results Summary}
-Optimal safety stock and multi-echelon inventory policies validated via stochastic simulation.
+\section{Inputs}
+Daily demand: """ + str(cfg['demand_rate']) + r""" units (Poisson). Lead time: """ + str(cfg['lead_time']) + r""" days.
+Holding cost: """ + str(cfg['holding_cost']) + r""" per unit per 30 days. Order cost: """ + str(cfg['setup_cost']) + r""".
+\section{Results}
+Safety stock: """ + str(safety_stock) + r""" units. Reorder point: """ + str(reorder_point) + r""" units.
+Order quantity: """ + str(order_quantity) + r""" units.
+Demand met from stock in one simulated 60-day run (seed 42): """ + f"{fill_rate:.1f}" + r"""\%.
 \end{document}"""
 
             zip_io = io.BytesIO()
             with zipfile.ZipFile(zip_io, "w", zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("simulation_results.csv", csv_bytes)
-                zf.writestr("model_script.py", python_script_code)
-                zf.writestr("research_report.tex", latex_report)
+                zf.writestr("inventory_policy.py", python_script_code)
+                zf.writestr("simulation_summary.tex", latex_report)
                 
             st.download_button(
-                label="📥 Download Complete Research Bundle (.zip)",
+                label="📥 Download Results, Script and Summary (.zip)",
                 data=zip_io.getvalue(),
                 file_name="shoir_ie_research_bundle.zip",
                 mime="application/zip",
@@ -5707,7 +4073,7 @@ Optimal safety stock and multi-echelon inventory policies validated via stochast
                 use_container_width=True
             )
         else:
-            st.info("Configure parameters on the left and click **'Execute Optimized Simulation Suite'** to initialize the digital twin sandbox.")
+            st.info("Set the inputs on the left, then select **Run Simulation**.")
 
 
 elif selected_module == "Advanced Regression Analysis":
@@ -5716,14 +4082,11 @@ elif selected_module == "Advanced Regression Analysis":
     import numpy as np
     import plotly.express as px
     import plotly.graph_objects as go
-    import statsmodels.api as sm
-    import statsmodels.formula.api as smf
-    from sklearn.linear_model import Ridge, Lasso, LogisticRegression
+    from sklearn.linear_model import Ridge, Lasso
     from sklearn.preprocessing import PolynomialFeatures
-    from statsmodels.stats.outliers_influence import variance_inflation_factor
 
     st.markdown("### 📈 Advanced Econometric & Operational Regression Studio")
-    st.markdown("Execute rigorous OLS, regularized (Ridge/Lasso), logistic, and polynomial regression models with automated VIF checks, residual diagnostics, interactive parity plots, and publication-grade LaTeX exports.")
+    st.markdown("Fit ordinary least squares, ridge, lasso and polynomial regression. OLS and polynomial models come with tests, confidence intervals, VIF, residual plots and LaTeX or CSV export. The starting table is sample data.")
 
     # Initialize Session State Data for Regression
     if "reg_dataset" not in st.session_state:
@@ -5756,10 +4119,16 @@ elif selected_module == "Advanced Regression Analysis":
         col_up1, col_up2 = st.columns(2)
         with col_up1:
             uploaded_reg_file = st.file_uploader("Upload Custom Dataset", type=["csv", "xlsx"])
-            if uploaded_reg_file:
-                st.session_state.reg_dataset = pd.read_csv(uploaded_reg_file) if uploaded_reg_file.name.endswith('.csv') else pd.read_excel(uploaded_reg_file)
-                st.success("Dataset loaded successfully!")
-                st.rerun()
+            # The file stays in the uploader on every rerun, so load each file once.
+            if uploaded_reg_file and st.session_state.get("reg_loaded_file") != uploaded_reg_file.file_id:
+                st.session_state.reg_loaded_file = uploaded_reg_file.file_id
+                try:
+                    st.session_state.reg_dataset = pd.read_csv(uploaded_reg_file) if uploaded_reg_file.name.lower().endswith('.csv') else pd.read_excel(uploaded_reg_file)
+                except Exception as exc:
+                    st.error(f"This file could not be read as a table: {exc}")
+                else:
+                    st.session_state.pop("reg_results", None)
+                    st.rerun()
         with col_up2:
             if st.button("🔄 Reset Regression Dataset"):
                 del st.session_state.reg_dataset
@@ -5783,13 +4152,17 @@ elif selected_module == "Advanced Regression Analysis":
             trans_col = st.selectbox("Select Numeric Column to Transform", numeric_cols, key="trans_col")
             trans_type = st.selectbox("Transformation Type", ["Log (ln)", "Square Root ($\\sqrt{x}$)", "Square ($x^2$)"])
             if st.button("Apply Transformation"):
-                new_col_name = f"{trans_col}_{trans_type.split()[0]}"
+                # A log or root that does not exist is left blank, and blank rows are left out of the fit.
+                values = df_reg[trans_col]
                 if trans_type.startswith("Log"):
-                    df_reg[new_col_name] = np.log(df_reg[trans_col].clip(lower=1e-5))
+                    new_col_name = f"{trans_col}_ln"
+                    df_reg[new_col_name] = np.log(values.where(values > 0))
                 elif trans_type.startswith("Square Root"):
-                    df_reg[new_col_name] = np.sqrt(df_reg[trans_col].clip(lower=0))
+                    new_col_name = f"{trans_col}_sqrt"
+                    df_reg[new_col_name] = np.sqrt(values.where(values >= 0))
                 else:
-                    df_reg[new_col_name] = df_reg[trans_col] ** 2
+                    new_col_name = f"{trans_col}_squared"
+                    df_reg[new_col_name] = values ** 2
                 st.success(f"Created transformed feature: {new_col_name}")
                 st.rerun()
 
@@ -5825,20 +4198,29 @@ elif selected_module == "Advanced Regression Analysis":
             X = clean_df[ind_vars]
             y = clean_df[dep_var]
 
-            if model_type == "Ordinary Least Squares (OLS)":
-                X_sm = sm.add_constant(X)
-                ols_model = sm.OLS(y, X_sm).fit()
-                st.session_state.reg_results = ols_model
-                st.session_state.reg_type = "OLS"
-                st.success("OLS Model Fitted Successfully!")
-                with st.expander("📋 Statistical model diagnostics",expanded=False):
-                    st.code(str(ols_model.summary()), language="text")
+            if len(clean_df) < len(df_model):
+                st.info(f"{len(df_model) - len(clean_df)} rows with a missing value were left out.")
+            if len(clean_df) < 2:
+                st.error("At least two complete rows are needed.")
             elif model_type in ["Ridge Regularized", "Lasso Regularized"]:
                 reg = Ridge(alpha=alpha_val) if model_type == "Ridge Regularized" else Lasso(alpha=alpha_val)
                 reg.fit(X, y)
                 st.session_state.reg_results = reg
                 st.session_state.reg_type = model_type
                 st.success(f"{model_type} Fitted! Intercept: {reg.intercept_:.4f}, Coefs: {reg.coef_}")
+            else:
+                terms, fitted_name = X, "OLS model"
+                if model_type == "Polynomial Regression":
+                    poly = PolynomialFeatures(degree=poly_degree, include_bias=False)
+                    terms = pd.DataFrame(poly.fit_transform(X), columns=poly.get_feature_names_out(ind_vars))
+                    fitted_name = f"Polynomial model of degree {poly_degree}"
+                try:
+                    st.session_state.reg_results = calc.ordinary_least_squares(terms, y)
+                    st.session_state.reg_type = "OLS"
+                    st.success(f"{fitted_name} fitted to {len(terms)} rows.")
+                except ValueError as exc:
+                    st.session_state.pop("reg_results", None)
+                    st.error(str(exc))
 
     with tab_diag:
         st.markdown("**Automated Econometric Assumption & Diagnostic Suite**")
@@ -5846,22 +4228,21 @@ elif selected_module == "Advanced Regression Analysis":
             res = st.session_state.reg_results
             col_d1, col_d2, col_d3 = st.columns(3)
             with col_d1:
-                st.metric("R-Squared ($R^2$)", f"{res.rsquared:.4f}")
-                st.metric("Adjusted $R^2$", f"{res.rsquared_adj:.4f}")
+                st.metric("R-Squared ($R^2$)", f"{res['r_squared']:.4f}")
+                st.metric("Adjusted $R^2$", f"{res['adjusted_r_squared']:.4f}")
             with col_d2:
-                st.metric("AIC", f"{res.aic:.2f}")
-                st.metric("BIC", f"{res.bic:.2f}")
+                st.metric("AIC", f"{res['aic']:.2f}")
+                st.metric("BIC", f"{res['bic']:.2f}")
             with col_d3:
-                st.metric("F-Statistic P-Value", f"{res.f_pvalue:.4e}")
-                st.metric("Root MSE", f"{np.sqrt(res.mse_resid):.4f}")
+                st.metric("F-Statistic P-Value", f"{res['f_p_value']:.4e}")
+                st.metric("Residual Standard Error", f"{res['residual_sd']:.4f}")
+
+            st.markdown("#### Coefficients, Tests and 95% Confidence Intervals")
+            st.dataframe(res["coefficients"].round(6), use_container_width=True)
+            st.caption("P-values and intervals assume independent, normal errors with constant variance. Check the residual plot.")
 
             st.markdown("#### Multicollinearity Check (Variance Inflation Factor - VIF)")
-            exog_data = res.model.exog
-            vif_df = pd.DataFrame({
-                "Variable": res.model.exog_names,
-                "VIF": [variance_inflation_factor(exog_data, i) for i in range(exog_data.shape[1])]
-            })
-            st.dataframe(vif_df, use_container_width=True)
+            st.dataframe(res["vif"].round(3), use_container_width=True, hide_index=True)
         else:
             st.info("Fit an OLS model in the Model Specification tab to view automated econometric diagnostics.")
 
@@ -5869,9 +4250,7 @@ elif selected_module == "Advanced Regression Analysis":
         st.markdown("**Publication-Grade Parity & Residual Visualizations**")
         if "reg_results" in st.session_state and st.session_state.reg_type == "OLS":
             res = st.session_state.reg_results
-            pred_y = res.fittedvalues
-            actual_y = res.model.endog
-            residuals = res.resid
+            pred_y, actual_y, residuals = res["points"]["Predicted"], res["points"]["Actual"], res["points"]["Residuals"]
 
             col_v1, col_v2 = st.columns(2)
             with col_v1:
@@ -5891,19 +4270,14 @@ elif selected_module == "Advanced Regression Analysis":
         st.markdown("**Frictionless LaTeX booktabs & CSV Report Export**")
         if "reg_results" in st.session_state and st.session_state.reg_type == "OLS":
             res = st.session_state.reg_results
-            summary_table = pd.DataFrame({
-                "Coefficient": res.params,
-                "Std Error": res.bse,
-                "t-value": res.tvalues,
-                "P-Value": res.pvalues
-            }).round(4)
+            summary_table = res["coefficients"].round(4)
 
-            latex_table = summary_table.to_latex(escape=True, column_format="lcccc")
+            latex_table = summary_table.to_latex(escape=True, column_format="l" + "c" * summary_table.shape[1])
             st.markdown("Generated LaTeX `booktabs` Table Syntax:")
             with st.expander("🧩 LaTeX table source (optional)",expanded=False):
                 st.code(latex_table, language="latex")
 
-            coefs = res.params
+            coefs = res["coefficients"]["Coefficient"]
             eq_terms = [f"{coefs.iloc[i]:.3f} X_{{{i}}}" if i > 0 else f"{coefs.iloc[i]:.3f}" for i in range(len(coefs))]
             latex_eq = "$$Y = " + " + ".join(eq_terms) + " + \\epsilon$$"
             st.markdown("Fitted Equation LaTeX String:")
@@ -5914,7 +4288,7 @@ elif selected_module == "Advanced Regression Analysis":
             with col_ex1:
                 st.download_button("📥 Download LaTeX Table (.tex)", data=latex_table.encode("utf-8"), file_name="regression_table.tex", mime="text/plain", type="primary")
             with col_ex2:
-                st.download_button("📥 Download Summary Statistics (CSV)", data=summary_table.to_csv().encode("utf-8"), file_name="regression_summary.csv", mime="text/csv")
+                st.download_button("📥 Download Summary Statistics (CSV)", data=safe_csv(summary_table).encode("utf-8"), file_name="regression_summary.csv", mime="text/csv")
         else:
             st.info("Fit an OLS model to unlock exports.")
 
@@ -5926,60 +4300,41 @@ elif selected_module == "Literature & Citation Matrix":
     import plotly.express as px
     import io
 
-    st.markdown("### 📚 Advanced Literature & Citation Synthesis Command Center")
-    st.markdown("Synthesize research streams, execute real file parsing (CSV, Excel, BibTeX), track methodologies, map literature gaps visually, and export publication-ready assets instantly.")
+    st.markdown("### 📚 Literature & Citation Matrix")
+    st.markdown("Keep a table of the papers you have read, import it from CSV, Excel or BibTeX, and export it as LaTeX, BibTeX or CSV.")
 
-    # Initialize session state for literature synthesis matrix
+    lit_columns = ["Paper ID", "Authors (Year)", "Title", "DOI", "Core Methodology", "Primary Findings", "Research Gap", "Citation Count"]
     if "lit_matrix_df" not in st.session_state:
-        st.session_state.lit_matrix_df = pd.DataFrame([
-            {
-                "Paper ID": "Suhail_2026",
-                "Authors (Year)": "Suhail et al. (2026)",
-                "Core Methodology": "MILP Solver",
-                "Primary Findings": "14% lead time reduction",
-                "Research Gap": "Lack of real-time IoT integration",
-                "Citation Count": 45
-            },
-            {
-                "Paper ID": "Smith_2025",
-                "Authors (Year)": "Smith & Doe (2025)",
-                "Core Methodology": "Discrete-Event Sim",
-                "Primary Findings": "Bottleneck mitigation",
-                "Research Gap": "High computational overhead",
-                "Citation Count": 120
-            },
-            {
-                "Paper ID": "Chen_2024",
-                "Authors (Year)": "Chen et al. (2024)",
-                "Core Methodology": "Genetic Algorithm",
-                "Primary Findings": "Global optimum convergence",
-                "Research Gap": "Static demand assumptions",
-                "Citation Count": 89
-            }
-        ])
+        st.session_state.lit_matrix_df = pd.DataFrame(columns=lit_columns).astype({"Citation Count": float})
+    # An earlier version started every workspace with three papers that do not exist.
+    invented_papers = {("Suhail_2026", "14% lead time reduction"), ("Smith_2025", "Bottleneck mitigation"), ("Chen_2024", "Global optimum convergence")}
+    if {"Paper ID", "Primary Findings"} <= set(st.session_state.lit_matrix_df.columns):
+        lit_real = [pair not in invented_papers for pair in zip(st.session_state.lit_matrix_df["Paper ID"], st.session_state.lit_matrix_df["Primary Findings"])]
+        if not all(lit_real):
+            st.session_state.lit_matrix_df = st.session_state.lit_matrix_df[lit_real].reset_index(drop=True)
 
     # Top-level metrics overview bar
     col_m1, col_m2, col_m3, col_m4 = st.columns(4)
     with col_m1:
-        st.metric("Total Tracked Papers", len(st.session_state.lit_matrix_df))
+        st.metric("Papers", len(st.session_state.lit_matrix_df))
     with col_m2:
-        avg_cites = int(st.session_state.lit_matrix_df["Citation Count"].mean()) if "Citation Count" in st.session_state.lit_matrix_df.columns and not st.session_state.lit_matrix_df.empty else 0
-        st.metric("Average Citation Impact", avg_cites)
+        lit_cites = pd.to_numeric(st.session_state.lit_matrix_df.get("Citation Count", pd.Series(dtype=float)), errors="coerce").dropna()
+        st.metric("Average Citations (as entered)", f"{lit_cites.mean():,.0f}" if len(lit_cites) else "None entered")
     with col_m3:
         unique_meth = st.session_state.lit_matrix_df["Core Methodology"].nunique() if "Core Methodology" in st.session_state.lit_matrix_df.columns else 0
-        st.metric("Methodological Diversity", unique_meth)
+        st.metric("Different Methods", unique_meth)
     with col_m4:
-        st.metric("Active Synthesis Schema", f"{len(st.session_state.lit_matrix_df.columns)} Columns")
+        st.metric("Columns", len(st.session_state.lit_matrix_df.columns))
 
     tab_grid, tab_ingest, tab_gaps, tab_export = st.tabs([
-        "📊 Synthesis Matrix Grid", 
-        "📥 Smart Ingestion & File Parser", 
-        "📈 Gap Analysis & Plotly Visuals", 
-        "🚀 LaTeX & BibTeX Export Studio"
+        "📊 Papers", 
+        "📥 Add & Import", 
+        "📈 Gaps", 
+        "🚀 Export"
     ])
 
     with tab_grid:
-        st.markdown("**Interactive Literature Synthesis Table (Full CRUD Customization)**")
+        st.markdown("**Paper Table**")
         st.info("💡 Double-click any cell to modify values. Use row controls in the table to add or delete rows, or use the toolbar below to add/remove custom review columns.")
         
         col_ctrl1, col_ctrl2, col_ctrl3 = st.columns(3)
@@ -5987,11 +4342,11 @@ elif selected_module == "Literature & Citation Matrix":
             new_col_name = st.text_input("New Column Name", placeholder="e.g., Sample Size / Software")
             if st.button("➕ Add Custom Column") and new_col_name:
                 if new_col_name not in st.session_state.lit_matrix_df.columns:
-                    st.session_state.lit_matrix_df[new_col_name] = "N/A"
+                    st.session_state.lit_matrix_df[new_col_name] = ""
                     st.success(f"Added column: {new_col_name}")
                     st.rerun()
         with col_ctrl2:
-            base_cols = ["Paper ID", "Authors (Year)", "Core Methodology", "Primary Findings", "Research Gap", "Citation Count"]
+            base_cols = lit_columns
             custom_cols = [c for c in st.session_state.lit_matrix_df.columns if c not in base_cols]
             if custom_cols:
                 col_to_drop = st.selectbox("Select Custom Column to Delete", custom_cols)
@@ -6003,7 +4358,7 @@ elif selected_module == "Literature & Citation Matrix":
                 st.info("No removable custom columns.")
         with col_ctrl3:
             st.markdown("<br>", unsafe_allow_html=True)
-            if st.button("🔄 Reset Matrix to Default State", type="secondary"):
+            if st.button("🔄 Clear the Table", type="secondary"):
                 del st.session_state.lit_matrix_df
                 st.rerun()
 
@@ -6016,107 +4371,90 @@ elif selected_module == "Literature & Citation Matrix":
         )
 
     with tab_ingest:
-        st.markdown("**Smart Multi-Source Ingestion, Parsing & File Upload Hub**")
-        ingest_sub_tab1, ingest_sub_tab2, ingest_sub_tab3 = st.tabs(["DOI / Metadata Lookup", "Upload CSV / Excel File", "Upload BibTeX (.bib) File"])
+        st.markdown("**Add Papers**")
+        ingest_sub_tab1, ingest_sub_tab2, ingest_sub_tab3 = st.tabs(["Type In a Paper", "Upload CSV / Excel File", "Upload BibTeX (.bib) File"])
         
         with ingest_sub_tab1:
             col_d1, col_d2 = st.columns(2)
             with col_d1:
-                doi_input = st.text_input("Paste DOI or URL", "10.1016/j.cie.2026.109")
-                custom_tag = st.text_input("Assigned Core Methodology", "Deep Reinforcement Learning")
+                doi_input = st.text_input("DOI or Link", key="lit_new_doi")
+                new_authors = st.text_input("Authors", key="lit_new_authors")
+                new_year = st.text_input("Year", key="lit_new_year")
+                new_title = st.text_input("Title", key="lit_new_title")
             with col_d2:
-                custom_findings = st.text_input("Primary Findings Note", "Dynamic multi-objective scheduling")
-                custom_gap = st.text_input("Identified Research Gap", "Uncertainty handling in stochastic environments")
-                
-            if st.button("🔍 Fetch & Append Metadata Entry", type="primary"):
-                if doi_input:
-                    new_row_clean = {
-                        "Paper ID": f"DOI_{np.random.randint(100,999)}",
-                        "Authors (Year)": "AutoParsed Author (2026)",
-                        "Core Methodology": custom_tag,
-                        "Primary Findings": custom_findings,
-                        "Research Gap": custom_gap,
-                        "Citation Count": 1
+                custom_tag = st.text_input("Method", key="lit_new_method")
+                custom_findings = st.text_input("Main Findings", key="lit_new_findings")
+                custom_gap = st.text_input("Research Gap", key="lit_new_gap")
+            st.caption("The app does not look up a DOI. Copy the authors, year and title from the publisher's page.")
+
+            if st.button("➕ Add Paper", type="primary", key="lit_add_paper_btn"):
+                if new_authors.strip() and re.fullmatch(r"\d{4}", new_year.strip()) and new_title.strip():
+                    new_paper = {
+                        "Paper ID": f"{re.sub(r'[^A-Za-z0-9]', '', re.split(r'[,;]| and ', new_authors.strip())[0]) or 'paper'}_{new_year.strip()}",
+                        "Authors (Year)": f"{new_authors.strip()} ({new_year.strip()})", "Title": new_title.strip(), "DOI": doi_input.strip(),
+                        "Core Methodology": custom_tag.strip(), "Primary Findings": custom_findings.strip(), "Research Gap": custom_gap.strip(),
                     }
-                    st.session_state.lit_matrix_df = pd.concat([st.session_state.lit_matrix_df, pd.DataFrame([new_row_clean])], ignore_index=True)
-                    st.success("DOI metadata successfully parsed and appended to your matrix!")
+                    st.session_state.lit_matrix_df = pd.concat([st.session_state.lit_matrix_df, pd.DataFrame([new_paper])], ignore_index=True)
                     st.rerun()
+                else:
+                    st.error("Enter the authors, a four-digit year and the title.")
 
         with ingest_sub_tab2:
             uploaded_table = st.file_uploader("Upload structured CSV or Excel review table", type=["csv", "xlsx"])
-            if uploaded_table:
+            if uploaded_table and st.session_state.get("lit_loaded_table") != uploaded_table.file_id:
                 try:
                     imported_df = pd.read_csv(uploaded_table) if uploaded_table.name.endswith('.csv') else pd.read_excel(uploaded_table)
                     st.session_state.lit_matrix_df = pd.concat([st.session_state.lit_matrix_df, imported_df], ignore_index=True).drop_duplicates()
-                    st.success(f"Successfully imported and merged {len(imported_df)} records from {uploaded_table.name}!")
+                    st.session_state["lit_loaded_table"] = uploaded_table.file_id
                     st.rerun()
                 except Exception as e:
-                    st.error(f"Error parsing file: {e}")
+                    st.error(f"The file could not be read: {e}")
+            elif uploaded_table:
+                st.success(f"{uploaded_table.name} is in the table.")
 
         with ingest_sub_tab3:
-            uploaded_bib_file = st.file_uploader("Upload BibTeX (.bib) file for automated bibliography parsing", type=["bib"])
-            if uploaded_bib_file:
-                bib_text = uploaded_bib_file.read().decode("utf-8", errors="ignore")
-                # Basic robust parser for BibTeX entries
-                entries = bib_text.split("@")
-                parsed_count = 0
-                new_bib_rows = []
-                for entry in entries:
-                    if "{" in entry and "," in entry:
-                        lines = entry.split("\n")
-                        header = lines[0].split("{")
-                        entry_key = header[1].split(",")[0].strip() if len(header) > 1 else f"ref_{np.random.randint(10,99)}"
-                        
-                        title, author, year = "Imported Study", "Unknown Author", "2026"
-                        for line in lines:
-                            if "title" in line.lower():
-                                title = line.split("=")[1].strip().strip('{},"')
-                            elif "author" in line.lower():
-                                author = line.split("=")[1].strip().strip('{},"')
-                            elif "year" in line.lower():
-                                year = line.split("=")[1].strip().strip('{},"')
-                                
-                        new_bib_rows.append({
-                            "Paper ID": entry_key,
-                            "Authors (Year)": f"{author} ({year})",
-                            "Core Methodology": "Literature Review Item",
-                            "Primary Findings": title[:50] + "...",
-                            "Research Gap": "To be analyzed",
-                            "Citation Count": 1
-                        })
-                        parsed_count += 1
-                
-                if new_bib_rows:
-                    st.session_state.lit_matrix_df = pd.concat([st.session_state.lit_matrix_df, pd.DataFrame(new_bib_rows)], ignore_index=True)
-                    st.success(f"Successfully parsed and ingested {parsed_count} references from BibTeX file!")
+            uploaded_bib_file = st.file_uploader("Upload a BibTeX (.bib) file", type=["bib"])
+            if uploaded_bib_file and st.session_state.get("lit_loaded_bib") != uploaded_bib_file.file_id:
+                bib_entries = calc.parse_bibtex(uploaded_bib_file.getvalue().decode("utf-8", errors="replace"))
+                if bib_entries:
+                    bib_rows = pd.DataFrame([{
+                        "Paper ID": entry["key"], "Authors (Year)": f"{entry['author'] or 'Author missing'} ({entry['year'] or 'year missing'})",
+                        "Title": entry["title"], "DOI": entry["doi"],
+                    } for entry in bib_entries])
+                    st.session_state.lit_matrix_df = pd.concat([st.session_state.lit_matrix_df, bib_rows], ignore_index=True)
+                    st.session_state["lit_loaded_bib"] = uploaded_bib_file.file_id
                     st.rerun()
+                else:
+                    st.error("No BibTeX entries were found in this file.")
+            elif uploaded_bib_file:
+                st.success(f"{uploaded_bib_file.name} is in the table. Fill in the method, findings and gap yourself.")
 
     with tab_gaps:
-        st.markdown("**Automated Literature Gap Analysis & Interactive Plotly Mapping**")
+        st.markdown("**Methods, Citations and Gaps, as Entered**")
         
         if not st.session_state.lit_matrix_df.empty:
             df_matrix = st.session_state.lit_matrix_df
             
             if "Core Methodology" in df_matrix.columns and "Citation Count" in df_matrix.columns:
                 fig_gap = px.scatter(
-                    df_matrix, 
+                    df_matrix.assign(**{"Citation Count": pd.to_numeric(df_matrix["Citation Count"], errors="coerce")}).dropna(subset=["Citation Count"]),
                     x="Core Methodology", 
                     y="Citation Count", 
                     text="Paper ID",
                     size="Citation Count",
                     color="Core Methodology",
-                    title="Methodology Impact & Research Gap Mapping Matrix",
+                    title="Citations by Method",
                     template="plotly_white"
                 )
                 fig_gap.update_traces(textposition='top center')
                 st.plotly_chart(fig_gap, use_container_width=True)
             
-            st.markdown("#### 🔬 Extracted Research Gaps Summary Matrix")
+            st.markdown("#### 🔬 Research Gaps")
             for idx, row in df_matrix.iterrows():
                 st.markdown(f"- **{row.get('Paper ID', 'Paper')}** ({row.get('Authors (Year)', 'N/A')}): *{row.get('Research Gap', 'None specified')}*")
 
     with tab_export:
-        st.markdown("**Frictionless Export Studio (LaTeX booktabs, BibTeX Sync & CSV/Excel)**")
+        st.markdown("**Export**")
         
         df_export = st.session_state.lit_matrix_df
         latex_table_code = df_export.to_latex(
@@ -6129,13 +4467,17 @@ elif selected_module == "Literature & Citation Matrix":
         with st.expander("🧩 LaTeX table source (optional)",expanded=False):
             st.code(latex_table_code, language="latex")
         
-        bib_content = ""
-        for idx, row in df_export.iterrows():
-            p_id = str(row.get("Paper ID", f"ref_{idx}"))
-            author = str(row.get("Authors (Year)", "Unknown"))
-            bib_content += f"@article{{{p_id},\n  author = {{{author}}},\n  title = {{Study on {row.get('Core Methodology', 'Topic')}}},\n  year = {{2026}}\n}}\n\n"
-        
-        csv_data = df_export.to_csv(index=False).encode("utf-8")
+        bib_parts, bib_incomplete = [], 0
+        for idx, row in df_export.fillna("").iterrows():
+            bib_match = re.fullmatch(r"\s*(.*?)\s*\((\d{4})\)\s*", str(row.get("Authors (Year)", "")))
+            bib_authors, bib_year = bib_match.groups() if bib_match else ("", "")
+            bib_incomplete += not (bib_authors and str(row.get("Title", "")).strip())
+            bib_parts.append(calc.bibtex_entry(str(row.get("Paper ID", "")) or f"paper_{idx + 1}", {"author": bib_authors, "title": row.get("Title", ""), "year": bib_year, "doi": row.get("DOI", "")}))
+        bib_content = "\n".join(bib_parts)
+        if bib_incomplete:
+            st.warning(f"{bib_incomplete} paper(s) have no title, or no authors with a year such as 'Lee and Wu (2019)'. Those fields are left out of the BibTeX file.")
+
+        csv_data = safe_csv(df_export, index=False).encode("utf-8")
         
         col_ex1, col_ex2, col_ex3 = st.columns(3)
         with col_ex1:
@@ -6148,14 +4490,14 @@ elif selected_module == "Literature & Citation Matrix":
             )
         with col_ex2:
             st.download_button(
-                "📥 Download Reference Sync (.bib)",
+                "📥 Download References (.bib)",
                 data=bib_content.encode("utf-8"),
                 file_name="literature_references.bib",
                 mime="text/plain"
             )
         with col_ex3:
             st.download_button(
-                "📥 Download Matrix Dataset (CSV)",
+                "📥 Download Table (CSV)",
                 data=csv_data,
                 file_name="synthesis_matrix_export.csv",
                 mime="text/csv"
@@ -6217,7 +4559,7 @@ elif selected_module == "LaTeX Document Formatter":
                 {"title": "Abstract", "content": "This paper presents an advanced cognitive framework for enterprise logistics..."},
                 {"title": "Introduction", "content": "Modern industrial engineering demands real-time visibility and optimization..."},
                 {"title": "Methodology", "content": "We formulate mixed-integer linear programming (MILP) models solved via Python..."},
-                {"title": "Results & Discussion", "content": "Empirical results demonstrate a 14.2% reduction in supply chain lead times..."},
+                {"title": "Results & Discussion", "content": "Report your own results here, with the data and method behind each number..."},
                 {"title": "Conclusion", "content": "The proposed architecture successfully bridges digital twins and physical execution..."}
             ]
 
@@ -6362,7 +4704,7 @@ if selected_module == "Statistical Hypothesis Testing":
 
     def _analysis_excel(dataframe, summary=None, details=None, posthoc=None):
         buf = BytesIO()
-        with pd.ExcelWriter(buf, engine="xlsxwriter") as writer:
+        with excel_writer(buf) as writer:
             dataframe.to_excel(writer, sheet_name="Analysis_Data", index=False)
             if summary is not None and not summary.empty:
                 summary.to_excel(writer, sheet_name="Test_Result", index=False)
@@ -6728,7 +5070,7 @@ if selected_module == "Statistical Hypothesis Testing":
         if diag_col in df.columns:
             _, diag_p = _safe_shapiro(df[diag_col])
             d1, d2, d3 = st.columns(3)
-            d1.metric("Normality p-value", "N/A" if np.isnan(diag_p) else f"{diag_p:.4f}")
+            d1.metric("Normality p-value (all rows)", "N/A" if np.isnan(diag_p) else f"{diag_p:.4f}", help="Shapiro-Wilk test on the whole column. When groups have different averages, a low value here does not show that the groups themselves are not normal.")
             d2.metric("Valid values", f"{df[diag_col].notna().sum():,}")
             d3.metric("Duplicate rows", f"{int(duplicated_rows(df).sum()):,}")
 
@@ -6777,7 +5119,7 @@ if selected_module == "Statistical Hypothesis Testing":
                         stat_value, p_value = float(res.statistic), float(res.pvalue)
                         df_value = np.nan
                         effect_label = "Rank-biserial effect"
-                        effect_value = float(1 - (2 * float(res.statistic)) / (len(x) * len(y)))
+                        effect_value = calc.rank_biserial(float(res.statistic), len(x), len(y))
 
                     detail_rows = [
                         {"Group": label_x, "N": len(x), "Mean": float(x.mean()), "SD": float(x.std(ddof=1))},
@@ -6983,7 +5325,7 @@ if selected_module == "Statistical Hypothesis Testing":
                     del st.session_state[key]
             st.rerun()
 
-# SHOIR-IE: ELITE ENTERPRISE AGV/AMR FLEET COMMAND TOWER (V2.1 BULLETPROOF EDITION)
+# AGV FLEET DISPATCHER: a planning board and simple simulation, not connected to vehicles
 # ==============================================================================
 if selected_module == "AGV Fleet Dispatcher":
     # 1. Initialize Comprehensive Enterprise Session State
@@ -7020,49 +5362,46 @@ if selected_module == "AGV Fleet Dispatcher":
     if "restricted_nodes" not in st.session_state:
         st.session_state.restricted_nodes = [{"x": 4, "y": 4}, {"x": 4, "y": 5}]
 
-    # 2. Astonishing Glassmorphism Header Banner
-    fac_name = st.session_state.facility_name
-    st.markdown(f"""
-    <div style="background: linear-gradient(135deg, #111827 0%, #1f2937 50%, #312e81 100%); padding: 30px; border-radius: 16px; color: white; margin-bottom: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.08);">
-        <div style="display: flex; align-items: center; justify-content: space-between;">
-            <div>
-                <span style="background: rgba(99, 102, 241, 0.2); color: #818cf8; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;">Industrial Control Tower</span>
-                <h1 style="margin:8px 0 4px 0; color: #ffffff; font-size: 26px; font-weight: 800; letter-spacing: -0.025em;">🚀 Shoir-IE Autonomous Fleet Command</h1>
-                <p style="margin:0; color: #9ca3af; font-size: 13px;">Active Facility: <b style="color: #f3f4f6;">{fac_name}</b> &bull; Multi-Agent Digital Twin & A* Matrix Routing</p>
-            </div>
-            <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 8px 16px; border-radius: 30px; color: #34d399; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Live Sync Active
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
+    # The Digital Twin page keeps the same fleet under "agv_id" and may lack the fields used here.
+    for unit in st.session_state.agv_fleet:
+        unit.setdefault("id", unit.get("agv_id", "AMR"))
+        for field, default in (("x", 0), ("y", 0), ("status", "IDLE"), ("battery", None), ("payload", "None"), ("destination", ""), ("dist_traveled", 0.0)):
+            unit.setdefault(field, default)
 
-    # 3. Premium Executive KPI Cards Row (Bulletproof Key Lookups)
+    st.markdown(f"### 🚚 AGV Fleet Dispatcher: {st.session_state.facility_name}")
+    st.warning(
+        "This page is a simulation. It is not connected to any vehicle, so it cannot move, stop or locate one, and it does not check for collisions. "
+        "To stop a real vehicle, use its physical emergency stop or your fleet control system."
+    )
+    st.caption("The page starts with sample vehicles, stations and tasks. Replace them with your own in Facility & Fleet Setup.")
+
     fleet = st.session_state.agv_fleet
     active_units = sum(1 for r in fleet if r.get('status', 'IDLE') != 'CHARGING')
-    avg_batt = sum(r.get('battery', 100) for r in fleet) // len(fleet) if fleet else 0
+    # A battery level that is not known stays unknown. It is never shown as full.
+    known_batt = [r["battery"] for r in fleet if r["battery"] is not None]
+    avg_batt = f"{sum(known_batt) // len(known_batt):.0f}%" if known_batt else "Not known"
     total_dist = sum(r.get('dist_traveled', 0.0) for r in fleet)
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
-        st.metric(label="Active AMR Units", value=f"{active_units} / {len(fleet)}", delta="100% Collision-Free")
+        st.metric(label="Units Not Charging", value=f"{active_units} / {len(fleet)}")
     with col2:
-        st.metric(label="Fleet Avg Battery", value=f"{avg_batt}%", delta="Auto-Recharge Active")
+        st.metric(label="Average Battery", value=avg_batt, delta="Simulated", delta_color="off")
     with col3:
-        st.metric(label="Configured Nodes", value=f"{len(st.session_state.facility_stations)} Stations", delta="Fully Mapped")
+        st.metric(label="Configured Nodes", value=f"{len(st.session_state.facility_stations)} Stations")
     with col4:
-        st.metric(label="Shift Distance", value=f"{total_dist:.1f} m", delta="+8.4% Efficiency")
+        st.metric(label="Distance Traveled", value=f"{total_dist:.1f} m", delta="Simulated", delta_color="off")
 
     st.markdown("<div style='margin: 16px 0;'></div>", unsafe_allow_html=True)
 
     # 4. Modern Styled Multi-Tab Navigation
     tab_map, tab_setup, tab_dispatch, tab_battery, tab_sim, tab_analytics = st.tabs([
-        "🗺️ Digital Twin Map", 
+        "🗺️ Simulated Map", 
         "📐 Facility & Fleet Setup",
-        "⚡ Priority Dispatcher", 
-        "🔋 Battery Intelligence", 
+        "⚡ Task Queue", 
+        "🔋 Batteries", 
         "🚨 Disruption Simulation", 
-        "📊 Warehouse Analytics"
+        "📊 Fleet Summary"
     ])
 
     import pandas as pd
@@ -7076,33 +5415,39 @@ if selected_module == "AGV Fleet Dispatcher":
 
     # TAB 1: Digital Twin Live Map
     with tab_map:
-        st.markdown("#### 🌐 Real-Time Facility Spatial Tracking & Vector Simulation")
+        st.markdown("#### 🌐 Simulated Vehicle Positions")
         
         c_sim1, c_sim2 = st.columns([1, 3])
         with c_sim1:
             st.markdown("<div style='padding-top: 10px;'></div>", unsafe_allow_html=True)
             if st.button("🔄 Step Simulation Tick", use_container_width=True, type="primary"):
+                station_at = {station["name"]: (station["x"], station["y"]) for station in st.session_state.facility_stations}
                 for r in st.session_state.agv_fleet:
                     if r.get("status") == "NAVIGATING":
-                        r["battery"] = max(5, r.get("battery", 100) - 2)
-                        r["dist_traveled"] = r.get("dist_traveled", 0.0) + 3.5
-                        r["x"] = (r.get("x", 0) + 1) % st.session_state.grid_size_x
-                        r["y"] = (r.get("y", 0) + 1) % st.session_state.grid_size_y
+                        goal_x, goal_y = station_at.get(r["destination"], (r["x"], r["y"]))
+                        step_x, step_y = int(np.sign(goal_x - r["x"])), int(np.sign(goal_y - r["y"]))
+                        if not step_x and not step_y:
+                            r["status"] = "IDLE"
+                            continue
+                        r["x"], r["y"] = r["x"] + step_x, r["y"] + step_y
+                        r["dist_traveled"] += float(np.hypot(step_x, step_y))
+                        if r["battery"] is None:
+                            continue
+                        r["battery"] = max(5, r["battery"] - 2)
                         if r["battery"] <= 20:
                             r["status"] = "CHARGING"
                             r["destination"] = "Charging Bay"
                     elif r.get("status") == "CHARGING":
-                        r["battery"] = min(100, r.get("battery", 0) + 15)
+                        r["battery"] = min(100, (r["battery"] or 0) + 15)
                         if r["battery"] >= 95:
                             r["status"] = "IDLE"
                 st.rerun()
             
             st.markdown("---")
-            st.markdown("""
-            <div style="background: rgba(31, 41, 55, 0.5); padding: 14px; border-radius: 10px; border-left: 3px solid #6366f1; font-size: 12px; color: #d1d5db;">
-                <b>A* Routing Engine:</b> Dijkstra heuristic active. Autonomous units dynamically recalculate vectors around hazards and self-route to charging bays.
-            </div>
-            """, unsafe_allow_html=True)
+            st.caption(
+                "Each tick moves a navigating unit one cell straight toward its destination and uses 2% battery. A unit at 20% or less stops to charge. "
+                "Paths are not planned: units ignore blocked cells and each other."
+            )
 
         fig = go.Figure()
 
@@ -7159,7 +5504,7 @@ if selected_module == "AGV Fleet Dispatcher":
 
     # TAB 2: Facility & Fleet Setup
     with tab_setup:
-        st.markdown("#### 📐 Complete Facility & Fleet Customization Studio")
+        st.markdown("#### 📐 Facility & Fleet Setup")
         
         col_set1, col_set2 = st.columns(2)
         
@@ -7195,21 +5540,22 @@ if selected_module == "AGV Fleet Dispatcher":
                 amr_y = st.number_input("Initial Y Coord", 0, 50, 0)
                 amr_batt = st.slider("Starting Battery %", 10, 100, 95)
                 amr_payload = st.text_input("Initial Payload / SKU", value="Pallet-Standard")
-                if st.form_submit_button("🚀 Deploy New AMR Unit", use_container_width=True):
+                if st.form_submit_button("➕ Add AMR Unit", use_container_width=True):
                     st.session_state.agv_fleet.append({
                         "id": amr_id, "x": int(amr_x), "y": int(amr_y), "status": "IDLE", 
                         "battery": int(amr_batt), "payload": amr_payload, "destination": "Home Dock", "dist_traveled": 0.0
                     })
-                    st.success(f"AMR unit **{amr_id}** successfully deployed!")
+                    st.success(f"AMR unit **{amr_id}** added.")
                     st.rerun()
 
         st.markdown("---")
-        st.markdown("##### Currently Active Fleet Registry")
+        st.markdown("##### Fleet List")
         st.dataframe(df_fleet, use_container_width=True, hide_index=True)
 
     # TAB 3: Smart Task Queue & Priority Dispatcher
     with tab_dispatch:
-        st.markdown("#### ⚡ Smart Task Queue & Priority Optimization Engine")
+        st.markdown("#### ⚡ Task Queue")
+        st.caption("A list for planning. Adding a task does not send it to a vehicle.")
         
         station_names = [s["name"] for s in st.session_state.facility_stations]
         
@@ -7224,21 +5570,21 @@ if selected_module == "AGV Fleet Dispatcher":
             with col_t3:
                 assign_agv = st.selectbox("Assign AMR Unit", [r["id"] for r in fleet] if fleet else ["None"])
                 st.markdown("<div style='margin-top: 22px;'></div>", unsafe_allow_html=True)
-                submit_task = st.form_submit_button("⚡ Inject Task to Queue", use_container_width=True, type="primary")
+                submit_task = st.form_submit_button("➕ Add Task", use_container_width=True, type="primary")
             
             if submit_task:
                 st.session_state.task_queue.insert(0, {
-                    "task_id": new_task_id, "priority": task_prio, "pickup": pickup_stn, "dropoff": drop_stn, "status": "Queued"
+                    "task_id": new_task_id, "priority": task_prio, "pickup": pickup_stn, "dropoff": drop_stn, "unit": assign_agv, "status": "Queued"
                 })
-                st.success(f"Task **{new_task_id}** scheduled with priority **{task_prio}**!")
+                st.success(f"Task **{new_task_id}** added.")
                 st.rerun()
 
-        st.markdown("##### Current Active Task Queue Matrix")
+        st.markdown("##### Tasks")
         st.dataframe(df_tasks, use_container_width=True, hide_index=True)
 
     # TAB 4: Battery & Power Intelligence
     with tab_battery:
-        st.markdown("#### 🔋 Battery Management System & Auto-Charging Telemetry")
+        st.markdown("#### 🔋 Battery Levels (simulated)")
         
         col_b1, col_b2 = st.columns([2, 1])
         with col_b1:
@@ -7247,7 +5593,7 @@ if selected_module == "AGV Fleet Dispatcher":
                     df_fleet, x="id", y="battery", color="battery",
                     text="battery", range_y=[0, 100],
                     color_continuous_scale=["#f43f5e", "#f97316", "#10b981"],
-                    title="AMR Unit Battery Health Levels (%)"
+                    title="Battery Charge by Unit (%)"
                 )
                 bat_fig.update_layout(
                     plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=340,
@@ -7257,10 +5603,10 @@ if selected_module == "AGV Fleet Dispatcher":
         
         with col_b2:
             st.markdown("##### 🔌 Power Parameters")
-            st.metric("Critical Threshold", "20% Battery", "Auto-Reroute Trigger")
-            st.metric("Charging Bays", f"{sum(1 for s in st.session_state.facility_stations if s['type']=='Charging')} Active", "100% Operational")
+            st.metric("Charge at or below", "20% battery", "Simulation setting", delta_color="off")
+            st.metric("Charging Bays", f"{sum(1 for s in st.session_state.facility_stations if s['type']=='Charging')}")
             st.markdown("<div style='margin-top: 10px;'></div>", unsafe_allow_html=True)
-            if st.button("⚡ Force All Units Recharge", use_container_width=True):
+            if st.button("⚡ Set All Simulated Units to Charging", use_container_width=True):
                 for r in st.session_state.agv_fleet:
                     r["status"] = "CHARGING"
                     r["destination"] = "Charging Bay"
@@ -7268,11 +5614,12 @@ if selected_module == "AGV Fleet Dispatcher":
 
     # TAB 5: Robust Simulation & Disruption Handling
     with tab_sim:
-        st.markdown("#### 🚨 Shop Floor Disruption Injection & E-STOP Control")
+        st.markdown("#### 🚧 Blocked Cells and Simulation Pause")
         
         c_d1, c_d2 = st.columns(2)
         with c_d1:
-            st.markdown("##### Inject Facility Hazards")
+            st.markdown("##### Mark a Cell as Blocked")
+            st.caption("Blocked cells are drawn on the map only.")
             obs_x = st.number_input("Hazard Grid X", 0, st.session_state.grid_size_x-1, 3)
             obs_y = st.number_input("Hazard Grid Y", 0, st.session_state.grid_size_y-1, 3)
             col_btn1, col_btn2 = st.columns(2)
@@ -7289,27 +5636,23 @@ if selected_module == "AGV Fleet Dispatcher":
                     st.rerun()
 
         with c_d2:
-            st.markdown("##### Emergency Controls")
-            st.markdown("""
-            <div style="background: rgba(244, 63, 94, 0.1); border: 1px solid rgba(244, 63, 94, 0.3); padding: 12px; border-radius: 8px; margin-bottom: 12px; font-size: 12px; color: #fca5a5;">
-                <b>Safety Override:</b> Triggering E-STOP instantly halts all active mobile units in their current grid coordinates.
-            </div>
-            """, unsafe_allow_html=True)
-            if st.button("🚨 EMERGENCY FLEET HALT (E-STOP)", type="primary", use_container_width=True):
+            st.markdown("##### Pause the Simulation")
+            st.error("There is no emergency stop here. This button only changes the simulated units on this page. For a real vehicle, use its physical emergency stop.")
+            if st.button("Set All Simulated Units to Idle", use_container_width=True, key="agv_simulation_idle_btn"):
                 for r in st.session_state.agv_fleet:
                     r["status"] = "IDLE"
-                st.error("E-STOP TRIGGERED: All autonomous mobile units safely halted.")
+                st.info("The simulated units are now idle. No vehicle received a command.")
 
     # TAB 6: Advanced Warehouse Analytics
     with tab_analytics:
-        st.markdown("#### 📊 Fleet Performance Analytics & OEE Telemetry")
+        st.markdown("#### 📊 Fleet Summary (simulated)")
         
         col_a1, col_a2 = st.columns(2)
         with col_a1:
             if not df_fleet.empty and "dist_traveled" in df_fleet.columns:
                 dist_fig = px.pie(
                     df_fleet, names="id", values="dist_traveled",
-                    title="Shift Distance Traveled Distribution (meters)",
+                    title="Distance Traveled by Unit (meters)",
                     color_discrete_sequence=px.colors.qualitative.Pastel
                 )
                 dist_fig.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=340)
@@ -7317,9 +5660,10 @@ if selected_module == "AGV Fleet Dispatcher":
             
         with col_a2:
             st.markdown("##### 📈 Overall Equipment Effectiveness (OEE)")
-            st.metric("Fleet Availability", "96.4%", "+1.2% vs Target")
-            st.metric("Performance Efficiency", "91.8%", "Optimized A*")
-            st.metric("Quality Rate", "100%", "Collision-Free")
+            st.info(
+                "Fleet OEE is not available here because the page has no planned time, stops or completed moves. "
+                "Take these from your fleet control system and enter them in Lean Manufacturing & Shop Floor Operations to calculate OEE."
+            )
 
     # Stop execution so the rest of the page underneath doesn't overwrite
     _shoir_module_stop()
@@ -7335,10 +5679,10 @@ if selected_module == "Geospatial Network Designer":
     
     if "supply_nodes" not in st.session_state:
         st.session_state.supply_nodes = [
-            {"id": "WH-Riyadh", "name": "Riyadh Central Hub", "type": "Distribution Center", "lat": 24.7136, "lon": 46.6753, "capacity_tons": 5000, "utilization": 82},
-            {"id": "WH-Jeddah", "name": "Jeddah Port Gateway", "type": "Port Hub", "lat": 21.5433, "lon": 39.1728, "capacity_tons": 7500, "utilization": 91},
-            {"id": "WH-Dammam", "name": "Dammam Industrial DC", "type": "Manufacturing Plant", "lat": 26.4207, "lon": 50.0888, "capacity_tons": 6000, "utilization": 74},
-            {"id": "DC-Medina", "name": "Medina Regional Depot", "type": "Regional DC", "lat": 24.5247, "lon": 39.5692, "capacity_tons": 2500, "utilization": 65}
+            {"id": "WH-Riyadh", "name": "Riyadh Central Hub", "type": "Distribution Center", "lat": 24.7136, "lon": 46.6753, "capacity_tons": 5000},
+            {"id": "WH-Jeddah", "name": "Jeddah Port Gateway", "type": "Port Hub", "lat": 21.5433, "lon": 39.1728, "capacity_tons": 7500},
+            {"id": "WH-Dammam", "name": "Dammam Industrial DC", "type": "Manufacturing Plant", "lat": 26.4207, "lon": 50.0888, "capacity_tons": 6000},
+            {"id": "DC-Medina", "name": "Medina Regional Depot", "type": "Regional DC", "lat": 24.5247, "lon": 39.5692, "capacity_tons": 2500}
         ]
 
     if "demand_markets" not in st.session_state:
@@ -7364,7 +5708,7 @@ if selected_module == "Geospatial Network Designer":
                 <p style="margin:0; color: #9ca3af; font-size: 13px;">Active Network: <b style="color: #f3f4f6;">{network_title}</b> &bull; Center of Gravity & Multi-Echelon Routing</p>
             </div>
             <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 8px 16px; border-radius: 30px; color: #34d399; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Spatial Engine Online
+                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Starts with sample data
             </div>
         </div>
     </div>
@@ -7375,17 +5719,23 @@ if selected_module == "Geospatial Network Designer":
     markets = st.session_state.demand_markets
     total_capacity = sum(n.get('capacity_tons', 0) for n in nodes)
     total_demand = sum(m.get('demand_tons_yr', 0) for m in markets)
-    avg_util = sum(n.get('utilization', 0) for n in nodes) // len(nodes) if nodes else 0
+    freight_rate = st.session_state.get("geo_freight_rate", st.session_state.freight_rate_per_ton_km)
+    st.session_state.freight_rate_per_ton_km = freight_rate
+    try:
+        freight = calc.freight_plan(nodes, markets, freight_rate)
+        freight_error = ""
+    except (KeyError, TypeError, ValueError) as exc:
+        freight, freight_error = None, str(exc)
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
-        st.metric(label="Network Hubs", value=f"{len(nodes)} Active Facilities", delta="Fully Mapped")
+        st.metric(label="Network Hubs", value=f"{len(nodes)} Facilities")
     with col2:
-        st.metric(label="Total Annual Demand", value=f"{total_demand:,} Tons", delta="Regional Coverage")
+        st.metric(label="Total Annual Demand", value=f"{total_demand:,} Tons")
     with col3:
-        st.metric(label="Facility Capacity", value=f"{total_capacity:,} Tons", delta=f"{total_capacity - total_demand:,} T Surplus")
+        st.metric(label="Facility Capacity", value=f"{total_capacity:,} Tons", delta=f"{total_capacity - total_demand:,} T more than demand")
     with col4:
-        st.metric(label="Avg Hub Utilization", value=f"{avg_util}%", delta="Optimized Load")
+        st.metric(label="Demand / Hub Capacity", value=f"{100 * total_demand / total_capacity:.1f}%" if total_capacity else "Not available")
 
     st.markdown("<div style='margin: 16px 0;'></div>", unsafe_allow_html=True)
 
@@ -7415,7 +5765,7 @@ if selected_module == "Geospatial Network Designer":
             st.markdown("<div style='padding-top: 10px;'></div>", unsafe_allow_html=True)
             map_style = st.selectbox("Map Theme", ["carto-darkmatter", "carto-positron", "open-street-map"], index=0)
             show_connections = st.checkbox("Render Flow Vectors", value=True)
-            st.info("Nodes represent operational distribution plants and primary regional consumer clusters.")
+            st.info("Lines show which hub serves which market in the lowest-cost freight plan.")
 
         fig_map = go.Figure()
 
@@ -7450,14 +5800,17 @@ if selected_module == "Geospatial Network Designer":
                 textposition="bottom left",
                 marker=dict(size=18, color="#f59e0b", symbol="star"),
                 name="Supply Hubs / DCs",
-                hovertemplate="<b>%{text}</b><br>Type: %{customdata[0]}<br>Capacity: %{customdata[1]} Tons<br>Utilization: %{customdata[2]}%<extra></extra>",
-                customdata=df_nodes[["type", "capacity_tons", "utilization"]].values
+                hovertemplate="<b>%{text}</b><br>Type: %{customdata[0]}<br>Capacity: %{customdata[1]} Tons<extra></extra>",
+                customdata=df_nodes[["type", "capacity_tons"]].values
             ))
 
         # Draw routing lines if checked
-        if show_connections and not df_nodes.empty and not df_markets.empty:
+        served_lanes = set() if freight is None or freight["lanes"].empty else set(zip(freight["lanes"]["Origin Hub"], freight["lanes"]["Destination Market"]))
+        if show_connections and served_lanes:
             for _, node in df_nodes.iterrows():
                 for _, mkt in df_markets.iterrows():
+                    if (node["name"], mkt["market"]) not in served_lanes:
+                        continue
                     fig_map.add_trace(_MapTrace(
                         lat=[node["lat"], mkt["lat"]],
                         lon=[node["lon"], mkt["lon"]],
@@ -7478,43 +5831,47 @@ if selected_module == "Geospatial Network Designer":
 
     # TAB 2: Center of Gravity (CoG) Facility Location Optimizer
     with tab_cog:
-        st.markdown("#### 🏭 Center of Gravity (CoG) Optimal Warehouse Location Model")
+        st.markdown("#### 🏭 Single-Warehouse Location: Center of Gravity and Lowest Ton-Kilometers")
         st.markdown("""
         <div style="background: rgba(31, 41, 55, 0.5); padding: 14px; border-radius: 10px; border-left: 3px solid #f59e0b; font-size: 12px; color: #d1d5db; margin-bottom: 16px;">
-            <b>Industrial Engineering Principle:</b> The Center of Gravity method calculates the mathematically optimal geographical coordinates for a new distribution facility by weighting existing market coordinates against their annual shipping volume.
+            <b>Two answers:</b> The center of gravity is the demand-weighted average of the market coordinates. It is a quick estimate and is not the lowest-cost point. The lowest ton-kilometer location comes from Weiszfeld's method, using straight-line (great-circle) distance. Neither one considers roads, land, rent or labor.
         </div>
         """, unsafe_allow_html=True)
 
         c_cog1, c_cog2 = st.columns([1, 1])
         
         with c_cog1:
-            st.markdown("##### ⚙️ Optimization Parameters")
+            st.markdown("##### ⚙️ Markets to Include")
             include_tier2 = st.checkbox("Include Tier-2 Markets in Calculation", value=True)
             
-            if st.button("🚀 Calculate Optimal CoG Coordinates", type="primary", use_container_width=True):
+            if st.button("🚀 Calculate Warehouse Location", type="primary", use_container_width=True):
                 filtered_mkt = df_markets if include_tier2 else df_markets[df_markets["priority"] == "Tier 1"]
-                
-                sum_vol = filtered_mkt["demand_tons_yr"].sum()
-                opt_lon = (filtered_mkt["lon"] * filtered_mkt["demand_tons_yr"]).sum() / sum_vol
-                opt_lat = (filtered_mkt["lat"] * filtered_mkt["demand_tons_yr"]).sum() / sum_vol
-                
-                st.session_state.opt_cog_result = {"lat": round(opt_lat, 4), "lon": round(opt_lon, 4), "volume": sum_vol}
-                st.success("Center of Gravity successfully solved!")
+                points = filtered_mkt[["lat", "lon", "demand_tons_yr"]].values.tolist()
+                try:
+                    centroid, best_site = calc.demand_weighted_centroid(points), calc.lowest_tonne_km_site(points)
+                    st.session_state.warehouse_location_result = {
+                        "centroid": centroid, "centroid_tkm": calc.tonne_km(*centroid, points),
+                        "best": best_site, "best_tkm": calc.tonne_km(*best_site, points),
+                        "volume": float(filtered_mkt["demand_tons_yr"].sum()),
+                    }
+                except ValueError as exc:
+                    st.session_state.pop("warehouse_location_result", None)
+                    st.error(str(exc))
 
         with c_cog2:
-            st.markdown("##### 📍 Optimization Results & Recommendation")
-            if "opt_cog_result" in st.session_state:
-                res = st.session_state.opt_cog_result
-                st.metric("Optimal Latitude", f"{res['lat']}° N")
-                st.metric("Optimal Longitude", f"{res['lon']}° E")
-                st.metric("Total Weighted Demand Volume", f"{res['volume']:,} Tons/yr")
-                st.markdown("""
-                <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 12px; border-radius: 8px; color: #34d399; font-size: 12px; margin-top: 10px;">
-                    <b>Strategic Recommendation:</b> Establishing a central consolidation DC near these coordinates minimizes total ton-kilometer transportation expenditures across primary corridors.
-                </div>
-                """, unsafe_allow_html=True)
+            st.markdown("##### 📍 Results")
+            if "warehouse_location_result" in st.session_state:
+                res = st.session_state.warehouse_location_result
+                st.dataframe(pd.DataFrame([
+                    {"Method": "Lowest ton-kilometers", "Latitude": round(res["best"][0], 4), "Longitude": round(res["best"][1], 4), "Ton-km per year": round(res["best_tkm"])},
+                    {"Method": "Center of gravity (estimate)", "Latitude": round(res["centroid"][0], 4), "Longitude": round(res["centroid"][1], 4), "Ton-km per year": round(res["centroid_tkm"])},
+                ]), use_container_width=True, hide_index=True)
+                extra = 100 * (res["centroid_tkm"] / res["best_tkm"] - 1) if res["best_tkm"] > 0 else 0.0
+                st.metric("Extra ton-km at the center of gravity", f"{extra:.1f}%")
+                nearest = df_markets.assign(km=[calc.haversine_km(*res["best"], lat, lon) for lat, lon in df_markets[["lat", "lon"]].values.tolist()]).nsmallest(1, "km").iloc[0]
+                st.caption(f"Covers {res['volume']:,.0f} tons a year. The lowest-ton-kilometer point is {nearest['km']:.0f} km from {nearest['market']}.")
             else:
-                st.info("Click 'Calculate Optimal CoG Coordinates' to run the spatial optimization algorithm.")
+                st.info("Click 'Calculate Warehouse Location' to compare both methods.")
 
     # TAB 3: Facility Node Manager
     with tab_nodes:
@@ -7535,14 +5892,14 @@ if selected_module == "Geospatial Network Designer":
                     st.session_state.supply_nodes.append({
                         "id": nh_id, "name": nh_name, "type": nh_type, 
                         "lat": float(nh_lat), "lon": float(nh_lon), 
-                        "capacity_tons": int(nh_cap), "utilization": 50
+                        "capacity_tons": int(nh_cap)
                     })
                     st.success(f"Facility **{nh_name}** successfully added to the network!")
                     st.rerun()
 
         with c_n2:
             st.markdown("##### Active Facility Hub Registry")
-            st.dataframe(df_nodes, use_container_width=True, hide_index=True)
+            st.dataframe(df_nodes.drop(columns=["utilization"], errors="ignore"), use_container_width=True, hide_index=True)
 
     # TAB 4: Freight & Transport Matrix
     with tab_freight:
@@ -7550,35 +5907,25 @@ if selected_module == "Geospatial Network Designer":
         
         col_f1, col_f2 = st.columns([2, 1])
         with col_f1:
-            st.markdown("##### Route Freight Expense Analysis")
-            rate = st.number_input("Freight Rate ($ / Ton-Kilometer)", 0.05, 0.50, st.session_state.freight_rate_per_ton_km, 0.01)
-            st.session_state.freight_rate_per_ton_km = rate
-            
-            route_data = []
-            for _, n in df_nodes.iterrows():
-                for _, m in df_markets.iterrows():
-                    dist_approx = math.sqrt((n["lat"] - m["lat"])**2 + (n["lon"] - m["lon"])**2) * 111
-                    cost = dist_approx * m["demand_tons_yr"] * rate / 10
-                    route_data.append({
-                        "Origin Hub": n["name"],
-                        "Destination Market": m["market"],
-                        "Est. Distance (km)": round(dist_approx, 1),
-                        "Annual Flow (Tons)": m["demand_tons_yr"],
-                        "Est. Annual Freight Cost ($)": round(cost, 2)
-                    })
-            df_routes = pd.DataFrame(route_data)
-            st.dataframe(df_routes.head(10), use_container_width=True, hide_index=True)
+            st.markdown("##### Lowest-Cost Freight Plan")
+            st.number_input("Freight Rate ($ / Ton-Kilometer)", min_value=0.01, max_value=5.0, value=float(freight_rate), step=0.01, key="geo_freight_rate")
+            if freight is None:
+                st.error(freight_error)
+            else:
+                st.dataframe(freight["lanes"].round({"Distance (km)": 1, "Annual Flow (Tons)": 1, "Annual Freight Cost ($)": 2}), use_container_width=True, hide_index=True)
+                if freight["unmet_tons"] > 1e-6:
+                    st.error(f"The hubs cannot carry {freight['unmet_tons']:,.0f} tons of the demand. The cost below leaves that demand out.")
+            st.caption(
+                "Each market is served from the hubs at the lowest total freight cost, within hub capacity. "
+                "Cost = distance x tons x rate. Distance is the great-circle distance; roads are longer, so a real "
+                "haul costs more. Fixed hub costs and inbound freight are not included."
+            )
 
         with col_f2:
-            st.markdown("##### 💡 Logistics Insights")
-            total_est_freight = df_routes["Est. Annual Freight Cost ($)"].sum() if not df_routes.empty else 0
-            st.metric("Total Annual Freight Budget", f"${total_est_freight:,.2f}")
-            st.metric("Avg Route Distance", f"{(df_routes['Est. Distance (km)'].mean() if not df_routes.empty else 0):.1f} km")
-            st.markdown("""
-            <div style="background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(99, 102, 241, 0.4); padding: 12px; border-radius: 8px; color: #a5b4fc; font-size: 12px; margin-top: 10px;">
-                <b>Freight Optimization:</b> Integrating multi-modal rail and heavy truck corridors can reduce overall network transportation expenditure by up to 14.2%.
-            </div>
-            """, unsafe_allow_html=True)
+            if freight is not None and not freight["lanes"].empty:
+                shipped = freight["lanes"]["Annual Flow (Tons)"]
+                st.metric("Annual Freight Cost", f"${freight['total_cost']:,.0f}")
+                st.metric("Average Haul", f"{(freight['lanes']['Distance (km)'] * shipped).sum() / shipped.sum():.1f} km", help="Weighted by tons.")
 
     # TAB 5: Demand & Flow Analytics
     with tab_analytics:
@@ -7596,12 +5943,20 @@ if selected_module == "Geospatial Network Designer":
                 st.plotly_chart(pie_mkt, use_container_width=True)
 
         with col_a2:
-            if not df_nodes.empty:
+            if not df_nodes.empty and freight is not None:
+                shipped_by_hub = freight["lanes"].groupby("Origin Hub")["Annual Flow (Tons)"].sum() if not freight["lanes"].empty else {}
+                hub_use = pd.DataFrame({
+                    "Hub": df_nodes["name"],
+                    "Capacity used (%)": [
+                        round(100 * float(shipped_by_hub.get(name, 0.0)) / capacity, 1) if capacity else 0.0
+                        for name, capacity in zip(df_nodes["name"], df_nodes["capacity_tons"])
+                    ],
+                })
                 bar_cap = px.bar(
-                    df_nodes, x="name", y="utilization", color="utilization",
-                    text="utilization", range_y=[0, 100],
+                    hub_use, x="Hub", y="Capacity used (%)", color="Capacity used (%)",
+                    text="Capacity used (%)", range_y=[0, 100],
                     color_continuous_scale=["#38bdf8", "#f59e0b", "#f43f5e"],
-                    title="Facility Hub Utilization Levels (%)"
+                    title="Hub Capacity Used by the Freight Plan (%)"
                 )
                 bar_cap.update_layout(
                     plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=340,
@@ -7613,7 +5968,7 @@ if selected_module == "Geospatial Network Designer":
     _shoir_module_stop()
 
 # ==============================================================================
-# SHOIR-IE: ELITE PREDICTIVE MAINTENANCE & ASSET HEALTH HUB (V2.2)
+# PREDICTIVE MAINTENANCE HUB: readings typed in by the user, no sensor connection
 # ==============================================================================
 if selected_module == "Predictive Maintenance Hub":
     
@@ -7632,21 +5987,9 @@ if selected_module == "Predictive Maintenance Hub":
             {"wo_id": "WO-1002", "asset": "Heavy Payload AGV Fleet Unit", "type": "Component Replacement", "priority": "High (P2)", "status": "In Progress"}
         ]
 
-    # 2. Astonishing Glassmorphism Header Banner
-    st.markdown("""
-    <div style="background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%); padding: 30px; border-radius: 16px; color: white; margin-bottom: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.08);">
-        <div style="display: flex; align-items: center; justify-content: space-between;">
-            <div>
-                <span style="background: rgba(239, 68, 68, 0.25); color: #fca5a5; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;">Reliability Engineering Suite</span>
-                <h1 style="margin:8px 0 4px 0; color: #ffffff; font-size: 26px; font-weight: 800; letter-spacing: -0.025em;">🛠️ Predictive Maintenance & Asset Health Hub</h1>
-                <p style="margin:0; color: #9ca3af; font-size: 13px;">Condition-Based Monitoring (CBM) &bull; Remaining Useful Life (RUL) &bull; Automated Dispatch</p>
-            </div>
-            <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 8px 16px; border-radius: 30px; color: #34d399; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Telemetry Active
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
+    st.markdown("### 🛠️ Predictive Maintenance Hub")
+    st.markdown("Keep an asset list, follow vibration readings toward an alarm limit, and record work orders.")
+    st.info("No sensor is connected. Health scores, readings and remaining-life values are what you enter. The page starts with sample assets and readings.")
 
     import pandas as pd
     import plotly.express as px
@@ -7654,10 +5997,9 @@ if selected_module == "Predictive Maintenance Hub":
     import numpy as np
     import datetime
 
-    assets_df = pd.DataFrame(st.session_state.maintenance_assets)
+    assets_df = pd.DataFrame(st.session_state.maintenance_assets, columns=None if st.session_state.maintenance_assets else ["asset_id", "name", "type", "health", "status", "vibration_mm_s", "temp_c", "rul_hours"])
     wo_df = pd.DataFrame(st.session_state.maintenance_work_orders)
 
-    # 3. Executive KPI Metrics Row
     total_assets = len(assets_df)
     critical_count = len(assets_df[assets_df["status"] == "Critical"])
     warning_count = len(assets_df[assets_df["status"] == "Warning"])
@@ -7665,28 +6007,28 @@ if selected_module == "Predictive Maintenance Hub":
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.metric(label="Monitored Assets", value=f"{total_assets} Units", delta="Live Telemetry")
+        st.metric(label="Assets Listed", value=total_assets)
     with c2:
-        st.metric(label="Fleet Health Index", value=f"{avg_health}%", delta="Nominal Range")
+        st.metric(label="Average Health Score", value=f"{avg_health}%")
     with c3:
-        st.metric(label="Warning Alarms", value=f"{warning_count} Units", delta="Monitor Closely", delta_color="inverse")
+        st.metric(label="Status: Warning", value=warning_count)
     with c4:
-        st.metric(label="Critical Failures", value=f"{critical_count} Units", delta="Action Required", delta_color="inverse")
+        st.metric(label="Status: Critical", value=critical_count)
 
     st.markdown("<div style='margin: 16px 0;'></div>", unsafe_allow_html=True)
 
     # 4. Multi-Tab Advanced Navigation Architecture
     tab_dash, tab_telemetry, tab_rul, tab_scheduler, tab_registry = st.tabs([
         "📊 Asset Health Dashboard", 
-        "📈 Real-Time Sensor Telemetry", 
-        "⏳ Prognostic RUL Studio", 
+        "📈 Vibration Trend", 
+        "⏳ Remaining Life", 
         "📋 Maintenance Work Orders",
-        "⚙️ Asset Registry Studio"
+        "⚙️ Asset List"
     ])
 
     # TAB 1: Asset Health Dashboard
     with tab_dash:
-        st.markdown("#### 🔍 Industrial Equipment Fleet Condition Overview")
+        st.markdown("#### 🔍 Asset Condition")
         
         col_d1, col_d2 = st.columns([2, 1])
         with col_d1:
@@ -7699,66 +6041,58 @@ if selected_module == "Predictive Maintenance Hub":
             fig_health = px.bar(
                 assets_df, x="asset_id", y="health", color="status",
                 color_discrete_map={"Healthy": "#34d399", "Optimal": "#38bdf8", "Warning": "#fbbf24", "Critical": "#f43f5e"},
-                title="Asset Health Index (%)"
+                title="Health Score by Asset (%)"
             )
             fig_health.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=290, margin=dict(l=10, r=10, t=30, b=10))
             st.plotly_chart(fig_health, use_container_width=True)
 
-    # TAB 2: Real-Time Sensor Telemetry & Anomaly Detection
     with tab_telemetry:
-        st.markdown("#### 📉 High-Frequency Vibration & Thermal Telemetry Stream")
-        
+        st.markdown("#### 📉 Vibration Trend toward an Alarm Limit")
+        st.markdown("Enter readings from your inspection rounds. The table starts with sample data.")
+        reading_table = _editable_table(pd.DataFrame([
+            ["PUMP-02", 0.0, 5.0], ["PUMP-02", 7.0, 5.7], ["PUMP-02", 14.0, 6.2], ["PUMP-02", 21.0, 7.0],
+            ["CNC-01", 0.0, 2.1], ["CNC-01", 14.0, 2.0], ["CNC-01", 28.0, 2.1],
+        ], columns=["Asset ID", "Day", "Vibration (mm/s)"]), "maintenance_readings")
         c_t1, c_t2 = st.columns([2, 1])
         with c_t1:
-            selected_asset = st.selectbox("Select Asset for Diagnostic Stream", assets_df["name"].tolist())
+            selected_asset = st.selectbox("Asset", reading_table["Asset ID"].dropna().astype(str).unique().tolist(), key="maintenance_trend_asset")
         with c_t2:
-            anomaly_sensitivity = st.slider("Anomaly Alarm Threshold (mm/s)", 2.0, 8.0, 5.0, 0.5)
-
-        # Generate responsive time-series telemetry based on selected asset
-        np.random.seed(hash(selected_asset) % 2026)
-        time_steps = pd.date_range(end=datetime.datetime.now(), periods=60, freq="10min")
-        base_vibe = 2.0 if "CNC" in selected_asset or "Conveyor" in selected_asset else 5.2
-        vib_trend = np.linspace(base_vibe, base_vibe + 2.5, 60) + np.random.normal(0, 0.25, 60)
-        temp_trend = np.linspace(55, 78, 60) + np.random.normal(0, 0.8, 60)
-        
-        df_telemetry = pd.DataFrame({
-            "Timestamp": time_steps, 
-            "Vibration (mm/s)": np.abs(vib_trend), 
-            "Temperature (°C)": temp_trend,
-            "Threshold Limit": anomaly_sensitivity
-        })
-        
-        fig_tele = go.Figure()
-        fig_tele.add_trace(go.Scatter(x=df_telemetry["Timestamp"], y=df_telemetry["Vibration (mm/s)"], mode="lines+markers", name="Vibration (mm/s)", line=dict(color="#38bdf8", width=2)))
-        fig_tele.add_trace(go.Scatter(x=df_telemetry["Timestamp"], y=df_telemetry["Threshold Limit"], mode="lines", name="Alarm Limit", line=dict(color="#f43f5e", dash="dash", width=1.5)))
-        fig_tele.update_layout(
-            title=f"Condition Monitoring Stream — {selected_asset}",
-            plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=360,
-            margin=dict(l=20, r=20, t=40, b=20)
-        )
-        st.plotly_chart(fig_tele, use_container_width=True)
+            alarm_limit = st.number_input("Alarm Limit (mm/s)", 0.1, 100.0, 9.0, 0.1, key="maintenance_alarm_limit", help="Take it from the machine maker or from the ISO 20816 part for your machine type.")
+        asset_readings = reading_table[reading_table["Asset ID"].astype(str) == str(selected_asset)]
+        try:
+            trend = calc.trend_to_limit(asset_readings["Day"], asset_readings["Vibration (mm/s)"], alarm_limit)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            trend_m1, trend_m2, trend_m3 = st.columns(3)
+            trend_m1.metric("Rise per Day", f"{trend['rise_per_day']:.3f} mm/s")
+            trend_m2.metric("Days until the Line Reaches the Limit", "Not reached" if trend["days_left"] is None else f"{trend['days_left']:.0f}")
+            trend_m3.metric("Fit of the Line (R²)", f"{trend['r_squared']:.2f}")
+            if trend["note"]:
+                st.warning(trend["note"])
+            fig_tele = px.scatter(asset_readings.sort_values("Day"), x="Day", y="Vibration (mm/s)", title=f"Vibration Readings, {selected_asset}")
+            fig_tele.add_hline(y=alarm_limit, line_dash="dash", annotation_text="Alarm limit")
+            st.plotly_chart(fig_tele, use_container_width=True)
+            st.caption("The estimate continues a straight line. Bearings often get worse faster than that near failure, so inspect early and do not run a machine to the estimated day.")
 
     # TAB 3: Prognostic RUL & Degradation Analysis
     with tab_rul:
-        st.markdown("#### ⏳ Remaining Useful Life (RUL) Prognostic Matrix")
-        st.markdown("""
-        <div style="background: rgba(31, 41, 55, 0.5); padding: 14px; border-radius: 10px; border-left: 3px solid #38bdf8; font-size: 12px; color: #d1d5db; margin-bottom: 16px;">
-            <b>Reliability Engineering Model:</b> RUL estimation maps real-time operating vibration signatures against Weibull failure distributions to project precise component breakdown timelines.
-        </div>
-        """, unsafe_allow_html=True)
-        
+        st.markdown("#### ⏳ Remaining Life as Entered")
+        st.caption("These hours are the values entered in the asset list. The app does not estimate them. To fit a Weibull life model to your failure times, use Quality Engineering & Reliability.")
+
         if not assets_df.empty:
             fig_rul = px.scatter(
                 assets_df, x="rul_hours", y="health", size="vibration_mm_s", color="status",
                 text="asset_id", color_discrete_map={"Healthy": "#34d399", "Optimal": "#38bdf8", "Warning": "#fbbf24", "Critical": "#f43f5e"},
-                title="Remaining Useful Life (Hours) vs Health Index (%)"
+                title="Remaining Life (hours, as entered) and Health Score (%)"
             )
             fig_rul.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=380)
             st.plotly_chart(fig_rul, use_container_width=True)
 
     # TAB 4: Maintenance Work Orders
     with tab_scheduler:
-        st.markdown("#### 📋 Corrective & Preventive Maintenance Work Order Dispatch")
+        st.markdown("#### 📋 Work Orders")
+        st.caption("A list kept in your workspace. Adding an order does not notify anyone.")
         
         col_w1, col_w2 = st.columns([1, 1])
         with col_w1:
@@ -7769,20 +6103,20 @@ if selected_module == "Predictive Maintenance Hub":
                 wo_priority = st.selectbox("Priority Ranking", ["Emergency (P1)", "High (P2)", "Medium (P3)", "Routine (P4)"])
                 wo_notes = st.text_area("Technician Instructions", value="Inspect bearing housing for thermal fatigue and verify backlash tolerances.")
                 
-                if st.form_submit_button("🚀 Dispatch Maintenance Order", use_container_width=True):
+                if st.form_submit_button("➕ Add Work Order", use_container_width=True):
                     new_wo = {
-                        "wo_id": f"WO-{np.random.randint(1010, 9999)}",
+                        "wo_id": f"WO-{1001 + len(st.session_state.maintenance_work_orders)}",
                         "asset": wo_asset,
                         "type": wo_type,
                         "priority": wo_priority,
-                        "status": "Dispatched"
+                        "status": "Open"
                     }
                     st.session_state.maintenance_work_orders.append(new_wo)
-                    st.success(f"Work order successfully generated for **{wo_asset}**!")
+                    st.success(f"Work order added for **{wo_asset}**.")
                     st.rerun()
 
         with col_w2:
-            st.markdown("##### Active Work Order Dispatch Log")
+            st.markdown("##### Work Order List")
             if not wo_df.empty:
                 st.dataframe(wo_df, use_container_width=True, hide_index=True)
             else:
@@ -7790,11 +6124,11 @@ if selected_module == "Predictive Maintenance Hub":
 
     # TAB 5: Asset Registry Studio
     with tab_registry:
-        st.markdown("#### ⚙️ Equipment Asset Registry & Telemetry Configuration")
+        st.markdown("#### ⚙️ Asset List")
         
         col_r1, col_r2 = st.columns(2)
         with col_r1:
-            st.markdown("##### Add New Monitored Machine")
+            st.markdown("##### Add an Asset")
             with st.form("add_asset_form"):
                 new_id = st.text_input("Asset ID Tag", value=f"EQ-{len(assets_df)+10}")
                 new_name = st.text_input("Asset Name", value="Hydraulic Stamping Press C")
@@ -7804,24 +6138,25 @@ if selected_module == "Predictive Maintenance Hub":
                 new_temp = st.number_input("Operating Temperature (°C)", 30.0, 120.0, 60.0, 0.5)
                 new_rul = st.number_input("Estimated RUL (Hours)", 50, 5000, 1800, 50)
                 
+                st.caption("The status follows the health score you enter. Vibration and temperature are stored but not judged here; compare them with your limits in Predictive Maintenance Digital Twin.")
                 status_calc = "Critical" if new_health < 50 else ("Warning" if new_health < 70 else ("Optimal" if new_health > 90 else "Healthy"))
                 
-                if st.form_submit_button("➕ Register Asset to Fleet", use_container_width=True):
+                if st.form_submit_button("➕ Add Asset", use_container_width=True):
                     st.session_state.maintenance_assets.append({
                         "asset_id": new_id, "name": new_name, "type": new_type,
                         "health": int(new_health), "status": status_calc,
                         "vibration_mm_s": float(new_vibe), "temp_c": float(new_temp),
                         "rul_hours": int(new_rul)
                     })
-                    st.success(f"Asset **{new_name}** successfully added to the telemetry network!")
+                    st.success(f"Asset **{new_name}** added.")
                     st.rerun()
 
         with col_r2:
-            st.markdown("##### Manage Existing Fleet Database")
-            selected_to_remove = st.selectbox("Select Asset to Remove / Decommission", [a["name"] for a in st.session_state.maintenance_assets])
-            if st.button("🗑️ Decommission Selected Asset", type="secondary"):
+            st.markdown("##### Remove an Asset")
+            selected_to_remove = st.selectbox("Asset to Remove", [a["name"] for a in st.session_state.maintenance_assets])
+            if st.button("🗑️ Remove Asset", type="secondary"):
                 st.session_state.maintenance_assets = [a for a in st.session_state.maintenance_assets if a["name"] != selected_to_remove]
-                st.success(f"Asset **{selected_to_remove}** successfully decommissioned.")
+                st.success(f"Asset **{selected_to_remove}** removed.")
                 st.rerun()
 
     _render_post_module_layers("Predictive Maintenance Hub")
@@ -7873,7 +6208,7 @@ if selected_module == "Production Planning & Control (PPC)":
                 <p style="margin:0; color: #9ca3af; font-size: 13px;">Master Production Scheduling &bull; MRP II Net Requirements &bull; Job Shop Gantt &bull; Aggregate Planning</p>
             </div>
             <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 8px 16px; border-radius: 30px; color: #34d399; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Engine Online
+                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Starts with sample data
             </div>
         </div>
     </div>
@@ -7891,11 +6226,13 @@ if selected_module == "Production Planning & Control (PPC)":
     with c1:
         st.metric(label="Total Scheduled Production", value=f"{total_planned:,} Units", delta="6-Week Horizon")
     with c2:
-        st.metric(label="Plant Capacity Utilization", value="88.2%", delta="+2.4% vs Baseline")
+        net_requirement = int(np.maximum(0, df_mrp["gross_req"] - df_mrp["on_hand"]).sum()) if not df_mrp.empty else 0
+        st.metric(label="Net Component Requirement", value=f"{net_requirement:,} Units", delta="Gross minus on hand", delta_color="off")
     with c3:
-        st.metric(label="Active BOM Assemblies", value=f"{total_bom_items} Items", delta="Multi-Level Verified")
+        st.metric(label="Active BOM Assemblies", value=f"{total_bom_items} Items", delta="From the BOM table", delta_color="off")
     with c4:
-        st.metric(label="On-Time Delivery Rate", value="98.5%", delta="Nominal Range")
+        planned_gap = int(total_planned - df_mps[["forecast", "orders"]].max(axis=1).sum()) if not df_mps.empty else 0
+        st.metric(label="Planned Output vs Demand", value=f"{planned_gap:+,} Units", delta="Demand is the larger of forecast and orders", delta_color="off")
 
     st.markdown("<div style='margin: 16px 0;'></div>", unsafe_allow_html=True)
 
@@ -8028,30 +6365,44 @@ if selected_module == "Production Planning & Control (PPC)":
             st.markdown("##### Strategy Cost Parameters")
             holding_cost_rate = st.slider("Inventory Holding Cost ($/unit/mo)", 2, 20, 5)
             hiring_cost_rate = st.slider("Workforce Hiring Cost ($/worker)", 500, 3000, 1200)
-            
-            st.markdown(f"""
-            <div style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); padding: 12px; border-radius: 8px; color: #38bdf8; font-size: 12px; margin-top: 10px;">
-                <b>Simulated Cost Impact:</b><br>
-                &bull; Chase Strategy Est. Cost: <b>${(sum([1000, 1200, 900, 1500, 1800, 1400]) * holding_cost_rate * 0.4):,.2f}</b><br>
-                &bull; Level Strategy Est. Cost: <b>${(sum([1000, 1200, 900, 1500, 1800, 1400]) * holding_cost_rate * 1.2):,.2f}</b>
-            </div>
-            """, unsafe_allow_html=True)
+            layoff_cost_rate = st.slider("Workforce Layoff Cost ($/worker)", 0, 3000, 800, 100, key="agg_layoff_cost")
+            units_per_worker = st.number_input("Output per Worker (units/month)", 1.0, 1000.0, 10.0, 1.0, key="agg_units_per_worker")
+            starting_workers = st.number_input("Workers at the Start", 0, 5000, 100, 5, key="agg_starting_workers")
 
         with col_a2:
-            months = ["Month 1", "Month 2", "Month 3", "Month 4", "Month 5", "Month 6"]
-            df_agg = pd.DataFrame({
-                "Month": months,
-                "Demand Forecast": [1000, 1200, 900, 1500, 1800, 1400],
-                "Chase Strategy (Hiring/Firing)": [1000, 1200, 900, 1500, 1800, 1400],
-                "Level Strategy (Constant Output)": [1300, 1300, 1300, 1300, 1300, 1300]
-            })
-
-            fig_agg = px.line(
-                df_agg, x="Month", y=["Demand Forecast", "Chase Strategy (Hiring/Firing)", "Level Strategy (Constant Output)"],
-                markers=True, title="Production Strategy Output Trajectory Across 6-Month Horizon"
+            st.caption("Monthly demand starts with sample data. Type your own forecast over it.")
+            agg_demand = _editable_table(
+                pd.DataFrame({"Month": [f"Month {i}" for i in range(1, 7)], "Demand Forecast": [1000, 1200, 900, 1500, 1800, 1400]}),
+                "agg_demand",
             )
-            fig_agg.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=340)
-            st.plotly_chart(fig_agg, use_container_width=True)
+            try:
+                agg_plan = calc.aggregate_plan(agg_demand["Demand Forecast"].tolist(), units_per_worker, starting_workers, hiring_cost_rate, layoff_cost_rate, holding_cost_rate)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                chase, level = agg_plan["chase"], agg_plan["level"]
+                k_chase, k_level = st.columns(2)
+                k_chase.metric("Chase plan cost", f"${chase['cost']:,.0f}", delta=f"{chase['hired']} hired, {chase['laid_off']} laid off", delta_color="off")
+                k_level.metric("Level plan cost", f"${level['cost']:,.0f}", delta=f"{level['hired']} hired, ${level['holding_cost']:,.0f} holding", delta_color="off")
+                st.caption(
+                    "Chase makes each month's demand and hires or lays off to match. Level makes the lowest constant output "
+                    "that never runs short and stores the surplus. Only hiring, layoff and month-end holding costs are "
+                    "counted. Regular pay, overtime and subcontracting are not."
+                )
+                df_agg = pd.DataFrame({
+                    "Month": agg_demand["Month"],
+                    "Demand Forecast": agg_demand["Demand Forecast"],
+                    "Chase Strategy (Hiring/Firing)": agg_demand["Demand Forecast"],
+                    "Level Strategy (Constant Output)": level["output"],
+                    "Level Month-End Inventory": level["ending_inventory"],
+                })
+
+                fig_agg = px.line(
+                    df_agg, x="Month", y=["Demand Forecast", "Chase Strategy (Hiring/Firing)", "Level Strategy (Constant Output)", "Level Month-End Inventory"],
+                    markers=True, title="Monthly Output and Level-Plan Inventory"
+                )
+                fig_agg.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=340)
+                st.plotly_chart(fig_agg, use_container_width=True)
 
     _shoir_module_stop()
 
@@ -8088,7 +6439,7 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
                 <p style="margin:0; color: #9ca3af; font-size: 13px;">Assembly Line Balancing &bull; Kanban Pull Systems &bull; VSM Lead Time &bull; OEE &bull; 5S Audits</p>
             </div>
             <div style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); padding: 8px 16px; border-radius: 30px; color: #38bdf8; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #38bdf8; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #38bdf8;"></span> TPS Engine Active
+                <span style="width: 8px; height: 8px; background: #38bdf8; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #38bdf8;"></span> Starts with sample data
             </div>
         </div>
     </div>
@@ -8102,17 +6453,16 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
     num_stations = df_elements["station"].nunique() if not df_elements.empty else 1
     line_efficiency = (total_work_content / (max_station_time * num_stations)) * 100 if num_stations > 0 and max_station_time > 0 else 0
     
-    oee_val = (st.session_state.lean_oee["availability"] * st.session_state.lean_oee["performance"] * st.session_state.lean_oee["quality"]) / 10000
+    oee_val = calc.oee_from_rates(st.session_state.lean_oee["availability"], st.session_state.lean_oee["performance"], st.session_state.lean_oee["quality"])
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.metric(label="Line Balancing Efficiency", value=f"{line_efficiency:.1f}%", delta="Target > 85%")
+        st.metric(label="Line Balancing Efficiency", value=f"{line_efficiency:.1f}%", delta="Common target: 85%", delta_color="off")
     with c2:
-        st.metric(label="Overall Equipment Effectiveness (OEE)", value=f"{oee_val * 100:.1f}%", delta="World Class > 85%")
+        st.metric(label="Overall Equipment Effectiveness (OEE)", value=f"{oee_val:.1f}%", delta="Common target: 85%", delta_color="off")
     with c3:
-        st.metric(label="Total Takt Cycle Time", value=f"{max_station_time} Sec", delta="Bottleneck Pace")
-    with c4:
-        st.metric(label="Process Flow Efficiency", value="34.8%", delta="VSM Verified")
+        st.metric(label="Slowest Station", value=f"{max_station_time:g} Sec", delta="Sets the pace of the line", delta_color="off")
+    lean_flow_kpi = c4  # filled from the value-stream table further down
 
     st.markdown("<div style='margin: 16px 0;'></div>", unsafe_allow_html=True)
 
@@ -8220,16 +6570,15 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
             
         with col_k2:
             st.markdown("##### Computed Kanban Results")
-            raw_kanban = (daily_demand * lead_time_days * (1 + safety_factor)) / container_capacity
-            total_cards = int(np.ceil(raw_kanban))
+            total_cards = calc.kanban_cards(daily_demand, lead_time_days, safety_factor, container_capacity)
             total_wip_value = total_cards * container_capacity
             
-            st.metric(label="Required Kanban Cards ($N$)", value=f"{total_cards} Cards", delta="Optimized Pull Limit")
-            st.metric(label="Maximum Authorized WIP Inventory", value=f"{total_wip_value:,} Units", delta="Capped Inventory")
+            st.metric(label="Required Kanban Cards ($N$)", value=f"{total_cards} Cards", delta="From the formula above", delta_color="off")
+            st.metric(label="Maximum Authorized WIP Inventory", value=f"{total_wip_value:,} Units", delta="Cards x container size", delta_color="off")
             
             st.markdown(f"""
             <div style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); padding: 14px; border-radius: 8px; color: #38bdf8; font-size: 12px; margin-top: 15px;">
-                <b>Lean Rule of Thumb:</b> Maintaining strict adherence to these **{total_cards} cards** prevents overproduction and reduces factory floor lead times by up to 28%.
+                <b>Lean Rule of Thumb:</b> Maintaining strict adherence to these **{total_cards} cards** caps work in progress at {total_wip_value:,} units. The effect on lead time depends on your line and is not estimated here.
             </div>
             """, unsafe_allow_html=True)
 
@@ -8237,22 +6586,33 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
     with tab_vsm:
         st.markdown("#### 🔄 Value Stream Mapping (VSM) Lead Time & Process Efficiency")
         
-        vsm_data = pd.DataFrame({
+        vsm_sample = pd.DataFrame({
             "Process Step": ["Stamping", "Welding", "Machining", "Assembly", "Packaging"],
             "Process Time (Sec)": [45, 60, 90, 75, 30],
             "Lead Time (Days)": [1.5, 2.0, 3.5, 2.5, 1.0],
             "Uptime (%)": [95, 90, 88, 92, 98]
         })
-        
+        st.caption("The table starts with sample data. Type your own steps and times over it.")
+
         col_v1, col_v2 = st.columns([2, 1])
         with col_v1:
-            st.dataframe(vsm_data, use_container_width=True, hide_index=True)
+            vsm_data = _editable_table(vsm_sample, "lean_vsm")
         with col_v2:
-            total_processing_mins = vsm_data["Process Time (Sec)"].sum() / 60
-            total_lead_days = vsm_data["Lead Time (Days)"].sum()
-            st.metric(label="Total Value-Add Time", value=f"{total_processing_mins:.1f} Mins", delta="Pure Processing")
-            st.metric(label="Total Lead Time", value=f"{total_lead_days:.1f} Days", delta="Queue & Wait Time")
-            st.metric(label="Process Cycle Efficiency", value="2.4%", delta="World Class Benchmark")
+            vsm_hours = st.number_input("Working hours per day", 1.0, 24.0, 8.0, 0.5, key="lean_vsm_hours", help="Lead time in days is converted to working time with this value.")
+            # A blank cell makes the total unknown; it does not count as zero.
+            total_processing_mins = vsm_data["Process Time (Sec)"].sum(skipna=False) / 60
+            total_lead_days = vsm_data["Lead Time (Days)"].sum(skipna=False)
+            st.metric(label="Total Value-Add Time", value="Not available" if pd.isna(total_processing_mins) else f"{total_processing_mins:.1f} Mins", delta="Pure Processing")
+            st.metric(label="Total Lead Time", value="Not available" if pd.isna(total_lead_days) else f"{total_lead_days:.1f} Days", delta="Queue & Wait Time")
+            try:
+                if pd.isna(total_processing_mins) or pd.isna(total_lead_days):
+                    raise ValueError("Fill in every process time and lead time.")
+                vsm_pce = f"{calc.process_cycle_efficiency(total_processing_mins * 60, total_lead_days, vsm_hours):.3f}%"
+                vsm_pce_note = f"{total_processing_mins:.1f} min of work in {total_lead_days:.1f} days"
+            except ValueError as exc:
+                vsm_pce, vsm_pce_note = "Not available", str(exc)
+            st.metric(label="Process Cycle Efficiency", value=vsm_pce, delta="Value-added time / lead time", delta_color="off")
+        lean_flow_kpi.metric(label="Process Cycle Efficiency", value=vsm_pce, delta=vsm_pce_note, delta_color="off")
 
         fig_vsm = px.bar(
             vsm_data, x="Process Step", y=["Process Time (Sec)"],
@@ -8275,9 +6635,9 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
             st.session_state.lean_oee = {"availability": avail, "performance": perf, "quality": qual}
             
         with col_o2:
-            computed_oee = (avail * perf * qual) / 10000
+            computed_oee = calc.oee_from_rates(avail, perf, qual)
             st.markdown("##### OEE Factor Breakdown")
-            st.metric(label="Calculated OEE Score", value=f"{computed_oee * 100:.2f}%", delta="World Class Standard is >85%")
+            st.metric(label="Calculated OEE Score", value=f"{computed_oee:.2f}%", delta="Common target: 85%", delta_color="off")
             st.markdown("""
             <div style="background: rgba(31, 41, 55, 0.5); padding: 12px; border-radius: 8px; border-left: 3px solid #f43f5e; font-size: 12px; color: #d1d5db; margin-top: 10px;">
                 <b>Six Big Losses Focus:</b> Focus plant-floor maintenance on reducing setup downtime (Availability loss) and minor stoppages (Performance loss).
@@ -8287,7 +6647,8 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
     # TAB 5: 5S Workplace Audit Matrix
     with tab_5s:
         st.markdown("#### 🧹 5S Workplace Organization Audit Scorecard")
-        
+        st.caption("Sample data. These scores do not come from an audit of your site.")
+
         audit_data = pd.DataFrame({
             "5S Pillar": ["Sort (Seiri)", "Set in Order (Seiton)", "Shine (Seiso)", "Standardize (Seiketsu)", "Sustain (Shitsuke)"],
             "Target Score": [5.0, 5.0, 5.0, 5.0, 5.0],
@@ -8342,7 +6703,7 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
                 <p style="margin:0; color: #9ca3af; font-size: 13px;">Statistical Process Control &bull; Process Capability ($C_{pk}$) &bull; FMEA RPN Matrix &bull; Reliability MTBF</p>
             </div>
             <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 8px 16px; border-radius: 30px; color: #34d399; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Six Sigma Engine Online
+                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Starts with sample data
             </div>
         </div>
     </div>
@@ -8350,14 +6711,7 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
 
     # 3. Executive KPI Metrics Row
     c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.metric(label="Process Capability ($C_{pk}$)", value="1.42", delta="World Class > 1.33")
-    with c2:
-        st.metric(label="Estimated Defect Rate", value="3.4 PPM", delta="Six Sigma Standard")
-    with c3:
-        st.metric(label="MTBF Reliability", value="4,850 Hrs", delta="+320 hrs vs target")
-    with c4:
-        st.metric(label="Max Critical RPN Score", value="135 (PCB)", delta="Action Required > 100")
+    kpi_cpk, kpi_ppm, kpi_reliability, kpi_rpn = c1, c2, c3, c4  # filled by the tabs below, from the values entered there
 
     st.markdown("<div style='margin: 16px 0;'></div>", unsafe_allow_html=True)
 
@@ -8379,20 +6733,33 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
         </div>
         """, unsafe_allow_html=True)
 
-        df_spc = st.session_state.spc_samples
-        grand_mean = df_spc["Mean"].mean()
-        ucl_mean = grand_mean + (3 * df_spc["Mean"].std())
-        lcl_mean = grand_mean - (3 * df_spc["Mean"].std())
-
-        fig_xbar = px.line(
-            df_spc, x="Subgroup", y="Mean", markers=True,
-            title="X-bar Control Chart (Subgroup Means)"
-        )
-        fig_xbar.add_hline(y=ucl_mean, line_dash="dash", line_color="#ef4444", annotation_text="UCL")
-        fig_xbar.add_hline(y=grand_mean, line_dash="solid", line_color="#34d399", annotation_text="Center Line (Mean)")
-        fig_xbar.add_hline(y=lcl_mean, line_dash="dash", line_color="#ef4444", annotation_text="LCL")
-        fig_xbar.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=350)
-        st.plotly_chart(fig_xbar, use_container_width=True)
+        spc_left, spc_right = st.columns([2, 1])
+        with spc_right:
+            subgroup_size = st.selectbox("Measurements in each subgroup (n)", list(calc.XBAR_R_FACTORS), index=3, key="spc_subgroup_size", help="Sets the A2, D3 and D4 factors. The limits are wrong if this does not match how the data was collected.")
+        with spc_left:
+            st.caption("The table starts with sample data. Type your own subgroup means and ranges over it.")
+            df_spc = _editable_table(st.session_state.spc_samples, "spc_subgroups", height=210)
+        try:
+            spc = calc.xbar_r_limits(df_spc["Mean"].tolist(), df_spc["Range"].tolist(), subgroup_size)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            for column, title, center, upper, lower in (
+                ("Mean", "X-bar Control Chart (Subgroup Means)", spc["grand_mean"], spc["xbar_ucl"], spc["xbar_lcl"]),
+                ("Range", "R Control Chart (Subgroup Ranges)", spc["mean_range"], spc["range_ucl"], spc["range_lcl"]),
+            ):
+                fig_spc = px.line(df_spc, x="Subgroup", y=column, markers=True, title=title)
+                fig_spc.add_hline(y=upper, line_dash="dash", line_color="#ef4444", annotation_text=f"UCL {upper:.2f}")
+                fig_spc.add_hline(y=center, line_dash="solid", line_color="#34d399", annotation_text=f"Center {center:.2f}")
+                fig_spc.add_hline(y=lower, line_dash="dash", line_color="#ef4444", annotation_text=f"LCL {lower:.2f}")
+                fig_spc.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=320)
+                st.plotly_chart(fig_spc, use_container_width=True)
+            flagged = sorted({*spc["xbar_signals"], *spc["range_signals"]})
+            if flagged:
+                names = ", ".join(str(df_spc["Subgroup"].iloc[i]) for i in flagged)
+                st.warning(f"{len(flagged)} subgroup(s) outside the control limits: {names}. Look for a cause before using capability figures.")
+            else:
+                st.info("No subgroup is outside the control limits. Run rules and trends are not checked here.")
 
     # TAB 2: Six Sigma & Process Capability
     with tab_six:
@@ -8404,28 +6771,27 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
             usl = st.number_input("Upper Specification Limit (USL)", 40.0, 60.0, 53.5, 0.1)
             lsl = st.number_input("Lower Specification Limit (LSL)", 30.0, 50.0, 46.5, 0.1)
             process_mean = st.number_input("Estimated Process Mean (mu)", 40.0, 60.0, 50.1, 0.1)
-            process_std = st.number_input("Process Standard Deviation (sigma)", 0.1, 5.0, 1.2, 0.1)
+            process_std = st.number_input("Within-Subgroup Standard Deviation (sigma)", 0.1, 5.0, 1.2, 0.1, help="Short-term variation, for example from a control chart. With the overall standard deviation the results are Pp and Ppk, not Cp and Cpk.")
             
         with col_s2:
-            cp = (usl - lsl) / (6 * process_std)
-            cpu = (usl - process_mean) / (3 * process_std)
-            cpl = (process_mean - lsl) / (3 * process_std)
-            cpk = min(cpu, cpl)
-            
-            st.markdown("##### Computed Capability Metrics")
-            st.metric(label="Process Potential ($C_p$)", value=f"{cp:.2f}", delta="Spread Capability")
-            st.metric(label="Process Capability ($C_{pk}$)", value=f"{cpk:.2f}", delta="Centered Performance")
-            
-            status_color = "#34d399" if cpk >= 1.33 else "#f59e0b"
-            status_text = "Capable Process" if cpk >= 1.33 else "Process Needs Centering / Reduction"
-            
-            # Safe HTML string rendering without f-string brace conflicts
-            assessment_html = f"""
-            <div style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); padding: 14px; border-radius: 8px; color: {status_color}; font-size: 12px; margin-top: 15px;">
-                <b>Six Sigma Assessment:</b> {status_text} ($C_{{pk}} = {cpk:.2f}$). Target benchmark for world-class manufacturing is $C_{{pk}} \\ge 1.33$.
-            </div>
-            """
-            st.markdown(assessment_html, unsafe_allow_html=True)
+            try:
+                capability = calc.capability_from_parameters(process_mean, process_std, lsl, usl)
+            except ValueError as exc:
+                st.error(str(exc))
+                kpi_cpk.metric(label="Process Capability ($C_{pk}$)", value="Not available")
+                kpi_ppm.metric(label="Expected Defect Rate", value="Not available")
+            else:
+                cpk = capability["cpk"]
+                kpi_cpk.metric(label="Process Capability ($C_{pk}$)", value=f"{cpk:.2f}", delta="From the capability tab", delta_color="off")
+                kpi_ppm.metric(label="Expected Defect Rate", value=f"{capability['expected_ppm']:,.0f} PPM", delta="If the process is normal and stable", delta_color="off")
+
+                st.markdown("##### Computed Capability Metrics")
+                st.metric(label="Process Potential ($C_p$)", value=f"{capability['cp']:.2f}", delta="Spread only", delta_color="off")
+                st.metric(label="Process Capability ($C_{pk}$)", value=f"{cpk:.2f}", delta="Spread and centering", delta_color="off")
+                if cpk >= 1.33:
+                    st.success("Cpk meets the common minimum of 1.33. Check that the process is stable and normal before relying on it.")
+                else:
+                    st.warning("Cpk is below the common minimum of 1.33. Center the process or reduce its variation.")
 
     # TAB 3: FMEA & RPN Matrix (With Add & Delete Controls)
     with tab_fmea:
@@ -8439,6 +6805,10 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
         df_fmea = pd.DataFrame(st.session_state.fmea_records)
         if not df_fmea.empty:
             df_fmea["RPN"] = df_fmea["sev"] * df_fmea["occ"] * df_fmea["det"]
+            top_risk = df_fmea.loc[df_fmea["RPN"].idxmax()]
+            kpi_rpn.metric(label="Highest RPN", value=f"{int(top_risk['RPN'])}", delta=str(top_risk["process_step"]), delta_color="off")
+        else:
+            kpi_rpn.metric(label="Highest RPN", value="No records")
 
         col_f1, col_f2 = st.columns([2, 1])
         with col_f1:
@@ -8502,6 +6872,7 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
             
             st.metric(label="Calculated Failure Rate (Lambda)", value=f"{failure_rate * 1000:.3f} per 1k Hrs", delta="Exponential Model")
             st.metric(label="Mission Reliability R(t)", value=f"{survival_prob:.2f}%", delta="Probability of Zero Failures")
+            kpi_reliability.metric(label="Mission Reliability", value=f"{survival_prob:.1f}%", delta=f"{operating_hrs} h at {mtbf_val:,} h MTBF", delta_color="off")
 
         time_axis = np.linspace(0, 3000, 50)
         survival_curve = np.exp(-failure_rate * time_axis) * 100
@@ -8573,11 +6944,11 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
     # Dynamic MTM Library
     if "mtm_library" not in st.session_state:
         st.session_state.mtm_library = [
-            {"id": "M1", "name": "Reach (R30cm)", "tmu": 16.5, "sec": 0.59},
-            {"id": "M2", "name": "Grasp (G2 - Simple)", "tmu": 5.6, "sec": 0.20},
-            {"id": "M3", "name": "Move (M30cm)", "tmu": 18.2, "sec": 0.66},
-            {"id": "M4", "name": "Position (P1NS)", "tmu": 22.0, "sec": 0.79},
-            {"id": "M5", "name": "Release (RL1)", "tmu": 2.0, "sec": 0.07}
+            {"id": "M1", "name": "Reach 30 cm (sample value)", "tmu": 16.5},
+            {"id": "M2", "name": "Grasp (sample value)", "tmu": 5.6},
+            {"id": "M3", "name": "Move 30 cm (sample value)", "tmu": 18.2},
+            {"id": "M4", "name": "Position (sample value)", "tmu": 22.0},
+            {"id": "M5", "name": "Release (sample value)", "tmu": 2.0}
         ]
         
     # Dynamic Sequence Builder Slots
@@ -8594,7 +6965,7 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
                 <p style="margin:0; color: #9ca3af; font-size: 13px;">Dynamic Slots & CRUD Architecture &bull; NIOSH &bull; Time Study &bull; Custom MTM Builder &bull; Fatigue Modeler</p>
             </div>
             <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 8px 16px; border-radius: 30px; color: #34d399; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> V3.1 Core Active
+                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Starts with sample data
             </div>
         </div>
     </div>
@@ -8620,6 +6991,13 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
             <b>Dynamic Slots Manager:</b> Build custom work instructions by adding or removing motion slots below. 1 TMU = 0.036 seconds.
         </div>
         """, unsafe_allow_html=True)
+
+        st.warning("The TMU values below are sample data. They were not taken from the MTM-1 data card. Replace them with the values from your own card before you set a time standard.")
+        with st.expander("Motion library: enter your TMU values", expanded=False):
+            mtm_table = _editable_table(pd.DataFrame(st.session_state.mtm_library)[["id", "name", "tmu"]], "mtm_motion_values")
+            usable_motions = mtm_table[mtm_table["name"].astype(str).str.strip().ne("") & mtm_table["name"].notna() & pd.to_numeric(mtm_table["tmu"], errors="coerce").gt(0)]
+            if len(usable_motions):
+                st.session_state.mtm_library = usable_motions.to_dict("records")
 
         col_m1, col_m2 = st.columns([1, 2])
         
@@ -8777,11 +7155,17 @@ if selected_module in ["Human Factors & Ergonomics (NIOSH)", "Human Factors, Erg
         c1, c2 = st.columns(2)
         with c1:
             energy_exp = st.slider("Energy Expenditure ($E$ in kcal/min)", 2.5, 12.0, 6.5, 0.5)
+            energy_limit = st.slider("Acceptable average over the shift (kcal/min)", 3.0, 6.0, 4.0, 0.5, help="Your own limit for the people who do this work. The value shown is a starting value, not a recommendation.")
             shift_hours = st.slider("Shift Duration (Hours)", 4, 12, 8)
         with c2:
-            rest_mins_per_hour = max(0.0, 60.0 * (energy_exp - 4.0) / (energy_exp - 1.5))
-            st.metric("Required Rest Time", f"{rest_mins_per_hour:.1f} mins / hour")
+            rest_mins_per_hour = calc.murrell_rest_minutes_per_hour(energy_exp, energy_limit)
+            st.metric("Rest Allowance (Murrell)", f"{rest_mins_per_hour:.1f} mins / hour")
             st.metric("Total Shift Rest", f"{rest_mins_per_hour * shift_hours:.1f} minutes")
+        st.caption(
+            "Murrell's formula: rest = 60 (E - S) / (E - 1.5) minutes per hour, where E is the energy used while working, S the acceptable average "
+            "and 1.5 kcal/min the rate at rest. It is a screening estimate. It does not cover heat, posture, repetition, age or fitness, "
+            "and zero does not mean that breaks are not needed."
+        )
 
     _render_post_module_layers("Human Factors & Ergonomics (NIOSH)")
     _shoir_module_stop()
@@ -8818,23 +7202,6 @@ if selected_module in ["Engineering Economics & Finance", "Engineering Economics
     def calculate_npv(rate, cash_flows):
         return sum(cf / ((1 + rate) ** t) for t, cf in cash_flows)
 
-    def calculate_irr(cash_flows):
-        cf_dict = {t: cf for t, cf in cash_flows}
-        max_t = max(cf_dict.keys())
-        full_cfs = [cf_dict.get(t, 0.0) for t in range(max_t + 1)]
-        low, high = -0.99, 10.0
-        for _ in range(1000):
-            mid = (low + high) / 2.0
-            npv_mid = sum(cf / ((1 + mid) ** t) for t, cf in enumerate(full_cfs))
-            if abs(npv_mid) < 1e-6:
-                return mid
-            npv_low = sum(cf / ((1 + low) ** t) for t, cf in enumerate(full_cfs))
-            if npv_low * npv_mid < 0:
-                high = mid
-            else:
-                low = mid
-        return (low + high) / 2.0
-
     # 2. Glassmorphism Header Banner
     st.markdown("""
     <div style="background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%); padding: 30px; border-radius: 16px; color: white; margin-bottom: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.08);">
@@ -8845,7 +7212,7 @@ if selected_module in ["Engineering Economics & Finance", "Engineering Economics
                 <p style="margin:0; color: #9ca3af; font-size: 13px;">Capital Budgeting &bull; Machine Replacement EUAW &bull; Tax Depreciation &bull; Multi-Product CVP &bull; Monte Carlo Risk &bull; Loan Amortization</p>
             </div>
             <div style="background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.4); padding: 8px 16px; border-radius: 30px; color: #38bdf8; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #38bdf8; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #38bdf8;"></span> V3.3 Enterprise Active
+                <span style="width: 8px; height: 8px; background: #38bdf8; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #38bdf8;"></span> Starts with sample data
             </div>
         </div>
     </div>
@@ -8899,27 +7266,20 @@ if selected_module in ["Engineering Economics & Finance", "Engineering Economics
             df_cf = pd.DataFrame(st.session_state.fin_cash_flows)
             st.dataframe(df_cf.rename(columns={"year": "Project Year", "cash_flow": "Net Cash Flow ($)"}), use_container_width=True, hide_index=True)
 
-            cfs = [(item["year"], item["cash_flow"]) for item in st.session_state.fin_cash_flows]
-            npv_val = calculate_npv(discount_rate, cfs)
-            irr_val = calculate_irr(cfs)
-
-            cumulative_cf, payback_period, running_sum = 0.0, 0.0, 0.0
-            payback_found = False
-            for t, cf in cfs:
-                if t == 0:
-                    running_sum += cf
-                else:
-                    prev_sum = running_sum
-                    running_sum += cf
-                    if running_sum >= 0 and not payback_found:
-                        fraction = abs(prev_sum) / cf if cf > 0 else 0
-                        payback_period = (t - 1) + fraction
-                        payback_found = True
-
-            mc1, mc2, mc3 = st.columns(3)
-            mc1.metric("Net Present Value (NPV)", f"${npv_val:,.2f}")
-            mc2.metric("Internal Rate of Return", f"{irr_val*100:.2f}%")
-            mc3.metric("Discounted Payback", f"{payback_period:.2f} Yrs" if payback_found else "N/A")
+            try:
+                measures = calc.investment_measures(st.session_state.fin_cash_flows, discount_rate * 100)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                irr_val, mirr_val, payback_val = measures["irr_pct"], measures["mirr_pct"], measures["discounted_payback_years"]
+                mc1, mc2 = st.columns(2)
+                mc3, mc4 = st.columns(2)
+                mc1.metric("Net Present Value (NPV)", f"${measures['npv']:,.2f}")
+                mc2.metric("Internal Rate of Return", "Not defined" if irr_val is None else f"{irr_val:.2f}%")
+                mc3.metric("Modified IRR", "Not defined" if mirr_val is None else f"{mirr_val:.2f}%", help="Uses the discount rate above both to finance outflows and to reinvest inflows.")
+                mc4.metric("Discounted Payback", "Not reached" if payback_val is None else f"{payback_val:.2f} Yrs")
+                for note in filter(None, (measures["irr_note"], measures["payback_note"])):
+                    st.warning(note)
 
             fig_cf = px.bar(df_cf, x="year", y="cash_flow", title="Project Net Cash Flow Timeline")
             fig_cf.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=260)
@@ -8953,7 +7313,10 @@ if selected_module in ["Engineering Economics & Finance", "Engineering Economics
 
             df_eua = pd.DataFrame(eua_list)
             optimal_row = df_eua.loc[df_eua["Total EUAW"].idxmin()]
-            st.metric(label="Optimal Economic Life", value=f"{int(optimal_row['Year'])} Years", delta=f"Min EUAW: ${optimal_row['Total EUAW']:,.2f} / yr")
+            life_at_limit = int(optimal_row["Year"]) == years_list[-1]
+            st.metric(label="Lowest-Cost Economic Life", value=f"{int(optimal_row['Year'])} Years" + (" or more" if life_at_limit else ""), delta=f"EUAW ${optimal_row['Total EUAW']:,.2f} / yr", delta_color="off")
+            if life_at_limit:
+                st.caption(f"Cost is still falling in year {years_list[-1]}, the last year compared, so the true minimum may be later.")
             
             fig_eua = px.line(df_eua, x="Year", y="Total EUAW", markers=True, title="EUAW Economic Life Curve")
             fig_eua.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=260)
@@ -8968,27 +7331,28 @@ if selected_module in ["Engineering Economics & Finance", "Engineering Economics
         with col_d1:
             asset_cost = st.number_input("Initial Asset Cost Basis ($)", 10000, 1000000, 150000, 10000)
             salvage_val_dep = st.number_input("Estimated Salvage Value ($)", 0, 100000, 15000, 1000)
-            useful_life = st.slider("Useful Recovery Life (Years)", 3, 15, 5, 1)
+            useful_life = st.slider("Useful Recovery Life (Years)", 3, 15, 5, 1, help="Used for straight-line and double-declining balance.")
+            macrs_class = st.selectbox("MACRS Property Class (years)", list(calc.MACRS_HALF_YEAR_PCT), index=1, key="macrs_property_class", help="Set by US tax rules for the asset type, not by its useful life.")
+            st.caption("MACRS uses the IRS half-year table (Publication 946, Table A-1). It ignores salvage value and runs one year longer than the class. Mid-quarter, bonus and Section 179 rules are not applied.")
         with col_d2:
             dep_rows = []
             sl_annual = (asset_cost - salvage_val_dep) / useful_life
             db_rate = 2.0 / useful_life
             sl_book, db_book = asset_cost, asset_cost
-            macrs_rates_5yr = [0.20, 0.32, 0.192, 0.1152, 0.1152, 0.0576]
+            macrs = calc.macrs_schedule(asset_cost, macrs_class)
 
-            for yr in range(1, useful_life + 1):
+            for yr in range(1, max(useful_life, len(macrs)) + 1):
                 sl_dep = sl_annual if sl_book - sl_annual >= salvage_val_dep else max(0.0, sl_book - salvage_val_dep)
                 sl_book = max(salvage_val_dep, sl_book - sl_dep)
                 db_dep = db_book * db_rate
                 if db_book - db_dep < salvage_val_dep:
                     db_dep = max(0.0, db_book - salvage_val_dep)
                 db_book = max(salvage_val_dep, db_book - db_dep)
-                m_rate = macrs_rates_5yr[yr-1] if yr-1 < len(macrs_rates_5yr) else (1.0 / useful_life)
-                macrs_dep = asset_cost * m_rate
+                macrs_dep = macrs[yr - 1] if yr <= len(macrs) else 0.0
                 dep_rows.append({"Year": yr, "Straight-Line": sl_dep, "Declining Balance": db_dep, "MACRS": macrs_dep})
 
             df_dep = pd.DataFrame(dep_rows)
-            st.dataframe(df_dep.style.format("${:,.2f}"), use_container_width=True, hide_index=True)
+            st.dataframe(df_dep.style.format("${:,.2f}", subset=["Straight-Line", "Declining Balance", "MACRS"]), use_container_width=True, hide_index=True)
 
     # ----------------------------------------------------
     # TAB 4: MULTI-PRODUCT CVP
@@ -9013,8 +7377,12 @@ if selected_module in ["Engineering Economics & Finance", "Engineering Economics
                 df_cvp["normalized_mix"] = df_cvp["mix_pct"] / total_mix if total_mix > 0 else 1.0 / len(df_cvp)
                 df_cvp["unit_cm"] = df_cvp["price"] - df_cvp["vc"]
                 weighted_cm = (df_cvp["unit_cm"] * df_cvp["normalized_mix"]).sum()
-                break_even_units = total_fixed_costs / weighted_cm if weighted_cm > 0 else 0
-                st.metric("Total Break-Even Sales Volume", f"{break_even_units:,.0f} Units")
+                break_even = calc.break_even_units(total_fixed_costs, weighted_cm)
+                if break_even is None:
+                    st.metric("Total Break-Even Sales Volume", "No break-even")
+                    st.error(f"This mix loses money on every unit (weighted margin ${weighted_cm:,.2f}), so no volume covers the fixed costs.")
+                else:
+                    st.metric("Total Break-Even Sales Volume", f"{math.ceil(break_even - 1e-9):,} Units")
                 st.dataframe(df_cvp[["name", "price", "vc", "mix_pct", "unit_cm"]].rename(columns={"name": "Product", "price": "Price", "vc": "VC", "mix_pct": "Mix", "unit_cm": "CM"}), use_container_width=True, hide_index=True)
 
     # ----------------------------------------------------
@@ -9058,7 +7426,7 @@ if selected_module in ["Engineering Economics & Finance", "Engineering Economics
                 mean_npv = np.mean(npv_sims)
 
                 m1, m2 = st.columns(2)
-                m1.metric("Probability of Positive NPV", f"{prob_positive:.1f}%", delta="Confidence Level")
+                m1.metric("Probability of Positive NPV", f"{prob_positive:.1f}%", delta="Share of simulated runs", delta_color="off")
                 m2.metric("Mean Simulated NPV", f"${mean_npv:,.2f}")
 
                 fig_mc = px.histogram(df_mc, x="NPV", nbins=40, title="Monte Carlo NPV Distribution Curve", color_discrete_sequence=["#f43f5e"])
@@ -9152,13 +7520,15 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
         if not _id or _id in _used:
             _id = f"AGV-{_i+1:02d}"
         _used.add(_id)
-        try: _battery = float(_item.get("battery", _item.get("battery_pct", 100)))
-        except Exception: _battery = 100.0
+        # An unknown battery level stays unknown. It is never shown as full.
+        try: _battery = max(0.0, min(100.0, float(_item.get("battery", _item.get("battery_pct")))))
+        except (TypeError, ValueError): _battery = None
+        if _battery is not None and _battery != _battery: _battery = None
         try: _x = float(_item.get("x", 50))
         except Exception: _x = 50.0
         try: _y = float(_item.get("y", 45))
         except Exception: _y = 45.0
-        _normalized.append({"agv_id":_id,"task":str(_item.get("task") or _item.get("mission") or "Unassigned"),"battery":max(0,min(100,_battery)),"status":str(_item.get("status") or "Idle"),"x":_x,"y":_y})
+        _normalized.append({**_item,"agv_id":_id,"task":str(_item.get("task") or _item.get("mission") or "Unassigned"),"battery":_battery,"status":str(_item.get("status") or "Idle"),"x":_x,"y":_y})
     st.session_state.agv_fleet = _normalized
 
     if "des_queues" not in st.session_state:
@@ -9182,17 +7552,13 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
 
     if "reliability_data" not in st.session_state:
         st.session_state.reliability_data = [
-            {"machine_id": "WS-01", "mtbf_hrs": 350.0, "mttr_hrs": 2.5, "availability_pct": 99.2, "failure_risk": "Low"},
+            {"machine_id": "WS-01", "mtbf_hrs": 350.0, "mttr_hrs": 2.5, "availability_pct": 99.29, "failure_risk": "Low"},
             {"machine_id": "WS-02", "mtbf_hrs": 120.0, "mttr_hrs": 4.0, "availability_pct": 96.8, "failure_risk": "Moderate"},
             {"machine_id": "WS-03", "mtbf_hrs": 85.0, "mttr_hrs": 6.0, "availability_pct": 93.4, "failure_risk": "High"},
         ]
 
     if "event_logs" not in st.session_state:
-        st.session_state.event_logs = [
-            {"timestamp": "08:02:14", "category": "Kanban Buffer", "message": "Buffer BUF-01 reached 90% capacity (Starvation risk downstream)."},
-            {"timestamp": "08:01:45", "category": "Reliability", "message": "Machine WS-03 flagged for high breakdown probability (MTBF: 85 hrs)."},
-            {"timestamp": "07:59:12", "category": "AGV Fleet", "message": "AGV-01 completed delivery to WS-03."},
-        ]
+        st.session_state.event_logs = []  # Only what is done here is listed.
 
     # 2. Glassmorphism Header Banner
     st.markdown("""
@@ -9204,7 +7570,7 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                 <p style="margin:0; color: #9ca3af; font-size: 13px;">Factory Floor &bull; AGV Fleet &bull; DES Queues &bull; IoT Hub &bull; Kanban Buffers &bull; MTBF Reliability &bull; Full CRUD ID Management</p>
             </div>
             <div style="background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.4); padding: 8px 16px; border-radius: 30px; color: #34d399; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> MES Synchronized
+                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Starts with sample data, no live MES feed
             </div>
         </div>
     </div>
@@ -9271,7 +7637,8 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                         st.rerun()
 
         with col_f2:
-            st.markdown("##### 🖥️ Live Plant Floor & AGV Visual Canvas")
+            st.markdown("##### 🖥️ Plant Floor & AGV Layout")
+            st.caption("Drawn from the workstations and AGVs entered on this page. It is not a live view of a plant.")
             svg_content = f"""
             <svg width="100%" height="340" style="background: #090d16; border-radius: 12px; border: 1px solid rgba(255,255,255,0.1);">
                 <defs>
@@ -9298,7 +7665,7 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                     <rect x="0" y="0" width="95" height="36" rx="18" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5"/>
                     <circle cx="12" cy="18" r="4" fill="#0f172a"/>
                     <text x="22" y="16" fill="#0f172a" font-family="sans-serif" font-size="9" font-weight="bold">{agv['agv_id']}</text>
-                    <text x="22" y="27" fill="#0f172a" font-family="sans-serif" font-size="7">{int(agv['battery'])}% Batt</text>
+                    <text x="22" y="27" fill="#0f172a" font-family="sans-serif" font-size="7">{"Battery not known" if agv['battery'] is None else f"{int(agv['battery'])}% Batt"}</text>
                 </g>
                 """
             svg_content += "</svg>"
@@ -9310,7 +7677,8 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
     # TAB 2: DISCRETE-EVENT SIMULATION (DES) ENGINE
     # ----------------------------------------------------
     with tab_des:
-        st.markdown("#### ⚙️ Discrete-Event Simulation (DES) Queue Engine")
+        st.markdown("#### ⚙️ Queue Analysis and Discrete-Event Simulation")
+        st.caption("Each station is treated as one server with random (Poisson) arrivals, exponential service times and unlimited waiting space. The buffer capacity is recorded but is not part of this model.")
         col_d1, col_d2 = st.columns([1, 2])
         with col_d1:
             with st.form("add_queue_form"):
@@ -9337,8 +7705,31 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
         with col_d2:
             df_q = pd.DataFrame(st.session_state.des_queues)
             if not df_q.empty:
+                queue_rows, unstable = [], []
+                for q in st.session_state.des_queues:
+                    try:
+                        steady = analyze_mm1_queue(q["arrival_rate"], q["service_rate"], time_unit="hours")
+                        waiting, minutes = steady["mean_customers_waiting"], steady["mean_waiting_time_in_queue"] * 60
+                    except ValueError:
+                        waiting, minutes = None, None
+                        unstable.append(str(q["station"]))
+                    queue_rows.append({"Mean Parts Waiting": waiting, "Mean Wait (min)": minutes})
                 df_q["Utilization (%)"] = (df_q["arrival_rate"] / df_q["service_rate"]) * 100
-                st.dataframe(df_q.rename(columns={"queue_id": "ID", "station": "Workstation", "arrival_rate": "Arrival", "service_rate": "Service", "Utilization (%)": "Util (%)"}), use_container_width=True, hide_index=True)
+                df_q = pd.concat([df_q.reset_index(drop=True), pd.DataFrame(queue_rows).astype(float)], axis=1)
+                st.dataframe(df_q.rename(columns={"queue_id": "ID", "station": "Workstation", "arrival_rate": "Arrivals per hour", "service_rate": "Service per hour", "capacity": "Buffer Capacity"}).round(2), use_container_width=True, hide_index=True)
+                if unstable:
+                    st.error(f"No steady state for {', '.join(unstable)}: parts arrive at least as fast as they are served, so the queue keeps growing.")
+
+                des_choice = st.selectbox("Queue to simulate", df_q["queue_id"].tolist(), key="des_queue_to_simulate")
+                if st.button("Run discrete-event simulation", key="run_des_queue_btn"):
+                    q = next(item for item in st.session_state.des_queues if item["queue_id"] == des_choice)
+                    des_run = simulate_mm1_discrete_event(q["arrival_rate"], q["service_rate"], jobs=2000, replications=10, seed=42, time_unit="hours")
+                    st.session_state.des_simulation_result = {"queue": f"{des_choice}, {q['station']}", "summary": des_run["metric_summary"], "note": des_run["warning"]}
+                if "des_simulation_result" in st.session_state:
+                    des_shown = st.session_state.des_simulation_result
+                    st.markdown(f"**Simulated result for {des_shown['queue']}** (10 runs of 2,000 parts, seed 42)")
+                    st.dataframe(des_shown["summary"].round(3), use_container_width=True, hide_index=True)
+                    st.caption(des_shown["note"])
                 fig_des = px.bar(df_q, x="station", y=["Utilization (%)"], title="Workstation Server Utilization (%)")
                 fig_des.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=260)
                 st.plotly_chart(fig_des, use_container_width=True)
@@ -9353,8 +7744,8 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
             with st.form("add_sensor_form"):
                 s_name = st.text_input("Sensor Asset Name", value="Conveyor Motor RPM")
                 s_type = st.selectbox("Telemetry Metric", ["Vibration (mm/s)", "Pressure (Bar)", "Temperature (°C)", "Speed (RPM)"])
-                s_val = st.number_input("Initial Live Reading", 0.0, 5000.0, 1450.0, 10.0)
-                s_thresh = st.number_input("Critical Alarm Threshold", 0.0, 5000.0, 1800.0, 10.0)
+                s_val = st.number_input("Reading", 0.0, 5000.0, 1450.0, 10.0)
+                s_thresh = st.number_input("Alarm Threshold", 0.0, 5000.0, 1800.0, 10.0)
 
                 if st.form_submit_button("📥 Register IoT Sensor", use_container_width=True):
                     new_sid = f"SNS-{str(uuid.uuid4())[:4].upper()}"
@@ -9372,8 +7763,9 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
         with col_i2:
             df_iot = pd.DataFrame(st.session_state.iot_sensors)
             if not df_iot.empty:
+                st.caption("Readings typed in on this page. No sensor is connected.")
                 st.dataframe(df_iot.rename(columns={"sensor_id": "ID", "name": "Sensor", "type": "Metric", "reading": "Reading", "status": "Status"}), use_container_width=True, hide_index=True)
-                fig_iot = px.bar(df_iot, x="name", y="reading", color="status", color_discrete_map={"Normal": "#34d399", "Warning": "#f59e0b"}, title="Live Sensor Telemetry vs Thresholds")
+                fig_iot = px.bar(df_iot, x="name", y="reading", color="status", color_discrete_map={"Normal": "#34d399", "Warning": "#f59e0b"}, title="Entered Readings by Sensor")
                 fig_iot.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=280)
                 st.plotly_chart(fig_iot, use_container_width=True)
 
@@ -9468,8 +7860,9 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
     # TAB 6: LIVE EVENT STREAM & AUDIT LOG
     # ----------------------------------------------------
     with tab_logs:
-        st.markdown("#### 📜 Live Plant Floor Event Stream & Audit Log")
-        df_logs = pd.DataFrame(st.session_state.event_logs)
+        st.markdown("#### 📜 Event Log")
+        st.caption("Actions taken on this page in this session. It is not a feed from a plant and not a protected audit record.")
+        df_logs = pd.DataFrame(st.session_state.event_logs, columns=["timestamp", "category", "message"])
         st.dataframe(df_logs.rename(columns={"timestamp": "Time", "category": "Module", "message": "Event Description"}), use_container_width=True, hide_index=True)
 
         if st.button("🗑️ Clear Event Log"):
@@ -9526,7 +7919,7 @@ if selected_module in ["Green IE & Sustainability", "Sustainability & Circular E
                 <p style="margin:0; color: #a7f3d0; font-size: 13px;">Scope 1-3 Carbon Footprint &bull; ISO 50001 Energy Profiling &bull; Life Cycle Assessment (LCA) &bull; Full CRUD Customization</p>
             </div>
             <div style="background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(52, 211, 153, 0.4); padding: 8px 16px; border-radius: 30px; color: #6ee7b7; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> ESG Verified
+                <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Starts with sample data
             </div>
         </div>
     </div>
@@ -9703,65 +8096,37 @@ def render_data_editor(df, key_name):
 # SOLVER & SIMULATION HELPER FUNCTIONS
 # =====================================================================
 @st.cache_data
-def cached_milp_optimization(customers_tuple, warehouses_tuple, w_cost, w_carbon):
-    customers = [dict(c) for c in customers_tuple]
-    warehouses = [dict(w) for w in warehouses_tuple]
-    
-    prob = pulp.LpProblem("Facility_Location_Optimization", pulp.LpMinimize)
-    
-    y = {j: pulp.LpVariable(f"y_{j}", cat="Binary") for j in range(len(warehouses))}
-    x = {(i, j): pulp.LpVariable(f"x_{i}_{j}", cat="Binary") for i in range(len(customers)) for j in range(len(warehouses))}
-    
-    dist = {}
-    for i, cust in enumerate(customers):
-        for j, wh in enumerate(warehouses):
-            R = 6371.0
-            dlat = math.radians(wh['lat'] - cust['lat'])
-            dlon = math.radians(wh['lon'] - cust['lon'])
-            a = math.sin(dlat / 2)**2 + math.cos(math.radians(cust['lat'])) * math.cos(math.radians(wh['lat'])) * math.sin(dlon / 2)**2
-            c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
-            dist[(i, j)] = R * c
-    
-    unit_transport_cost = 1.25
-    carbon_factor = 0.22
-    
-    cost_expr = pulp.lpSum(wh['fixed_cost'] * y[j] for j, wh in enumerate(warehouses)) + \
-                pulp.lpSum(dist[(i, j)] * unit_transport_cost * customers[i]['Demand'] * x[(i, j)] for i in range(len(customers)) for j in range(len(warehouses)))
-    
-    carbon_expr = pulp.lpSum(dist[(i, j)] * carbon_factor * customers[i]['Demand'] * x[(i, j)] for i in range(len(customers)) for j in range(len(warehouses)))
-    
-    for i in range(len(customers)):
-        prob += pulp.lpSum(x[(i, j)] for j in range(len(warehouses))) == 1, f"Cust_{i}_assigned"
-        
-    for j, wh in enumerate(warehouses):
-        prob += pulp.lpSum(customers[i]['Demand'] * x[(i, j)] for i in range(len(customers))) <= wh['capacity'] * y[j], f"Wh_{j}_capacity"
-        
-    prob += w_cost * cost_expr + w_carbon * carbon_expr * 10
-    prob.solve(pulp.PULP_CBC_CMD(msg=0))
-    
-    status = pulp.LpStatus[prob.status]
-    if status == 'Optimal':
-        total_cost_val = pulp.value(cost_expr)
-        total_carbon_val = pulp.value(carbon_expr)
-        hav_data = []
-        for i, cust in enumerate(customers):
-            assigned_wh = "Unassigned"
-            assigned_cost = 0.0
-            for j, wh in enumerate(warehouses):
-                if pulp.value(x[(i, j)]) > 0.5:
-                    assigned_wh = wh['name']
-                    assigned_cost = round(dist[(i, j)] * unit_transport_cost, 2)
-                    break
-            hav_data.append({
-                "Customer": cust["Customer"],
-                "Assigned Warehouse": assigned_wh,
-                "Haversine Cost ($)": assigned_cost,
-                "Assigned Color": cust.get("color", "green")
-            })
-        return status, total_cost_val, total_carbon_val, hav_data
-    return status, 0.0, 0.0, []
+def cached_milp_plan(customers_tuple, warehouses_tuple, w_cost, w_carbon, cost_per_unit_km=1.25, kg_per_unit_km=0.22):
+    """Cached by the full input data, so one customer can only ever get a result for identical inputs."""
+    return calc.solve_warehouse_plan(
+        [dict(c) for c in customers_tuple], [dict(w) for w in warehouses_tuple], w_cost, w_carbon,
+        cost_per_unit_km=cost_per_unit_km, kg_co2e_per_unit_km=kg_per_unit_km,
+    )
+
+
+def solve_network_for_copilot(customers_tuple, warehouses_tuple, w_cost, w_carbon):
+    """(status, cost, kg CO2e, rows) for the Copilot. Raises when there is no plan, so no zero cost is reported."""
+    plan = cached_milp_plan(customers_tuple, warehouses_tuple, w_cost, w_carbon)
+    if plan["total_cost"] is None:
+        raise ValueError(NO_NETWORK_PLAN[plan["status"]])
+    return plan["status"], plan["total_cost"], plan["total_carbon_kg"], plan["rows"]
+
+
+NO_NETWORK_PLAN = {
+    "Infeasible": "No plan exists: the warehouses cannot hold the demand when each customer is served by one warehouse. Raise capacity, lower demand or add a warehouse.",
+    "Not solved": "The solver found no plan within its time limit. Reduce the number of customers or warehouses.",
+}
+
 
 def validate_network_inputs(customers, warehouses):
+    for rows, label, name_key, fields in (
+        (customers, "Customer", "Customer", ("Demand", "lat", "lon")),
+        (warehouses, "Warehouse", "name", ("capacity", "fixed_cost", "lat", "lon")),
+    ):
+        for row in rows:
+            missing = [field for field in fields if pd.isna(pd.to_numeric(row.get(field), errors="coerce"))]
+            if missing:
+                return False, f"{label} {row.get(name_key) or '(no name)'} needs a number for: {', '.join(missing)}"
     for cust in customers:
         if not (-90 <= cust['lat'] <= 90) or not (-180 <= cust['lon'] <= 180):
             return False, f"Invalid coordinates for customer: {cust['Customer']}"
@@ -9780,6 +8145,7 @@ def validate_network_inputs(customers, warehouses):
 # MAIN ROUTING & DISPLAY LOGIC
 # =====================================================================
 current_view = st.session_state.selected_nav
+mod = ""  # No specialist module runs behind the account page.
 
 if current_view == "Edit Account":
     st.header("👤 Profile Setup & Edit Account")
@@ -9808,6 +8174,39 @@ if current_view == "Edit Account":
             
             log_audit(st.session_state.current_user, "Updated User Profile")
             st.success("Profile successfully updated!")
+
+    st.subheader("Password")
+    with st.form("change_password_form", clear_on_submit=True):
+        current_password = st.text_input("Current password", type="password", key="change_password_current")
+        new_password = st.text_input("New password (8 to 128 characters)", type="password", key="change_password_new")
+        repeated_password = st.text_input("New password again", type="password", key="change_password_repeat")
+        change_password = st.form_submit_button("Change password")
+    if change_password:
+        if not 8 <= len(new_password) <= 128:
+            st.error("The new password needs 8 to 128 characters. Nothing was changed.")
+        elif new_password != repeated_password:
+            st.error("The two new passwords are not the same. Nothing was changed.")
+        else:
+            try:
+                changed = edge_change_password(
+                    str(st.session_state.get("current_user", "")), str(st.session_state.get("remote_session_token", "")),
+                    current_password, new_password,
+                )
+            except Exception as password_error:
+                if "Unknown action" in str(password_error):
+                    st.error("This version of the account service cannot change passwords yet. Contact the administrator. Nothing was changed.")
+                elif getattr(password_error, "status", None) in (400, 403, 429):
+                    st.error(f"{password_error} Nothing was changed.")
+                else:
+                    st.error("The account service did not confirm the change. Use the new password at your next sign-in; if it is refused, use the old one.")
+            else:
+                log_audit(st.session_state.current_user, "Changed password")
+                st.success("Your password was changed." + (
+                    " Other devices were signed out." if changed.get("other_sessions_ended")
+                    else " Other devices could not be signed out. Change it again if someone else may have used your account."
+                ))
+
+    render_earlier_versions()
 
 elif current_view == "Become an affiliate":
     st.header("🤝 Referral Program — Beta")
@@ -9875,16 +8274,14 @@ elif current_view == "Become an affiliate":
     st.caption("Self-referrals, duplicate/fraudulent accounts, misleading claims and unsolicited spam are prohibited. Referral status is based on recorded attribution and manual account approval; it is not a promise of savings, revenue or a reward.")
 
 elif current_view == "Feedback":
-    st.header("💬 User Feedback & Support Center")
-    st.markdown("We value your feedback to continuously improve our enterprise suite.")
-    
-    feedback_text = st.text_area("Write your feedback, feature request, or bug report here:")
-    if st.button("Submit Feedback", type="primary"):
-        if feedback_text.strip():
-            log_audit(st.session_state.current_user, "Submitted User Feedback")
-            st.success("Thank you! Your feedback has been successfully recorded and sent to the development team.")
-        else:
-            st.warning("Please enter your feedback before submitting.")
+    st.header("💬 Feedback & Support")
+    st.markdown(f"Write to **{SUPPORT_EMAIL}** with feedback, a feature request or a problem. The app does not keep or send messages itself.")
+    feedback_text = st.text_area("Your message", key="shoir_shell_feedback", max_chars=1500, help="Leave out passwords and confidential customer data.")
+    feedback_query = urlencode({
+        "subject": "Shoir-IE feedback",
+        "body": f"{feedback_text.strip()}\n\nPlan: {st.session_state.get('user_tier', '')}",
+    }, quote_via=quote)
+    st.link_button("Open in my email program", f"mailto:{SUPPORT_EMAIL}?{feedback_query}", type="primary", disabled=not feedback_text.strip())
 
 else:
     # Dashboard / Modules View
@@ -9916,25 +8313,15 @@ else:
     
     if mod == "Subscriptions":
         st.header("💳 Subscriptions & Ticket Management")
-        col_p1, col_p2, col_p3 = st.columns(3)
-        with col_p1:
-            with st.container(border=True):
-                st.markdown("### Starter")
-                st.markdown("<h2>$29 <small>/mo</small></h2>", unsafe_allow_html=True)
-                st.markdown("- Core MILP Solvers\n- Basic Inventory\n- Student-Level Access")
-        with col_p2:
-            with st.container(border=True):
-                st.markdown("### Pro")
-                st.markdown("<h2>$79 <small>/mo</small></h2>", unsafe_allow_html=True)
-                st.markdown("- Advanced GIS Routing\n- Carbon Accounting\n- Real-Time IoT & MEIO")
-        with col_p3:
-            with st.container(border=True):
-                st.markdown("### Enterprise")
-                st.markdown("<h2>$199 <small>/mo</small></h2>", unsafe_allow_html=True)
-                st.markdown("- AI Copilot\n- FastAPI Gateway\n- Agentic Workflows & Ledger")
+        st.caption("Prices are in US dollars for 30 days. Each plan includes the one before it. The Research Pack is added to any plan.")
+        for _plan_row in (list(TIER_BENEFITS)[:3], list(TIER_BENEFITS)[3:]):
+            for _plan_column, _plan in zip(st.columns(3), _plan_row):
+                with _plan_column.container(border=True):
+                    st.markdown(f"### {_plan}")
+                    st.markdown(f"**{TIER_BENEFITS[_plan]['price']}**")
+                    st.markdown(TIER_BENEFITS[_plan]["pitch"])
                 
     elif mod == "AI Copilot":
-        from shoir_tier_capabilities import tier_allows
         if not tier_allows(tier_val, "Starter"):
             st.warning("🔒 AI Copilot is not included in this package.")
             _shoir_module_stop()
@@ -9991,7 +8378,9 @@ else:
         route_reason = "Manual module selection."
         if workflow_prompt and available_modules:
             routed_module, route_reason = recommend_module(workflow_prompt, available_modules, requested_module)
-            if routed_module != candidate_module and requested_module is None:
+            if routed_module is None:
+                st.info(route_reason)
+            elif routed_module != candidate_module and requested_module is None:
                 st.info(f"🤖 Auto-routing: **{routed_module}** · {route_reason}")
                 routed_tables = discover_visual_tables(routed_module)
                 if routed_tables and not upload_override:
@@ -10010,7 +8399,7 @@ else:
                 linked_knowledge_count = 0
             plan = build_workflow_plan(workflow_prompt, routed_module, source_df, linked_knowledge_count)
             st.markdown("### 🗺️ Proposed engineering workflow")
-            st.caption(f"Source: **{source_name}** · Module: **{routed_module}**")
+            st.caption(f"Source: **{source_name}** · Module: **{plan['module']}**")
             plan_df = pd.DataFrame([
                 {"Step": item["step"], "Status": item["status"], "What Copilot will do": item["detail"]}
                 for item in plan["steps"]
@@ -10032,7 +8421,7 @@ else:
                 type="primary",
                 use_container_width=True,
                 disabled=not approve,
-                key="copilot_orchestrator_run",
+                key="copilot_orchestrator_run_button",
             )
 
             if run_workflow:
@@ -10046,7 +8435,7 @@ else:
                             context={
                                 "customers": st.session_state.get("customers_list", []),
                                 "warehouses": st.session_state.get("warehouses_list", []),
-                                "milp_solver": cached_milp_optimization,
+                                "milp_solver": solve_network_for_copilot,
                                 "validate_network_inputs": validate_network_inputs,
                                 "knowledge_context": linked_knowledge,
                                 "knowledge_documents": linked_knowledge_count,
@@ -10070,17 +8459,21 @@ else:
                         "result_rows": len(run["result"]),
                         "analysis_type": run["analysis_meta"].get("type"),
                     }
+                    not_run = {
+                        "Compare scenarios": run["comparison"].empty,
+                        "Generate graph": run.get("figure") is None,
+                    }
                     for step in plan["steps"]:
                         log_copilot_action(
-                            routed_module,
+                            run["module"],
                             step["step"],
                             st.session_state.get("current_user", "unknown"),
                             requires_approval=False,
-                            status="Completed" if step["status"] != "Conditional" else "Completed",
+                            status="Not run" if not_run.get(step["step"]) else "Completed",
                             evidence=evidence,
                             run_id=run_id,
                         )
-                    benchmark_duration(routed_module, started_ns, st.session_state.get("current_user", "unknown"), len(source_df), event="copilot_orchestration")
+                    benchmark_duration(run["module"], started_ns, st.session_state.get("current_user", "unknown"), len(source_df), event="copilot_orchestration")
                     st.success(f"Workflow completed · **{run_id}**")
                 except Exception as exc:
                     st.error(f"Copilot workflow stopped safely before completion: {type(exc).__name__}: {exc}")
@@ -10298,7 +8691,7 @@ else:
                 # deterministic and uses the canonical tool registry + tier gate;
                 # it never executes a calculation merely because a user typed it.
                 with st.expander("🧭 Browse modules and engineering tools in your package", expanded=False):
-                    from shoir_tool_registry import TOOL_TARGETS, tier_allows_tool
+                    from shoir_tool_registry import find_tool, tier_allows_tool
 
                     _chat_current_tier = str(st.session_state.get("user_tier", tier_val))
                     _chat_module_query = st.text_input(
@@ -10306,21 +8699,12 @@ else:
                         key="copilot_chat_module_search",
                         placeholder="Try bottleneck, T025, OEE, simulation, inventory, quality...",
                     )
-                    _chat_query = _chat_module_query.strip().casefold()
-
-                    _chat_modules = sorted(
-                        str(item) for item in allowed_modules
-                        if str(item).strip() and _chat_query in str(item).casefold()
+                    _chat_modules = (
+                        find_modules(_chat_module_query, allowed_modules)
+                        if _chat_module_query.strip() else sorted(map(str, allowed_modules))
                     )
-                    _chat_tools = [
-                        item for item in TOOL_TARGETS
-                        if tier_allows_tool(_chat_current_tier, item["tool_id"])
-                        and _chat_query in " ".join((
-                            item["tool_id"], item["canonical_name"], item["workbench"],
-                            item["existing_module_or_route"], item["calculation_or_action"],
-                        )).casefold()
-                    ]
-                    _chat_tools.sort(key=lambda item: (item["workbench"], item["tool_id"]))
+                    # Best match first. Without a search this is the whole list, in registry order.
+                    _chat_tools = [item for item in find_tool(_chat_module_query) if tier_allows_tool(_chat_current_tier, item["tool_id"])]
 
                     st.caption(
                         f"{len(_chat_modules)} package-available module(s) · "
@@ -10339,8 +8723,7 @@ else:
                             key="copilot_chat_open_selected_module",
                         ):
                             if _chat_selected_module in allowed_modules:
-                                st.session_state["_shoir_requested_module"] = _chat_selected_module
-                                st.rerun()
+                                open_module(_chat_selected_module)
                     else:
                         st.info("No package-available module matches this search.")
 
@@ -10426,8 +8809,7 @@ else:
                                     use_container_width=True,
                                     key="copilot_chat_open_module_" + _active_chat_route["tool_id"],
                                 ):
-                                    st.session_state["_shoir_requested_module"] = _active_chat_route["module_name"]
-                                    st.rerun()
+                                    open_module(_active_chat_route["module_name"])
                             with _route_right:
                                 if st.button(
                                     f"Open {_active_chat_route['tool_id']} in Workbench",
@@ -10500,182 +8882,116 @@ else:
                 st.code(f"{type(exc).__name__}: {exc}")
 
     # =========================================================
-# CARBON ACCOUNTING & NET-ZERO STUDIO (Astonishing & Stunning)
+# CARBON ACCOUNTING
 # =========================================================
 if mod == "Carbon Accounting":
-    st.markdown("<h1 style='text-align: center; color: #1E3A8A;'>🌱 Enterprise Scope 1-3 Carbon Accounting & Net-Zero Studio</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #64748B;'>Quantify, simulate, and decarbonize your multi-tier supply chain footprint with GHG Protocol-compliant telemetry.</p>", unsafe_allow_html=True)
-    st.markdown("---")
+    st.header("🌱 Carbon Accounting (Scopes 1 to 3)")
+    st.markdown("Enter each activity with its emission factor. Emissions = amount x factor.")
+    st.caption("The table starts with sample data, including the factors. Before you report anything, replace them with your own amounts and with factors from a published source such as your national inventory, DEFRA or the EPA.")
 
-    carb_tab1, carb_tab2, carb_tab3 = st.tabs([
-        "📊 Emissions Dashboard & Breakdown", 
-        "🔄 Decarbonization Sandbox", 
-        "📋 ESG Audit & Compliance Hub"
-    ])
+    carbon_scopes = ["Scope 1", "Scope 2", "Scope 3"]
+    carbon_inputs = _editable_table(pd.DataFrame([
+        ["Scope 1", "Natural gas boilers", 250000.0, "kWh", 0.18, "Sample value", "2026-01-01"],
+        ["Scope 1", "Company diesel vehicles", 30000.0, "litre", 2.7, "Sample value", "2026-01-01"],
+        ["Scope 2", "Purchased electricity", 900000.0, "kWh", 0.55, "Sample value", "2026-01-01"],
+        ["Scope 3", "Contracted road freight", 1200000.0, "tonne-km", 0.1, "Sample value", "2026-01-01"],
+        ["Scope 3", "Purchased steel", 150.0, "tonne", 1900.0, "Sample value", "2026-01-01"],
+    ], columns=["Scope", "Activity", "Amount", "Unit", "Factor (kg CO2e per unit)", "Factor source", "Factor date"]), "carbon_activities",
+        column_config={"Scope": st.column_config.SelectboxColumn(options=carbon_scopes, required=True),
+                       "Factor date": st.column_config.TextColumn(help="YYYY-MM-DD")})
 
-    with carb_tab1:
-        col_c1, col_c2, col_c3, col_c4 = st.columns(4)
-        col_c1.metric("Total GHG Footprint", "1,420.5 MT", delta="-4.2% YoY", delta_color="inverse")
-        col_c2.metric("Scope 1 (Direct)", "185.2 MT", delta="-1.5%", delta_color="inverse")
-        col_c3.metric("Scope 2 (Energy)", "345.0 MT", delta="-6.8%", delta_color="inverse")
-        col_c4.metric("Scope 3 (Supply)", "890.3 MT", delta="-3.1%", delta_color="inverse")
+    try:
+        carbon_result = calc.emissions_table(carbon_inputs.to_dict("records"))
+    except ValueError as exc:
+        carbon_result = None
+        st.session_state.pop("carbon_latest_df", None)
+        st.error(f"No total is shown yet. {exc}")
 
-        st.markdown("---")
-        col_g1, col_g2 = st.columns([2, 1], gap="large")
+    if carbon_result is not None:
+        st.session_state["carbon_latest_df"] = carbon_result.copy(deep=True)
+        carb_tab1, carb_tab2, carb_tab3 = st.tabs(["📊 Emissions", "🔄 Reduction Scenario", "📋 Export"])
+        carbon_total = carbon_result["Emissions (t CO2e)"].sum()
 
-        with col_g1:
-            st.subheader("📈 Detailed Scope Breakdown by Category")
-            carbon_data = pd.DataFrame({
-                "Category": ["Purchased Goods", "Upstream Transport", "Downstream Transport", "Fuel & Energy", "Capital Goods", "Operational Waste"],
-                "Emissions (MT CO2e)": [620.4, 210.0, 275.0, 129.7, 140.1, 45.3],
-                "Scope Tier": ["Scope 3", "Scope 3", "Scope 3", "Scope 2", "Scope 3", "Scope 3"]
-            })
-            st.session_state["carbon_latest_df"] = carbon_data.copy(deep=True)
+        with carb_tab1:
+            by_scope = carbon_result.groupby("Scope")["Emissions (t CO2e)"].sum()
+            carbon_columns = st.columns(4)
+            carbon_columns[0].metric("Total Emissions", f"{carbon_total:,.1f} t CO2e")
+            for column, scope in zip(carbon_columns[1:], carbon_scopes):
+                column.metric(scope, f"{by_scope.get(scope, 0.0):,.1f} t CO2e")
+
             fig_carbon = px.bar(
-                carbon_data, x="Category", y="Emissions (MT CO2e)", color="Scope Tier",
+                carbon_result, x="Activity", y="Emissions (t CO2e)", color="Scope",
                 color_discrete_map={"Scope 1": "#EF4444", "Scope 2": "#F59E0B", "Scope 3": "#3B82F6"},
-                template="plotly_white"
+                title="Emissions by Activity", template="plotly_white"
             )
-            fig_carbon.update_layout(margin=dict(t=20, b=20, l=20, r=20), height=380)
             st.plotly_chart(fig_carbon, use_container_width=True)
+            if carbon_total > 0:
+                largest_source = carbon_result.loc[carbon_result["Emissions (t CO2e)"].idxmax()]
+                st.info(f"Largest source: {largest_source['Activity']}, {100 * largest_source['Emissions (t CO2e)'] / carbon_total:.1f}% of the total.")
 
-        with col_g2:
-            st.subheader("🎯 Net-Zero Targets")
-            st.markdown("Progress toward 2030 Science Based Targets (SBTi):")
-            st.progress(0.68, text="68% Reduction Milestone Achieved")
-            st.markdown("---")
-            st.markdown("##### **Top Emission Hotspot**")
-            st.error("🚨 **Purchased Goods & Services** account for 43.6% of total enterprise emissions.")
-            st.info("💡 **Recommendation:** Onboard Tier-1 suppliers onto the AEGIS Green Supplier portal.")
+        with carb_tab2:
+            st.markdown("Enter the cut you expect for each activity. The page applies your percentages. It does not predict whether they can be reached.")
+            reduction_table = st.data_editor(
+                carbon_result[["Scope", "Activity", "Emissions (t CO2e)"]].assign(**{"Expected cut (%)": 0.0}),
+                disabled=["Scope", "Activity", "Emissions (t CO2e)"], hide_index=True, use_container_width=True,
+                column_config={"Expected cut (%)": st.column_config.NumberColumn(min_value=0.0, max_value=100.0)},
+                key="carbon_cut_editor",
+            )
+            carbon_saved = (reduction_table["Emissions (t CO2e)"] * reduction_table["Expected cut (%)"].fillna(0) / 100).sum()
+            carbon_price = st.number_input("Carbon Price ($ per t CO2e)", 0.0, 1000.0, 0.0, 5.0, key="carbon_price", help="Leave at zero if you pay no carbon price.")
+            cut_col1, cut_col2 = st.columns(2)
+            cut_col1.metric("Emissions after the Cuts", f"{carbon_total - carbon_saved:,.1f} t CO2e", delta=f"{-carbon_saved:,.1f} t" if carbon_saved else None, delta_color="inverse")
+            cut_col2.metric("Carbon Cost Avoided", f"${carbon_saved * carbon_price:,.0f}")
 
-    with carb_tab2:
-        st.subheader("🔄 Supply Chain Decarbonization Scenario Sandbox")
-        st.markdown("Adjust strategic levers below to project forward-looking carbon mitigation:")
+        with carb_tab3:
+            st.markdown("This table is your own calculation. No outside body has checked it. For assurance, give it to an accredited verifier with your meter readings, invoices and factor sources.")
+            st.dataframe(carbon_result, use_container_width=True, hide_index=True)
+            st.download_button("📥 Download Emissions Table (CSV)", safe_csv(carbon_result, index=False).encode("utf-8"), "emissions_table.csv", "text/csv", use_container_width=True, key="carbon_csv_btn")
 
-        col_s1, col_s2 = st.columns(2)
-        with col_s1:
-            supplier_green_pct = st.slider("Tier-1 Supplier Renewable Energy Adoption (%)", 0, 100, 35)
-            modal_shift = st.slider("Freight Modal Shift (Road to Rail/EV) (%)", 0, 100, 20)
-        with col_s2:
-            packaging_reduction = st.slider("Circular Packaging Material Adoption (%)", 0, 100, 50)
-            energy_efficiency = st.slider("DC Energy Efficiency Upgrade (%)", 0, 100, 25)
-
-        # Dynamic simulation calculation
-        base_emissions = 1420.5
-        reduction = (supplier_green_pct * 0.25) + (modal_shift * 0.15) + (packaging_reduction * 0.10) + (energy_efficiency * 0.10)
-        projected_emissions = max(200.0, base_emissions * (1 - (reduction / 100)))
-        saved_carbon = base_emissions - projected_emissions
-
-        st.markdown("---")
-        m_res1, m_res2, m_res3 = st.columns(3)
-        m_res1.metric("Projected Footprint", f"{projected_emissions:.1f} MT", delta=f"-{saved_carbon:.1f} MT", delta_color="inverse")
-        m_res2.metric("Estimated Carbon Tax Savings", f"${saved_carbon * 75:,.0f}", delta="At $75/MT fee")
-        m_res3.metric("SBTi Alignment Status", "On Track", delta="Verified")
-
-        if st.button("💾 Save Decarbonization Simulation Policy", type="primary", use_container_width=True):
-            st.toast("Decarbonization strategy successfully committed to SQLite persistence engine!", icon="🌱")
-
-    with carb_tab3:
-        st.subheader("📋 ESG Audit Trail & Compliance Verification")
-        st.markdown("Review automated regulatory reporting logs aligned with GHG Protocol and ISO 14064 standards.")
-        
-        audit_df = pd.DataFrame({
-            "Audit ID": ["AUD-901", "AUD-902", "AUD-903", "AUD-904"],
-            "Scope Monitored": ["Scope 1 & 2", "Scope 3 (Upstream)", "Scope 3 (Downstream)", "Full Enterprise"],
-            "Verification Body": ["SGS Assurance", "DNV GL", "Bureau Veritas", "Internal AI Audit"],
-            "Compliance Status": ["Verified", "Verified", "Pending Review", "Passed"],
-            "Last Updated": ["2026-08-01", "2026-08-05", "2026-08-10", "2026-08-12"]
-        })
-        st.dataframe(audit_df, use_container_width=True)
-
-        if st.button("📥 Export GHG Protocol Full Disclosure Report", use_container_width=True):
-            st.toast("GHG Disclosure Report successfully generated and downloaded.", icon="📄")
-
-    # =========================================================
-# REAL-TIME IOT DIGITAL TWIN & EDGE STUDIO (Astonishing & Stunning)
+# =========================================================
+# IOT DIGITAL TWIN: a register of hand-entered readings, no device connection
 # =========================================================
 elif mod == "IoT Digital Twin":
-    st.markdown("<h1 style='text-align: center; color: #0284C7;'>🌐 Enterprise Real-Time IoT Digital Twin & Edge Fleet</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #64748B;'>Monitor, simulate, and command industrial sensor mesh nodes across distributed warehouse echelons.</p>", unsafe_allow_html=True)
-    st.markdown("---")
+    st.header("🌐 IoT Digital Twin: Sensor Register")
+    st.markdown("List your sensors, enter readings and see which ones are outside their limits.")
+    st.info(
+        "No sensor is connected to this page. It does not receive live readings and it cannot send commands to a device. "
+        "Enter readings by hand or paste them from your own system. Restart, calibrate and configure devices with the maker's own tool."
+    )
+    st.caption("The table starts with sample data.")
 
-    iot_tab1, iot_tab2, iot_tab3 = st.tabs([
-        "🌐 Node Network Topology & Health", 
-        "⚡ Live Telemetry Stream & Analytics", 
-        "🛠️ Edge Control & Remote Actuation"
-    ])
+    sensor_table = _editable_table(pd.DataFrame([
+        ["IOT-NODE-001", "WH Alpha, Zone A", "Temperature", 21.5, "C", 15.0, 25.0],
+        ["IOT-NODE-002", "WH Alpha, Zone B", "Vibration", 0.42, "g", 0.0, 1.0],
+        ["IOT-NODE-003", "WH Beta, Rack 12", "Power draw", 14.2, "kW", 0.0, 20.0],
+        ["IOT-NODE-004", "WH Beta, Cold Storage", "Temperature", -14.0, "C", -25.0, -18.0],
+        ["IOT-NODE-005", "WH Gamma, Hub", "Conveyor speed", 1.8, "m/s", 1.5, 2.2],
+    ], columns=["Sensor", "Location", "Measures", "Reading", "Unit", "Low limit", "High limit"]), "iot_sensor_register")
 
-    with iot_tab1:
-        col_i1, col_i2, col_i3, col_i4 = st.columns(4)
-        col_i1.metric("Active Sensor Nodes", "48 / 50", delta="+2 Online")
-        col_i2.metric("Network Uptime", "99.85%", delta="+0.04% vs SLA", delta_color="normal")
-        col_i3.metric("Avg Fleet Temperature", "22.4 °C", delta="-0.5 °C")
-        col_i4.metric("Anomaly Alerts", "0 Active", delta="All Clear", delta_color="inverse")
+    sensor_values = sensor_table[["Reading", "Low limit", "High limit"]].apply(pd.to_numeric, errors="coerce")
+    sensor_complete = sensor_values.notna().all(axis=1)
+    sensor_outside = sensor_complete & ((sensor_values["Reading"] < sensor_values["Low limit"]) | (sensor_values["Reading"] > sensor_values["High limit"]))
+    sensor_status = sensor_table.assign(Status=np.select([~sensor_complete, sensor_outside], ["Reading or limit missing", "Outside limits"], "Within limits"))
 
-        st.markdown("---")
-        st.subheader("🗺️ Warehouse Echelon Mesh Mapping")
-        
-        node_mesh_df = pd.DataFrame({
-            "Node ID": ["IOT-NODE-001", "IOT-NODE-002", "IOT-NODE-003", "IOT-NODE-004", "IOT-NODE-005"],
-            "Zone Location": ["WH Alpha - Zone A", "WH Alpha - Zone B", "WH Beta - Rack 12", "WH Beta - Cold Storage", "WH Gamma - Hub"],
-            "Sensor Type": ["Ambient Temp/Humidity", "Vibration & Shock", "Power Draw Meter", "Cryo Temperature", "Conveyor Speed Optic"],
-            "Status": ["🟢 Optimal", "🟢 Optimal", "🟢 Optimal", "🟡 Warning", "🟢 Optimal"],
-            "Battery / Signal": ["98% / -52 dBm", "92% / -64 dBm", "100% (Mains)", "84% / -71 dBm", "95% / -49 dBm"]
-        })
-        st.dataframe(node_mesh_df, use_container_width=True)
+    col_i1, col_i2, col_i3 = st.columns(3)
+    col_i1.metric("Sensors Listed", len(sensor_table))
+    col_i2.metric("Outside Limits", int(sensor_outside.sum()))
+    col_i3.metric("Reading or Limit Missing", int((~sensor_complete).sum()))
+    st.dataframe(sensor_status, use_container_width=True, hide_index=True)
+    st.download_button("📥 Download Sensor Table (CSV)", safe_csv(sensor_status, index=False).encode("utf-8"), "sensor_register.csv", "text/csv", key="iot_register_csv_btn")
 
-    with iot_tab2:
-        st.subheader("⚡ Live Sensor Telemetry Stream Simulation")
-        st.markdown("Query live telemetry packets streaming directly from the edge gateway mesh.")
-
-        col_b1, col_b2 = st.columns([1, 3])
-        with col_b1:
-            poll_clicked = st.button("📡 Poll Live IoT Stream", type="primary", use_container_width=True)
-            auto_refresh = st.checkbox("Enable Continuous Polling (1s)")
-
-        if poll_clicked or auto_refresh:
-            sensor_stream = pd.DataFrame({
-                "Sensor ID": [f"IOT-NODE-{i:03d}" for i in range(1, 8)],
-                "Location": ["WH Alpha", "WH Alpha", "WH Beta", "WH Beta", "WH Gamma", "WH Gamma", "WH Delta"],
-                "Metric": ["Temperature (°C)", "Humidity (%)", "Vibration (g)", "Power Draw (kW)", "Speed (m/s)", "Pressure (bar)", "Status"],
-                "Value": [21.5, 41.0, 0.42, 14.2, 1.8, 4.5, "Normal"],
-                "Timestamp": ["17:38:02", "17:38:02", "17:38:02", "17:38:02", "17:38:02", "17:38:02", "17:38:02"]
-            })
-            st.success("Telemetry pipeline synchronized with MQTT Broker successfully.")
-            st.dataframe(sensor_stream, use_container_width=True)
-
-            # Quick Telemetry Chart
-            chart_data = pd.DataFrame({
-                "Sensor": [f"IOT-NODE-00{i}" for i in range(1, 6)],
-                "Load/Power": [14.2, 12.8, 16.5, 11.0, 15.4]
-            })
-            fig_iot = px.bar(chart_data, x="Sensor", y="Load/Power", title="Active Power Draw Telemetry (kW)", template="plotly_white")
-            st.plotly_chart(fig_iot, use_container_width=True)
-        else:
-            st.info("Click the button above to capture real-time telemetry packets from the sensor mesh.")
-
-    with iot_tab3:
-        st.subheader("🛠️ Edge Device Control & Command Dispatch")
-        st.markdown("Send remote configuration commands, reboot edge nodes, or adjust sampling frequencies.")
-
-        target_node = st.selectbox("Select Target Node for Command", ["IOT-NODE-001 (WH Alpha)", "IOT-NODE-002 (WH Alpha)", "IOT-NODE-003 (WH Beta)", "IOT-NODE-004 (WH Cold Storage)"])
-        cmd_action = st.selectbox("Select Action / Command", ["Reboot Edge Firmware", "Calibrate Sensor Offset", "Increase Sampling Frequency (10Hz)", "Put into Low-Power Sleep Mode"])
-
-        if st.button("🚀 Dispatch Command to Edge Node", type="primary", use_container_width=True):
-            st.toast(f"Command '{cmd_action}' successfully transmitted to {target_node} via secure TLS tunnel!", icon="🛰️")
-
-    # =========================================================
-# MIXED-INTEGER LINEAR PROGRAMMING (MILP) SOLVER STUDIO (Astonishing & Stunning)
+# =========================================================
+# WAREHOUSE ASSIGNMENT OPTIMIZER (MILP)
 # =========================================================
 elif mod == "MILP Solvers":
-    st.markdown("<h1 style='text-align: center; color: #1E3ABA;'>⚡ Advanced MILP Supply Chain Optimization Studio</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #6474BB;'>Solve complex facility location, routing, and multi-echelon network allocation problems using PuLP mathematical programming.</p>", unsafe_allow_html=True)
+    st.markdown("<h1 style='text-align: center; color: #1E3ABA;'>⚡ Warehouse Assignment Optimizer (MILP)</h1>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: #6474BB;'>Choose which warehouses to open and which one serves each customer, within capacity. Each customer is served by one warehouse.</p>", unsafe_allow_html=True)
     st.markdown("---")
 
     milp_tab1, milp_tab2, milp_tab3 = st.tabs([
         "📦 Network Demand & Warehouse Config",
-        "⚙️ Optimization Weights & Solver Engine",
-        "📊 Optimal Allocation & Executive Report"
+        "⚙️ Weights & Rates",
+        "📊 Results"
     ])
 
     with milp_tab1:
@@ -10690,24 +9006,27 @@ elif mod == "MILP Solvers":
             st.dataframe(wh_display_df, use_container_width=True)
         
         st.markdown("---")
-        run_solver = st.button("🚀 Execute High-Precision MILP Solver", type="primary", use_container_width=True, key="run_milp_solver_btn_tab1")
+        run_solver = st.button("🚀 Solve", type="primary", use_container_width=True, key="run_milp_solver_btn_tab1")
         if run_solver:
-            st.toast("MILP Solver dispatched successfully! Check Tab 3 for results.", icon="🚀")
+            st.session_state["milp_show_results"] = True
+            st.info("Open the Results tab. It updates when you change the data, weights or rates.")
 
     with milp_tab2:
-        st.subheader("🎯 Objective Function Weight Configuration")
-        st.markdown("Fine-tune the multi-objective optimization balance between financial expenditures and environmental impact.")
-        
+        st.subheader("🎯 Weights and Rates")
+        st.markdown("Dollars and kilograms cannot be added, so cost and carbon are each compared with the lowest value they can reach on their own. With equal weights, 1% above the lowest cost counts the same as 1% above the lowest emissions.")
+
         col_w1, col_w2 = st.columns(2)
         with col_w1:
-            w_cost = st.slider("Financial Cost Weight ($)", 0.0, 1.0, 0.5, help="Weight assigned to minimizing total operational shipping and facility fixed costs.")
+            w_cost = st.slider("Cost Weight", 0.0, 1.0, 0.5, help="Weight on fixed warehouse cost plus transport cost.")
+            cost_rate = st.number_input("Transport Cost ($ per unit-km)", 0.0, 1000.0, 1.25, 0.05, key="milp_cost_per_unit_km")
         with col_w2:
-            w_carbon = st.slider("Carbon Emissions Weight (CO2e)", 0.0, 1.0, 0.3, help="Weight assigned to minimizing greenhouse gas emissions across network routing.", key="exec_mlp_solver_main")
+            w_carbon = st.slider("Carbon Weight", 0.0, 1.0, 0.3, help="Weight on transport emissions.", key="exec_mlp_solver_main")
+            carbon_rate = st.number_input("Emission Factor (kg CO2e per unit-km)", 0.0, 100.0, 0.22, 0.01, key="milp_kg_per_unit_km", help="A sample value. Replace it with a factor for your vehicle and load.")
 
     with milp_tab3:
-        st.subheader("📊 Optimization Results & Facility Allocation")
+        st.subheader("📊 Results")
         
-        if run_solver or st.session_state.get("sample_data_loaded", False):
+        if st.session_state.get("milp_show_results") or st.session_state.get("sample_data_loaded", False):
             is_valid, msg = validate_network_inputs(cust_df.to_dict('records'), st.session_state.warehouses_list)
             if not is_valid:
                 st.error(f"Validation Error: {msg}")
@@ -10715,20 +9034,32 @@ elif mod == "MILP Solvers":
                 customers_tuple = tuple(tuple(sorted(d.items())) for d in cust_df.to_dict('records'))
                 warehouses_tuple = tuple(tuple(sorted(w.items())) for w in st.session_state.warehouses_list)
                 
-                with st.spinner("Executing PuLP Branch-and-Cut Optimization Algorithm..."):
-                    status, total_cost_val, total_carbon_val, hav_data = cached_milp_optimization(customers_tuple, warehouses_tuple, w_cost, w_carbon)
-                
-                if status == 'Optimal':
-                    st.success("✨ Optimal Supply Chain Network Configuration Achieved!")
-                    
+                try:
+                    with st.spinner("Solving..."):
+                        plan = cached_milp_plan(customers_tuple, warehouses_tuple, w_cost, w_carbon, cost_rate, carbon_rate)
+                except ValueError as exc:
+                    plan = None
+                    st.error(str(exc))
+
+                if plan is not None and plan["total_cost"] is None:
+                    st.error(NO_NETWORK_PLAN[plan["status"]])
+                elif plan is not None:
+                    status, total_cost_val, total_carbon_val = plan["status"], plan["total_cost"], plan["total_carbon_kg"]
+                    if status == "Optimal":
+                        st.success("Solved. The solver proved that no other plan scores better with these weights.")
+                    else:
+                        st.warning("This is the best plan found within the time limit. It is not proven to be the best possible.")
+
                     res_metric1, res_metric2, res_metric3 = st.columns(3)
-                    res_metric1.metric("Minimum Total Cost", f"${total_cost_val:,.2f}", delta="Optimized", delta_color="inverse")
-                    res_metric2.metric("Total Carbon Impact", f"{total_carbon_val:,.1f} MT", delta="Green Aligned", delta_color="inverse")
-                    res_metric3.metric("Solver Status", status, delta="Converged")
-                    
+                    extra_cost = total_cost_val - plan["minimum_cost"]
+                    res_metric1.metric("Total Cost of This Plan", f"${total_cost_val:,.2f}", delta=f"${extra_cost:,.2f} above the lowest cost" if extra_cost > 0.005 else "The lowest possible cost" if status == "Optimal" else "The lowest cost found", delta_color="off")
+                    res_metric2.metric("Transport Emissions", f"{total_carbon_val:,.1f} kg CO2e")
+                    res_metric3.metric("Warehouses Open", f"{len(plan['warehouses_open'])} of {len(warehouses_tuple)}", delta=", ".join(plan["warehouses_open"]), delta_color="off")
+                    st.caption(f"Cost = fixed cost of open warehouses + great-circle km x demand x ${cost_rate:g}. Emissions = km x demand x {carbon_rate:g} kg CO2e. Road distances are longer.")
+
                     st.markdown("---")
-                    st.markdown("##### **Optimal Warehouse-to-Customer Allocation Matrix**")
-                    raw_res_df = pd.DataFrame(hav_data)
+                    st.markdown("##### **Which Warehouse Serves Each Customer**")
+                    raw_res_df = pd.DataFrame(plan["rows"])
                     # Hand exact solver evidence to the universal visualization
                     # layer instead of keeping it local to the MILP tab.
                     st.session_state["milp_result_df"] = raw_res_df.copy(deep=True)
@@ -10739,93 +9070,40 @@ elif mod == "MILP Solvers":
                         "Allocation Rows": int(len(raw_res_df)),
                     }])
 
-                    if not raw_res_df.empty:
-                        # --- BULLETPROOF DATA NORMALIZER FOR PLOTTING ---
-                        res_df = raw_res_df.copy()
-                        if not {"Customer", "Warehouse", "Quantity"}.issubset(res_df.columns):
-                            if "Customer" in res_df.columns:
-                                id_vars_list = ["Customer"]
-                            elif res_df.index.name in ["Customer", None] and not isinstance(res_df.index, pd.RangeIndex):
-                                res_df = res_df.reset_index()
-                                id_vars_list = [res_df.columns[0]]
-                            else:
-                                res_df = res_df.reset_index(drop=True)
-                                id_vars_list = [res_df.columns[0]]
-                            
-                            val_vars_list = [c for c in res_df.columns if c not in id_vars_list]
-                            if val_vars_list:
-                                res_df = res_df.melt(id_vars=id_vars_list, value_vars=val_vars_list, var_name="Warehouse", value_name="Quantity")
-                                res_df.columns = ["Customer", "Warehouse", "Quantity"]
-                        
-                        # Clean numeric values
-                        res_df["Quantity"] = pd.to_numeric(res_df["Quantity"], errors="coerce").fillna(0)
-                        res_df = res_df[res_df["Quantity"] > 0]  # Filter out zero allocations for clean charts
-                        st.session_state["milp_allocation_flow_df"] = res_df.copy(deep=True)
+                    flow_df = raw_res_df[raw_res_df["Demand"] > 0].rename(columns={"Assigned Warehouse": "Warehouse", "Demand": "Quantity"})[["Customer", "Warehouse", "Quantity"]]
+                    st.session_state["milp_allocation_flow_df"] = flow_df
+                    st.dataframe(raw_res_df, use_container_width=True, hide_index=True)
 
-                        st.dataframe(raw_res_df, use_container_width=True)
-                        
+                    if not flow_df.empty:
                         st.markdown("---")
-                        st.markdown("##### **📊 Interactive Allocation & Flow Visualization**")
-                        
-                        if not res_df.empty:
-                            fig_milp = px.bar(
-                                res_df, 
-                                x="Customer", 
-                                y="Quantity", 
-                                color="Warehouse",
-                                barmode="group",
-                                title="Allocation Flow Volume by Customer & Facility", 
-                                template="plotly_white",
-                                color_discrete_sequence=px.colors.qualitative.Bold
-                            )
-                            fig_milp.update_layout(
-                                xaxis_title="Customer Node",
-                                yaxis_title="Allocated Volume (Units)",
-                                title_font=dict(size=18, family="sans-serif", color="#1E3ABA"),
-                                legend_title="Fulfillment Facility"
-                            )
-                            st.plotly_chart(fig_milp, use_container_width=True)
-                            
-                            fig_pie = px.pie(
-                                res_df, 
-                                names="Warehouse", 
-                                values="Quantity", 
-                                title="Total Volume Distribution Across Facilities",
-                                hole=0.4,
-                                template="plotly_white",
-                                color_discrete_sequence=px.colors.qualitative.Pastel
-                            )
-                            fig_pie.update_layout(title_font=dict(size=18, family="sans-serif", color="#1E3ABA"))
-                            st.plotly_chart(fig_pie, use_container_width=True)
-                        else:
-                            st.info("No active non-zero flow volumes found to plot.")
-                    else:
-                        st.warning("Optimization completed, but allocation matrix data is empty.")
-                    
-                    st.markdown("---")
-                    st.markdown("### 📄 Export Executive Package")
-                    col_exp1, col_exp2 = st.columns(2)
-                    with col_exp1:
-                        csv_data = raw_res_df.to_csv(index=False).encode('utf-8')
-                        st.download_button(
-                            label="📥 Download CSV Cost Breakdown",
-                            data=csv_data,
-                            file_name="milp_optimization_report.csv",
-                            mime="text/csv",
-                            use_container_width=True,
-                            key="download_csv_cost_breakdown"
+                        fig_milp = px.bar(
+                            flow_df, x="Customer", y="Quantity", color="Warehouse",
+                            title="Demand Served by Each Warehouse", template="plotly_white",
+                            labels={"Quantity": "Demand (units)"}, color_discrete_sequence=px.colors.qualitative.Bold,
                         )
-                    with col_exp2:
-                        if st.button("📄 Generate Executive PDF Summary", use_container_width=True, key="generate_pdf_summary_btn"):
-                            st.toast("Executive PDF Report compiled successfully!", icon="🖨️")
-                else:
-                    st.warning(f"Solver terminated with status: {status}. Please review network constraints or demand feasibility in Tab 1.")
+                        st.plotly_chart(fig_milp, use_container_width=True)
+                        fig_pie = px.pie(
+                            flow_df, names="Warehouse", values="Quantity", hole=0.4,
+                            title="Share of Demand by Warehouse", template="plotly_white",
+                            color_discrete_sequence=px.colors.qualitative.Pastel,
+                        )
+                        st.plotly_chart(fig_pie, use_container_width=True)
+
+                    st.markdown("---")
+                    st.download_button(
+                        label="📥 Download Plan (CSV)",
+                        data=safe_csv(raw_res_df, index=False).encode('utf-8'),
+                        file_name="milp_optimization_report.csv",
+                        mime="text/csv",
+                        use_container_width=True,
+                        key="download_csv_cost_breakdown"
+                    )
         else:
-            st.info("👈 Click **'Execute High-Precision MILP Solver'** in Tab 1 to solve the network model.")
+            st.info("Select **Solve** in the first tab.")
 
 if mod == "Inventory Playback":
-    st.markdown("<h1 style='text-align: center; color: #1E3ABA;'>📈 Real-Time Stochastic Inventory Simulation & Playback</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #6474BB;'>Simulate multi-echelon inventory depletion, replenishment cycles, safety stock violations, and service levels over a dynamic time horizon.</p>", unsafe_allow_html=True)
+    st.markdown("<h1 style='text-align: center; color: #1E3ABA;'>📈 Stochastic Inventory Simulation & Playback</h1>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: #6474BB;'>Simulate daily stock, orders and shortages for one item at one location under a reorder-point policy.</p>", unsafe_allow_html=True)
     st.markdown("---")
 
     # Simulation Parameter Controls in Columns
@@ -10845,65 +9123,41 @@ if mod == "Inventory Playback":
         reorder_point = st.slider("Reorder Point (ROP)", 100, 500, 250, key="inv_rop")
     with col_p6:
         replenish_qty = st.slider("Replenishment Batch Size", 200, 1000, 500, key="inv_replen_qty")
+    col_p7, col_p8, col_p9 = st.columns(3)
+    with col_p7:
+        demand_sd = st.number_input("Daily Demand Standard Deviation", 0.0, 100.0, 4.0, 0.5, key="inv_demand_sd")
+    with col_p8:
+        lead_time_days = st.number_input("Lead Time (Days)", 1, 60, 3, key="inv_lead_time")
+    with col_p9:
+        playback_seed = st.number_input("Random Seed", 0, 999999, 42, key="inv_seed", help="The same seed and inputs give the same run. Change it to see another possible run.")
 
     st.markdown("---")
 
-    # Run Simulation Engine
-    import random
-    days_list = []
-    stock_list = []
-    demand_list = []
-    replenishment_list = []
-    stockout_events = 0
-    
-    current_inv = initial_stock
-    lead_time_counter = 0
-    pending_replenishment = 0
-
-    for day in range(1, sim_days + 1):
-        demand = max(5, int(random.gauss(daily_demand, 4)))
-        demand_list.append(demand)
-        
-        replenished = 0
-        if lead_time_counter > 0:
-            lead_time_counter -= 1
-            if lead_time_counter == 0:
-                current_inv += pending_replenishment
-                replenished = pending_replenishment
-                pending_replenishment = 0
-        
-        current_inv -= demand
-        
-        if current_inv < 0:
-            stockout_events += 1
-            current_inv = 0
-            
-        if current_inv <= reorder_point and lead_time_counter == 0:
-            lead_time_counter = 3
-            pending_replenishment = replenish_qty
-            
-        days_list.append(f"Day {day}")
-        stock_list.append(current_inv)
-        replenishment_list.append(replenished)
-
+    stock_run = calc.simulate_reorder_point_stock(
+        sim_days, initial_stock, daily_demand, demand_sd, reorder_point, replenish_qty, lead_time_days, playback_seed,
+    )
     sim_df = pd.DataFrame({
-        "Day": [f"Day {i}" for i in range(1, sim_days + 1)],
-        "Day_Num": list(range(1, sim_days + 1)),
-        "Inventory Level": stock_list,
-        "Daily Demand": demand_list,
-        "Replenishment Arrived": replenishment_list
+        "Day": "Day " + stock_run["Day"].astype(str),
+        "Day_Num": stock_run["Day"],
+        "Inventory Level": stock_run["Closing stock"],
+        "Daily Demand": stock_run["Demand"],
+        "Unmet Demand": stock_run["Demand"] - stock_run["Demand met"],
+        "Replenishment Arrived": stock_run["Order arrived"],
     })
 
     # Executive KPI Row
     m1, m2, m3, m4 = st.columns(4)
     min_stock = sim_df["Inventory Level"].min()
     final_stock = sim_df["Inventory Level"].iloc[-1]
-    service_level = max(0.0, 100.0 - (stockout_events / sim_days * 100.0))
+    stockout_days = int((sim_df["Unmet Demand"] > 0).sum())
+    total_demand_units = sim_df["Daily Demand"].sum()
+    fill_rate = 100.0 * (1 - sim_df["Unmet Demand"].sum() / total_demand_units) if total_demand_units else 100.0
 
-    m1.metric("📉 Minimum Stock Reached", f"{min_stock} Units", delta="Critical Mark" if min_stock <= safety_stock else "Safe", delta_color="inverse" if min_stock <= safety_stock else "normal")
-    m2.metric("⚠️ Stockout Incidents", f"{stockout_events} Days", delta="Zero Defect" if stockout_events == 0 else f"{stockout_events} Breaches", delta_color="inverse" if stockout_events > 0 else "normal")
-    m3.metric("🎯 Estimated Service Level", f"{service_level:.1f}%", delta="Target > 95%")
-    m4.metric("📦 Ending Inventory", f"{final_stock} Units", delta="Healthy Balance")
+    m1.metric("📉 Minimum Stock Reached", f"{min_stock:,.0f} Units", delta="Below safety stock" if min_stock < safety_stock else "At or above safety stock", delta_color="off")
+    m2.metric("⚠️ Days with a Shortage", f"{stockout_days} of {sim_days}")
+    m3.metric("🎯 Demand Met from Stock", f"{fill_rate:.1f}%", delta="This simulated run", delta_color="off")
+    m4.metric("📦 Ending Inventory", f"{final_stock:,.0f} Units")
+    st.caption("One simulated run, not a forecast. Demand is normal, rounded to whole units and never below zero. Demand that cannot be met is lost.")
 
     st.markdown("---")
     st.markdown("##### **📊 Advanced Inventory Depletion & Safety Threshold Playback**")
@@ -10946,10 +9200,10 @@ if mod == "Inventory Playback":
 
     # Simulation Daily Log Table & Export
     st.markdown("---")
-    st.markdown("##### **📋 Daily Simulation Audit Log & Data Export**")
-    st.dataframe(sim_df[["Day", "Inventory Level", "Daily Demand", "Replenishment Arrived"]], use_container_width=True)
+    st.markdown("##### **📋 Simulated Days and Data Export**")
+    st.dataframe(sim_df[["Day", "Inventory Level", "Daily Demand", "Unmet Demand", "Replenishment Arrived"]], use_container_width=True)
 
-    csv_inv_data = sim_df.to_csv(index=False).encode('utf-8')
+    csv_inv_data = safe_csv(sim_df, index=False).encode('utf-8')
     st.download_button(
         label="📥 Download Inventory Simulation CSV",
         data=csv_inv_data,
@@ -10963,103 +9217,56 @@ if mod == "Inventory Playback":
 # MULTI-ECHELON INVENTORY OPTIMIZATION (MEIO) MATRIX MODULE (Fixed & Enhanced)
 # =========================================================
 if mod == "MEIO Matrix":
-    st.header("🌐 Multi-Echelon Inventory Optimization (MEIO)")
-    st.markdown("Optimize safety stock levels across your supply chain echelons using probabilistic demand algorithms and network inventory balancing.")
+    st.header("🌐 Safety Stock by Supply Chain Echelon (MEIO)")
+    st.markdown("Calculate the safety stock each node needs to cover demand variation over its own lead time: z x weekly demand standard deviation x square root of the lead time in weeks.")
+    st.info("Each echelon is sized on its own. This is not a joint multi-echelon optimization: it does not pool stock between tiers or minimize holding cost across the network.")
 
-    # Initialize session state data if not present
-    if "meio_data" not in st.session_state:
-        st.session_state.meio_data = [
-            {"Supply Chain Echelon": "Tier-2 Component Suppliers", "Nodes Count": 45, "Echelon Lead Time (wks)": 6.0, "Optimal Safety Stock / Node": 0},
-            {"Supply Chain Echelon": "Central Distribution Center (CDC)", "Nodes Count": 3, "Echelon Lead Time (wks)": 3.5, "Optimal Safety Stock / Node": 0},
-            {"Supply Chain Echelon": "Regional Warehouses", "Nodes Count": 12, "Echelon Lead Time (wks)": 2.0, "Optimal Safety Stock / Node": 0},
-            {"Supply Chain Echelon": "Local Fulfillment Nodes", "Nodes Count": 28, "Echelon Lead Time (wks)": 1.0, "Optimal Safety Stock / Node": 0}
-        ]
+    st.subheader("📋 Echelon Data")
+    st.caption("The table starts with sample data. Replace it with your own echelons, then select Calculate. Use the standard deviation of one node's demand per week.")
 
-    st.subheader("📋 Echelon Network Configuration Data Editor")
-    st.markdown("Modify node counts, lead times, or tiers directly in the interactive table below to recalculate network inventory buffers.")
-
-    df_input = pd.DataFrame(st.session_state.meio_data)
-    
-    # Guarantee all mandatory columns exist in the input dataframe
-    for col, default_val in [("Supply Chain Echelon", "Unknown"), ("Nodes Count", 1), ("Echelon Lead Time (wks)", 1.0), ("Optimal Safety Stock / Node", 0)]:
-        if col not in df_input.columns:
-            df_input[col] = default_val
-
-    edited_meio = st.data_editor(
-        df_input,
-        use_container_width=True,
-        num_rows="dynamic",
-        key="meio_interactive_editor"
-    )
-
-    if isinstance(edited_meio, pd.DataFrame):
-        st.session_state.meio_data = edited_meio.to_dict('records')
+    # A workspace saved by an earlier version has no demand column. Leave it blank for the user to fill in.
+    meio_columns = ["Supply Chain Echelon", "Nodes Count", "Echelon Lead Time (wks)", "Weekly Demand SD / Node"]
+    edited_meio = _editable_table(pd.DataFrame(st.session_state.meio_data).reindex(columns=meio_columns), "meio_echelons")
+    st.session_state.meio_data = edited_meio.to_dict("records")
+    meio_service = st.slider("Target service level per order cycle (%)", 50.0, 99.9, 95.0, 0.1, key="meio_service_level")
 
     # Action Button to run MEIO optimization
-    if st.button("🚀 Run MEIO Network Optimization", type="primary", key="run_meio_opt_btn"):
-        if "log_audit" in globals() and "current_user" in st.session_state:
-            try:
-                log_audit(st.session_state.current_user, "Executed MEIO Optimization")
-            except Exception:
-                pass
-
-        with st.spinner("Optimizing multi-echelon safety stock buffers and network holding costs..."):
-            optimized_results = []
-            for row in st.session_state.meio_data:
-                nodes = float(row.get("Nodes Count", 1))
-                lt = float(row.get("Echelon Lead Time (wks)", 1))
-                opt_ss = int(round(nodes * lt * 18.5 * math.sqrt(1.2)))
-                
-                # Construct a clean dictionary with explicit key preservation
-                clean_row = {
-                    "Supply Chain Echelon": row.get("Supply Chain Echelon", "Unknown"),
-                    "Nodes Count": int(nodes),
-                    "Echelon Lead Time (wks)": float(lt),
-                    "Optimal Safety Stock / Node": opt_ss
-                }
-                optimized_results.append(clean_row)
-            
-            st.session_state.meio_optimized_results = optimized_results
-
-        st.success("✨ MEIO network optimization successfully recalculated!")
+    if st.button("Calculate Safety Stock", type="primary", key="run_meio_opt_btn"):
+        try:
+            st.session_state.meio_safety_stock = {
+                "service_level": meio_service,
+                "rows": calc.echelon_safety_stock(st.session_state.meio_data, meio_service),
+            }
+            log_audit(st.session_state.current_user, "Calculated echelon safety stock")
+        except ValueError as exc:
+            st.session_state.pop("meio_safety_stock", None)
+            st.error(str(exc))
 
     # Display optimized results and visual analytics if available
-    if "meio_optimized_results" in st.session_state:
+    if "meio_safety_stock" in st.session_state:
         st.markdown("---")
-        st.subheader("📊 Optimized Echelon Buffer Allocation & Visual Analytics")
+        st.subheader("📊 Safety Stock Results")
 
-        res_df = pd.DataFrame(st.session_state.meio_optimized_results)
-
-        # Safety checks to ensure all required columns exist and prevent KeyErrors
-        if "Supply Chain Echelon" not in res_df.columns:
-            res_df["Supply Chain Echelon"] = [f"Echelon Node {i+1}" for i in range(len(res_df))]
-        if "Nodes Count" not in res_df.columns:
-            res_df["Nodes Count"] = 1
-        if "Echelon Lead Time (wks)" not in res_df.columns:
-            res_df["Echelon Lead Time (wks)"] = 1.0
-        if "Optimal Safety Stock / Node" not in res_df.columns:
-            res_df["Optimal Safety Stock / Node"] = 0
-
-        total_nodes = res_df["Nodes Count"].sum()
-        total_safety_stock = (res_df["Nodes Count"] * res_df["Optimal Safety Stock / Node"]).sum()
+        res_df = st.session_state.meio_safety_stock["rows"].round({"Safety Stock / Node": 1, "Safety Stock, all nodes": 1})
 
         m1, m2, m3 = st.columns(3)
-        m1.metric("Total Network Nodes", f"{total_nodes:,}", delta="Active Echelons")
-        m2.metric("Total System Safety Stock", f"{total_safety_stock:,} units", delta="Inventory Buffer")
-        m3.metric("Optimization Status", "Converged", delta="Optimal State", delta_color="normal")
+        m1.metric("Total Nodes", f"{res_df['Nodes Count'].sum():,}")
+        m2.metric("Safety Stock, all nodes", f"{res_df['Safety Stock, all nodes'].sum():,.0f} units")
+        m3.metric("Service Level Used", f"{st.session_state.meio_safety_stock['service_level']:.1f}%")
+        st.caption("Assumes normal, independent weekly demand and a fixed lead time.")
 
-        st.dataframe(res_df, use_container_width=True)
+        st.dataframe(res_df, use_container_width=True, hide_index=True)
 
         # Plotly Bar Chart with guaranteed column mapping
         fig_meio = px.bar(
             res_df,
             x="Supply Chain Echelon",
-            y="Optimal Safety Stock / Node",
+            y="Safety Stock / Node",
             color="Echelon Lead Time (wks)",
-            text="Optimal Safety Stock / Node",
-            title="<b>Optimal Safety Stock per Node Across Supply Chain Echelons</b>",
+            text="Safety Stock / Node",
+            title="<b>Safety Stock per Node by Echelon</b>",
             color_continuous_scale="Viridis",
-            labels={"Optimal Safety Stock / Node": "Safety Stock (Units)", "Supply Chain Echelon": "Echelon Tier"}
+            labels={"Safety Stock / Node": "Safety Stock (Units)", "Supply Chain Echelon": "Echelon Tier"}
         )
 
         fig_meio.update_traces(texttemplate='%{text} units', textposition='outside')
@@ -11074,11 +9281,11 @@ if mod == "MEIO Matrix":
 
         st.plotly_chart(fig_meio, use_container_width=True)
 
-        csv_meio = res_df.to_csv(index=False).encode('utf-8')
+        csv_meio = safe_csv(res_df, index=False).encode('utf-8')
         st.download_button(
-            label="📥 Download MEIO Optimization Report (CSV)",
+            label="📥 Download Safety Stock Table (CSV)",
             data=csv_meio,
-            file_name="meio_network_optimization_report.csv",
+            file_name="echelon_safety_stock.csv",
             mime="text/csv",
             key="download_meio_csv_btn"
         )
@@ -11107,7 +9314,7 @@ elif mod == "Slotting & Gantt":
     # ---------------------------------------------------------
     with slot_tab1:
         st.subheader("📋 SKU Velocity & Zone Slotting Matrix")
-        st.markdown("Edit inventory attributes directly in the table to evaluate real-time storage layout efficiency.")
+        st.markdown("Edit inventory attributes directly in the table to evaluate the storage layout.")
 
         # Use native st.data_editor for reliable, interactive data modification
         slot_df_input = pd.DataFrame(st.session_state.slotting_data)
@@ -11169,7 +9376,7 @@ elif mod == "Slotting & Gantt":
                 st.plotly_chart(fig_slot, use_container_width=True)
 
         # CSV Export for Slotting Report
-        csv_slot = slot_df.to_csv(index=False).encode('utf-8')
+        csv_slot = safe_csv(slot_df, index=False).encode('utf-8')
         st.download_button(
             label="📥 Download Slotting Optimization Report (CSV)",
             data=csv_slot,
@@ -11232,8 +9439,9 @@ elif mod == "Slotting & Gantt":
 # FLEET ROUTING & ACTIVE VEHICLES MANAGEMENT (Fixed & Enhanced)
 # =========================================================
 elif mod == "Fleet Routing":
-    st.header("🚚 Fleet Routing & Active Vehicles Management")
-    st.markdown("Monitor real-time telemetry, manage active dispatch units, and optimize regional logistics routes across distribution nodes.")
+    st.header("🚚 Fleet Routing & Vehicle List")
+    st.markdown("Keep a list of your vehicles, their capacity and status, and a map of your depots and hubs.")
+    st.caption("The first entries are sample data. You enter each status yourself: there is no live vehicle feed, and this module does not calculate routes.")
 
     # 1. Robust Session State Initialization
     if "fleet_list" not in st.session_state:
@@ -11268,9 +9476,9 @@ elif mod == "Fleet Routing":
     total_capacity = int(fleet_df["capacity"].sum()) if "capacity" in fleet_df.columns else 0
 
     m1, m2, m3 = st.columns(3)
-    m1.metric("Active Fleet Units", f"{total_vehicles} Vehicles", delta="Operational")
-    m2.metric("En Route / Dispatched", f"{en_route_count} Units", delta="Active Transit", delta_color="normal")
-    m3.metric("Total Fleet Capacity", f"{total_capacity:,} kg", delta="Cargo Volume")
+    m1.metric("Vehicles", f"{total_vehicles}")
+    m2.metric("En route", f"{en_route_count}")
+    m3.metric("Total capacity", f"{total_capacity:,} kg")
 
     st.markdown("---")
 
@@ -11278,7 +9486,7 @@ elif mod == "Fleet Routing":
     col_f1, col_f2 = st.columns([1.2, 1])
 
     with col_f1:
-        st.subheader("📋 Active Fleet Status & Quick Dispatch")
+        st.subheader("📋 Vehicle Status")
         st.dataframe(fleet_df, use_container_width=True)
 
         if not fleet_df.empty:
@@ -11293,7 +9501,7 @@ elif mod == "Fleet Routing":
                 st.rerun()
 
     with col_f2:
-        st.subheader("🗺️ Fleet GIS Telemetry Map")
+        st.subheader("🗺️ Depots and Hubs")
         if HAS_FOLIUM:
             # Create Dark Matter Folium Map centered around Riyadh
             m = folium.Map(location=[24.7136, 46.6753], zoom_start=11, tiles="CartoDB dark_matter")
@@ -11379,8 +9587,8 @@ elif mod == "Fleet Routing":
     # =====================================================================
 
 if mod == "Monte Carlo Sim":
-    st.header("🎲 Stochastic Monte Carlo Demand & Lead-Time Simulation")
-    st.markdown("Simulate thousands of demand scenarios with probabilistic modeling to stress-test safety stock thresholds against supply chain variability.")
+    st.header("🎲 Monte Carlo Simulation of Lead-Time Demand")
+    st.markdown("Simulate total demand over a fixed lead time to see how much stock covers it, and how often.")
 
     # Input controls organized cleanly in styled columns
     col_mc1, col_mc2 = st.columns(2)
@@ -11389,46 +9597,42 @@ if mod == "Monte Carlo Sim":
         mean_demand = st.number_input("Mean Daily Demand", value=150.0, step=5.0, key="mc_mean_demand")
     with col_mc2:
         std_demand = st.number_input("Demand Standard Deviation", value=25.0, step=1.0, key="mc_std_demand")
-        lead_time_days = st.number_input("Average Lead Time (Days)", value=4.0, step=0.5, key="mc_lead_time")
+        lead_time_days = st.number_input("Average Lead Time (Days)", value=4.0, step=0.5, key="mc_lead_time", help="Treated as fixed. If your lead time varies, real demand over it is more spread out than shown here.")
+    mc_seed = st.number_input("Random Seed", 0, 999999, 42, key="mc_seed", help="The same seed and inputs give the same result.")
 
-    # Run Simulation Action
     if st.button("Run Monte Carlo Simulation", type="primary", key="run_monte_carlo_btn"):
-        # Safely execute audit logging if available in globals and session state
-        if "log_audit" in globals() and "current_user" in st.session_state:
-            try:
-                log_audit(st.session_state.current_user, "Executed Monte Carlo Simulation")
-            except Exception:
-                pass
+        try:
+            st.session_state.mc_lead_time_run = {
+                "demand": calc.simulate_lead_time_demand(mean_demand, std_demand, lead_time_days, trials, mc_seed),
+                "exact_p95": calc.lead_time_demand_level(mean_demand, std_demand, lead_time_days, 95),
+                "inputs": f"{trials:,} trials, mean {mean_demand:g} and SD {std_demand:g} units a day, lead time {lead_time_days:g} days, seed {mc_seed}",
+            }
+            log_audit(st.session_state.current_user, "Executed Monte Carlo Simulation")
+        except ValueError as exc:
+            st.session_state.pop("mc_lead_time_run", None)
+            st.error(str(exc))
 
-        with st.spinner("Running Monte Carlo stochastic trials & computing probability distributions..."):
-            # Run simulation
-            simulated_demands = np.random.normal(mean_demand, std_demand, trials) * lead_time_days
-            simulated_demands = np.clip(simulated_demands, 0, None)
+    if "mc_lead_time_run" in st.session_state:
+        simulated_demands = st.session_state.mc_lead_time_run["demand"]
+        p95, p99 = np.percentile(simulated_demands, 95), np.percentile(simulated_demands, 99)
+        mean_val, std_val = np.mean(simulated_demands), np.std(simulated_demands, ddof=1)
+        st.caption(f"Simulated: {st.session_state.mc_lead_time_run['inputs']}.")
 
-            # Calculate statistical parameters
-            p95 = np.percentile(simulated_demands, 95)
-            p99 = np.percentile(simulated_demands, 99)
-            mean_val = np.mean(simulated_demands)
-            std_val = np.std(simulated_demands)
-
-        st.success(f"Successfully executed {trials:,} stochastic trial scenarios!")
-
-        # Visual Executive Metrics Cards
         m_col1, m_col2, m_col3, m_col4 = st.columns(4)
-        m_col1.metric("Expected Total Demand", f"{mean_val:.1f} units", delta="Mean Baseline")
-        m_col2.metric("Demand Variability (Std)", f"±{std_val:.1f} units", delta="Volatility")
-        m_col3.metric("95th Percentile (Safety)", f"{p95:.1f} units", delta="Recommended Stock", delta_color="inverse")
-        m_col4.metric("99th Percentile (Risk)", f"{p99:.1f} units", delta="Extreme Tail Buffer", delta_color="inverse")
+        m_col1.metric("Mean Demand over Lead Time", f"{mean_val:,.1f} units")
+        m_col2.metric("Standard Deviation", f"{std_val:,.1f} units")
+        m_col3.metric("Reorder Point for 95% Cover", f"{p95:,.1f} units", delta=f"Safety stock {p95 - mean_val:,.1f}", delta_color="off")
+        m_col4.metric("Reorder Point for 99% Cover", f"{p99:,.1f} units", delta=f"Safety stock {p99 - mean_val:,.1f}", delta_color="off")
+        st.caption(f"Daily demand is treated as normal and independent, so the spread grows with the square root of the lead time. The exact 95% value under those assumptions is {st.session_state.mc_lead_time_run['exact_p95']:,.1f} units.")
 
         st.markdown("---")
 
-        # Stunning Plotly Histogram with Marginal Box and Threshold Lines
         fig_mc = px.histogram(
             x=simulated_demands,
             nbins=60,
             marginal="box", 
             color_discrete_sequence=["#1f77b4"],
-            title=f"<b>Lead-Time Demand Probability Distribution ({trials:,} Scenarios)</b>",
+            title=f"<b>Simulated Demand over the Lead Time ({len(simulated_demands):,} trials)</b>",
             labels={"x": "Total Demand over Lead Time (Units)", "y": "Frequency Count"}
         )
 
@@ -11450,7 +9654,7 @@ if mod == "Monte Carlo Sim":
 
         # Download option for the simulation dataset
         sim_df = pd.DataFrame({"Simulated_Demand_Units": simulated_demands})
-        csv_data = sim_df.to_csv(index=False).encode('utf-8')
+        csv_data = safe_csv(sim_df, index=False).encode('utf-8')
         st.download_button(
             label="📥 Download Full Monte Carlo Simulation Dataset (CSV)",
             data=csv_data,
@@ -11463,13 +9667,15 @@ if mod == "Monte Carlo Sim":
 # INTERACTIVE WAREHOUSE HEATMAP & PICK-PATH GRID (Fixed & Enhanced)
 # =========================================================
 elif mod == "Warehouse Heatmap":
-    st.header("🗄️ Interactive Warehouse Heatmap & Pick-Path Grid")
-    st.markdown("Visualizing pick frequency and travel density across warehouse storage aisles to minimize picker travel fatigue and congestion.")
+    st.header("🗄️ Warehouse Pick Heatmap")
+    st.markdown("See which aisles and racks take the most picks. The grid starts with simulated picks. Type or paste your own counts over them for a real picture.")
 
     # Control panel for customizing heatmap simulation parameters
-    h_col1, h_col2 = st.columns(2)
+    h_col1, h_col2, h_col3 = st.columns(3)
     with h_col1:
-        lam_val = st.slider("Simulated Pick Intensity (Lambda)", 5, 40, 18, 1, key="wh_lambda_slider")
+        lam_val = st.slider("Mean Simulated Picks per Location", 5, 40, 18, 1, key="wh_lambda_slider")
+    with h_col3:
+        heat_seed = st.number_input("Random Seed", 0, 999999, 42, key="wh_heat_seed")
     with h_col2:
         color_theme = st.selectbox("Heatmap Color Theme", ["Viridis", "Plasma", "Turbo", "Cividis", "Inferno"], key="wh_color_theme")
 
@@ -11480,25 +9686,20 @@ elif mod == "Warehouse Heatmap":
         except Exception:
             pass
 
-    with st.spinner("Generating spatial pick-path grid and computing congestion density matrix..."):
-        # Generate grid data
-        grid_x = np.repeat(np.arange(10), 10)
-        grid_y = np.tile(np.arange(10), 10)
-        pick_intensity = np.random.poisson(lam=lam_val, size=100)
-        grid_df = pd.DataFrame({"Aisle": grid_x, "Rack Level": grid_y, "Pick Intensity": pick_intensity})
+    simulated_picks = np.random.default_rng(int(heat_seed)).poisson(lam=lam_val, size=(10, 10))
+    pivot_df = st.data_editor(
+        pd.DataFrame(simulated_picks, index=[f"Rack {i}" for i in range(10)], columns=[f"Aisle {i}" for i in range(10)]),
+        use_container_width=True, key=f"wh_pick_grid_{lam_val}_{heat_seed}",
+    ).apply(pd.to_numeric, errors="coerce").fillna(0)
+    picks_are_simulated = bool((pivot_df.to_numpy() == simulated_picks).all())
+    data_note = "Simulated picks" if picks_are_simulated else "Your picks, with simulated values where you left them"
+    grid_df = pivot_df.rename_axis("Rack").reset_index().melt(id_vars="Rack", var_name="Aisle", value_name="Picks")[["Aisle", "Rack", "Picks"]]
 
-        # Pivot into a 2D matrix for flawless grid rendering
-        pivot_df = grid_df.pivot(index="Rack Level", columns="Aisle", values="Pick Intensity")
-
-    # Executive Summary Metrics Cards
-    total_picks = int(grid_df["Pick Intensity"].sum())
-    max_picks = int(grid_df["Pick Intensity"].max())
-    avg_picks = float(grid_df["Pick Intensity"].mean())
-
+    peak = grid_df.loc[grid_df["Picks"].idxmax()]
     m1, m2, m3 = st.columns(3)
-    m1.metric("Total Warehouse Picks", f"{total_picks:,} units", delta="Simulated Batch")
-    m2.metric("Peak Congestion Node", f"{max_picks} picks/hr", delta="High Traffic Zone", delta_color="inverse")
-    m3.metric("Average Pick Density", f"{avg_picks:.1f} picks", delta="Baseline Efficiency")
+    m1.metric("Total Picks", f"{grid_df['Picks'].sum():,.0f}", delta=data_note, delta_color="off")
+    m2.metric("Busiest Location", f"{peak['Aisle']}, {peak['Rack']}", delta=f"{peak['Picks']:,.0f} picks", delta_color="off")
+    m3.metric("Average per Location", f"{grid_df['Picks'].mean():.1f} picks")
 
     st.markdown("---")
 
@@ -11506,11 +9707,9 @@ elif mod == "Warehouse Heatmap":
     fig_heat = px.imshow(
         pivot_df,
         labels=dict(x="Warehouse Aisle Index", y="Rack Vertical Level", color="Pick Frequency"),
-        x=[f"Aisle {i}" for i in range(10)],
-        y=[f"Rack {i}" for i in range(10)],
         color_continuous_scale=color_theme,
         aspect="auto",
-        title="<b>Warehouse Pick Density & Congestion Heatmap Matrix</b>"
+        title=f"<b>Picks by Aisle and Rack ({data_note})</b>"
     )
 
     fig_heat.update_traces(hovertemplate="<b>%{x}</b><br><b>%{y}</b><br>Pick Frequency: <b>%{z}</b> operations<extra></extra>")
@@ -11525,12 +9724,13 @@ elif mod == "Warehouse Heatmap":
 
     st.plotly_chart(fig_heat, use_container_width=True)
 
-    st.success("Analysis complete: **Aisle 3, Rack 7-9** exhibits peak pick congestion. Recommended action: Move fast-moving SKUs closer to dispatch staging bays.")
+    top_locations = grid_df.nlargest(3, "Picks")
+    st.info("Busiest locations: " + "; ".join(f"{row['Aisle']}, {row['Rack']} ({row['Picks']:,.0f})" for _, row in top_locations.iterrows()) + ". Travel distance and congestion are not modelled.")
 
     # CSV Dataset Download Button
-    csv_heat = grid_df.to_csv(index=False).encode('utf-8')
+    csv_heat = safe_csv(grid_df, index=False).encode('utf-8')
     st.download_button(
-        label="📥 Download Warehouse Heatmap Telemetry (CSV)",
+        label="📥 Download Pick Grid (CSV)",
         data=csv_heat,
         file_name="warehouse_pick_heatmap_data.csv",
         mime="text/csv",
@@ -11542,112 +9742,79 @@ elif mod == "Warehouse Heatmap":
 # =====================================================================
 
 if mod == "Sensitivity Analysis":
-    st.header("🌪️ Advanced Sensitivity Analysis & Financial Tornado Matrix")
-    st.markdown("Evaluate parametric sensitivity, operational cost volatility, and risk exposure under multi-variable perturbation scenarios.")
+    st.header("🌪️ Cost Sensitivity (Tornado Chart)")
+    st.markdown("See how much your total cost changes when one cost driver moves and the others stay the same.")
+    st.caption("The table starts with sample data. Enter your own annual costs, how far each could swing, and how much of it moves with volume.")
 
-    # Advanced multi-column control sliders
-    col_sa1, col_sa2, col_sa3 = st.columns(3)
-    with col_sa1:
-        fuel_swing = st.slider("Fuel / Transport Fluctuation (%)", 5, 50, 20)
-    with col_sa2:
-        demand_swing = st.slider("Demand Volatility Swing (%)", 5, 50, 15)
-    with col_sa3:
-        labor_swing = st.slider("Labor Rate Variation (%)", 5, 40, 10)
+    cost_table = _editable_table(pd.DataFrame([
+        {"Cost component": "Transport", "Annual cost ($)": 50000.0, "Swing (+/- %)": 20.0, "Moves with volume (%)": 100.0},
+        {"Cost component": "Labor", "Annual cost ($)": 35000.0, "Swing (+/- %)": 10.0, "Moves with volume (%)": 60.0},
+        {"Cost component": "Warehouse", "Annual cost ($)": 40000.0, "Swing (+/- %)": 15.0, "Moves with volume (%)": 0.0},
+        {"Cost component": "Packaging and other", "Annual cost ($)": 20000.0, "Swing (+/- %)": 10.0, "Moves with volume (%)": 80.0},
+    ]), "sensitivity_costs")
+    demand_swing = st.slider("Demand Volume Swing (+/- %)", 0, 50, 15, key="sensitivity_demand_swing")
 
-    # Baseline network cost benchmark
-    base_cost = 145000.0
+    try:
+        sensitivity = calc.cost_sensitivity(cost_table.to_dict("records"), demand_swing)
+    except ValueError as exc:
+        st.error(str(exc))
+    else:
+        base_cost = float(cost_table["Annual cost ($)"].sum())
+        largest = sensitivity.iloc[-1]
+        m_s1, m_s2, m_s3 = st.columns(3)
+        m_s1.metric("Baseline Annual Cost", f"${base_cost:,.0f}")
+        m_s2.metric("Largest Driver", str(largest["Driver"]), delta=f"+/- ${largest['Cost change ($)']:,.0f}", delta_color="off")
+        m_s3.metric("As a Share of Baseline", f"{100 * largest['Cost change ($)'] / base_cost:.1f}%" if base_cost else "Not available")
 
-    # Dynamic multi-variable calculations
-    tornado_data = [
-        {"Parameter Variation": f"Transport Cost (+{fuel_swing}%)", "Cost Impact ($)": int(base_cost * (fuel_swing / 100) * 0.35), "Category": "Logistics"},
-        {"Parameter Variation": f"Transport Cost (-{fuel_swing}%)", "Cost Impact ($)": int(-base_cost * (fuel_swing / 100) * 0.30), "Category": "Logistics"},
-        {"Parameter Variation": "Warehouse Capacity (-15%)", "Cost Impact ($)": int(base_cost * 0.18), "Category": "Infrastructure"},
-        {"Parameter Variation": "Warehouse Capacity (+15%)", "Cost Impact ($)": int(-base_cost * 0.11), "Category": "Infrastructure"},
-        {"Parameter Variation": f"Demand Surge (+{demand_swing}%)", "Cost Impact ($)": int(base_cost * (demand_swing / 100) * 0.45), "Category": "Market"},
-        {"Parameter Variation": f"Demand Drop (-{demand_swing}%)", "Cost Impact ($)": int(-base_cost * (demand_swing / 100) * 0.38), "Category": "Market"},
-        {"Parameter Variation": f"Labor Rate Hike (+{labor_swing}%)", "Cost Impact ($)": int(base_cost * (labor_swing / 100) * 0.22), "Category": "Operations"},
-        {"Parameter Variation": f"Labor Rate Cut (-{labor_swing}%)", "Cost Impact ($)": int(-base_cost * (labor_swing / 100) * 0.18), "Category": "Operations"}
-    ]
-    
-    tornado_df = pd.DataFrame(tornado_data).sort_values(by="Cost Impact ($)", ascending=True)
+        st.markdown("---")
+        tornado_df = pd.concat([
+            sensitivity.assign(Direction="Increase"),
+            sensitivity.assign(Direction="Decrease", **{"Cost change ($)": -sensitivity["Cost change ($)"]}),
+        ], ignore_index=True)
+        fig_tornado = px.bar(
+            tornado_df, x="Cost change ($)", y="Driver", color="Direction", orientation="h", barmode="relative",
+            title="Change in Annual Cost, One Driver at a Time",
+            category_orders={"Driver": sensitivity["Driver"].tolist()[::-1]},
+        )
+        fig_tornado.update_layout(height=480, margin=dict(l=20, r=20, t=40, b=20))
+        st.plotly_chart(fig_tornado, use_container_width=True)
+        st.caption("Each change is a straight percentage of the cost entered. Drivers moving together, step costs and price breaks are not modelled.")
 
-    # Executive Summary Metrics
-    max_surge = tornado_df[tornado_df["Cost Impact ($)"] > 0]["Cost Impact ($)"].max()
-    max_saving = tornado_df[tornado_df["Cost Impact ($)"] < 0]["Cost Impact ($)"].min()
-    
-    m_s1, m_s2, m_s3 = st.columns(3)
-    m_s1.metric("Baseline Operations Cost", f"${base_cost:,.2f}", delta="Nominal Benchmark")
-    m_s2.metric("Worst-Case Cost Exposure", f"+${max_surge:,.0f}", delta="High Risk", delta_color="inverse")
-    m_s3.metric("Max Potential Savings", f"-${abs(max_saving):,.0f}", delta="Optimized", delta_color="normal")
-
-    st.markdown("---")
-
-    # Interactive Plotly Tornado Chart
-    fig_tornado = px.bar(
-        tornado_df, x="Cost Impact ($)", y="Parameter Variation", orientation="h",
-        title="Multi-Parameter Sensitivity Tornado Chart (Cost Delta in USD)",
-        color="Cost Impact ($)", color_continuous_scale="RdBu_r",
-        hover_data=["Category"]
-    )
-    fig_tornado.update_layout(height=480, margin=dict(l=20, r=20, t=40, b=20))
-    st.plotly_chart(fig_tornado, use_container_width=True)
-    
-    with st.expander("📋 View Underlying Sensitivity Dataset & Parameter Categories"):
-        st.dataframe(tornado_df, use_container_width=True)
+        with st.expander("📋 View the numbers behind the chart"):
+            st.dataframe(sensitivity, use_container_width=True, hide_index=True)
 # =========================================================
 # MODULE: WEBHOOK & SLACK/TEAMS ALERT INTEGRATION
 # =========================================================
 if mod == "Webhook Alerts":
-    st.header("🔔 Webhook & Slack/Teams Alert Integration")
-    st.markdown("Instantly configure and dispatch automated notifications for supply chain disruptions, sensor anomalies, or stockout alerts.")
+    st.header("🔔 Webhook Alert Builder")
+    st.markdown("Build the message for a Slack, Microsoft Teams or other webhook, then copy it into your own tool.")
+    st.info("Shoir-IE does not send webhooks. Nothing on this page leaves the app, and no alert is triggered automatically.")
 
     col_wh1, col_wh2 = st.columns(2)
-    
     with col_wh1:
-        st.subheader("Webhook Configuration")
-        webhook_url = st.text_input("Destination Webhook URL", value="https://hooks.slack.com/services/T00/B00/LOGISTICS-ALERT-STREAM")
-        channel_type = st.selectbox("Notification Channel", ["Slack Workspace", "Microsoft Teams Channel", "Custom JSON Webhook Endpoint"])
-        alert_trigger = st.selectbox("Simulated Trigger Event", ["Stockout Risk Breached", "Critical Route Delayed", "Inventory Threshold Exceeded", "Automated Sensor Alert"])
-        payload_priority = st.select_slider("Alert Priority Level", options=["Low", "Medium", "High", "Critical"], value="High")
-
-        if st.button("Send Test Webhook Notification", type="primary"):
-            if "current_user" in st.session_state and "log_audit" in globals():
-                log_audit(st.session_state.current_user, f"Triggered Webhook Alert: {alert_trigger}")
-            st.session_state.webhook_sent = True
-            st.toast("Webhook notification dispatched successfully!", icon="🔔")
+        channel_type = st.selectbox("Message Format", ["Slack", "Microsoft Teams", "Plain JSON"], key="webhook_format")
+        alert_trigger = st.selectbox("Event", ["Stockout Risk Breached", "Critical Route Delayed", "Inventory Threshold Exceeded", "Sensor Alert"], key="webhook_event")
+        payload_priority = st.select_slider("Priority", options=["Low", "Medium", "High", "Critical"], value="High", key="webhook_priority")
+        alert_details = st.text_area("Details", placeholder="What happened, where, and who should act", key="webhook_details")
 
     with col_wh2:
-        st.subheader("Live Webhook Dispatch Status")
-        if st.session_state.get("webhook_sent", False):
-            st.success(f"Webhook alert successfully dispatched to **{channel_type}**!")
-            st.markdown(f"""
-            <div class="api-card">
-                <h4 style="margin:0;">Webhook Payload Dispatched <span style="font-size: 12px; color: #28a745; float: right;">● Delivered in 38ms</span></h4>
-                <hr style="margin: 8px 0;">
-                <p><b>Target Endpoint:</b> <code>{webhook_url}</code></p>
-                <p><b>Trigger Event:</b> <code>{alert_trigger}</code></p>
-                <p><b>Priority:</b> <span class="blue-metric">{payload_priority}</span></p>
-                <p><b>HTTP Response:</b> <span class="blue-metric">200 OK</span></p>
-            </div>
-            """, unsafe_allow_html=True)
-
-            with st.expander("🔍 Inspect Dispatched JSON Payload"):
-                st.json({
-                    "event": alert_trigger,
-                    "channel": channel_type,
-                    "priority": payload_priority,
-                    "timestamp": "2026-08-12T19:06:00Z",
-                    "status": "delivered"
-                })
+        alert_text = f"[{payload_priority}] {alert_trigger}" + (f": {alert_details.strip()}" if alert_details.strip() else "")
+        if channel_type == "Plain JSON":
+            webhook_payload = {"event": alert_trigger, "priority": payload_priority, "details": alert_details.strip(), "created_at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")}
         else:
-            st.info("Configure your webhook settings on the left and click **'Send Test Webhook Notification'** to test the dispatch stream.")
+            webhook_payload = {"text": alert_text}
+        payload_text = json.dumps(webhook_payload, indent=2, ensure_ascii=False)
+        st.markdown("**JSON body to copy**")
+        st.code(payload_text, language="json")
+        st.download_button("📥 Download JSON", payload_text.encode("utf-8"), "webhook_payload.json", "application/json", key="webhook_json_btn")
+        st.caption("Send it as an HTTP POST with the header Content-Type: application/json. Keep your webhook address private: anyone who has it can post to your channel.")
 
 # =========================================================
 # MODULE 5: MULTI-CRITERIA SUPPLIER RISK SCORING MATRIX
 # =========================================================
 elif mod == "Supplier Risk Matrix":
-    st.markdown("<h1 style='text-align: center; color: #1E3ABA;'>🛡️ Executive Multi-Criteria Supplier Risk & Performance Matrix</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #6474BB;'>Dynamically evaluate, rank, and simulate supplier risk profiles using real-time customizable weights and interactive metrics.</p>", unsafe_allow_html=True)
+    st.markdown("<h1 style='text-align: center; color: #1E3ABA;'>🛡️ Supplier Comparison Matrix</h1>", unsafe_allow_html=True)
+    st.markdown("<p style='text-align: center; color: #6474BB;'>Rank suppliers on unit cost, lead time, carbon and geopolitical risk with weights that you set.</p>", unsafe_allow_html=True)
     st.markdown("---")
 
     # Initialize session state for suppliers if not present
@@ -11663,48 +9830,36 @@ elif mod == "Supplier Risk Matrix":
     st.markdown("##### **⚙️ Dynamic Scoring Weight Customization**")
     col_sw1, col_sw2, col_sw3, col_sw4 = st.columns(4)
     with col_sw1:
-        w_cost_val = st.slider("Cost Weight", 100, 2000, 1000, step=50, help="Weight multiplier for unit cost efficiency.")
+        w_cost_val = st.slider("Cost Weight", 0, 100, 40, step=5, key="supplier_weight_cost")
     with col_sw2:
-        w_lead_val = st.slider("Lead Time Weight", 50, 1000, 200, step=25, help="Weight multiplier for delivery speed.")
+        w_lead_val = st.slider("Lead Time Weight", 0, 100, 25, step=5, key="supplier_weight_lead")
     with col_sw3:
-        w_carbon_val = st.slider("Carbon Weight", 100, 1500, 500, step=50, help="Weight multiplier for sustainability score.")
+        w_carbon_val = st.slider("Carbon Weight", 0, 100, 15, step=5, key="supplier_weight_carbon")
     with col_sw4:
-        w_geo_val = st.slider("Geopolitical Weight", 5, 100, 25, step=5, help="Weight multiplier for political/regional stability.")
+        w_geo_val = st.slider("Geopolitical Weight", 0, 100, 20, step=5, key="supplier_weight_geo")
+    st.caption(
+        "On each criterion the best supplier in this list scores 100 and the worst scores 0; lower is better for all four. "
+        "The result is the weighted average. Scores compare the suppliers listed here with each other, so adding or removing one can change them all."
+    )
 
     st.markdown("---")
-    st.markdown("##### **📝 Interactive Supplier Database Editor** (Edit values or add custom rows below)")
+    st.markdown("##### **📝 Suppliers** (starts with sample data; type your own values over it)")
     
-    # Fully interactive data editor allowing custom rows and edits
-    base_supp_df = pd.DataFrame(st.session_state.supplier_list_state)
-    edited_supp_df = st.data_editor(
-        base_supp_df,
-        num_rows="dynamic",
-        use_container_width=True,
-        key="supplier_data_editor"
-    )
-    
-    # Save back to session state
+    edited_supp_df = _editable_table(pd.DataFrame(st.session_state.supplier_list_state), "supplier_records")
     st.session_state.supplier_list_state = edited_supp_df.to_dict('records')
 
+    work_df = None
     if not edited_supp_df.empty:
-        work_df = edited_supp_df.copy()
-        
-        # Guard against zero or negative divisions
-        work_df["Unit Cost ($)"] = work_df["Unit Cost ($)"].apply(lambda x: max(float(x), 0.001))
-        work_df["Lead Time (Days)"] = work_df["Lead Time (Days)"].apply(lambda x: max(float(x), 0.001))
-        work_df["Carbon Score (kg CO2)"] = work_df["Carbon Score (kg CO2)"].apply(lambda x: max(float(x), 0.001))
-        work_df["Geopolitical Risk (1-10)"] = work_df["Geopolitical Risk (1-10)"].apply(lambda x: min(max(float(x), 0), 10))
+        try:
+            work_df = calc.rank_suppliers(
+                edited_supp_df.to_dict("records"),
+                dict(zip(calc.SUPPLIER_CRITERIA, (w_cost_val, w_lead_val, w_carbon_val, w_geo_val))),
+            )
+            work_df["Weighted Score"] = work_df["Weighted Score"].round(1)
+        except ValueError as exc:
+            st.error(str(exc))
 
-        # Calculate normalized multi-criteria score dynamically using user weights
-        work_df["Weighted Score"] = (
-            (1 / work_df["Unit Cost ($)"]) * w_cost_val +
-            (1 / work_df["Lead Time (Days)"]) * w_lead_val +
-            (1 / work_df["Carbon Score (kg CO2)"]) * w_carbon_val +
-            (10 - work_df["Geopolitical Risk (1-10)"]) * w_geo_val
-        ).round(1)
-
-        work_df = work_df.sort_values(by="Weighted Score", ascending=False).reset_index(drop=True)
-
+    if work_df is not None:
         # Executive KPI Metrics Row
         st.markdown("---")
         m1, m2, m3, m4 = st.columns(4)
@@ -11713,10 +9868,10 @@ elif mod == "Supplier Risk Matrix":
         avg_score = work_df["Weighted Score"].mean() if len(work_df) > 0 else 0
         best_cost = work_df["Unit Cost ($)"].min() if len(work_df) > 0 else 0
 
-        m1.metric("🏆 Top-Ranked Supplier", top_supplier, delta=f"Score: {top_score}")
-        m2.metric("📊 Average Composite Score", f"{avg_score:.1f}", delta="Benchmark")
-        m3.metric("💲 Lowest Unit Cost", f"${best_cost:,.2f}", delta="Cost Leader", delta_color="inverse")
-        m4.metric("🏢 Total Evaluated Suppliers", len(work_df), delta="Active Pool")
+        m1.metric("🏆 Highest Score", top_supplier, delta=f"Score {top_score:.1f} of 100", delta_color="off")
+        m2.metric("📊 Average Composite Score", f"{avg_score:.1f}", delta="This list", delta_color="off")
+        m3.metric("💲 Lowest Unit Cost", f"${best_cost:,.2f}", delta=str(work_df.loc[work_df["Unit Cost ($)"].idxmin(), "Supplier"]), delta_color="off")
+        m4.metric("🏢 Suppliers Compared", len(work_df))
 
         st.markdown("---")
         st.markdown("##### **📊 Comprehensive Supplier Evaluation & Ranking Visualizer**")
@@ -11728,7 +9883,7 @@ elif mod == "Supplier Risk Matrix":
             y="Weighted Score", 
             color="Weighted Score",
             text="Weighted Score",
-            title="Multi-Criteria Supplier Performance & Risk Index", 
+            title="Weighted Supplier Score (0-100, higher is better)", 
             color_continuous_scale="Viridis",
             template="plotly_white"
         )
@@ -11747,152 +9902,84 @@ elif mod == "Supplier Risk Matrix":
             work_df, 
             x="Unit Cost ($)", 
             y="Carbon Score (kg CO2)", 
-            size="Weighted Score", 
+            size=work_df["Weighted Score"] + 5,
             color="Supplier",
             hover_name="Supplier",
-            title="Strategic Trade-off: Unit Cost vs. Carbon Footprint (Bubble size = Overall Weighted Score)",
+            title="Unit Cost and Carbon (larger bubble = higher score)",
             template="plotly_white"
         )
         st.plotly_chart(fig_scatter, use_container_width=True)
-    else:
+    elif edited_supp_df.empty:
         st.warning("Please add at least one supplier entry in the data editor above.")
 
 elif mod == "FastAPI Gateway":
-    st.header("🔌 FastAPI REST Integration Gateway & API Testbench")
-    st.markdown("Test microservice endpoints, inspect request payloads, and validate real-time API response contracts.")
-
-    if "api_tested" not in st.session_state:
-        st.session_state.api_tested = False
-    if "last_endpoint" not in st.session_state:
-        st.session_state.last_endpoint = ""
-    if "api_payload" not in st.session_state:
-        st.session_state.api_payload = {}
+    st.header("🔌 FastAPI Request Builder")
+    st.markdown("Build a request for your own FastAPI service and copy it.")
+    st.info("Shoir-IE does not run this API and sends no request from this page, so there is no response to show. Run the command against your own service. To solve a network here, use MILP Solvers.")
 
     col_api1, col_api2 = st.columns(2)
-    
     with col_api1:
-        st.subheader("Configure Request Payload")
-        endpoint_url = st.selectbox(
-            "Select Endpoint", 
-            ["POST /api/v1/optimize", "GET /api/v1/status", "POST /api/v1/simulate-disruption"]
-        )
-        
+        api_base = st.text_input("Base Address of Your Service", value="http://localhost:8000", key="api_base_address")
+        endpoint_url = st.selectbox("Example Endpoint", ["POST /api/v1/optimize", "GET /api/v1/status", "POST /api/v1/simulate-disruption"], key="api_example_endpoint")
         if "optimize" in endpoint_url:
             api_supply_a = st.number_input("Supply Node A Capacity", value=1200.0, step=50.0)
             api_supply_b = st.number_input("Supply Node B Capacity", value=1800.0, step=50.0)
-            payload_preview = {"supply_a": api_supply_a, "supply_b": api_supply_b, "mode": "linear_programming"}
+            request_body = {"supply_a": api_supply_a, "supply_b": api_supply_b}
         elif "status" in endpoint_url:
-            st.info("GET request requires no body payload parameters.")
-            payload_preview = {"query": "system_health_check"}
+            request_body = None
         else:
-            disruption_severity = st.slider("Disruption Severity Factor", 1, 10, 5)
-            payload_preview = {"disruption_level": disruption_severity, "target_region": "Sector-7"}
-
-        if st.button("Send Test API Request", type="primary"):
-            st.session_state.api_tested = True
-            st.session_state.last_endpoint = endpoint_url
-            st.session_state.api_payload = payload_preview
-            log_audit(st.session_state.current_user, f"Tested API Endpoint: {endpoint_url}")
-            st.toast("API request executed successfully!", icon="🚀")
+            disruption_severity = st.slider("Disruption Severity (1-10)", 1, 10, 5)
+            request_body = {"disruption_level": disruption_severity, "target_region": "Sector-7"}
 
     with col_api2:
-        st.subheader("Structured API Response Output")
-        if st.session_state.api_tested:
-            endpoint = st.session_state.last_endpoint
-            if "optimize" in endpoint:
-                p = st.session_state.api_payload
-                total_cost = (p.get("supply_a", 1200) * 0.85) + (p.get("supply_b", 1800) * 0.75)
-                carbon_est = (p.get("supply_a", 1200) + p.get("supply_b", 1800)) * 0.18
-                response_html = f"""
-                <div class="api-card">
-                    <h4 style="margin:0;">HTTP 200 OK <span style="font-size: 12px; color: #28a745; float: right;">● Latency: 28ms</span></h4>
-                    <hr style="margin: 8px 0;">
-                    <p><b>Endpoint:</b> <code>{endpoint}</code></p>
-                    <p><b>Solver Status:</b> <span class="blue-metric">Optimal (Simplex v4.2)</span></p>
-                    <p><b>Calculated Total Cost:</b> <span class="blue-metric">${total_cost:,.2f}</span></p>
-                    <p><b>Estimated Carbon Emission:</b> {carbon_est:.1f} kg CO2e</p>
-                </div>
-                """
-            elif "status" in endpoint:
-                response_html = """
-                <div class="api-card">
-                    <h4 style="margin:0;">HTTP 200 OK <span style="font-size: 12px; color: #28a745; float: right;">● Latency: 12ms</span></h4>
-                    <hr style="margin: 8px 0;">
-                    <p><b>Endpoint:</b> <code>GET /api/v1/status</code></p>
-                    <p><b>System Status:</b> <span class="blue-metric">Operational</span></p>
-                    <p><b>Active Worker Nodes:</b> 8 / 8 Online</p>
-                    <p><b>Database Pool:</b> Connected (PostgreSQL / Redis)</p>
-                </div>
-                """
-            else:
-                response_html = """
-                <div class="api-card">
-                    <h4 style="margin:0;">HTTP 200 OK <span style="font-size: 12px; color: #ffc107; float: right;">● Latency: 45ms</span></h4>
-                    <hr style="margin: 8px 0;">
-                    <p><b>Endpoint:</b> <code>POST /api/v1/simulate-disruption</code></p>
-                    <p><b>Mitigation Status:</b> <span class="blue-metric">Rerouted Successfully</span></p>
-                    <p><b>Impacted Nodes:</b> Secondary Hub B</p>
-                </div>
-                """
-            st.markdown(response_html, unsafe_allow_html=True)
-            
-            with st.expander("🔍 Inspect Raw JSON Response Payload"):
-                st.json({
-                    "status_code": 200,
-                    "endpoint": endpoint,
-                    "payload_sent": st.session_state.api_payload,
-                    "server_timestamp": "2026-08-12T17:58:00Z",
-                    "message": "Execution completed without errors."
-                })
-        else:
-            st.info("Configure your request parameters on the left and click **'Send Test API Request'** to evaluate the REST endpoint response.")
+        api_method, api_path = endpoint_url.split()
+        api_command = f"curl -X {api_method} {shlex.quote(api_base.rstrip('/') + api_path)}"
+        if request_body is not None:
+            api_command += f" \\\n  -H 'Content-Type: application/json' \\\n  -d {shlex.quote(json.dumps(request_body))}"
+        st.markdown("**Command to copy**")
+        st.code(api_command, language="bash")
+        st.caption("The endpoint names and fields are examples. Use the ones that your service defines.")
 
 if mod == "Scenarios":
-    st.header("🔀 What-If Scenario Manager & Impact Analysis")
-    st.markdown("Simulate strategic shifts in supply chain parameters and instantly evaluate operational trade-offs and cost implications.")
+    st.header("🔀 What-If Scenario Comparison")
+    st.markdown("Compare a scenario with your baseline. All results come from the values you enter. Nothing here predicts whether a target can be reached.")
+    st.caption("The starting numbers are sample data. Replace them with your own.")
+
+    score_columns = ["Metric", "Weight", "Baseline score (0-100)", "Scenario score (0-100)"]
+    score_table = _editable_table(pd.DataFrame([
+        ["Cost efficiency", 25.0, 75.0, 88.0],
+        ["Carbon performance", 20.0, 60.0, 79.0],
+        ["Risk mitigation", 20.0, 65.0, 73.0],
+        ["Service level", 20.0, 85.0, 94.0],
+        ["Lead time", 15.0, 70.0, 91.0],
+    ], columns=score_columns), "scenario_scores")
 
     col_s1, col_s2 = st.columns(2)
     with col_s1:
-        st.subheader("Scenario Parameters")
-        c_eff = st.slider("Cost Efficiency Target (%)", 50, 100, 88, key="sc_eff")
-        c_carb = st.slider("Carbon Reduction Target (%)", 50, 100, 79, key="sc_carb")
-        c_risk = st.slider("Risk Mitigation (%)", 50, 100, 73, key="sc_risk")
+        base_annual_cost = st.number_input("Baseline Annual Cost ($)", 0.0, value=1000000.0, step=10000.0, key="scenario_base_cost")
+        cost_reduction = st.number_input("Expected Cost Change (%)", -100.0, 100.0, -5.0, 0.5, key="scenario_cost_change", help="Negative means cheaper than the baseline.")
     with col_s2:
-        st.subheader("Service & Logistics Levers")
-        c_serv = st.slider("Service Level Target (%)", 50, 100, 94, key="sc_serv")
-        c_lead = st.slider("Lead Time Optimization (%)", 50, 100, 91, key="sc_lead")
-        disruption_mode = st.selectbox(
-            "Market Volatility Profile", 
-            ["Normal Operations", "High Tariff Environment", "Supplier Disruption Spike"]
-        )
-
-    # Compute simulated impact metrics dynamically
-    composite_score = ((c_eff * 0.25) + (c_carb * 0.20) + (c_risk * 0.20) + (c_serv * 0.20) + (c_lead * 0.15))
-    projected_savings = c_eff * 1420.50
-    projected_carbon = 1500.0 - (c_carb * 11.5)
+        base_annual_carbon = st.number_input("Baseline Emissions (t CO2e a year)", 0.0, value=1500.0, step=10.0, key="scenario_base_carbon")
+        carbon_change = st.number_input("Expected Emissions Change (%)", -100.0, 100.0, -10.0, 0.5, key="scenario_carbon_change", help="Negative means lower than the baseline.")
 
     st.markdown("---")
-    st.subheader("📊 Scenario Impact Projection Summary")
-    
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Composite Index", f"{composite_score:.1f} / 100", delta="+4.2%")
-    m2.metric("Projected Annual Savings", f"${projected_savings:,.0f}", delta="+$18.4K")
-    m3.metric("Estimated Carbon Footprint", f"{projected_carbon:.1f}t CO2e", delta="-12.5%", delta_color="inverse")
-    m4.metric("Risk Exposure Grade", "Class A-", delta="Stable")
-
-    # Comparison chart
-    comparison_df = pd.DataFrame({
-        "Metric": ["Cost Efficiency", "Carbon Reduction", "Risk Mitigation", "Service Level", "Lead Time"],
-        "Baseline": [75.0, 60.0, 65.0, 85.0, 70.0],
-        "Simulated Scenario": [float(c_eff), float(c_carb), float(c_risk), float(c_serv), float(c_lead)]
-    })
-
-    fig_scen = px.bar(
-        comparison_df, x="Metric", y=["Baseline", "Simulated Scenario"],
-        barmode="group", title="Baseline vs. Simulated Scenario Performance Comparison",
-        color_discrete_sequence=["#6c757d", "#1f77b4"]
-    )
-    st.plotly_chart(fig_scen, use_container_width=True)
+    st.subheader("📊 Scenario against Baseline")
+    m1, m2, m3 = st.columns(3)
+    score_values = score_table[score_columns[1:]].apply(pd.to_numeric, errors="coerce")
+    if score_values.empty or score_values.isna().any().any() or score_values.lt(0).any().any() or score_values.iloc[:, 1:].gt(100).any().any() or score_values["Weight"].sum() <= 0:
+        st.error("Give every row a weight of zero or more and two scores from 0 to 100, with at least one weight above zero.")
+    else:
+        base_index, scenario_index = (float((score_values["Weight"] * score_values[column]).sum() / score_values["Weight"].sum()) for column in score_columns[2:])
+        m1.metric("Weighted Score", f"{scenario_index:.1f} / 100", delta=f"{scenario_index - base_index:+.1f} against {base_index:.1f}")
+        comparison_df = score_table.rename(columns={score_columns[2]: "Baseline", score_columns[3]: "Scenario"})
+        fig_scen = px.bar(
+            comparison_df, x="Metric", y=["Baseline", "Scenario"],
+            barmode="group", title="Baseline and Scenario Scores", labels={"value": "Score (0-100)", "variable": ""},
+            color_discrete_sequence=["#6c757d", "#1f77b4"]
+        )
+        st.plotly_chart(fig_scen, use_container_width=True)
+    m2.metric("Annual Cost", f"${base_annual_cost * (1 + cost_reduction / 100):,.0f}", delta=f"{base_annual_cost * cost_reduction / 100:+,.0f} $", delta_color="inverse")
+    m3.metric("Annual Emissions", f"{base_annual_carbon * (1 + carbon_change / 100):,.1f} t CO2e", delta=f"{base_annual_carbon * carbon_change / 100:+,.1f} t", delta_color="inverse")
 
     # =========================================================
 # CORE INDUSTRIAL ENGINEERING SUITE (Stunning & Enhanced)
@@ -12012,7 +10099,7 @@ if mod == "Core IE Tools":
       st.plotly_chart(fig_eoq, use_container_width=True)
 
   with ie_sub2:
-    st.subheader("⚡ OEE Real-Time Plant Performance Engine")
+    st.subheader("⚡ Overall Equipment Effectiveness (OEE)")
     col_a, col_b = st.columns([1, 1], gap="large")
 
     with col_a:
@@ -12092,222 +10179,52 @@ if mod == "Core IE Tools":
 # ENTERPRISE STATE & DATA PERSISTENCE SUITE
 # =========================================================
 elif mod == "Persistence":
-    st.markdown("<h1 style='text-align: center; color: #1E3A8A;'>💾 Enterprise State & Data Persistence Suite</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #64748B;'>Robust SQLite storage architecture, session checkpointing, and real-time audit governance.</p>", unsafe_allow_html=True)
+    st.header("💾 Saved Workspace")
+    st.markdown("Save your workspace, open the last saved version, and see what you have done in this app.")
+    render_persistence_extension(st.session_state.current_user)
+
     st.markdown("---")
-
-    p_tab1, p_tab2, p_tab3 = st.tabs([
-        "🗄️ Database & Schema Explorer",
-        "💾 State Checkpoints & Snapshots",
-        "📜 Audit Governance Ledger"
-    ])
-
-    with p_tab1:
-        st.subheader("📊 SQLite Database Architecture & Performance Metrics")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Database Engine", "SQLite v3.42", delta="Embedded / Fast")
-        c2.metric("Storage Size", "4.2 MB", delta="Optimal Limit")
-        c3.metric("Active Tables", "8 Tables", delta="Fully Indexed")
-        c4.metric("Connection Pool", "Healthy (0.4ms)", delta="Low Latency")
-
-        st.markdown("---")
-        st.markdown("##### **Quick Table Inspector & Live Data View**")
-        table_select = st.selectbox(
-            "Select Table to Inspect", 
-            ["meio_configurations", "sku_slotting_data", "gantt_tasks", "system_audit_logs"]
-        )
-        
-        if table_select == "meio_configurations":
-            inspect_df = pd.DataFrame(st.session_state.get("meio_data", []))
-        elif table_select == "sku_slotting_data":
-            inspect_df = pd.DataFrame(st.session_state.get("slotting_data", []))
-        else:
-            inspect_df = pd.DataFrame({
-                "Record_ID": [101, 102, 103],
-                "Entity": ["Node_Alpha", "Node_Beta", "Node_Gamma"],
-                "Status": ["Synchronized", "Synchronized", "Pending Sync"],
-                "Last_Modified": ["2026-08-13 14:00", "2026-08-13 14:15", "2026-08-13 15:20"]
-            })
-        st.dataframe(inspect_df, use_container_width=True)
-
-    with p_tab2:
-        st.subheader("📦 Session Checkpoint & Backup Management")
-        col_a, col_b = st.columns([1, 1], gap="large")
-        
-        with col_a:
-            st.markdown("##### **Create Workspace Snapshot**")
-            snapshot_name = st.text_input("Snapshot Label", value="AEGIS_Production_State_v1.2")
-            include_logs = st.checkbox("Include Historical Audit Logs", value=True)
-            if st.button("🚀 Generate & Save Checkpoint", type="primary", use_container_width=True):
-                st.success(f"✨ Checkpoint **{snapshot_name}** successfully committed to storage!")
-                
-        with col_b:
-            st.markdown("##### **Restore from Checkpoint**")
-            restore_file = st.selectbox(
-                "Available Checkpoint Snapshots", 
-                ["Snapshot_20260813_1500.json", "Snapshot_20260812_0930.json", "Baseline_Config_v1.json"]
+    st.subheader("📜 Your Recent Activity")
+    try:
+        with sqlite3.connect("enterprise_full_workspace.db") as audit_conn:
+            own_activity = pd.read_sql_query(
+                "SELECT timestamp AS 'Time (UTC)', action AS 'Action' FROM audit_trail WHERE user = ? ORDER BY id DESC LIMIT 200",
+                audit_conn, params=(st.session_state.current_user,),
             )
-            if st.button("🔄 Restore Selected State", use_container_width=True):
-                st.warning(f"⚠️ Workspace state restored from **{restore_file}**.")
-
-        st.markdown("---")
-        st.markdown("##### **Storage Capacity Utilization**")
-        st.progress(42, text="SQLite Storage Usage: 4.2 MB / 100 MB Allocated")
-
-    with p_tab3:
-        st.subheader("📜 Comprehensive Audit Governance Trail")
-        audit_filter = st.selectbox("Filter by Severity Level", ["All Levels", "INFO", "SUCCESS", "WARNING"])
-        
-        audit_df = pd.DataFrame({
-            "Timestamp": ["2026-08-13 15:20:10", "2026-08-13 14:10:45", "2026-08-13 12:05:30", "2026-08-13 10:00:12"],
-            "Actor": ["Mohammed Suhail", "System Admin", "Automation Bot", "Scheduler Service"],
-            "Event Category": ["MEIO Optimization", "Slotting Update", "Database Backup", "Health Ping"],
-            "Severity": ["SUCCESS", "SUCCESS", "INFO", "INFO"],
-            "Details": ["Recalculated safety stock matrices", "Modified Zone A pallet allocations", "Automated checkpoint created", "Node responsiveness verified"]
-        })
-        
-        if audit_filter != "All Levels":
-            audit_df = audit_df[audit_df["Severity"] == audit_filter]
-            
-        st.dataframe(audit_df, use_container_width=True)
-        
-        csv_data = audit_df.to_csv(index=False).encode('utf-8')
-        st.download_button(
-            label="📥 Export Full Audit Ledger (CSV)",
-            data=csv_data,
-            file_name="aegis_audit_governance_report.csv",
-            mime="text/csv",
-            key="download_audit_csv_btn"
-        )
+    except (sqlite3.Error, pd.errors.DatabaseError):
+        own_activity = pd.DataFrame()
+    if own_activity.empty:
+        st.info("No activity is recorded for your account since the app last restarted.")
+    else:
+        st.dataframe(own_activity, use_container_width=True, hide_index=True)
+        st.download_button("📥 Download Activity (CSV)", safe_csv(own_activity, index=False).encode("utf-8"), "my_activity.csv", "text/csv", key="download_audit_csv_btn")
+    st.caption("The list shows your own actions only, newest first, up to 200. It is kept on this server and is cleared when the app is redeployed, so download it if you need a record.")
 
 # =========================================================
-# AUTONOMOUS AGENTIC WORKFLOWS SUITE (Astonishing & Stunning Edition)
+# AGENTIC WORKFLOWS: a workflow plan to export, nothing runs
 # =========================================================
 elif mod == "Agentic Workflows":
-    st.markdown("<h1 style='text-align: center; color: #1E3A8A; font-weight: 800;'>🤖 AEGIS Autonomous Agentic Swarm Engine</h1>", unsafe_allow_html=True)
-    st.markdown("<p style='text-align: center; color: #64748B; font-size: 1.1rem;'>Orchestrate collaborative multi-agent cognitive loops for autonomous supply chain decision-making.</p>", unsafe_allow_html=True)
-    st.markdown("---")
+    st.header("🤖 Agentic Workflow Planner")
+    st.markdown("Write down a multi-step workflow: what each step does, which module it uses and who approves it.")
+    st.info("No agent runs from this page, and saving a plan changes nothing in your data. To run steps on your data now, use AI Copilot, or open the module named in each step.")
 
-    aw_tab1, aw_tab2, aw_tab3, aw_tab4 = st.tabs([
-        "⚡ Swarm Command Center", 
-        "🔄 Live Neural Execution", 
-        "📊 Agent Telemetry & Analytics",
-        "🛠️ Custom Tool Registry"
-    ])
+    workflow_name = st.text_input("Workflow Name", value="Safety stock review", key="agentic_workflow_name")
+    workflow_goal = st.text_area("Goal", value="Check safety stock by warehouse and flag items with long lead times.", key="agentic_workflow_goal")
+    workflow_rule = st.selectbox("Approval Rule", ["A person approves every step", "A person approves steps that change data", "A person reviews the result at the end"], key="agentic_workflow_rule")
 
-    with aw_tab1:
-        st.subheader("🎯 Autonomous Mission Control & Task Decomposition")
-        col_c1, col_c2 = st.columns([1.2, 0.8], gap="large")
+    st.markdown("**Steps** (starts with sample steps)")
+    workflow_steps = _editable_table(pd.DataFrame([
+        ["Clean the demand file", "Excel Data Cleaning & Import", "Planner"],
+        ["Calculate safety stock", "MEIO Matrix", "Planner"],
+        ["Review the results and update the plan", "Inventory Playback", "Supply chain manager"],
+    ], columns=["Step", "Module", "Approved by"]), "agentic_workflow_steps")
 
-        with col_c1:
-            mission_name = st.text_input("Mission Codename", value="Operation_Hyperion_Rebalance")
-            primary_objective = st.text_area(
-                "Cognitive Mission Objective",
-                "Autonomously analyze regional warehouse safety stock buffers, detect lead time anomalies, and rebalance inventory across Tier-2 echelons.",
-                height=100
-            )
-            
-            col_sub1, col_sub2 = st.columns(2)
-            with col_sub1:
-                autonomy_mode = st.selectbox(
-                    "Autonomy Tier",
-                    ["Tier 3: Full Autonomous Loop", "Tier 2: Semi-Autonomous + Alerts", "Tier 1: Human-in-the-Loop"]
-                )
-            with col_sub2:
-                execution_priority = st.selectbox(
-                    "Execution Priority",
-                    ["Critical (High Compute)", "Standard Balanced", "Low Background"]
-                )
-
-            active_agents = st.multiselect(
-                "Deploy Specialized Agent Crew",
-                ["Inventory Optimization Agent", "Lead Time Analytics Agent", "SQLite Persistence Agent", "Risk Mitigation Agent"],
-                default=["Inventory Optimization Agent", "Lead Time Analytics Agent", "SQLite Persistence Agent"]
-            )
-
-            launch_mission = st.button("🚀 Initialize & Launch Agent Swarm", type="primary", use_container_width=True)
-
-        with col_c2:
-            st.markdown("##### **Swarm Health & Readiness**")
-            st.metric("Active Cognitive Nodes", "24 / 24 Online", delta="100% Capacity")
-            st.metric("Neural Inference Latency", "112 ms", delta="-14ms optimized", delta_color="inverse")
-            st.metric("State Consistency", "Verified", delta="SQLite Synchronized")
-            
-            st.markdown("---")
-            st.markdown("💡 **Swarm Architecture Note:** Agents coordinate via shared memory slots, dynamically committing state updates directly to the persistence layer.")
-
-    with aw_tab2:
-        st.subheader("🔄 Real-Time Neural Execution & Step Telemetry")
-        if launch_mission:
-            import time
-            
-            # Visual Metrics Preview
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Mission Status", "Executing...", delta="Active")
-            m2.metric("Assigned Agents", f"{len(active_agents)} Units", delta="Deployed")
-            m3.metric("Estimated Runtime", "~1.8 seconds", delta="Fast")
-            
-            st.markdown("---")
-            
-            with st.status("🧠 **Executing Multi-Agent Cognitive Pipeline...**", expanded=True) as status:
-                st.write(f"📡 Initializing mission **{mission_name}** with {len(active_agents)} active agents...")
-                time.sleep(0.4)
-                st.write("🔍 **Inventory Optimization Agent:** Parsing multi-echelon demand patterns and safety stock matrices...")
-                time.sleep(0.5)
-                st.write("📊 **Lead Time Analytics Agent:** Evaluating supplier lead time variance and bottleneck risks...")
-                time.sleep(0.5)
-                st.write("💾 **SQLite Persistence Agent:** Committing optimized node adjustments to database...")
-                time.sleep(0.4)
-                status.update(label="✨ **Agentic Mission Completed Successfully!**", state="complete", expanded=False)
-
-            st.success("🎉 All agent tasks resolved and committed to the workspace successfully!")
-            
-            st.markdown("##### **Mission Execution Audit Log**")
-            mission_log_df = pd.DataFrame({
-                "Agent Name": active_agents + ["System Governor"],
-                "Action Performed": [
-                    "Optimized safety stock quantities across 4 echelons",
-                    "Calculated lead time risk coefficients",
-                    "Committed state checkpoint to SQLite",
-                    "Verified global constraint compliance"
-                ],
-                "Execution Status": ["Success", "Success", "Success", "Verified"],
-                "Latency (ms)": [310, 245, 120, 85]
-            })
-            st.dataframe(mission_log_df, use_container_width=True)
-        else:
-            st.info("💡 Configure your mission parameters in the **Swarm Command Center** tab and click **Initialize & Launch Agent Swarm** to start execution.")
-
-    with aw_tab3:
-        st.subheader("📊 Swarm Telemetry & Historical Performance Analytics")
-        stat_c1, stat_c2, stat_c3, stat_c4 = st.columns(4)
-        stat_c1.metric("Total Missions Run", "2,840", delta="+18 today")
-        stat_c2.metric("Swarm Success Rate", "99.8%", delta="World Class")
-        stat_c3.metric("Tokens Processed", "14.2M", delta="Cost Optimized")
-        stat_c4.metric("Supply Chain ROI", "$124,500", delta="Projected Q3")
-
-        st.markdown("---")
-        st.markdown("##### **Historical Mission Ledger**")
-        history_table = pd.DataFrame({
-            "Mission ID": ["MSN-9021", "MSN-9020", "MSN-9019", "MSN-9018"],
-            "Codename": ["Hyperion Rebalance", "Delta Stock Audit", "Titanium Lead Time Fix", "Omega Node Sync"],
-            "Tier": ["Tier 3", "Tier 2", "Tier 3", "Tier 1"],
-            "Status": ["Completed", "Completed", "Completed", "Completed"],
-            "Timestamp": ["2026-08-13 15:20", "2026-08-13 13:45", "2026-08-13 11:10", "2026-08-13 09:30"]
-        })
-        st.dataframe(history_table, use_container_width=True)
-
-    with aw_tab4:
-        st.subheader("🛠️ Agentic Tool Registry & Capabilities")
-        st.markdown("Manage tools accessible to autonomous agent swarms during execution loops.")
-        
-        tool_df = pd.DataFrame({
-            "Tool Name": ["SQLite Connector", "MEIO Math Solver", "Slotting Optimizer", "Gantt Scheduler", "Audit Logger"],
-            "Access Level": ["Read / Write", "Execution", "Execution", "Read Only", "Write Only"],
-            "Status": ["Active", "Active", "Active", "Active", "Active"],
-            "Description": ["Direct database querying and persistence checkpointing", "Computes probabilistic multi-echelon inventory safety stock", "Optimizes warehouse zone pallet allocations", "Manages project milestone timelines", "Records immutable system audit logs"]
-        })
-        st.dataframe(tool_df, use_container_width=True)
+    workflow_plan = {
+        "name": workflow_name, "goal": workflow_goal, "approval_rule": workflow_rule,
+        "steps": workflow_steps.fillna("").to_dict("records"),
+        "status": "Plan only. No step has been run.",
+    }
+    st.download_button("📥 Download Workflow Plan (JSON)", json.dumps(workflow_plan, indent=2, ensure_ascii=False).encode("utf-8"), "workflow_plan.json", "application/json", key="agentic_plan_btn")
 
 # =========================================================
 # ADMIN PANEL MODULE (Inside main workspace, after authentication)
@@ -12520,6 +10437,12 @@ if mod == "Admin Panel":
                         st.write(f"**Username:** {row['username']}")
                         st.write(f"**Email:** {row['email']}")
                         st.write(f"**Tier Requested:** {row['tier']}")
+                        if normalize_tier(row["tier"]) == RESEARCH_PACK:
+                            st.warning(
+                                "This request names the Research Pack without a base plan, as earlier releases did. Approving it "
+                                "opens everything up to Enterprise until it expires. Ask the customer to renew and choose a base "
+                                "plan instead, unless that is what you agreed."
+                            )
                         st.write(f"**Payment Method:** {row['payment_method']}")
                         st.write(f"**Submitted At:** {row['timestamp']}")
                         _request_reference = str(row.get("transaction_id") or "").strip()
@@ -12630,7 +10553,7 @@ if mod == "Admin Panel":
                                     st.error("This registration cannot be approved because current beta Terms and policy acceptance is missing. Ask the user to resubmit after reviewing the notices.")
                                     st.stop()
 
-                            t_code = "SUB-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=4)) + "-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
+                            t_code = "SUB-" + "-".join("".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6)) for _ in range(3))
                             
                             conn = sqlite3.connect("enterprise_full_workspace.db")
                             cursor = conn.cursor()
@@ -12703,7 +10626,7 @@ if mod == "Admin Panel":
                                 SET role='User', tier=?, email=?, ticket_expiry=?
                                 WHERE LOWER(username)=?
                                 """,
-                                (row["tier"], new_expiry, new_expiry, login_username.lower()),
+                                (row["tier"], row["email"], new_expiry, login_username.lower()),
                             )
                             cursor.execute("UPDATE pending_payments SET status='Approved' WHERE id=?", (row["id"],))
                             cursor.execute(
@@ -12721,6 +10644,8 @@ if mod == "Admin Panel":
                                 st.success(f"Payment approved! Code **{t_code}** generated and successfully emailed to **{row['email']}**.")
                                 st.balloons()
                                 st.rerun()
+                            else:
+                                st.warning(f"The subscription of {row['username']} is active, but the email was not sent. Please tell the customer yourself.")
 
                         # ADDED: there was no way to decline a request at all before -
                         # only "Approve" existed anywhere in the file, even though you
@@ -12867,14 +10792,14 @@ if mod == "Admin Panel":
 
         # --- MANUAL TICKET & FREE TRIAL CODE GENERATOR WITH DURATION ---
         st.subheader("🎟️ Manual Ticket / Free Trial Code Generator")
-        st.markdown("Create custom subscription or free trial codes manually, set their validity duration in days, and share them with friends.")
+        st.info("These codes are a record only. No screen accepts a code yet, so sharing one does not open or extend an account.")
 
         with st.form("manual_code_form"):
             col_g1, col_g2, col_g3 = st.columns(3)
             with col_g1:
-                gen_tier = st.selectbox("Select Tier for Code", ["Free Trial", "Starter Tier ($29)", "Mid-Tier Pro ($79)", "Professional Tier ($129)", "Enterprise Tier ($199)", "Enterprise Plus Tier ($399)", "Research Pack ($30 add-on)"], key="gen_tier_box")
+                gen_tier = st.selectbox("Select Tier for Code", ["Free Trial", *PLAN_LABELS.values()], key="gen_tier_box")
             with col_g2:
-                default_code = "TRIAL-" + "".join(random.choices(string.ascii_uppercase + string.digits, k=6))
+                default_code = "TRIAL-" + "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(12))
                 custom_code_input = st.text_input("Ticket / Promo Code", value=default_code, key="custom_code_box")
             with col_g3:
                 duration_days = st.number_input("Validity (Days)", min_value=1, max_value=365, value=7, step=1, key="gen_duration_box")
@@ -12965,85 +10890,59 @@ if mod == "Control Tower":
     _shoir_module_stop()
 
 if mod == "Cryptographic Ledger":
-    st.header("🔐 Cryptographic Product Provenance & ESG Ledger")
-    st.markdown("Generate immutable SHA-256 cryptographic proof blocks to verify product origin, material provenance, and ESG compliance ratings.")
+    st.header("🔐 Product Record Chain (SHA-256)")
+    st.markdown("Record batches and their suppliers in a chain. Each record's SHA-256 hash covers the record before it, so a later change to any record can be detected.")
+    st.warning(
+        "This shows whether the list was changed after it was written. It does not show that an entry is true: origin and ESG scores are what you type, and nobody has audited them. "
+        "The list is part of your workspace, not a public or permanent ledger, and it can still be deleted."
+    )
 
-    if "ledger_history" not in st.session_state:
-        st.session_state.ledger_history = [
-            {"Batch ID": "BATCH-SA-2026-88", "Supplier": "Apex Minerals Co.", "ESG Score": 92, "SHA-256 Hash": "a3f8b92c...e41d", "Timestamp": "2026-08-12 10:15:00"}
-        ]
+    # Entries from an earlier version have shortened hashes that cannot be checked. Keep them apart.
+    if any("SHA-256" not in row for row in st.session_state.get("ledger_history", [])):
+        st.session_state.ledger_earlier_entries = [row for row in st.session_state.ledger_history if row.get("SHA-256 Hash") != "a3f8b92c...e41d"]
+        st.session_state.ledger_history = []
+    ledger = st.session_state.setdefault("ledger_history", [])
 
     col_cl1, col_cl2 = st.columns(2)
     with col_cl1:
-        batch_id = st.text_input("Batch / SKU ID", value="BATCH-SA-2026-99")
-        supplier_name = st.text_input("Supplier Name", value="Global Logistics & Minerals Ltd.")
+        batch_id = st.text_input("Batch / SKU ID", placeholder="For example BATCH-2026-99", key="ledger_batch_id")
+        supplier_name = st.text_input("Supplier Name", key="ledger_supplier")
     with col_cl2:
-        esg_score = st.slider("ESG Compliance Score", 50, 100, 95)
-        compliance_tier = st.selectbox("Verification Tier", ["Tier 1 (Gold)", "Tier 2 (Silver)", "Tier 3 (Standard)"])
+        esg_score = st.number_input("ESG Score (your own rating, 0-100)", 0, 100, None, key="ledger_esg_score")
+        ledger_note = st.text_input("Note or Document Reference", key="ledger_note")
 
-    if st.button("Generate Cryptographic Proof Block", type="primary"):
-        import hashlib
-        from datetime import datetime
-        raw_data = f"{batch_id}:{supplier_name}:{esg_score}:{compliance_tier}:{datetime.utcnow().isoformat()}"
-        block_hash = hashlib.sha256(raw_data.encode()).hexdigest()
-        
-        # Save to session history
-        st.session_state.ledger_history.insert(0, {
-            "Batch ID": batch_id,
-            "Supplier": supplier_name,
-            "ESG Score": esg_score,
-            "SHA-256 Hash": block_hash[:16] + "...",
-            "Timestamp": datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-        })
-        st.session_state.last_hash = block_hash
-        st.session_state.last_batch = batch_id
-        st.session_state.last_esg = esg_score
-        
-        if "current_user" in st.session_state and "log_audit" in globals():
-            log_audit(st.session_state.current_user, f"Generated Proof Block for {batch_id}")
-        st.toast("Cryptographic proof block successfully mined & recorded!", icon="🔐")
+    if st.button("Add Record", type="primary", key="ledger_add_btn"):
+        if not batch_id.strip() or not supplier_name.strip():
+            st.error("Enter a batch ID and a supplier name.")
+        else:
+            entry = f"Batch {batch_id.strip()}; supplier {supplier_name.strip()}"
+            if esg_score is not None:
+                entry += f"; ESG score {esg_score} (self-declared)"
+            if ledger_note.strip():
+                entry += f"; {ledger_note.strip()}"
+            ledger = st.session_state.ledger_history = calc.add_chain_record(
+                ledger, timestamp=pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
+                user=st.session_state.current_user, entry=entry,
+            )
+            log_audit(st.session_state.current_user, f"Added product record for {batch_id.strip()}")
 
     st.markdown("---")
-    st.subheader("⛓️ Immutable Ledger Status & Block Explorer")
-
-    if "last_hash" in st.session_state:
-        st.markdown(f"""
-        <div class="api-card">
-            <h4 style="margin:0;">🔒 Latest Block Verified & Recorded <span style="font-size: 12px; color: #28a745; float: right;">● Validated (0ms)</span></h4>
-            <hr style="margin: 8px 0;">
-            <p><b>Batch ID:</b> <code>{st.session_state.last_batch}</code></p>
-            <p><b>ESG Score:</b> <span class="blue-metric">{st.session_state.last_esg}/100</span></p>
-            <p><b>Full SHA-256 Hash:</b><br><code>{st.session_state.last_hash}</code></p>
-        </div>
-        """, unsafe_allow_html=True)
+    if ledger:
+        broken_at = calc.first_broken_record(ledger)
+        if broken_at is None:
+            st.success(f"All {len(ledger)} hashes match. No record has been changed since it was added.")
+        else:
+            st.error(f"Record {broken_at} does not match its hash. It or a record before it was changed.")
+        ledger_df = pd.DataFrame(ledger)
+        st.dataframe(ledger_df, use_container_width=True, hide_index=True)
+        st.download_button("📥 Download Records (CSV)", safe_csv(ledger_df, index=False).encode("utf-8"), "product_record_chain.csv", "text/csv", key="ledger_csv_btn")
+        st.caption("Keep a copy of the last hash somewhere else. Someone who can rewrite the whole list could also recalculate every hash.")
     else:
-        st.info("Configure your batch parameters above and click **'Generate Cryptographic Proof Block'** to record a new immutable entry.")
+        st.info("No records yet. Add the first one above.")
 
-    st.markdown("#### Recent Provenance Blocks")
-    st.dataframe(pd.DataFrame(st.session_state.ledger_history), use_container_width=True)
-
-    # =====================================================================
-    # VALUE BOOSTER 5: TRANSPARENT FEATURE GATING WITH PREVIEW MODE
-    # =====================================================================
-    st.markdown("---")
-    st.subheader("🔒 Advanced Enterprise Suite Preview: AI Copilot & Carbon Analytics")
-    st.write("Want to unlock deeper real-time carbon tracking, predictive disruption alerts, and natural language scenario planning?")
-    
-    col_prev1, col_prev2 = st.columns([3, 1])
-    with col_prev1:
-        st.markdown(
-            """
-            <div style='filter: blur(4px); background-color: #f8f9fa; padding: 20px; border-radius: 6px; user-select: none; border: 1px solid #dee2e6;'>
-                <p style='margin: 0 0 10px 0;'><strong>AI Copilot Scenario:</strong> Reroute 45 shipments via Hub B to mitigate weather delay in Sector 7.</p>
-                <p style='margin: 0;'><strong>Projected Carbon Delta:</strong> -14.2 Tons CO2e | <strong>Risk Score:</strong> Low (1.2%)</p>
-            </div>
-            """,
-            unsafe_allow_html=True
-        )
-    with col_prev2:
-        st.write("")
-        if st.button("Unlock Enterprise Tier", type="primary", use_container_width=True):
-            st.info("Redirecting to secure subscription portal...")
+    if st.session_state.get("ledger_earlier_entries"):
+        with st.expander("Entries from an earlier version (shortened hashes, cannot be checked)"):
+            st.dataframe(pd.DataFrame(st.session_state.ledger_earlier_entries), use_container_width=True, hide_index=True)
 
 # =====================================================================
 # UNIVERSAL MODULE PARITY — RESULTS / LIVE GRAPHS / EXPORT

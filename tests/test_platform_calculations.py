@@ -666,7 +666,10 @@ def test_workbench_asks_for_sample_size_and_running_units(monkeypatch, tmp_path)
     monkeypatch.setattr(durable_account_store, "_edge_call", lambda action, payload=None: {"ok": True})
     monkeypatch.chdir(tmp_path)
     at = AppTest.from_file(str(ROOT / "pages" / "Industrial_Engineering_Workbench.py"), default_timeout=60)
-    for key, value in {"current_user": "synthetic-user", "authenticated": True, "user_tier": "Enterprise Plus Tier"}.items():
+    for key, value in {
+        "current_user": "synthetic-user", "authenticated": True, "user_tier": "Enterprise Plus Tier",
+        "subscription_expires_at": "2099-01-01T00:00:00+00:00",
+    }.items():
         at.session_state[key] = value
     module = at.run().selectbox(key="workbench_module_selector")
     module.select(next(o for o in module.options if o.endswith("Quality Engineering & Reliability"))).run()
