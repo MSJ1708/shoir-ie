@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 from shoir_table_checks import duplicated_rows
+from shoir_records import connect_records, keep_account
 
 import shoir_connector_guard as connector_guard
 
@@ -90,7 +91,7 @@ def _local_connect(db_path: Optional[str] = None):
     # Resolve DEFAULT_DB at call time so tests and local deployments can safely
     # override the enterprise store without relying on a stale default argument.
     target = str(db_path or DEFAULT_DB)
-    conn = sqlite3.connect(target, timeout=30, check_same_thread=False)
+    conn = connect_records(target, timeout=30, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
@@ -348,7 +349,9 @@ def record_artifact(
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (artifact_id) DO UPDATE SET
                       payload_json=EXCLUDED.payload_json,content_hash=EXCLUDED.content_hash,
-                      updated_at=EXCLUDED.updated_at""",
+                      updated_at=EXCLUDED.updated_at
+                    WHERE artifacts.workspace_id=EXCLUDED.workspace_id
+                      AND artifacts.content_hash IS DISTINCT FROM EXCLUDED.content_hash""",
                     (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp),
                 )
             conn.commit()
@@ -360,7 +363,8 @@ def record_artifact(
                 VALUES (?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(artifact_id) DO UPDATE SET
                 payload_json=excluded.payload_json,content_hash=excluded.content_hash,
-                updated_at=excluded.updated_at""",
+                updated_at=excluded.updated_at
+                WHERE workspace_id=excluded.workspace_id AND content_hash IS NOT excluded.content_hash""",
                 (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp),
             )
             conn.commit()
@@ -1620,7 +1624,7 @@ def _run_job_worker(username: str, job_id: str, task: Callable[[], Any], workspa
 def submit_background_job(username: str, module: str, job_type: str, payload: Mapping[str, Any], task: Callable[[], Any], workspace: str = "default") -> str:
     jid = create_job_record(username, module, job_type, payload, workspace)
     with _FUTURES_LOCK:
-        _FUTURES[jid] = _EXECUTOR.submit(_run_job_worker, username, jid, task, workspace)
+        _FUTURES[jid] = _EXECUTOR.submit(keep_account(_run_job_worker), username, jid, task, workspace)
     return jid
 
 
@@ -2510,7 +2514,7 @@ def submit_background_job(
     jid = create_job_record(username, module, job_type, payload, workspace)
     with _FUTURES_LOCK:
         _JOB_TASKS[jid] = task
-        _FUTURES[jid] = _EXECUTOR.submit(_run_job_worker_v2, username, jid, task, workspace)
+        _FUTURES[jid] = _EXECUTOR.submit(keep_account(_run_job_worker_v2), username, jid, task, workspace)
     return jid
 
 
@@ -2581,7 +2585,7 @@ def request_job_action(
     sql = f"UPDATE {table} SET status={placeholder},progress=0,message={placeholder},attempts=attempts+1,cancel_requested={placeholder},pause_requested={placeholder},updated_at={placeholder} WHERE {where}"
     execute(sql, ["Queued", "Retry requested.", False, False, job_id, wid])
     with _FUTURES_LOCK:
-        _FUTURES[job_id] = _EXECUTOR.submit(_run_job_worker_v2, username, job_id, task, workspace)
+        _FUTURES[job_id] = _EXECUTOR.submit(keep_account(_run_job_worker_v2), username, job_id, task, workspace)
     return True
 
 
@@ -2868,13 +2872,17 @@ def _render_enterprise_visual_evidence(module: str, username: str, workspace: st
                         title,
                         {"module": module, "dataset": label, "figure_hash": fp, "figure_json_sha256": fp},
                         workspace,
+                        # The same figure is one record, however often the page is drawn.
+                        artifact_id="FIG-" + hashlib.sha256("|".join(
+                            (workspace_key(username, workspace), module, label, title, fp)).encode()).hexdigest()[:20].upper(),
                     )
                 except Exception:
                     pass
                 try:
                     st.download_button(
                         "📥 Download exact figure · PNG",
-                        data=fig.to_image(format="png", width=1600, height=900, scale=2),
+                        # Drawn when it is clicked: each image starts a browser and takes seconds.
+                        data=lambda fig=fig: fig.to_image(format="png", width=1600, height=900, scale=2),
                         file_name=re.sub(r"[^A-Za-z0-9]+","_",title).strip("_").lower()+".png",
                         mime="image/png",
                         key="ent_fig_png_"+hashlib.sha1((module+"|"+label+"|"+title).encode()).hexdigest()[:12],

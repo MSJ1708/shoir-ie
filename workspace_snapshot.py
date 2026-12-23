@@ -329,9 +329,9 @@ def _unpack_legacy_frame(value: dict[str, Any]) -> pd.DataFrame:
 # --- whole session -----------------------------------------------------------
 
 def build_snapshot(
-    session_state: MutableMapping[str, Any], excluded, max_bytes: int,
+    session_state: MutableMapping[str, Any], excluded, max_bytes: int, ready: dict[str, Any] | None = None,
 ) -> tuple[str, list[str], list[str]]:
-    """Return ``(json_text, too_large, unsupported)``.
+    """Return ``(json_text, too_large, unsupported)``. ``ready`` holds items that are already in stored form.
 
     When the workspace is over ``max_bytes``, the largest items are left out
     until the rest fits, so one big table cannot stop everything else saving.
@@ -347,6 +347,8 @@ def build_snapshot(
             parts[key] = json.dumps(pack(value), ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         except (Unsupported, TypeError, ValueError, OverflowError, RecursionError):
             unsupported.append(key)
+    for key, stored in (ready or {}).items():
+        parts[key] = json.dumps(stored, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
     sizes = {key: len(json.dumps(key)) + len(text.encode("utf-8")) + 2 for key, text in parts.items()}
     total = sum(sizes.values()) + 64

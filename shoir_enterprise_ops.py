@@ -21,6 +21,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_records import connect_records
 
 
 def _now() -> str:
@@ -341,6 +342,18 @@ def build_control_tower_health(state: Mapping[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(frames)
 
 
+def ensure_control_tower_schema() -> None:
+    with connect_records() as con:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS control_tower_actions("
+            "action_id TEXT PRIMARY KEY,workspace TEXT NOT NULL,domain TEXT,action TEXT,owner TEXT,status TEXT,"
+            "notes TEXT,created_at TEXT,updated_at TEXT,created_by TEXT)"
+        )
+        if "workspace" not in {row[1] for row in con.execute("PRAGMA table_info(control_tower_actions)")}:
+            con.execute("ALTER TABLE control_tower_actions ADD COLUMN workspace TEXT NOT NULL DEFAULT 'default'")
+        con.execute("CREATE INDEX IF NOT EXISTS idx_control_tower_actions_ws ON control_tower_actions(workspace,updated_at DESC)")
+
+
 def render_control_tower_extension() -> None:
     username = st.session_state.get("current_user", "unknown")
     workspace = str(
@@ -415,20 +428,8 @@ def render_control_tower_extension() -> None:
 
     # Persist an explicit action queue so the tower supports intervention, not only observation.
     try:
-        import sqlite3
-        with sqlite3.connect("enterprise_full_workspace.db") as con:
-            con.execute(
-                "CREATE TABLE IF NOT EXISTS control_tower_actions("
-                "action_id TEXT PRIMARY KEY,workspace TEXT NOT NULL,domain TEXT,action TEXT,owner TEXT,status TEXT,"
-                "notes TEXT,created_at TEXT,updated_at TEXT,created_by TEXT)"
-            )
-            try:
-                con.execute("ALTER TABLE control_tower_actions ADD COLUMN workspace TEXT")
-                con.execute("UPDATE control_tower_actions SET workspace=? WHERE workspace IS NULL", (workspace,))
-            except sqlite3.OperationalError:
-                pass
-            con.execute("CREATE INDEX IF NOT EXISTS idx_control_tower_actions_ws ON control_tower_actions(workspace,updated_at DESC)")
-            con.commit()
+        ensure_control_tower_schema()
+        with connect_records("enterprise_full_workspace.db") as con:
             actions=pd.read_sql(
                 "SELECT action_id,domain,action,owner,status,notes,created_at,updated_at "
                 "FROM control_tower_actions WHERE workspace=? ORDER BY updated_at DESC LIMIT 250",
@@ -453,7 +454,7 @@ def render_control_tower_extension() -> None:
         if st.button("➕ Create control-tower action",type="primary",use_container_width=True,key="ct_action_create"):
             import uuid,sqlite3
             action_id="CTA-"+uuid.uuid4().hex[:10].upper()
-            with sqlite3.connect("enterprise_full_workspace.db") as con:
+            with connect_records("enterprise_full_workspace.db") as con:
                 con.execute(
                     "INSERT INTO control_tower_actions(action_id,workspace,domain,action,owner,status,notes,created_at,updated_at,created_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (action_id,workspace,action_domain,action_type,action_owner.strip() or username,action_status,action_notes.strip(),_now(),_now(),username)
@@ -474,7 +475,7 @@ def render_control_tower_extension() -> None:
             update_note=st.text_input("Update note",key="ct_action_update_note")
             if st.button("✅ Update selected action",use_container_width=True,key="ct_action_update"):
                 import sqlite3
-                with sqlite3.connect("enterprise_full_workspace.db") as con:
+                with connect_records("enterprise_full_workspace.db") as con:
                     con.execute("UPDATE control_tower_actions SET status=?,notes=?,updated_at=? WHERE action_id=? AND workspace=?",(new_status,update_note,_now(),selected_action,workspace))
                     con.commit()
                 st.success(f"{selected_action} updated.")
@@ -1363,7 +1364,7 @@ def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None) 
 def _load_persisted_telemetry(limit: int = 500) -> pd.DataFrame:
     try:
         import sqlite3
-        with sqlite3.connect("enterprise_full_workspace.db", timeout=10) as conn:
+        with connect_records("enterprise_full_workspace.db", timeout=10) as conn:
             data = pd.read_sql(
                 "SELECT asset_id AS Asset, ts AS Timestamp, metric AS Metric, value AS Value, source AS Source "
                 "FROM telemetry_events ORDER BY id DESC LIMIT ?",

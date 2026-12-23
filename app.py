@@ -387,14 +387,15 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 apply_shoir_design_system()
-try:
-    ensure_enterprise_schema()
-except Exception:
-    pass
-try:
-    init_160_platform()
-except Exception:
-    pass
+if st.session_state.get("authenticated"):
+    try:
+        ensure_enterprise_schema()
+    except Exception:
+        pass
+    try:
+        init_160_platform()
+    except Exception:
+        pass
 
 os.makedirs("payment_proofs", exist_ok=True)
 

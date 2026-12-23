@@ -112,8 +112,9 @@ def test_workspace_change_signature_is_stable_for_unchanged_large_frame():
     second = _workspace_change_signature(state)
     assert first == second
     state["large"] = df.copy()
-    third = _workspace_change_signature(state)
-    assert third != first
+    assert _workspace_change_signature(state) == first, "a rebuilt but equal table is not a change"
+    state["large"].iloc[50_000, 0] = -1
+    assert _workspace_change_signature(state) != first
 
 
 

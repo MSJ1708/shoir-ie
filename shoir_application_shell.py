@@ -20,6 +20,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from shoir_table_checks import duplicated_rows
+from shoir_records import connect_records
 
 SHELL_VERSION = "3.3"
 
@@ -167,7 +168,7 @@ CREATE INDEX IF NOT EXISTS idx_shoir_shell_outcomes_decision
 
 
 def _db(path: str = "enterprise_full_workspace.db") -> sqlite3.Connection:
-    return sqlite3.connect(path, timeout=30)
+    return connect_records(path, timeout=30)
 
 
 def _now() -> str:

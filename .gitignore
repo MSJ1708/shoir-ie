@@ -14,3 +14,7 @@
 __pycache__/
 .pytest_cache/
 artifacts/
+
+# One record file per customer, and uploaded payment receipts.
+/customer_records/
+/payment_proofs/

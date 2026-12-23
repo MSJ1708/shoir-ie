@@ -17,6 +17,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from industrial_experience import FEATURES_60, ensure_experience_db, feature_stats, log_copilot_action
+from shoir_page_access import require_sign_in, require_tier
 from research_quality import (
     audit_code, bootstrap_mean_ci, fit_surrogate, hypothesis_test,
     peer_review_diagnostics, reproducibility_manifest, shock_matrix,
@@ -24,8 +25,9 @@ from research_quality import (
 )
 
 st.set_page_config(page_title="Shoir-IE Research Quality Center", page_icon="🔬", layout="wide")
+USER = require_sign_in()
+require_tier("Research Pack")
 ensure_experience_db()
-USER = st.session_state.get("current_user", "research-user")
 
 st.markdown("""
 <style>

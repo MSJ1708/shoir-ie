@@ -16,6 +16,7 @@ import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
@@ -152,7 +153,7 @@ def _hash(value: str) -> str:
 
 def _db() -> sqlite3.Connection:
     ensure_experience_db()
-    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn = connect_records(DB_PATH, timeout=30)
     for statement in SCHEMA.split(";\n"):
         if statement.strip():
             conn.execute(statement)

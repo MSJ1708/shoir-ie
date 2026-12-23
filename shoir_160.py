@@ -31,6 +31,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_table_checks import duplicated_rows
+from shoir_records import connect_records
 
 from industrial_experience import (
     ensure_experience_db,
@@ -232,7 +233,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 def _db(path: str = "enterprise_full_workspace.db") -> sqlite3.Connection:
-    return sqlite3.connect(path, timeout=30)
+    return connect_records(path, timeout=30)
 
 def _json(data: Any) -> str:
     return json.dumps(data, sort_keys=True, default=str, ensure_ascii=False)
@@ -286,7 +287,8 @@ def init_160_platform(db_path: str = "enterprise_full_workspace.db") -> bool:
                VALUES(?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, area=excluded.area, state=excluded.state,
-                 updated_at=excluded.updated_at""",
+                 updated_at=excluded.updated_at
+               WHERE name IS NOT excluded.name OR area IS NOT excluded.area OR state IS NOT excluded.state""",
             [(f["id"], f["name"], f["area"], f["state"], _now()) for f in FEATURES_160],
         )
         # Seed/update AI tools and capability evidence. These records describe what
@@ -311,7 +313,10 @@ def init_160_platform(db_path: str = "enterprise_full_workspace.db") -> bool:
                ON CONFLICT(tool_id) DO UPDATE SET
                  name=excluded.name, description=excluded.description,
                  read_only=excluded.read_only, requires_approval=excluded.requires_approval,
-                 feature_ids_json=excluded.feature_ids_json, updated_at=excluded.updated_at""",
+                 feature_ids_json=excluded.feature_ids_json, updated_at=excluded.updated_at
+               WHERE name IS NOT excluded.name OR description IS NOT excluded.description
+                 OR read_only IS NOT excluded.read_only OR requires_approval IS NOT excluded.requires_approval
+                 OR feature_ids_json IS NOT excluded.feature_ids_json""",
             [(a,b,d,ro,ap,_json(ids),_now()) for a,b,d,ro,ap,ids in ai_tools],
         )
         conn.executemany(

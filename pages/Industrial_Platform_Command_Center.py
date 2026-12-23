@@ -4,20 +4,21 @@ A thin integration surface over the existing industrial_platform service layer.
 It intentionally reuses the same persisted model/database instead of creating
 parallel module state.
 """
-import json
-import sqlite3
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-import html
+from shoir_page_access import require_sign_in
+from shoir_records import connect_records
 
 from industrial_experience import ensure_experience_db, feature_stats, feature_catalog
 from industrial_platform import (
     PLATFORM_CATALOG, TIER_FEATURES, normalize_tier, tier_allows,
-    init_platform_db, data_quality_report, model_health, scenario_table,
+    init_platform_db, scenario_table,
 )
 
 st.set_page_config(page_title="Shoir-IE Command Center", page_icon="🏭", layout="wide")
+user = require_sign_in()
+tier = str(st.session_state.get("user_tier") or "Starter Tier")
 init_platform_db()
 ensure_experience_db()
 
@@ -30,16 +31,13 @@ st.markdown("""
 <div class="cc-hero"><div class="cc-kicker">Industrial Decision Platform</div><div class="cc-title">🏭 Industrial Decision Command Center</div><div style="color:#64748b">One operational view for digital thread, models, scenarios, decisions, MES, telemetry and governance.</div></div>
 """,unsafe_allow_html=True)
 
-tier = st.session_state.get("user_tier", "Enterprise Plus Tier")
-user = st.session_state.get("current_user", "unknown")
-
-# Shared platform health
-with sqlite3.connect("enterprise_full_workspace.db") as c:
+# How many records this account has
+with connect_records("enterprise_full_workspace.db") as c:
     counts = {}
     for table in [
         "industrial_entities","platform_datasets","platform_models",
         "platform_experiments","platform_decisions","mes_work_orders",
-        "mes_events","telemetry_events","security_events","platform_scenarios"
+        "mes_events","telemetry_events","platform_scenarios"
     ]:
         counts[table] = c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
 
@@ -54,11 +52,10 @@ st.divider()
 # Platform Excellence overview: the command center makes the 60 cross-cutting
 # capabilities visible without turning every module into a wall of controls.
 fx = feature_stats()
-p1,p2,p3,p4 = st.columns(4)
+p1,p2,p3 = st.columns(3)
 p1.metric("Platform capabilities", f"{fx['total']}/60", "tracked")
 p2.metric("Active in this build", fx["implemented"], "implemented")
 p3.metric("Deployment hooks", fx["integration_ready"], "integration-ready")
-p4.metric("Experience layer", "READY", "shared across modules")
 
 with st.expander("✨ Platform Excellence · capability map", expanded=False):
     q = st.text_input("Search capability map", key="cc_capability_search", placeholder="data quality, Copilot, testing, reporting…")
@@ -84,19 +81,17 @@ with left:
     st.plotly_chart(fig,use_container_width=True)
 
 with right:
-    st.subheader("Operational health")
-    health = {
-        "Data platform": counts["platform_datasets"] >= 0,
-        "Scenario engine": counts["platform_scenarios"] >= 0,
-        "Model registry": counts["platform_models"] >= 0,
-        "Decision register": counts["platform_decisions"] >= 0,
-        "MES event store": counts["mes_events"] >= 0,
-        "Live telemetry store": counts["telemetry_events"] >= 0,
-        "Security audit store": counts["security_events"] >= 0,
-    }
-    health_df=pd.DataFrame({"Capability":list(health),"Status":["Ready" if v else "Attention" for v in health.values()]})
-    st.dataframe(health_df,use_container_width=True,hide_index=True)
-    st.progress(sum(health.values())/max(1,len(health)),text=f"{sum(health.values())}/{len(health)} platform services ready")
+    st.subheader("Your records")
+    st.dataframe(
+        pd.DataFrame([
+            {"Records": label, "Count": counts[table]} for label, table in {
+                "Datasets": "platform_datasets", "Scenarios": "platform_scenarios", "Model snapshots": "platform_models",
+                "Decisions": "platform_decisions", "Work orders": "mes_work_orders", "Work order events": "mes_events",
+                "Telemetry readings": "telemetry_events",
+            }.items()
+        ]),
+        use_container_width=True, hide_index=True,
+    )
 
 st.subheader("Scenario and decision workspace")
 scenarios = scenario_table()
@@ -110,10 +105,3 @@ else:
         fig=px.bar(scenarios,x=scenarios.columns[0],y=metric,title=f"Scenario comparison · {metric}")
         fig.update_layout(height=300,margin=dict(l=10,r=10,t=55,b=10))
         st.plotly_chart(fig,use_container_width=True)
-
-with st.expander("Engineering validation snapshot",expanded=False):
-    st.write("Shared model-health services used by the individual engineering modules.")
-    _health=model_health(pd.DataFrame({"Platform":[1]}), feasible=True, solver_status="Platform services loaded", stability="Service layer loaded", uncertainty="Module-specific", reproducible=True)
-    st.dataframe(pd.DataFrame([{"Metric":str(k).replace("_"," ").title(),"Value":str(v)} for k,v in _health.items()]),use_container_width=True,hide_index=True)
-
-st.info(f"Signed-in context: {user} · {normalize_tier(tier)}. Module permissions remain enforced by the application's existing tier gate.")

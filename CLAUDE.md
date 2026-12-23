@@ -5,12 +5,13 @@ Supabase edge function (`supabase/functions/shoir-persistence`) for accounts and
 
 ## Know this before you change anything
 
-- **One process serves every customer.** They share one local SQLite file, `enterprise_full_workspace.db`. A query
-  without an owner filter, a module-level variable, or a `st.cache_*` call that is not given the user leaks data
-  between customers.
-- **The local file is temporary.** It is lost on redeploy. Only the workspace snapshot
-  (`workspace_persistence.py`) and records saved through the edge function survive. Never tell a user something is
-  saved unless it was.
+- **One process serves every customer.** Each account has its own SQLite file, opened with
+  `shoir_records.connect_records()`. Never call `sqlite3.connect` for customer data. The shared
+  `enterprise_full_workspace.db` holds only accounts, payments, membership and logs. A module-level variable, or a
+  `st.cache_*` call that is not given the user, still leaks data between customers.
+- **Local files are temporary.** They are lost on redeploy. The workspace snapshot (`workspace_persistence.py`)
+  carries the session values and the customer's record tables. Never tell a user something is saved unless it was.
+- **Files in `pages/` have their own address.** Each starts with `shoir_page_access.require_sign_in()`.
 - **The default backend is production.** `durable_account_store.py` falls back to the live Supabase project. In
   tests, replace `durable_account_store._edge_call`; never sign in or save against the real service.
 - `app.py` runs top to bottom on every interaction. Widget keys must be unique, and a button, form-submit,
@@ -26,7 +27,7 @@ python -m streamlit run app.py --server.headless true                       # ru
 
 The virtual environment must be active: the solver tests need its `cbc` on `PATH`. Two migration tests are skipped
 unless `SHOIR_TEST_POSTGRES_URL` points at a disposable PostgreSQL.
-Delete `enterprise_full_workspace.db*` after test runs; it is created in the working directory.
+Delete `enterprise_full_workspace.db*` and `customer_records/` after test runs in the working directory.
 
 ## Rules that hold everywhere
 

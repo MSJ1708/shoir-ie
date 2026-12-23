@@ -84,24 +84,15 @@ def test_workbench_selects_and_runs_time_study_and_takt_capacity():
 
 
 
-def test_workbench_denies_focused_tool_execution_to_unauthenticated_guest():
+def test_workbench_offers_no_tool_to_an_unauthenticated_guest():
     from streamlit.testing.v1 import AppTest
 
     page = ROOT / "pages" / "Industrial_Engineering_Workbench.py"
     at = AppTest.from_file(page, default_timeout=45)
     at.run(timeout=45)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
-
-    inspector = at.selectbox(key="shoir_100_tool_inspector")
-    inspector.select("T021 · Time Study and Standard Time")
-    at.run(timeout=45)
-    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
-
-    at.button(key="tool021_run").click()
-    at.run(timeout=45)
-    assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
-    assert at.session_state.get("shoir_tool_result_T021") is None
-    assert any("Sign in with an active Shoir-IE account" in str(item.value) for item in at.error)
+    assert [item.value for item in at.info] == ["Sign in to open this page."]
+    assert not at.selectbox and not at.button
 
 
 def test_workbench_selects_and_runs_work_sampling_and_pareto_tools():

@@ -1,0 +1,40 @@
+"""Access checks for the pages in ``pages/``.
+
+Streamlit serves each of those files at its own address, so a visitor can open
+one without passing the sign-in screen in ``app.py``. Call these checks right
+after ``st.set_page_config`` and before reading any data.
+"""
+from __future__ import annotations
+
+import streamlit as st
+
+from durable_account_store import account_is_expired
+from shoir_tier_capabilities import tier_allows
+
+
+def require_sign_in() -> str:
+    """Return the signed-in user, or show a sign-in message and stop the page."""
+    state = st.session_state
+    user = str(state.get("current_user") or "").strip()
+    if state.get("authenticated") is not True or not user:
+        _stop("Sign in to open this page.")
+    if account_is_expired(state.get("subscription_expires_at")):
+        _stop("Your subscription has ended. Sign in again to renew it.")
+    return user
+
+
+def require_tier(required: str) -> str:
+    """Return the user's plan, or name the plan this page needs and stop."""
+    tier = str(st.session_state.get("user_tier") or "Starter Tier")
+    if not tier_allows(tier, required):
+        _stop(f"This page needs the {required}. Your plan is {tier}.")
+    return tier
+
+
+def _stop(message: str) -> None:
+    st.info(message)
+    try:
+        st.page_link("app.py", label="Go to the main page")
+    except Exception:  # The page was started on its own, so there is no main page to link to.
+        st.caption("Open the main page of the app to continue.")
+    st.stop()

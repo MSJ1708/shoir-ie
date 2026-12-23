@@ -25,6 +25,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_table_checks import duplicated_rows
+from shoir_records import connect_records
 
 
 CAPABILITY_STATE = {
@@ -211,8 +212,8 @@ def record_workspace_artifact(artifact_type: str, name: str, owner: str, payload
         "fingerprint": fingerprint,
         "payload": payload_dict,
     }
-    ledger[:] = [x for x in ledger if x.get("artifact_id") != row["artifact_id"]]
-    ledger.append(row)
+    if all(x.get("artifact_id") != row["artifact_id"] for x in ledger):
+        ledger.append(row)  # The same content keeps the time it was first recorded.
     return row["artifact_id"]
 
 
@@ -312,7 +313,7 @@ def replay_twin_frame() -> pd.DataFrame:
                 frames.append(out)
     if not frames:
         try:
-            with sqlite3.connect("enterprise_full_workspace.db") as conn:
+            with connect_records("enterprise_full_workspace.db") as conn:
                 stored = pd.read_sql("SELECT asset_id AS Asset, ts AS Timestamp, metric AS Metric, value AS Value, source AS Source FROM telemetry_events ORDER BY id DESC LIMIT 500", conn)
             stored["Value"] = pd.to_numeric(stored["Value"], errors="coerce")
             return stored.dropna(subset=["Value"])
@@ -359,7 +360,7 @@ def replay_twin_what_if(df: pd.DataFrame, metric: str, delta_pct: float) -> pd.D
 
 def control_job(job_id: str, action: str) -> None:
     from industrial_experience import update_job
-    with sqlite3.connect("enterprise_full_workspace.db") as conn:
+    with connect_records("enterprise_full_workspace.db") as conn:
         row = conn.execute("SELECT status FROM experience_jobs WHERE job_id=?", (job_id,)).fetchone()
     if not row:
         raise ValueError("Job not found.")
@@ -378,7 +379,7 @@ def control_job(job_id: str, action: str) -> None:
 
 def job_history_frame() -> pd.DataFrame:
     try:
-        with sqlite3.connect("enterprise_full_workspace.db") as conn:
+        with connect_records("enterprise_full_workspace.db") as conn:
             return pd.read_sql(
                 "SELECT job_id,module,job_type,status,progress,message,started_at,finished_at FROM experience_jobs ORDER BY COALESCE(started_at,finished_at) DESC LIMIT 250",
                 conn,
@@ -718,10 +719,8 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                 })
                 audit_note = st.text_input("Audit event note", key=f"enterprise_audit_note_{hash(module)&0xffff:04x}")
                 if st.button("🔐 Record audit event", use_container_width=True, key=f"enterprise_audit_save_{hash(module)&0xffff:04x}"):
-                    with sqlite3.connect("enterprise_full_workspace.db") as conn:
-                        conn.execute("INSERT INTO security_events(username,event_type,details,created_at) VALUES(?,?,?,?)",
-                                     (username, "Enterprise Capability Audit", audit_note[:500], utc_now()))
-                        conn.commit()
+                    from industrial_platform import log_security_event
+                    log_security_event(username, "Enterprise Capability Audit", audit_note[:500])
                     st.success("Audit event recorded.")
             else:
                 st.info("Use the Collaboration or Security module for team/governance controls.")

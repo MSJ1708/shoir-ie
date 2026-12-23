@@ -26,7 +26,8 @@ from durable_account_store import (
     load_remote_workspace,
     save_remote_workspace,
 )
-from workspace_snapshot import build_snapshot, is_identity_key, read_snapshot
+from shoir_records import SNAPSHOT_PREFIX, digest, export_records, file_version, import_records, last_stored, mark_stored
+from workspace_snapshot import build_snapshot, is_identity_key, read_snapshot, unpack
 
 # The edge function refuses more than 8 MiB. Stay below it so that an oversized
 # table is left out and named here, not rejected together with everything else.
@@ -35,6 +36,7 @@ LOADED_FOR = "_workspace_loaded_for_user"
 RESTORE_FAILED = "_workspace_restore_failed"
 SAVE_STATUS = "_workspace_save_status"
 UNREAD_ITEMS = "_workspace_unread_items"
+_RECORDS = "_workspace_records"
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,10 @@ _PREFIX_EXCLUDE = (
     "copilot_chat_tool_",
     "uploaded_",
     "_workspace_",
+    # Stored beside the session values; see shoir_records.
+    SNAPSHOT_PREFIX,
+    # Recomputed from the module's data.
+    "module_parity_result_cache_",
     # Home/data-hub controls are transient Streamlit widgets, not durable values.
     "shoir_home_",
     "shoir_data_hub_",
@@ -172,53 +178,12 @@ def ensure_workspace_state_db(db_path: str = "enterprise_full_workspace.db") -> 
         conn.execute(_STATE_TABLE_SQL)
         conn.commit()
 
-def _persist_domain_manifest(username: str, session_state: MutableMapping[str, Any], db_path: str) -> None:
-    """Persist a compact durable manifest of the user's engineering state."""
-    try:
-        from shoir_enterprise_layer import record_artifact, canonical_state_manifest
-        workspace = str(
-            session_state.get("shoir_workspace_name")
-            or session_state.get("workspace")
-            or session_state.get("active_workspace_name")
-            or "default"
-        )
-        ids = {}
-        for key in (
-            "active_project_id", "project_id", "sx_project_id", "sx_research_study_id",
-            "sx_research_id", "sx_research_protocol_hash", "decision_active_id",
-            "copilot_orchestrator_run_id", "sx_copilot_run_id",
-        ):
-            value = session_state.get(key)
-            if value:
-                ids[key] = str(value)
-        dataframe_keys = [
-            str(k) for k, v in session_state.items()
-            if isinstance(v, pd.DataFrame) and not str(k).startswith(("password","token","secret"))
-        ]
-        artifact_catalog = session_state.get("shoir_artifact_catalog", [])
-        manifest = {
-            "workspace": workspace,
-            "owner": username,
-            "identifiers": ids,
-            "dataframe_keys": dataframe_keys[:200],
-            "artifact_count": int(len(artifact_catalog)) if isinstance(artifact_catalog, list) else 0,
-            "canonical": canonical_state_manifest(username, workspace),
-            "persisted_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
-            "backend": "managed" if (db_path == "enterprise_full_workspace.db" and durable_backend_configured()) else "local",
-        }
-        record_artifact(username, "workspace_manifest", f"{username}:{workspace}", manifest, workspace)
-    except Exception:
-        # Manifest persistence is supplementary; native workspace save must remain independent.
-        pass
-
-
 def _dataframe_content_signature(frame: pd.DataFrame) -> str:
     """Hash DataFrame values and schema so in-place cell edits cannot be skipped.
 
     pandas' vectorized hashing is materially faster than serializing a frame to
     JSON. Object columns containing unhashable cells (lists/dicts) use a JSON
-    fallback. The caller still includes object identity to retain the existing
-    copy-vs-same-object behavior of the persistence change detector.
+    fallback.
     """
     metadata = {
         "shape": tuple(frame.shape),
@@ -313,9 +278,9 @@ def _workspace_change_signature(session_state: MutableMapping[str, Any]) -> str:
         if _excluded(key):
             continue
         if isinstance(value, pd.DataFrame):
-            parts.append(f"DF|{key}|{id(value)}|{_dataframe_content_signature(value)}")
+            parts.append(f"DF|{key}|{_dataframe_content_signature(value)}")
         elif isinstance(value, pd.Series):
-            parts.append(f"SER|{key}|{id(value)}|{_series_content_signature(value)}")
+            parts.append(f"SER|{key}|{_series_content_signature(value)}")
         elif isinstance(value, (dict, list, tuple, set, np.ndarray)):
             parts.append(f"C|{key}|{type(value).__name__}|{_nested_value_signature(value)}")
         else:
@@ -337,6 +302,27 @@ def _record_status(session_state: MutableMapping[str, Any], state: str, message:
         "left_out": list(left_out),
         "last_saved_at": now if state == "saved" else previous.get("last_saved_at"),
     }
+
+
+def _current_records(username: str, session_state: MutableMapping[str, Any]) -> dict[str, Any]:
+    """The account's records, read again only when its file has changed."""
+    version = file_version(username)
+    cached = session_state.get(_RECORDS)
+    if cached and cached[0] == version:
+        return cached[1]
+    records = export_records(username)
+    session_state[_RECORDS] = (version, records)
+    return records
+
+
+def _stored_records(payload: dict[str, Any]) -> dict[str, Any]:
+    found = {}
+    for key, stored in payload.items():
+        if str(key).startswith(SNAPSHOT_PREFIX):
+            if isinstance(stored, dict) and stored.get("__type__") != "records":
+                stored = unpack(stored)  # An older release read this entry and saved it again as a plain value.
+            found[key[len(SNAPSHOT_PREFIX):]] = stored
+    return found
 
 
 def _failure_message(exc: Exception) -> str:
@@ -376,11 +362,18 @@ def save_user_workspace(
         # durable workspace. Avoid serializing large Excel-backed DataFrames on
         # those no-op reruns (chart filters, tab switches, UI interactions).
         change_signature = _workspace_change_signature(session_state)
-        if session_state.get("_shoir_persist_change_signature") == change_signature:
+        records = _current_records(username, session_state) if remote_mode else {}
+        records_digest = digest(records)
+        records_stored = not remote_mode or records_digest == last_stored(username)[0]
+        if records_stored and session_state.get("_shoir_persist_change_signature") == change_signature:
             return True
-        payload, too_large, unsupported = build_snapshot(session_state, _excluded, MAX_SNAPSHOT_BYTES)
+        payload, too_large, unsupported = build_snapshot(
+            session_state, _excluded, MAX_SNAPSHOT_BYTES,
+            {SNAPSHOT_PREFIX + table: stored for table, stored in records.items()},
+        )
         unread = {
-            key: stored for key, stored in (session_state.get(UNREAD_ITEMS) or {}).items() if key not in session_state
+            key: stored for key, stored in (session_state.get(UNREAD_ITEMS) or {}).items()
+            if key not in session_state and key.removeprefix(SNAPSHOT_PREFIX) not in records
         }
         if unread:
             # Keep what this release could not read, so that saving does not delete it.
@@ -390,6 +383,7 @@ def save_user_workspace(
             # A failed cloud write must stay a failed cloud write.
             if not save_remote_workspace(username, payload):
                 raise RuntimeError("The storage service did not confirm the save.")
+            mark_stored(username, records_digest, digest(_stored_records(json.loads(payload))))
         else:
             # Local development fallback only. A deployed Streamlit instance should
             # configure a managed database because local files are ephemeral.
@@ -413,7 +407,6 @@ def save_user_workspace(
             "Too large to save: " + ", ".join(too_large) + ". Export these before you leave." if too_large else "",
             [*too_large, *unsupported],
         )
-        _persist_domain_manifest(username, session_state, db_path)
         return True
     except WorkspaceConflict:
         _record_status(
@@ -456,6 +449,9 @@ def restore_user_workspace(
         if not isinstance(payload, dict):
             raise ValueError("The saved workspace is not a JSON object.")
         values, unread = read_snapshot(payload, _excluded)
+        if remote_mode:
+            lost = import_records(username, _stored_records(payload))
+            unread.update({SNAPSHOT_PREFIX + table: stored for table, stored in lost.items()})
     except Exception:
         return RestoreResult("failed")
     for key, value in values.items():

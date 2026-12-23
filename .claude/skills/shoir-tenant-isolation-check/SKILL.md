@@ -14,8 +14,9 @@ Use two synthetic accounts, `tenant-a` and `tenant-b`, and a temporary database.
    - save a record with the same natural key: A's record still exists.
 3. With no user signed in, open each page in `pages/`: nothing about A or B appears.
 4. Sign out as A and sign in as B in the same browser session: none of A's tables remain.
-5. Read the SQL. Every statement on a customer table has the owner in its `WHERE`, its key and its upsert target.
-   `INSERT OR REPLACE` deletes whatever it collides with.
+5. Read the SQL. Customer records are opened with `shoir_records.connect_records()`. In a shared or PostgreSQL table,
+   every statement has the owner in its `WHERE`, its key and its upsert target; `INSERT OR REPLACE` deletes whatever
+   it collides with.
 6. Check module globals, `st.cache_*`, background jobs, files on disk and exports for the same gap.
 
-The test must fail on the code before the fix. Examples: `tests/test_connector_tenant_isolation.py`.
+The test must fail on the code before the fix. Examples: `tests/test_customer_records.py`, `tests/test_connector_tenant_isolation.py`.

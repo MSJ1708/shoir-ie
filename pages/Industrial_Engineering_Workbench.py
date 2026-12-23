@@ -14,6 +14,8 @@ import hashlib
 import sqlite3
 from datetime import datetime
 from uuid import uuid4
+from shoir_page_access import require_sign_in
+from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
@@ -47,10 +49,10 @@ from industrial_platform_excellence import (
 )
 
 st.set_page_config(page_title="Shoir-IE | Unified Engineering Workbench", page_icon="🏭", layout="wide")
+USER = require_sign_in()
 init_platform_db()
 ensure_excellence_db()
 
-USER = st.session_state.get("current_user","guest")
 RAW_TIER = str(st.session_state.get("user_tier") or "Starter")
 TIER = canonical_tier(RAW_TIER)
 
@@ -108,7 +110,7 @@ h1,h2,h3,h4,h5 = st.columns(5)
 h1.metric("User", USER)
 h2.metric("Tier", TIER)
 h3.metric("Modules", len(MODULE_MATRIX))
-with sqlite3.connect("enterprise_full_workspace.db") as c:
+with connect_records("enterprise_full_workspace.db") as c:
     ds_count = c.execute("SELECT COUNT(*) FROM platform_datasets").fetchone()[0]
     model_count = c.execute("SELECT COUNT(*) FROM platform_models").fetchone()[0]
 h4.metric("Datasets", ds_count)

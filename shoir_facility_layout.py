@@ -12,6 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
+from shoir_records import connect_records
 
 import pandas as pd
 import plotly.express as px
@@ -36,7 +37,7 @@ def _workspace(owner: str) -> str:
 
 
 def _db() -> sqlite3.Connection:
-    return sqlite3.connect(DB_PATH, timeout=30)
+    return connect_records(DB_PATH, timeout=30)
 
 
 def _key(value: str) -> str:

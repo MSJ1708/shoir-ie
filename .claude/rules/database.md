@@ -4,6 +4,8 @@ paths:
   - "migrations/**"
   - "durable_account_store.py"
   - "workspace_persistence.py"
+  - "workspace_snapshot.py"
+  - "shoir_records.py"
   - "database.py"
   - "**/*persistence*.py"
 ---
@@ -18,5 +20,9 @@ paths:
   that failed to load. Never report a save the server did not confirm.
 - Sign-in state, tokens, roles, tiers and expiry dates never go into a workspace snapshot, and are never restored
   from one.
-- Local SQLite: every table holding customer records has an owner column, and every read, write and delete filters on
-  it. Uniqueness is per owner. Do not use `INSERT OR REPLACE`; it deletes the other row.
+- Customer records: open them with `shoir_records.connect_records()`, which picks the signed-in account's own file.
+  A new table needs a schema function that `create_record_tables()` calls, or a restore cannot fill it. Background
+  jobs are wrapped in `keep_account()`.
+- A shared table (`SHARED_TABLES`) or a PostgreSQL table has an owner column, and every read, write and delete filters
+  on it. Uniqueness is per owner. Do not use `INSERT OR REPLACE` there; it deletes the other row.
+- Do not write to a customer's file on a page view where nothing changed: every change is saved to the service.

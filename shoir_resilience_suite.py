@@ -13,6 +13,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
+from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
@@ -580,6 +581,17 @@ def _json_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
     return normalized.to_dict("records")
 
 
+def ensure_resilience_schema(db_path: str = "enterprise_full_workspace.db") -> None:
+    with connect_records(db_path, timeout=10) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS resilience_scenario_runs (
+                run_id TEXT PRIMARY KEY, username TEXT NOT NULL, module TEXT NOT NULL,
+                created_at TEXT NOT NULL, input_sha256 TEXT NOT NULL,
+                inputs_json TEXT NOT NULL, results_json TEXT NOT NULL
+            )
+        """)
+
+
 def persist_resilience_run(module: str, username: str, inputs: Mapping[str, pd.DataFrame], results: Mapping[str, Any], db_path: str = "enterprise_full_workspace.db") -> dict[str, str]:
     """Persist an owner-scoped, hashed scenario snapshot in the application database."""
     clean_inputs = {key: _json_records(value) for key, value in inputs.items() if isinstance(value, pd.DataFrame)}
@@ -595,14 +607,8 @@ def persist_resilience_run(module: str, username: str, inputs: Mapping[str, pd.D
     digest = hashlib.sha256(payload_inputs.encode("utf-8")).hexdigest()
     run_id = uuid.uuid4().hex
     stamp = datetime.now(timezone.utc).isoformat()
-    with sqlite3.connect(db_path, timeout=10) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS resilience_scenario_runs (
-                run_id TEXT PRIMARY KEY, username TEXT NOT NULL, module TEXT NOT NULL,
-                created_at TEXT NOT NULL, input_sha256 TEXT NOT NULL,
-                inputs_json TEXT NOT NULL, results_json TEXT NOT NULL
-            )
-        """)
+    ensure_resilience_schema(db_path)
+    with connect_records(db_path, timeout=10) as conn:
         conn.execute(
             "INSERT INTO resilience_scenario_runs VALUES(?,?,?,?,?,?,?)",
             (run_id, str(username or "unknown").casefold(), str(module), stamp, digest, payload_inputs, payload_results),
@@ -613,14 +619,8 @@ def persist_resilience_run(module: str, username: str, inputs: Mapping[str, pd.D
 
 def list_resilience_runs(module: str, username: str, db_path: str = "enterprise_full_workspace.db", limit: int = 50) -> pd.DataFrame:
     """Only list snapshots owned by the current user for the current module."""
-    with sqlite3.connect(db_path, timeout=10) as conn:
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS resilience_scenario_runs (
-                run_id TEXT PRIMARY KEY, username TEXT NOT NULL, module TEXT NOT NULL,
-                created_at TEXT NOT NULL, input_sha256 TEXT NOT NULL,
-                inputs_json TEXT NOT NULL, results_json TEXT NOT NULL
-            )
-        """)
+    ensure_resilience_schema(db_path)
+    with connect_records(db_path, timeout=10) as conn:
         return pd.read_sql_query(
             "SELECT run_id, created_at, input_sha256 FROM resilience_scenario_runs WHERE username=? AND module=? ORDER BY created_at DESC LIMIT ?",
             conn, params=(str(username or "unknown").casefold(), str(module), max(1, min(200, int(limit)))),
@@ -629,7 +629,7 @@ def list_resilience_runs(module: str, username: str, db_path: str = "enterprise_
 
 def load_resilience_run(run_id: str, module: str, username: str, db_path: str = "enterprise_full_workspace.db") -> dict[str, Any] | None:
     """Load a snapshot only when both owner and immutable module identity match."""
-    with sqlite3.connect(db_path, timeout=10) as conn:
+    with connect_records(db_path, timeout=10) as conn:
         row = conn.execute(
             "SELECT run_id, created_at, input_sha256, inputs_json, results_json FROM resilience_scenario_runs WHERE run_id=? AND username=? AND module=?",
             (str(run_id), str(username or "unknown").casefold(), str(module)),

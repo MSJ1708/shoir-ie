@@ -20,6 +20,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
@@ -81,7 +82,7 @@ UNIT_MAP = {
 
 def _db():
     ensure_experience_db()
-    return sqlite3.connect("enterprise_full_workspace.db", timeout=30)
+    return connect_records("enterprise_full_workspace.db", timeout=30)
 
 
 def _now():
