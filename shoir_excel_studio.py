@@ -3610,9 +3610,19 @@ def _excel_persist_result(username: str, result: dict[str, Any]) -> bool:
             from workspace_persistence import save_user_workspace
             return bool(save_user_workspace(username, st.session_state))
         except Exception:
-            return True
+            return False
     except Exception:
         return False
+
+
+def _excel_report_save(saved: bool, done: str) -> None:
+    """Say what was done, and add "not saved" when the storage service did not confirm it."""
+    import streamlit as st
+    if saved:
+        st.success(done)
+    else:
+        st.warning(f"{done} This is not saved yet. The line under the page header says why.")
+
 
 def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
     cleaned = result.get("cleaned_sheets", {})
@@ -4073,8 +4083,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 if st.button("Approve selected mappings", key="excel_studio_approve_mapping", type="primary"):
                     result["semantic_mapping"] = edited.to_dict("records")
                     st.session_state["excel_studio_result"] = result
-                    _excel_persist_result(username, result)
-                    st.success("Mappings saved to the workspace.")
+                    _excel_report_save(_excel_persist_result(username, result), "Mappings approved.")
     with tabs[4]:
         st.subheader("Safe remediation")
         active = result.get("active_table_df")
@@ -4368,8 +4377,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 result["lineage_manifest"] = _excel_build_lineage_manifest(result)
                 _rebuild_excel_result(result)
                 st.session_state["excel_studio_result"] = result
-                _excel_persist_result(username, result)
-                st.success("Quality rules saved and re-evaluated.")
+                _excel_report_save(_excel_persist_result(username, result), "Quality rules updated and checked again.")
         with st.expander("Engineering limits", expanded=False):
             if active.empty:
                 st.info("No active numeric dataset.")
@@ -4394,8 +4402,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                     result["lineage_manifest"] = _excel_build_lineage_manifest(result)
                     _rebuild_excel_result(result)
                     st.session_state["excel_studio_result"] = result
-                    _excel_persist_result(username, result)
-                    st.success("Engineering limits saved and violations recalculated.")
+                    _excel_report_save(_excel_persist_result(username, result), "Engineering limits updated and violations recalculated.")
         with st.expander("Dataset contracts & activation gates", expanded=True):
             contracts = pd.DataFrame(result.get("dataset_contracts", []))
             st.dataframe(

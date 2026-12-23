@@ -909,11 +909,18 @@ def build_control_tower_health(state: Mapping[str, Mapping[str, Any]]) -> pd.Dat
     return pd.DataFrame(rows)
 
 
+_DSN_SECRET = re.compile(
+    r"""(?i)\b((?:password|passwd|pwd|token|secret|client_secret|access_token|api[_-]?key)\s*=\s*)('[^']*'|"[^"]*"|\{[^}]*\}|[^;&\s]+)"""
+)
+
+
 def redact_connector_endpoint(endpoint: str) -> str:
     """Remove embedded credentials/tokens from persisted connector endpoints."""
     value = str(endpoint or "").strip()
     if not value:
         return ""
+    if "://" not in value:  # A list of settings, such as "host=db user=u password=p" or "Server=db;Pwd=p".
+        return _DSN_SECRET.sub(r"\1***", value)
     try:
         from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
         parts = urlsplit(value)
@@ -929,7 +936,7 @@ def redact_connector_endpoint(endpoint: str) -> str:
         query = [(k, "***" if k.lower() in blocked else v) for k, v in parse_qsl(parts.query, keep_blank_values=True)]
         return urlunsplit((parts.scheme, host, parts.path, urlencode(query, safe="*"), ""))
     except Exception:
-        return re.sub(r"(?i)(password|token|api[_-]?key|secret)=([^&\s]+)", r"\1=***", value)
+        return _DSN_SECRET.sub(r"\1***", value)
 
 def record_connector_health(
     username: str,

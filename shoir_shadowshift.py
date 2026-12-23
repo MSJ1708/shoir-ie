@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import os
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -18,7 +17,7 @@ from shoir_records import connect_records
 import pandas as pd
 
 MODULE_NAME = "ShadowShift — Micro-Loss & Recovery Intelligence"
-DB_PATH = os.environ.get("SHOIR_SHADOWSHIFT_DB", "enterprise_full_workspace.db")
+DB_PATH = "enterprise_full_workspace.db"
 
 EVENT_TYPES = [
     "Waiting / blocked", "Searching for tools or information", "Material unavailable",

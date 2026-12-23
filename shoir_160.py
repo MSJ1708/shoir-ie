@@ -31,6 +31,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_table_checks import duplicated_rows
+from shoir_enterprise_layer import redact_connector_endpoint
 from shoir_records import connect_records
 
 from industrial_experience import (
@@ -602,7 +603,7 @@ def add_os_comment(project_id: Optional[str],decision_id: Optional[str],actor: s
 
 def connector_profile(name: str,system_type: str,endpoint: str,owner: str,secret_ref: str="not-stored") -> dict[str,Any]:
     check=connector_validation(name,system_type,endpoint)
-    return {"connector_id":_safe_id("CON160"),"name":str(name)[:120],"system_type":str(system_type)[:80],"endpoint":str(endpoint)[:300],
+    return {"connector_id":_safe_id("CON160"),"name":str(name)[:120],"system_type":str(system_type)[:80],"endpoint":redact_connector_endpoint(endpoint)[:300],
             "status":"Adapter Validated" if check.get("valid") else "Needs Review","latency_ms":0.0,"error_rate":0.0,
             "data_freshness_sec":None,"secret_ref":"reference-only","owner":owner,"last_checked":_now(),"validation":check}
 

@@ -3393,12 +3393,11 @@ def render_experience_shell(module: str, tier: str, username: str) -> None:
             st.session_state["sx_project_id"] = pid
             st.success("Study saved: " + pid)
     with action_cols[1]:
-        if st.button("▶ Record run", use_container_width=True, key="mx_run_" + key):
+        if st.button("🗒️ Log a run", use_container_width=True, key="mx_run_" + key, help="Adds an entry to the run list. It does not start a calculation."):
             jid = create_job(module, "interactive-analysis", username, {"module": module})
-            update_job(jid, "Running", 20, "Run initialized")
-            update_job(jid, "Completed", 100, "Run metadata recorded")
+            update_job(jid, "Logged", 0, "Entered by hand. Nothing was calculated.", actor=username)
             st.session_state["shoir_latest_run_id"] = jid
-            st.success("Run recorded: " + jid)
+            st.success("Run logged: " + jid)
     with action_cols[2]:
         if st.button("📝 Decision card", use_container_width=True, key="mx_decision_" + key):
             did = create_decision(

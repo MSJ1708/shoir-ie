@@ -89,9 +89,10 @@ def _seed() -> None:
     with _db() as conn:
         if conn.execute("SELECT COUNT(*) FROM excellence_connectors").fetchone()[0] == 0:
             rows = [
-                ("CON-ERP", "ERP / MRP", "Ready", 4.2, 0.0),
-                ("CON-WMS", "WMS / Inventory", "Ready", 7.8, 0.2),
-                ("CON-IOT", "IoT / Telemetry", "Monitor", 18.4, 0.8),
+                # Examples of the kinds of profile. They have no status or measurements.
+                ("CON-ERP", "ERP / MRP", "Sample", None, None),
+                ("CON-WMS", "WMS / Inventory", "Sample", None, None),
+                ("CON-IOT", "IoT / Telemetry", "Sample", None, None),
             ]
             for cid, name, status, fresh, err in rows:
                 conn.execute(

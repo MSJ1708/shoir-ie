@@ -343,18 +343,17 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                 pid=save_project(name,module,username,{"lifecycle":lifecycle,"contract":contract,"rows":len(frame)})
                 st.session_state[study_key]=pid
                 st.success("Study saved · "+pid)
-            if b2.button("♻️ Autosave snapshot",use_container_width=True,key="ce_auto_"+slug):
+            if b2.button("♻️ Save snapshot",use_container_width=True,key="ce_auto_"+slug):
                 pid=st.session_state.get(study_key)
                 if pid:
-                    n=autosave_project(pid,{"lifecycle":lifecycle,"rows":len(frame),"contract":contract})
+                    n=autosave_project(pid,{"lifecycle":lifecycle,"rows":len(frame),"contract":contract},username)
                     st.success(f"Snapshot {n} saved.")
                 else:
                     st.info("Save the study once to enable snapshots.")
-            if b3.button("▶ Queue run",use_container_width=True,key="ce_job_"+slug):
+            if b3.button("🗒️ Log a run",use_container_width=True,key="ce_job_"+slug,help="Adds an entry to the run list. It does not start a calculation."):
                 jid=create_job(module,"commercial-workspace-run",username,{"rows":len(frame),"lifecycle":lifecycle})
-                update_job(jid,"Running",15,"Prepared")
-                update_job(jid,"Completed",100,"Recorded")
-                st.success("Run recorded · "+jid)
+                update_job(jid,"Logged",0,"Entered by hand. Nothing was calculated.",actor=username)
+                st.success("Run logged · "+jid)
             if b4.button("📝 Create decision",use_container_width=True,key="ce_dec_"+slug):
                 did=create_decision(f"{name} decision",module,{"verification":contract["verification"]["score"],"rows":len(frame)},{"lifecycle":lifecycle},{"data_contract":contract["status"]},username)
                 st.success("Decision created · "+did)

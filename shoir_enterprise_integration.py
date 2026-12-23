@@ -12,6 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
+from shoir_enterprise_layer import redact_connector_endpoint
 from shoir_records import connect_records
 
 import pandas as pd
@@ -360,11 +361,12 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 name=st.text_input("System name",value="MES Production")
             with b:
                 system=st.selectbox("System / protocol",["SAP","Oracle","SQL","REST","MQTT","OPC-UA","WMS","MES","ERP","Other"])
-                endpoint=st.text_input("Endpoint / DSN",placeholder="https://… or host=…")
+                endpoint=st.text_input("Endpoint / DSN",placeholder="https://… or host=…",help="Leave out passwords and tokens. They are removed before the address is stored.")
             with c:
                 notes=st.text_input("Notes",placeholder="Purpose, owner, refresh expectation")
                 save=st.form_submit_button("➕ Register connector",type="primary",use_container_width=True)
         if save:
+            endpoint=redact_connector_endpoint(endpoint)  # Passwords are never stored.
             status,detail=_validate_endpoint(endpoint)
             now = _now()
             connector_id = cid.strip() or f"CON-{len(connectors)+1:03d}"
@@ -410,6 +412,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                         edit_notes=st.text_input("Notes",value=str(selected["notes"] or ""))
                     save_edit=st.form_submit_button("💾 Save connector changes",type="primary",use_container_width=True)
                 if save_edit:
+                    edit_endpoint=redact_connector_endpoint(edit_endpoint)
                     edit_status,detail=_validate_endpoint(edit_endpoint)
                     now = _now()
                     edit_values = {

@@ -43,7 +43,7 @@ from industrial_platform_excellence import (
     bbox_collision_check, flow_distance, pareto_frontier_v2, robust_scenarios,
     economics_sensitivity, workforce_scenario, sustainability_scenario,
     benchmark_gap, build_decision_card, save_decision, record_approval,
-    permission_check, connector_validation, copilot_execution_plan,
+    connector_validation, copilot_execution_plan,
     reproducibility_manifest, result_health, export_manifest_tables,
     audit_event, ensure_excellence_db,
 )
@@ -3376,16 +3376,11 @@ elif selected == "Engineering Decision Center":
     decision_id=st.session_state.get("last_decision_id")
     if decision_id:
         note=st.text_input("Approval note","")
-        a1,a2,a3=st.columns(3)
-        with a1:
-            if st.button("✅ Approve",use_container_width=True) and permission_check(st.session_state.get("role","Viewer"),"approve"):
-                st.write(record_approval(decision_id,USER,"Approved",note))
-        with a2:
-            if st.button("↩ Needs Revision",use_container_width=True) and permission_check(st.session_state.get("role","Viewer"),"approve"):
-                st.write(record_approval(decision_id,USER,"Needs Revision",note))
-        with a3:
-            if st.button("❌ Reject",use_container_width=True) and permission_check(st.session_state.get("role","Viewer"),"approve"):
-                st.write(record_approval(decision_id,USER,"Rejected",note))
+        st.caption("Decisions are private to your account, so this records your own verdict. It is not a second person's approval.")
+        for column,(label,verdict) in zip(st.columns(3),(("✅ Approve","Approved"),("↩ Needs Revision","Needs Revision"),("❌ Reject","Rejected"))):
+            if column.button(label,use_container_width=True,key="wb_decision_"+verdict.replace(" ","_").lower()):
+                verdict_record=record_approval(decision_id,USER,verdict,note)
+                st.success(f"{decision_id} is now {verdict_record.status}, recorded by {verdict_record.actor}.")
 
 elif selected == "Advanced Engineering Copilot":
     st.subheader("🧠 Advanced Engineering Copilot")
