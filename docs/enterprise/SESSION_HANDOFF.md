@@ -8,8 +8,8 @@ handoff"). The live repository wins over this file: re-check `git status` before
 | Item | Value |
 |---|---|
 | Repository and branch | `MSJ1708/shoir-ie`, `claude/fervent-carson-02vil5` (the session branch; `main` is untouched at e253c67) |
-| Last commit | `d6135e9` (receipt content check). It and the earlier commits `cc31fa6`, `3906983` are pushed |
-| Working tree | **Dirty and not committed**: 24 modified files, 5 new files (listed below). A commit and push of them was refused by the permission check and is waiting for the owner. Nothing from this portion is pushed |
+| Last commit | `2a9e69b` (second review round), pushed to origin after the owner approved that one command. Earlier: `d6135e9`, `3906983`, `cc31fa6` |
+| Working tree | Clean after the push of `2a9e69b`, apart from this note. The text below that says the work is uncommitted describes the moment before that commit |
 | Stash | Empty |
 | Pull requests | PR 248 is open and is not this session's work; 11 overlapping open PRs are listed in REMAINING_BLOCKERS_AND_RISKS.md. Nothing was merged, closed or changed |
 | CI | The session branch has no check runs |
