@@ -211,6 +211,10 @@ def _encode_renewal_proof(uploaded_file):
         raise ValueError("The selected payment receipt is empty.")
     if len(content) > 512 * 1024:
         raise ValueError("Payment receipts must be 512 KiB or smaller so they can be stored and reviewed reliably.")
+    # The ending of a file name proves nothing. The administrator opens these files, so the content has to be what it says.
+    starts = {"image/png": (b"\x89PNG\r\n\x1a\n",), "image/jpeg": (b"\xff\xd8\xff",), "application/pdf": (b"%PDF-",)}
+    if not content.startswith(starts[content_type]):
+        raise ValueError("This file is not a real PNG, JPG or PDF. Choose the receipt again.")
     return base64.b64encode(content).decode("ascii"), content_type
 
 

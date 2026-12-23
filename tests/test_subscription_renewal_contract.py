@@ -275,3 +275,41 @@ def test_registration_preflight_does_not_disclose_durable_account_existence():
     assert "getAccount(" not in edge_block
     assert "shoir_subscription_requests" not in edge_block
     assert "(not _durable_accounts_ready and local_account_exists(reg_name))" in registration_block
+
+
+def _proof_encoder():
+    import ast
+    import base64
+    import os
+
+    tree = ast.parse(APP_SOURCE)
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_encode_renewal_proof")
+    namespace = {"os": os, "base64": base64}
+    exec(compile(ast.Module([node], []), "app.py", "exec"), namespace)
+    return namespace["_encode_renewal_proof"]
+
+
+class _Upload:
+    def __init__(self, name, content):
+        self.name, self._content = name, content
+
+    def getvalue(self):
+        return self._content
+
+
+@pytest.mark.parametrize("name, content", [
+    ("receipt.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20), ("receipt.JPG", b"\xff\xd8\xff\xe0" + b"0" * 20),
+    ("receipt.jpeg", b"\xff\xd8\xff\xdb" + b"0" * 20), ("receipt.pdf", b"%PDF-1.7\n" + b"0" * 20),
+])
+def test_a_real_receipt_is_accepted(name, content):
+    assert _proof_encoder()(_Upload(name, content))[0]
+
+
+@pytest.mark.parametrize("name, content", [
+    ("receipt.png", b"<html><script>alert(1)</script></html>"), ("receipt.jpg", b"%PDF-1.7 not a picture"),
+    ("receipt.pdf", b"\x89PNG\r\n\x1a\n" + b"0" * 20), ("receipt.png", b"MZ" + b"0" * 20),
+    ("receipt.gif", b"GIF89a"), ("receipt.png", b""), ("receipt.png", b"\x89PNG\r\n\x1a\n" + b"0" * 600_000),
+])
+def test_a_file_that_is_not_what_its_name_says_is_refused(name, content):
+    with pytest.raises(ValueError):
+        _proof_encoder()(_Upload(name, content))
