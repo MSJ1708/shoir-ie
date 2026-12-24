@@ -4,6 +4,8 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 second portion, after the third review: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | commit 4b9f62dc; hash of `git diff` (without docs) plus the new test file 66dc8559...866347 | 1,306 + 1,365 = 2,671 passed, 0 failed, 5 skipped (the PostgreSQL files) |
+| V11.4 second portion, after the third review: PostgreSQL files and ruff | each file on a freshly created disposable `shoir_test` database; `ruff check .` | same tree | 3, 1 and 1 passed; ruff clean |
 | V11.4 second portion: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | commit 618d4c78; hash of `git diff` (without docs) plus the new test file f7d34a58...b587b7 | 1,306 + 1,351 = 2,657 passed, 0 failed, 5 skipped (the PostgreSQL files, run below) |
 | V11.4 second portion: PostgreSQL files | each file on a freshly created disposable `shoir_test` database (local server, no outside host) | same tree | 3, 1 and 1 passed |
 | V11.4 second portion: ruff | `ruff check .` | same tree | all checks passed |
