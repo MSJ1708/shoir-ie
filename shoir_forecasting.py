@@ -211,11 +211,14 @@ def _number_arrangement(names: pd.Series, blanks: bool) -> str | None:
     return None
 
 
-def _separates(names: pd.Series, target: pd.Series) -> bool:
-    """Whether codes in an irregular order hold the target apart: 100 for code 1 and 5,000 for code 2 are not one series."""
-    from shoir_series_identity import CODE_LIMITS, held_apart  # That module needs this one.
+def _separates(names: pd.Series, target: pd.Series, ordered: bool) -> bool:
+    """Whether codes in an irregular order hold the target apart: 100 for code 1 and 5,000 for code 2 are not one series.
 
-    return held_apart(target.to_numpy(dtype=float), names.to_numpy(dtype=object), *CODE_LIMITS)
+    ``ordered`` says that the target rises or falls with the number, as it does with a count: more is then asked.
+    """
+    from shoir_series_identity import CODE_LIMITS, TEXT_LIMITS, held_apart  # That module needs this one.
+
+    return held_apart(target.to_numpy(dtype=float), names.to_numpy(dtype=object), *(CODE_LIMITS if ordered else TEXT_LIMITS))
 
 
 def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str, target_col: str | None = None) -> str | None:
@@ -266,15 +269,18 @@ def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str, ta
     if arrangement == "change":
         return "two values, one after the other: taken as one change within a single series"
     if arrangement is None:
-        if not numeric or names.nunique() > 20 or names.nunique() * 3 > len(names):
+        if not numeric or names.nunique() * 3 > len(names):
             return None
-        if target_col is not None and _separates(names, pd.to_numeric(table[target_col], errors="coerce").reset_index(drop=True).loc[names.index]):
+        target = pd.to_numeric(table[target_col], errors="coerce").reset_index(drop=True).loc[names.index] if target_col is not None else None
+        # Many different numbers that rise or fall with the target are a count or a measurement: codes have no order.
+        ordered = target is not None and abs(filled.reindex(names.index).astype(float).corr(target, method="spearman")) >= 0.8
+        if target is not None and not (ordered and names.nunique() > 20) and _separates(names, target, ordered):
             raise ValueError(
                 f"The column '{column}' holds {names.nunique()} different numbers, and '{target_col}' differs with them. A forecast describes one series. "
                 "If they are codes of separate products, sites or machines, choose this column as the series column and one of its values to "
                 "forecast. If it is a measurement or a count, use it as a driver or set it aside."
             )
-        return "a few numbers in no fixed order: taken as a measurement"
+        return "numbers in no fixed order: taken as a measurement"
     how = "that take turns in time" if arrangement == "overlap" else ", one after another in time"
     otherwise = "it only describes the rows" + (" or is a measurement" if numeric else "") if arrangement == "overlap" else (
         "they are phases or versions of the same thing" + (", or a measurement" if numeric else ""))

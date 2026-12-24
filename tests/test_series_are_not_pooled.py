@@ -693,7 +693,7 @@ def test_codes_in_irregular_order_that_hold_the_demand_apart_are_refused(kinds, 
 
 def test_codes_that_do_not_go_with_the_demand_are_named_and_not_refused():
     left = require_one_series(_codes([101, 102, 103], [100, 100, 100]), "Date", ["Demand"], target_col="Demand")
-    assert left == ["Rig (a few numbers in no fixed order: taken as a measurement)"]
+    assert left == ["Rig (numbers in no fixed order: taken as a measurement)"]
 
 
 def test_machines_with_one_reading_each_are_not_judged_against_one_another():
@@ -974,3 +974,15 @@ def test_zero_and_one_that_take_turns_are_two_series_and_a_flag_is_not():
 def test_one_change_of_a_named_machine_is_reported():
     table = pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=24), "Machine": ["A"] * 12 + ["B"] * 12, "Demand": [float(i) for i in range(24)]})
     assert "Machine (two values" in str(engineering_forecast(table, "Date", "Demand", horizon=2)[1]["Text columns not treated as series"])
+
+
+def test_many_codes_in_irregular_order_are_refused_but_a_count_that_drives_the_demand_is_not():
+    rng = np.random.default_rng(6)
+    code = rng.integers(101, 126, 250)
+    level = {c: (100 if rng.random() < 0.5 else 5000) for c in range(101, 126)}
+    dates = pd.date_range("2026-01-01", periods=250)
+    with pytest.raises(ValueError, match="25 different numbers"):
+        require_one_series(pd.DataFrame({"Date": dates, "Rig": code, "Demand": [level[c] + rng.normal(0, 5) for c in code]}), "Date", ["Demand"], target_col="Demand")
+    visitors = rng.integers(40, 80, 250)
+    left = require_one_series(pd.DataFrame({"Date": dates, "Visitors": visitors, "Demand": visitors * 3.0 + rng.normal(0, 1, 250)}), "Date", ["Demand"], target_col="Demand")
+    assert left == ["Visitors (numbers in no fixed order: taken as a measurement)"]

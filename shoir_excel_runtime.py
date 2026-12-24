@@ -243,7 +243,9 @@ def check_by_current_rules(result: dict[str, Any]) -> bool:
     """Check a result again that was made, and perhaps saved, under earlier rules for telling machines apart. Says whether it was."""
     if result.get("series_rules") == SERIES_RULES:
         return False
-    for sheet in list(result.get("cleaned_sheets") or {}):
+    for sheet, frame in list((result.get("cleaned_sheets") or {}).items()):
+        if not isinstance(frame, pd.DataFrame):
+            continue
         set_series(result, sheet, (result.get("series_choice") or {}).get(sheet), bool((result.get("series_confirmed") or {}).get(sheet)))
     result["series_rules"] = SERIES_RULES
     return True

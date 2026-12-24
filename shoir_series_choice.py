@@ -51,7 +51,10 @@ def series_candidates(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[Any
                 continue
             if not (numbers % 1 == 0).all() and (numbers.nunique() > 20 or numbers.nunique() * 4 > len(numbers)):
                 continue  # Measured. A few decimals that come back ("3.1", "3.2") can be codes.
-        kinds = pd.Series(values.astype(object).unique()).map(series_key).nunique()
+        try:
+            kinds = pd.Series(values.astype(object).unique()).map(series_key).nunique()
+        except TypeError:  # Lists or records in the cells, as some connectors send them.
+            kinds = values.map(series_key).nunique()
         if kinds < 2 or numeric and kinds > MAX_NAMES:
             continue
         if kinds > MAX_NAMES and kinds * 10 >= len(values) * 9:

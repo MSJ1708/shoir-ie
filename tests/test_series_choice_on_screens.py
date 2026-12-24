@@ -192,4 +192,36 @@ def test_monitoring_reads_whole_numbers_with_blanks():
 def test_one_reading_per_machine_is_not_reported_as_no_outliers():
     from shoir_series_identity import fenced_outliers
     counts, unknown = fenced_outliers(pd.DataFrame({"Asset ID": list("ABCDEFGHI"), "Temp": [10, 11, 10, 12, 9, 10, 11, 10, 80.0]}))
-    assert "Temp" not in counts and unknown == {"Temp": "no machine or product has the 8 readings that are needed"}
+    assert "Temp" not in counts and unknown == {"Temp": "9 of 9 machines or products have fewer than the 8 readings that are needed"}
+
+
+def test_a_machine_with_few_readings_is_named_beside_the_count_of_the_others():
+    import shoir_unified_product as product
+    from shoir_series_identity import fenced_outliers
+    frame = pd.DataFrame({"Machine": ["A"] * 20 + ["B"] * 5, "Temp": [*np.tile([20.0, 21, 22, 21], 5), 20, 21, 20, 900, 21]})
+    counts, unknown = fenced_outliers(frame)
+    assert counts == {"Temp": 0} and unknown["Temp"].startswith("1 of 2 machines")
+    assert next(c for c in product.assess_data_readiness(frame)["checks"] if c["name"] == "Outlier scan")["status"] is False
+
+
+def test_one_wild_reading_among_equal_ones_is_counted():
+    from shoir_series_identity import fenced_outliers
+    assert fenced_outliers(pd.DataFrame({"Temp": [5.0] * 19 + [900.0]}))[0] == {"Temp": 1}
+
+
+def _profile_page():
+    import streamlit as st
+    import shoir_enterprise_ops as ops
+    ops._render_universal_viz = lambda *a: None
+    ops.render_data_intelligence_extension("M", st.session_state["table"])
+
+
+def test_the_profile_names_the_column_says_what_to_do_and_claims_no_zero():
+    at = AppTest.from_function(_profile_page, default_timeout=60)
+    at.session_state["table"] = _by_machine("Col 7")
+    at.run()
+    assert not at.exception and {m.label: m.value for m in at.metric}["Total outliers"] == "n/a"
+    assert "Col 7" in at.warning[0].value and "heading 'Machine'" in at.warning[0].value
+    at.session_state["table"] = _by_machine("Machine")  # Doing what it says settles it.
+    at.run()
+    assert not at.warning and {m.label: m.value for m in at.metric}["Total outliers"] == "1"

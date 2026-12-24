@@ -303,3 +303,87 @@ def test_a_real_but_small_difference_between_crews_is_not_asked_about():
 def test_codes_above_2100_are_not_years_even_under_a_heading_that_speaks_of_time():
     frame = _levels([5001, 5002] * 20, {5001: 20, 5002: 80}).rename(columns={"Rig": "Period press"})
     assert list(identify(frame).unsure) == ["Temp"]
+
+
+def test_the_workbook_keeps_both_lines_when_a_sheet_has_review_items():
+    import shoir_excel_runtime as runtime
+    result = runtime.process_fast(_book(Log=_two()), "log.xlsx")
+    runtime.prepare_exports(result)
+    sheets = pd.read_excel(io.BytesIO(result["xlsx"]), sheet_name=None, header=None)
+    lines = [str(sheet.iloc[3, 0]) for sheet in sheets.values() if len(sheet) > 3]
+    line = next(text for text in lines if text.startswith("Outliers compared as"))
+    assert "Not checked in 1 column(s)" in line and "Review flags: 1" in line
+
+
+@pytest.mark.parametrize("cell", [["x", 1], {"a": 1}])
+def test_lists_and_records_in_cells_do_not_stop_the_check(cell):
+    from shoir_series_identity import fenced_outliers
+    frame = _two()
+    frame["Extra"] = [cell if i % 2 else None for i in range(len(frame))]
+    assert list(identify(frame).unsure) == ["Temp"] and list(fenced_outliers(frame)[1]) == ["Temp"]
+
+
+@pytest.mark.parametrize("pair", [("01-02-03", "01-02-04"), ("10-20-300", "10-20-400"), ("1.2.30", "1.2.40"), ("99-99-9999", "99-98-9999")])
+def test_places_in_a_store_are_not_taken_for_dates(pair):
+    from shoir_series_identity import name_columns
+    frame = _levels(list(pair) * 20, {pair[0]: 20, pair[1]: 80}).rename(columns={"Rig": "Slot"})
+    assert list(identify(frame).unsure) == ["Temp"] and "Slot" in name_columns(frame)
+
+
+@pytest.mark.parametrize("gap, many, few", [(6, 30, 4), (6, 36, 3)])
+def test_a_clear_gap_is_seen_in_a_wide_table(gap, many, few):
+    rng = np.random.default_rng(4)
+    counts = pd.DataFrame({f"Count {i}": rng.integers(0, 9, many + few) for i in range(45)})
+    frame = pd.concat([counts, _levels(["A"] * many + ["B"] * few, {"A": 20, "B": 20 + gap}, seed=4)], axis=1)
+    assert "Temp" in identify(frame).unsure
+
+
+def test_a_machine_that_overlaps_the_others_a_little_is_seen():
+    # B is two standard deviations higher: about 92 of 100 pairs are in order (Cliff's delta near 0.85), and a tenth of the rows are B's.
+    assert list(identify(_levels(["A"] * 360 + ["B"] * 40, {"A": 20, "B": 22}, seed=1)).unsure) == ["Temp"]
+
+
+def _with_faults():
+    values = 60 + np.random.default_rng(2).normal(0, 1, 120)
+    values[[10, 50, 90]] = [95.0, 97.0, 99.0]
+    return pd.DataFrame({"Temp": values})
+
+
+@pytest.mark.parametrize("mark, usual", [(True, False), ("Fail", "Pass"), (1, 0), ("bearing hot", None)])
+def test_a_mark_on_the_faults_does_not_switch_off_the_check_for_them(mark, usual):
+    from shoir_series_identity import fenced_outliers
+    frame = _with_faults()
+    frame["Alarm"] = [mark if v > 90 else usual for v in frame["Temp"]]
+    split = identify(frame)
+    assert not split.unsure and "Alarm" in split.flags["Temp"][0]
+    # The three faults are outliers by a direct calculation too, whatever else random noise puts outside the fence.
+    q1, q3 = np.percentile(frame["Temp"], [25, 75])
+    direct = int(((frame["Temp"] < q1 - 1.5 * (q3 - q1)) | (frame["Temp"] > q3 + 1.5 * (q3 - q1))).sum())
+    assert direct >= 3 and fenced_outliers(frame)[0]["Temp"] == direct
+
+
+@pytest.mark.parametrize("heading, values", [("Month", range(1, 13)), ("Hour", range(24)), ("Week number", range(1, 13)), ("Week", [f"2026-W{i:02d}" for i in range(1, 13)]), ("Month", ["Apr 2025", "May 2025", "Jun 2025"])])
+def test_parts_of_the_calendar_are_not_asked_about(heading, values):
+    values = list(values)
+    frame = _levels(values * 12, {v: 10.0 * i for i, v in enumerate(values)}).rename(columns={"Rig": heading})
+    assert not identify(frame).unsure
+
+
+def test_a_result_with_a_sheet_that_is_missing_is_still_checked_again():
+    import shoir_excel_runtime as runtime
+    result = runtime.process_fast(_book(Log=_two()), "log.xlsx")
+    result["cleaned_sheets"]["Lost"] = None
+    del result["series_rules"]
+    assert runtime.check_by_current_rules(result) and _issues(result, studio.SERIES_NOT_IDENTIFIED)
+
+
+def test_one_name_that_looks_like_a_date_does_not_hide_the_column():
+    frame = _levels(["2026-01-31", "Pump A"] * 20, {"2026-01-31": 20, "Pump A": 80})
+    assert list(identify(frame).unsure) == ["Temp"]
+
+
+def test_a_count_that_goes_with_the_reading_is_not_asked_about():
+    # The energy of a run rises with the pieces made (correlation about 0.7), as it does on one machine.
+    rng = np.random.default_rng(8)
+    pieces = rng.integers(1, 9, 300)
+    assert not identify(pd.DataFrame({"Pieces": pieces, "Energy": pieces + rng.normal(0, 2.3, 300)})).unsure

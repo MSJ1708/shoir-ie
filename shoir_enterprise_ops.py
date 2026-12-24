@@ -1195,7 +1195,7 @@ def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = No
         date_like = bool(pd.api.types.is_datetime64_any_dtype(series) or (len(series.dropna()) >= 5 and parsed_date.notna().mean() >= 0.8))
         unique_ratio = float(series.nunique(dropna=True) / max(1, len(series)))
         numeric = pd.api.types.is_numeric_dtype(series)
-        outliers = None if str(col) in unknown_series else outside.get(str(col), 0)  # Blank: not checked.
+        outliers = outside.get(str(col), None if str(col) in unknown_series else 0)  # Blank: not checked.
         id_like = bool(re.search(r"(^id$|_id$|id_|identifier|code$|sku|asset|order|wo)", lower))
         drift = np.nan
         if isinstance(previous, pd.DataFrame) and col in previous.columns and numeric:
@@ -1233,7 +1233,7 @@ def render_data_intelligence_extension(module: str, df: pd.DataFrame, previous: 
     c1.metric("Fields profiled", f"{len(intel):,}")
     c2.metric("ID-like fields", f"{int(intel['ID-like'].sum()):,}")
     c3.metric("Date-like fields", f"{int(intel['Date-like'].sum()):,}")
-    c4.metric("Total outliers", f"{int(intel['Outliers'].sum()):,}")
+    c4.metric("Total outliers", f"{int(intel['Outliers'].sum()):,}" if intel.loc[intel["Numeric"], "Outliers"].notna().any() else "n/a")
     if intel.attrs.get("not_checked"):
         st.warning(intel.attrs["not_checked"])
     st.dataframe(intel, use_container_width=True, hide_index=True)

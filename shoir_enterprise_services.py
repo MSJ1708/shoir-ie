@@ -527,7 +527,7 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
             cols[0].metric("Data quality", f"{profile['quality_score']:.1f}%")
             cols[1].metric("Rows", f"{profile['rows']:,}")
             cols[2].metric("Numeric fields", f"{len(profile['numeric_columns']):,}")
-            cols[3].metric("Outlier cells", f"{sum(profile['outlier_counts'].values()):,}")
+            cols[3].metric("Outlier cells", f"{sum(profile['outlier_counts'].values()):,}" if profile["outlier_counts"] else "n/a")
             artifact_type = (
                 "report" if module == "Executive Report Center" else
                 "decision" if module == "Engineering Decision Center" else

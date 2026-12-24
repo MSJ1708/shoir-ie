@@ -23,7 +23,7 @@ import plotly.express as px
 from itertools import islice
 
 from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
-from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, preview as series_preview
+from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, outlier_count as _potential_outlier_count, preview as series_preview
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -966,35 +966,6 @@ def _type_confidence(series: pd.Series, role: str) -> str:
     return "Medium"
 
 
-def _potential_outlier_count(series: pd.Series, groups: pd.Series | None = None) -> int:
-    """Readings far from the others of their own series.
-
-    ``groups`` names the series (machine, product, unit) of each row, by position. Without it the column is one series.
-    The rows of different series are never compared: a series needs 8 readings and two different values. The fence is
-    1.5 times the interquartile range; with no spread there, 3.5 robust standard deviations from the median; with no
-    spread there either, any reading that differs from the median.
-    """
-    if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
-        return 0
-    key = np.zeros(len(series), dtype=int) if groups is None else groups.astype(str).to_numpy()
-    frame = pd.DataFrame({"v": pd.to_numeric(series, errors="coerce").to_numpy(dtype=float), "g": key}).dropna(subset=["v"])
-    grouped = frame.groupby("g", sort=False)["v"]
-    frame = frame[((grouped.transform("size") >= 8) & (grouped.transform("nunique") >= 2)).to_numpy()]
-    if frame.empty:
-        return 0
-    grouped = frame.groupby("g", sort=False)["v"]
-    q1, q3 = frame["g"].map(grouped.quantile(0.25)), frame["g"].map(grouped.quantile(0.75))
-    median = frame["g"].map(grouped.median())
-    mad = frame["g"].map((frame["v"] - median).abs().groupby(frame["g"], sort=False).median())
-    spread = frame["g"].map(grouped.max() - grouped.min())
-    iqr, v = q3 - q1, frame["v"]
-    outside = np.where(
-        iqr > 0, (v < q1 - 1.5 * iqr) | (v > q3 + 1.5 * iqr),
-        np.where(mad > 0, (0.6745 * (v - median) / mad).abs() > 3.5, np.where(spread > 0, v != median, False)),
-    )
-    return int(outside.sum())
-
-
 def _date_sanity_count(series: pd.Series) -> int:
     if not pd.api.types.is_datetime64_any_dtype(series):
         return 0
@@ -1679,9 +1650,11 @@ def build_ultimate_workbook(
             ws.write_url("A1", "internal:'START HERE'!A1", string="← Back to START HERE")
             ws.write("A2", f"{clean_name} — {original}", title_fmt)
             ws.write("A3", f"Readiness: {profile.get('Readiness','—')} | Quality: {profile.get('Quality score',0):.1f}% | Schema: {profile.get('Schema fingerprint','—')}", subtitle_fmt)
+            compared = ""
             if profile.get("Compared as"):
                 unknown = profile.get("Fields not checked for outliers (series not identified)", 0)
-                ws.write_string("A4", f"Outliers compared as: {profile['Compared as']}." + (f" Not checked in {unknown} column(s): it is not known which machine, product or unit the readings belong to. See the review register." if unknown else ""), subtitle_fmt)
+                compared = (f"Outliers compared as: {profile['Compared as']}." + (f" Not checked in {unknown} column(s): it is not known which machine, product or unit the readings belong to. See the review register." if unknown else ""))
+                ws.write_string("A4", compared, subtitle_fmt)
             ws.write("A5", "CLEAN WORKING DATA", section_fmt)
             _safe_write_frame(ws, df, 5, 0, navy, date_fmt, datetime_fmt, number_fmt)
             if len(df.columns) and len(df):
@@ -1703,7 +1676,7 @@ def build_ultimate_workbook(
                     ws.conditional_format(6, j, max(6, 5 + len(df)), j, {"type": "3_color_scale", "min_color": "#FEE2E2", "mid_color": "#FEF3C7", "max_color": "#DCFCE7"})
             issues = [x for x in review_register if x.get("Sheet") == original]
             if issues:
-                ws.write("A4", f"Review flags: {len(issues)} · see VALIDATION & REVIEW", medium_fmt if any(x.get("Severity") == "High" for x in issues) else subtitle_fmt)
+                ws.write("A4", (compared + " " if compared else "") + f"Review flags: {len(issues)} · see VALIDATION & REVIEW", medium_fmt if any(x.get("Severity") == "High" for x in issues) else subtitle_fmt)
             raw_ws = workbook.add_worksheet(raw_name); raw_ws.hide(); raw_ws.write("A1", f"RAW ARCHIVE — {original}", title_fmt)
             _safe_write_frame(raw_ws, raw_sheets.get(original, pd.DataFrame()), 2, 0, navy, date_fmt, datetime_fmt, number_fmt)
 
@@ -3802,6 +3775,8 @@ def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any],
             st.warning(f"The column you chose ({', '.join(map(str, split['dropped']))}) is not in this sheet any more, so the choice is not used. Choose again.")
         for reading, reasons in list(split["unsure"].items())[:5]:
             st.warning(f"{reading}: the readings differ by {'; '.join(reasons)}. Its outliers are not checked until you choose that column or confirm the groups below.")
+        for reading, reasons in list(split.get("flags", {}).items())[:5]:
+            st.caption(f"{reading}: {'; '.join(reasons)} marks a few readings that differ from the rest. It was taken as a mark, not as the name of a machine. If it is one, choose it below.")
         if len(split["unsure"]) > 5:
             st.warning(f"{len(split['unsure']) - 5:,} more columns of readings are not checked for the same reason.")
         if sheet not in worked["names"]:
@@ -3823,8 +3798,8 @@ def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any],
         confirmed = False
         if picked and still:
             st.warning("Within these groups the readings still differ by another column: " + "; ".join(f"{r} by {', '.join(w)}" for r, w in list(still.items())[:3]) + ". Add that column if it names something separate. Until you confirm the groups, outliers of these readings are not checked.")
-            confirmed = st.checkbox("These groups are right: compare the readings within them", value=bool(split["decided"] and split["remaining"] and list(picked) == list(split["columns"])), key=f"excel_series_sure_{tag}_{mark}_{hashlib.sha1(repr(picked).encode()).hexdigest()[:8]}")
-        if split["decided"] and list(picked) == list(split["columns"]) and (not picked or confirmed == bool(split["remaining"])):
+            confirmed = st.checkbox("These groups are right: compare the readings within them", value=bool(split["decided"] and split.get("remaining") and list(picked) == list(split["columns"])), key=f"excel_series_sure_{tag}_{mark}_{hashlib.sha1(repr(picked).encode()).hexdigest()[:8]}")
+        if split["decided"] and list(picked) == list(split["columns"]) and (not picked or confirmed == bool(split.get("remaining"))):
             if still and picked and not confirmed:
                 st.info("This choice is in use, but the readings named above are not checked until you add the other column or confirm the groups.")
             else:

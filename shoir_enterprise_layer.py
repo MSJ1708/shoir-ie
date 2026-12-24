@@ -2449,7 +2449,7 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
             a.metric("Quality score",f'{report["data_quality_score"]:.1f}')
             b.metric("Missing cells",f'{report["missing_cells"]:,}')
             c.metric("Duplicates",f'{report["duplicate_rows"]:,}')
-            d.metric("Outlier cells",f'{sum(report["outlier_counts"].values()):,}')
+            d.metric("Outlier cells",f'{sum(report["outlier_counts"].values()):,}' if report["outlier_counts"] else "n/a")
             st.json({"IDs":report["id_columns"],"Dates":report["date_like_columns"],"Units":report["units"],"Drift PSI":report["drift_psi"]})
 
     # Jobs: expose durable job history wherever long-running engineering work is managed.
@@ -2867,7 +2867,7 @@ def build_enterprise_visual_frames(module: str, username: str, workspace: str = 
                     {"Metric":"Data Quality Score","Value":report["data_quality_score"]},
                     {"Metric":"Missing %","Value":report["missing_pct"]},
                     {"Metric":"Duplicate Rows","Value":report["duplicate_rows"]},
-                    {"Metric":"Outlier Cells","Value":sum(report["outlier_counts"].values())},
+                    {"Metric":"Outlier Cells","Value":sum(report["outlier_counts"].values()) if report["outlier_counts"] else None},
                     {"Metric":"Duplicate Columns","Value":report["duplicate_columns"]},
                 ])
                 frames.append(("Data Intelligence Profile", quality))
@@ -3034,7 +3034,7 @@ def data_intelligence_frame(report: Mapping[str, Any]) -> pd.DataFrame:
         {"Metric": "Missing %", "Value": float(report.get("missing_pct", 0.0))},
         {"Metric": "Duplicate Row %", "Value": float(report.get("duplicate_row_pct", 0.0))},
         {"Metric": "Duplicate Columns", "Value": float(report.get("duplicate_columns", 0))},
-        {"Metric": "Outlier Cells", "Value": float(sum(report.get("outlier_counts", {}).values()))},
+        {"Metric": "Outlier Cells", "Value": float(sum(report["outlier_counts"].values())) if report.get("outlier_counts") else None},
     ]
     for col, drift in dict(report.get("drift_psi", {})).items():
         rows.append({"Metric": f"Drift PSI · {col}", "Value": float(drift)})
