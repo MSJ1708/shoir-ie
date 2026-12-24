@@ -8,7 +8,7 @@ from shoir_shadowshift import (
     CAUSES, EVENT_TYPES, add_event, calculate_loss_metrics, clean_event_frame,
     create_study, ensure_shadowshift_schema, list_experiments, list_studies, load_events,
     rank_next_experiments, record_experiment_result, save_analysis_snapshot, save_experiment,
-    load_snapshots, replace_events,
+    load_snapshots, replace_events, require_event_numbers,
 )
 
 
@@ -164,3 +164,57 @@ def test_non_finite_measurements_are_normalized_before_projection():
     metrics = calculate_loss_metrics(frame, 60, 480, 250, 50, 2)
     assert metrics["observed_elapsed_burden_minutes"] == 0
     assert metrics["annual_gross_labor_exposure_sar"] == 0
+
+
+@pytest.mark.parametrize("rate", [0, None, -5, float("nan"), "abc"])
+def test_no_money_figure_without_a_labor_cost(rate):
+    result = calculate_loss_metrics(_events(), 60, 480, 250, rate, 1)
+    assert result["annual_gross_labor_exposure_sar"] is None
+    assert result["annual_projected_labor_hours"] == pytest.approx(55 / 60 * 8 * 250)  # The hours do not need a rate.
+
+
+@pytest.mark.parametrize("column, value", [
+    ("Interruption min", None), ("Interruption min", "ten"), ("Interruption min", -1), ("Interruption min", float("inf")),
+    ("Recovery min", None), ("People affected", None), ("People affected", 0), ("People affected", 1.5),
+])
+def test_an_event_with_a_missing_number_is_refused_and_its_row_named(column, value):
+    log = _events().astype({column: object})
+    require_event_numbers(log)
+    log.loc[1, column] = value
+    with pytest.raises(ValueError, match=f"'{column}'.*event row 2"):
+        require_event_numbers(log)
+
+
+def test_a_log_without_the_minutes_is_refused_and_other_spellings_are_read():
+    with pytest.raises(ValueError, match="needs a column 'Recovery min'"):
+        require_event_numbers(_events().drop(columns="Recovery min"))
+    spelled = _events().rename(columns={"Interruption min": "interruption_minutes", "People affected": "Headcount"})
+    require_event_numbers(pd.concat([spelled, pd.DataFrame([{}])]))  # With an empty last line.
+
+
+def _study_page():
+    import shoir_shadowshift as shadow
+    shadow.render_shadowshift("Enterprise Plus Tier", "synthetic-user")
+
+
+def test_the_screen_refuses_an_incomplete_log_and_shows_no_money_without_a_cost(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_function(_study_page, default_timeout=60).run()
+    assert not at.exception
+
+    def import_log(text):
+        at.file_uploader[0].upload("log.csv", text.encode(), "text/csv").run()
+        next(b for b in at.button if b.label == "Append imported events").click().run()
+        assert not at.exception
+        return {m.label: m.value for m in at.metric}
+
+    shown = import_log("Station,Interruption min,Recovery min,People affected\nA,10,5,2\nB,,5,1\n")
+    assert shown["Observed events"] == "0" and any("event row 2" in e.value for e in at.error)
+    shown = import_log("Station,Interruption min,Recovery min,People affected\nA,10,5,2\nB,20,5,1\n")
+    assert shown["Observed events"] == "2" and shown["Interruption"] == "30.0 min"
+    assert shown["Annual gross labor exposure"] == "n/a" and any("No labor cost" in i.value for i in at.info)
+    next(n for n in at.number_input if n.label.startswith("Loaded labor cost")).set_value(50.0)
+    next(b for b in at.button if b.label == "Save study settings").click().run()
+    # 55 person-minutes in a 60-minute window, 8-hour shifts, 250 shifts, SAR 50: 55/60 x 8 x 250 x 50 = 91,667.
+    assert {m.label: m.value for m in at.metric}["Annual gross labor exposure"] == "SAR 91,667"

@@ -12,6 +12,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from shoir_plain_errors import plain_reason
 from shoir_records import connect_records
 
 import pandas as pd
@@ -211,22 +212,47 @@ def update_study(study_id: str, owner: str, settings: dict[str, Any], db_path: s
         conn.commit()
 
 
+_EVENT_ALIASES = {
+    "event id": "Event ID", "timestamp": "Observed at", "observed at": "Observed at",
+    "datetime": "Observed at", "event type": "Event type", "category": "Event type",
+    "station": "Station", "workstation": "Station", "interruption minutes": "Interruption min",
+    "interruption min": "Interruption min", "recovery minutes": "Recovery min",
+    "recovery min": "Recovery min", "people affected": "People affected", "headcount": "People affected",
+    "suspected cause": "Suspected cause", "cause": "Suspected cause",
+    "evidence strength": "Evidence strength (1-5)", "evidence strength (1-5)": "Evidence strength (1-5)",
+    "evidence source": "Evidence source", "source": "Evidence source", "notes": "Notes",
+}
+
+
+def require_event_numbers(frame: pd.DataFrame) -> None:
+    """Refuse an event log whose minutes or people are missing or unreadable, and name the rows.
+
+    Such a cell must not become 0 minutes or 1 person: the loss would look smaller than it is, and nobody would know.
+    """
+    known = {_EVENT_ALIASES.get(str(c).strip().casefold().replace("_", " "), str(c)): i for i, c in enumerate(frame.columns)}
+    rows = frame.reset_index(drop=True)
+    rows = rows[rows.notna().any(axis=1)]  # An empty line at the end of a file is not an event.
+    if rows.empty:
+        raise ValueError("The log has no events.")
+    for column, least, help_text in (
+        ("Interruption min", 0, "minutes, zero or more"), ("Recovery min", 0, "minutes; write 0 if there was no recovery time"),
+        ("People affected", 1, "a whole number from 1"),
+    ):
+        if column not in known:
+            raise ValueError(f"The log needs a column '{column}' ({help_text}).")
+        numbers = pd.to_numeric(rows.iloc[:, known[column]], errors="coerce")
+        bad = ~(numbers.between(least, 1e9)) | ((numbers % 1 != 0) if column == "People affected" else False)
+        if bad.any():
+            lines = ", ".join(str(i + 1) for i in rows.index[bad][:5]) + (" and others" if int(bad.sum()) > 5 else "")
+            raise ValueError(f"'{column}' is missing or not usable in event row {lines}. It needs {help_text}.")
+
+
 def clean_event_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
     """Normalize edited/imported event logs and apply conservative validation."""
     if frame is None or frame.empty:
         return pd.DataFrame(columns=EVENT_COLUMNS)
-    aliases = {
-        "event id": "Event ID", "timestamp": "Observed at", "observed at": "Observed at",
-        "datetime": "Observed at", "event type": "Event type", "category": "Event type",
-        "station": "Station", "workstation": "Station", "interruption minutes": "Interruption min",
-        "interruption min": "Interruption min", "recovery minutes": "Recovery min",
-        "recovery min": "Recovery min", "people affected": "People affected", "headcount": "People affected",
-        "suspected cause": "Suspected cause", "cause": "Suspected cause",
-        "evidence strength": "Evidence strength (1-5)", "evidence strength (1-5)": "Evidence strength (1-5)",
-        "evidence source": "Evidence source", "source": "Evidence source", "notes": "Notes",
-    }
-    rename = {col: aliases[str(col).strip().casefold().replace("_", " ")] for col in frame.columns
-              if str(col).strip().casefold().replace("_", " ") in aliases}
+    rename = {col: _EVENT_ALIASES[str(col).strip().casefold().replace("_", " ")] for col in frame.columns
+              if str(col).strip().casefold().replace("_", " ") in _EVENT_ALIASES}
     d = frame.rename(columns=rename).copy()
     defaults = {
         "Event ID": "", "Observed at": _now(), "Event type": "Other / unclassified",
@@ -355,7 +381,7 @@ def replace_events(study_id: str, owner: str, frame: pd.DataFrame, db_path: str 
 def calculate_loss_metrics(
     events: pd.DataFrame, observation_window_min: float, shift_window_min: float = 480,
     shifts_per_year: float = 250, loaded_hourly_rate_sar: float = 0, downstream_stress_factor: float = 1,
-) -> dict[str, float | int | bool]:
+) -> dict[str, float | int | bool | None]:
     """Calculate observed data and separately labelled projections."""
     d = clean_event_frame(events)
     window = max(1.0, _num(observation_window_min, 60))
@@ -385,7 +411,7 @@ def calculate_loss_metrics(
         "projection_factor": window_factor, "projected_elapsed_burden_minutes_per_shift": per_shift,
         "projected_labor_hours_per_shift": labor_hours_shift, "shifts_per_year": shifts,
         "annual_projected_labor_hours": annual_hours, "loaded_hourly_rate_sar": rate,
-        "annual_gross_labor_exposure_sar": annual_hours * rate,
+        "annual_gross_labor_exposure_sar": annual_hours * rate if rate > 0 else None,  # No rate was entered: no money figure.
         "downstream_stress_factor": stress,
         "modeled_downstream_extra_minutes_per_shift": max(0.0, stress - 1.0) * per_shift,
         "is_extrapolation": bool(n and window < shift),
@@ -636,11 +662,13 @@ def render_shadowshift(tier: str, username: str) -> None:
                 save_col, delete_col = st.columns([1, 2])
                 if save_col.button("💾 Save log edits", type="primary", use_container_width=True, key=f"shadowshift_save_{study_id}"):
                     try:
+                        if len(edited):
+                            require_event_numbers(edited)
                         count = replace_events(study_id, owner, edited)
                         st.success(f"Saved {count} event rows to this account's study.")
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"Could not save log edits: {exc}")
+                        st.error(f"The edits were not saved. {plain_reason(exc)}")
                 pick = delete_col.selectbox("Remove event", ["— Keep all events —"] + events["Event ID"].astype(str).tolist(), key=f"shadowshift_delete_pick_{study_id}")
                 if delete_col.button("Delete selected event", use_container_width=True, key=f"shadowshift_delete_{study_id}") and pick != "— Keep all events —":
                     with connect_records(DB_PATH, timeout=30) as conn:
@@ -663,13 +691,14 @@ def render_shadowshift(tier: str, username: str) -> None:
                 if upload is not None and st.button("Append imported events", key=f"shadowshift_import_{study_id}"):
                     try:
                         imported = pd.read_excel(upload) if upload.name.lower().endswith(".xlsx") else pd.read_csv(upload)
-                        normalized = clean_event_frame(imported)
+                        require_event_numbers(imported)
+                        normalized = clean_event_frame(imported.dropna(how="all"))
                         combined = pd.concat([load_events(study_id, owner), normalized], ignore_index=True)
                         replace_events(study_id, owner, combined)
                         st.success(f"Imported {len(normalized):,} rows. Review the mappings in the editable log.")
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"Import failed: {exc}")
+                        st.error(f"The log was not imported. {plain_reason(exc)}")
 
         with tabs[1]:
             st.markdown("#### Where observed loss concentrates")
@@ -774,7 +803,9 @@ def render_shadowshift(tier: str, username: str) -> None:
                 study["shifts_per_year"], study["loaded_hourly_rate_sar"], study["downstream_stress_factor"])
             a, b, c = st.columns(3)
             a.metric("Projected labor hours / shift", f'{metrics["projected_labor_hours_per_shift"]:,.2f}')
-            b.metric("Annual gross labor exposure", f'SAR {metrics["annual_gross_labor_exposure_sar"]:,.0f}')
+            b.metric("Annual gross labor exposure", "n/a" if metrics["annual_gross_labor_exposure_sar"] is None else f'SAR {metrics["annual_gross_labor_exposure_sar"]:,.0f}')
+            if metrics["annual_gross_labor_exposure_sar"] is None:
+                st.info("No labor cost was entered, so no money figure is shown. Enter it under Study Setup.")
             c.metric("Scenario stress increment", f'{metrics["modeled_downstream_extra_minutes_per_shift"]:,.1f} min/shift')
             st.caption("Annual exposure extrapolates sample burden and applies the supplied loaded hourly rate. It excludes throughput, customer, overtime and margin effects; it is gross exposure, not recoverable value.")
             report = {
@@ -812,7 +843,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                 shift = y.number_input("Nominal shift window (minutes)", min_value=1.0, max_value=1000000.0, value=float(study["shift_window_min"]), step=30.0)
                 shifts = z.number_input("Shifts per year", min_value=0.0, max_value=10000.0, value=float(study["shifts_per_year"]), step=10.0)
                 r, s = st.columns(2)
-                rate = r.number_input("Loaded labor cost (SAR / person-hour)", min_value=0.0, max_value=1000000.0, value=float(study["loaded_hourly_rate_sar"]), step=5.0)
+                rate = r.number_input("Loaded labor cost (SAR / person-hour, 0 = not entered)", min_value=0.0, max_value=1000000.0, value=float(study["loaded_hourly_rate_sar"]), step=5.0)
                 stress = s.slider("Downstream stress factor (scenario only)", min_value=1.0, max_value=3.0, value=float(study["downstream_stress_factor"]), step=0.1)
                 notes = st.text_area("Context, exclusions and protocol", value=str(study["notes"] or ""), height=90)
                 if st.form_submit_button("Save study settings", type="primary", use_container_width=True):
