@@ -1178,7 +1178,10 @@ _UNIT_RE = re.compile(r"(?:\(|\[)?\s*(kg|g|mg|lb|ton|t|m|km|cm|mm|l|ml|m3|m²|m2
 
 
 def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = None) -> pd.DataFrame:
+    from shoir_series_identity import fenced_outliers, not_checked_text  # That module needs this one.
+
     d = _df(df)
+    outside, unknown_series = fenced_outliers(d)
     rows = []
     for col in d.columns:
         name = str(col)
@@ -1192,14 +1195,7 @@ def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = No
         date_like = bool(pd.api.types.is_datetime64_any_dtype(series) or (len(series.dropna()) >= 5 and parsed_date.notna().mean() >= 0.8))
         unique_ratio = float(series.nunique(dropna=True) / max(1, len(series)))
         numeric = pd.api.types.is_numeric_dtype(series)
-        outliers = 0
-        if numeric:
-            s = pd.to_numeric(series, errors="coerce").dropna()
-            if len(s) >= 8:
-                q1, q3 = s.quantile([0.25, 0.75])
-                iqr = q3 - q1
-                if iqr > 0:
-                    outliers = int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum())
+        outliers = None if str(col) in unknown_series else outside.get(str(col), 0)  # Blank: not checked.
         id_like = bool(re.search(r"(^id$|_id$|id_|identifier|code$|sku|asset|order|wo)", lower))
         drift = np.nan
         if isinstance(previous, pd.DataFrame) and col in previous.columns and numeric:
@@ -1221,7 +1217,9 @@ def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = No
             "Outliers": outliers,
             "Drift % vs prior": drift,
         })
-    return pd.DataFrame(rows)
+    out = pd.DataFrame(rows)
+    out.attrs["not_checked"] = not_checked_text(unknown_series)
+    return out
 
 
 def render_data_intelligence_extension(module: str, df: pd.DataFrame, previous: pd.DataFrame | None = None) -> None:
@@ -1236,6 +1234,8 @@ def render_data_intelligence_extension(module: str, df: pd.DataFrame, previous: 
     c2.metric("ID-like fields", f"{int(intel['ID-like'].sum()):,}")
     c3.metric("Date-like fields", f"{int(intel['Date-like'].sum()):,}")
     c4.metric("Total outliers", f"{int(intel['Outliers'].sum()):,}")
+    if intel.attrs.get("not_checked"):
+        st.warning(intel.attrs["not_checked"])
     st.dataframe(intel, use_container_width=True, hide_index=True)
     _render_universal_viz(module, f"data_intelligence_{hashlib.sha1(str(module).encode()).hexdigest()[:10]}")
 
@@ -1679,7 +1679,7 @@ def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, 
         d["Anomaly"] = False
         d["Anomaly Status"] = "No reading"
         return d
-    values = _numeric(d[value_col]).replace([np.inf, -np.inf], np.nan)
+    values = _numeric(d[value_col]).astype(float).replace([np.inf, -np.inf], np.nan)
     values.index = d.index
     label = series_label(d, exclude=[value_col], by=series_by)
     if series_known is None:

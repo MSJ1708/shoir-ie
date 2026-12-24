@@ -124,7 +124,7 @@ def test_failed_replacement_upload_clears_stale_excel_download():
     assert "excel_studio_safe_signature" not in state
 
     message = _record_upload_failure(state, "bad-file", ValueError("unsupported format"))
-    assert message == "ValueError: unsupported format"
+    assert message == "unsupported format"  # The name of the Python error means nothing to the user.
     assert state["excel_studio_safe_result"] is None
     assert "excel_studio_safe_signature" not in state
     assert state["excel_studio_safe_error_signature"] == "bad-file"

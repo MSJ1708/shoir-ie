@@ -8,6 +8,7 @@ column is. Such readings are reported as unsure, and are not judged until the us
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -15,16 +16,18 @@ import numpy as np
 import pandas as pd
 
 from shoir_enterprise_ops import detected_series_columns, is_series_column, series_label
-from shoir_forecasting import series_key
-from shoir_series_choice import series_candidates, series_names
+from shoir_forecasting import series_key, shown_name
+from shoir_series_choice import series_candidates
 
 MIN_READINGS = 8  # Fewer readings than this are not checked for outliers, so there is nothing to be unsure about.
-TEXT_EFFECT = 0.5  # Share of the differences between readings (in ranks) that the names explain.
-CODE_EFFECT = 0.7  # Whole numbers may be counts that go with the reading, so they need an almost complete separation.
-MAX_CODES = 50
+# What is asked of a column before it is said to hold readings apart: the share of the differences (in ranks) that its names
+# explain, or how far one name lies from the rest (1 is wholly). Whole numbers may be counts that go with the reading, so
+# they need an almost complete separation.
+TEXT_LIMITS = (0.5, 0.8)
+CODE_LIMITS = (0.7, 0.95)
+WIDE_GAP = 8.0  # Robust standard deviations between one name and the nearest other, when it has few readings.
 SAMPLE_ROWS = 5_000  # Rows looked at in a large table.
-MAX_CANDIDATES = 20
-MAX_GROUPS = 20  # Series of the present split that are looked into for a further split.
+_TIME_WORDS = frozenset("date time timestamp datetime day days weekday week month quarter season year yr hour clock period taken".split())
 _CALENDAR = frozenset(
     "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct "
     "nov dec monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun q1 q2 q3 q4 "
@@ -40,11 +43,12 @@ class SheetSeries:
     decided: bool = False
     label: pd.Series | None = None
     unsure: dict[Any, list[str]] = field(default_factory=dict)
+    remaining: dict[Any, list[str]] = field(default_factory=dict)  # Held apart by another column, and the user said that the groups are right.
     dropped: tuple[Any, ...] = ()  # Chosen columns that the table no longer has.
 
     def summary(self) -> dict[str, Any]:
         """The split without the names of the rows, to keep beside a result."""
-        return {"columns": list(self.columns), "decided": self.decided, "unsure": dict(self.unsure), "dropped": list(self.dropped), "text": self.describe()}
+        return {"columns": list(self.columns), "decided": self.decided, "unsure": dict(self.unsure), "remaining": dict(self.remaining), "dropped": list(self.dropped), "text": self.describe()}
 
     def describe(self) -> str:
         names = ", ".join(map(str, self.columns))
@@ -53,81 +57,136 @@ class SheetSeries:
         return f"each {names} on its own (found by its heading)" if names else "one series (no column names a machine, product or unit)"
 
 
-def _effect(ranks: np.ndarray, codes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Kruskal-Wallis epsilon squared and chi-square statistic of each column of ranks, for one grouping without gaps."""
-    n = len(codes)
-    sizes = np.bincount(codes).astype(float)
-    k = len(sizes)
-    if k < 2 or n - k < 4:
-        return np.zeros(ranks.shape[1]), np.zeros(ranks.shape[1])
-    sums = np.zeros((k, ranks.shape[1]))
-    np.add.at(sums, codes, ranks)
-    grand = ranks.mean(axis=0)
-    between = (sizes[:, None] * (sums / sizes[:, None] - grand) ** 2).sum(axis=0)
-    total = ((ranks - grand) ** 2).sum(axis=0)
+def _held_apart(values: np.ndarray, block: np.ndarray, names: np.ndarray, limit: float, apart: float, tests: int) -> np.ndarray:
+    """For each column of readings, whether the names hold it apart within its block (a series of the present split).
+
+    Judged on ranks, for the level of the readings and for their distance from the median of the name:
+    - the names explain at least ``limit`` of the differences (Kruskal-Wallis), in one block or in all together;
+    - or one name lies almost wholly above or below the rest of its block (Cliff's delta of ``apart``), however few or many
+      of the rows are its own.
+    A table has many columns and series, and so many chances for a coincidence: the evidence asked for grows with ``tests``.
+    A small table can never give that much, so there a gap that is wide against the scatter within the names is enough.
+    """
+    from scipy.stats import chi2, norm
+
+    pair, _ = pd.factorize(pd.Series(block * (int(names.max()) + 1) + names))
+    count, blocks = int(pair.max()) + 1, int(block.max()) + 1
+    owner = np.zeros(count, dtype=int)
+    owner[pair] = block
+    level = pd.DataFrame(values)
+    away = (level - level.groupby(pair).transform("median")).abs()
+    # A name with one or two readings says nothing about scatter.
+    away = away.where(level.groupby(pair).count().to_numpy()[pair] >= 3)
+    held = np.zeros(values.shape[1], dtype=bool)
+
+    def per_block(data: Any, by: np.ndarray) -> np.ndarray:
+        return pd.DataFrame(data).groupby(by).sum().reindex(range(blocks), fill_value=0).to_numpy(dtype=float)
+
     with np.errstate(divide="ignore", invalid="ignore"):
-        h = np.where(total > 0, (n - 1) * between / total, 0.0)
-    return np.maximum(0.0, (h - k + 1) / (n - k)), h
+        for data in (level, away):
+            size = data.groupby(pair).count().to_numpy(dtype=float)
+            whole, kinds = per_block(size, owner), per_block(size > 0, owner)
+            usable = (whole >= MIN_READINGS) & (kinds >= 2)
+            if not usable.any():
+                continue
+            chances = int(usable.any(axis=1).sum())
+            ranks = data.groupby(block).rank()
+            sums = ranks.groupby(pair).sum().to_numpy()
+            mean = (whole + 1) / 2
+            between = per_block(np.where(size > 0, size * (sums / size - mean[owner]) ** 2, 0.0), owner)
+            total = per_block((ranks - mean[block]) ** 2, block)
+            h = np.where(usable & (total > 0), (whole - 1) * between / total, 0.0)
+            free = np.where(usable, kinds - 1, 0.0)
+            effect = np.where(whole - kinds >= 4, np.maximum(0.0, (h - free) / np.maximum(whole - kinds, 1)), 0.0)
+            held |= (usable & (effect >= limit) & (h > chi2.isf(0.05 / (chances * tests), np.maximum(free, 1)))).any(axis=0)
+            if chances > 1:
+                weight = np.where(usable, whole, 0.0)
+                together = np.where(weight.sum(axis=0) > 0, (effect * weight).sum(axis=0) / weight.sum(axis=0), 0.0)
+                held |= (together >= limit) & (h.sum(axis=0) > chi2.isf(0.05 / tests, np.maximum(free.sum(axis=0), 1)))
+            # One name against the rest of its block: +1 when every reading of it is higher, -1 when every one is lower.
+            rest = whole[owner] - size
+            delta = np.where(usable[owner] & (size >= 3) & (rest >= 3), 2 * (sums / size - (size + 1) / 2) / rest - 1, 0.0)
+            z = np.abs(delta) * np.sqrt(3 * size * rest / (whole[owner] + 1))
+            held |= ((np.abs(delta) >= apart) & (z > norm.isf(0.025 / (count * tests)))).any(axis=0)
+            if data is level:
+                scatter_of = away.where(away > 0).groupby(block)  # The reading that is itself the median is 0 away.
+                scatter = 1.4826 * scatter_of.median().where(scatter_of.count() >= 5).reindex(range(blocks)).to_numpy()
+                centre = level.groupby(pair).median().to_numpy()
+                for p, c in np.argwhere(np.abs(delta) >= 1 - 1e-9):
+                    others = centre[(owner == owner[p]) & (np.arange(count) != p), c]
+                    held[c] |= bool(scatter[owner[p], c] > 0 and np.nanmin(np.abs(others - centre[p, c])) > WIDE_GAP * scatter[owner[p], c])
+    return held
 
 
-def _holds_apart(readings: pd.DataFrame, names: pd.Series, limit: float) -> list[Any]:
-    """The readings whose level or spread goes with the names."""
-    from scipy.stats import chi2
-
-    found = []
-    for column in readings.columns:
-        values = readings[column].to_numpy(dtype=float)
-        keep = np.isfinite(values)
-        if keep.sum() < MIN_READINGS:
-            continue
-        codes, _ = pd.factorize(names.to_numpy()[keep])
-        if codes.max() < 1:
-            continue
-        value = pd.Series(values[keep])
-        away = (value - value.groupby(codes).transform("median")).abs()
-        ranks = np.column_stack([value.rank().to_numpy(), away.rank().to_numpy()])
-        effect, h = _effect(ranks, codes)
-        if ((effect >= limit) & (h > chi2.ppf(0.95, codes.max()))).any():
-            found.append(column)
-    return found
+def held_apart(reading: np.ndarray, names: np.ndarray, limit: float, apart: float) -> bool:
+    """Whether the names hold one column of readings apart. Rows without a reading are left out."""
+    keep = np.isfinite(reading)
+    if not keep.any():
+        return False
+    return bool(_held_apart(reading[keep].reshape(-1, 1), np.zeros(int(keep.sum()), dtype=int), pd.factorize(names[keep])[0], limit, apart, 1)[0])
 
 
-def holds_dates(values: pd.Series) -> bool:
-    """Whether a column of text holds dates or times: they place a reading in time and never name a machine."""
+def _keys(values: pd.Series) -> pd.Series:
+    """The names of a column as they are compared; each different value is read once."""
+    try:
+        codes, kinds = pd.factorize(values.astype(object), use_na_sentinel=False)
+    except TypeError:
+        return values.map(series_key)
+    return pd.Series(np.array([series_key(v) for v in kinds], dtype=object)[codes], index=values.index, dtype=object)
+
+
+def _words(column: Any) -> set[str]:
+    return set(re.split(r"[^a-z]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column)).lower()))
+
+
+def holds_dates(column: Any, values: pd.Series) -> bool:
+    """Whether a column of text holds dates or times, which place a reading in time and never name a machine.
+
+    Only whole dates count, such as 2026-01-31 or 31/01/2026. "12-01", "1/2" and "08:30" can be the names of machines, so they
+    count only under a heading that speaks of time.
+    """
     if pd.api.types.is_numeric_dtype(values):
         return False
     text = pd.Series(values.dropna().astype(str).unique()[:200], dtype=object).str.strip()
-    # Digits with a separator, as in 2026-01-31, 31/01/2026 or 08:30: a code such as "A-12" or "May" is not a date.
-    shaped = text.str.match(r"\d{1,4}[-/.:]\d{1,2}([-/.:T ]|$)")
-    return len(text) > 0 and shaped.mean() >= 0.9 and pd.to_datetime(text[shaped], errors="coerce", format="mixed", utc=True).notna().mean() >= 0.9
+    if not len(text):
+        return False
+    whole = text.str.match(r"(\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})([T ]|$)")
+    if _words(column) & _TIME_WORDS:
+        whole |= text.str.match(r"\d{1,4}[-/.:]\d{1,2}([-/.:T ]|$)")
+    return bool(whole.mean() >= 0.9)
 
 
 def name_columns(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[Any]:
     """The columns that are offered as names of a machine, product or unit."""
-    return [c for c in series_candidates(df, exclude) if not holds_dates(df[c])]
+    return [c for c in series_candidates(df, exclude) if not holds_dates(c, df[c])]
 
 
-def _could_name(df: pd.DataFrame, used: Sequence[Any]) -> list[tuple[Any, pd.Series, float]]:
-    """Columns that nobody has decided about and that could name a series, with their names and the effect that is asked of them."""
+def _only_the_calendar(column: Any, values: pd.Series, names: pd.Series, df: pd.DataFrame) -> bool:
+    """Whether the values are years, months, weekdays, quarters or seasons: by the heading, or because they are the year of a date."""
+    kinds = {n for n in names.unique() if n != "(blank)"}
+    if pd.api.types.is_numeric_dtype(values):
+        numbers = values.dropna()
+        if not numbers.between(1900, 2100).all():
+            return False
+        if _words(column) & _TIME_WORDS:
+            return True
+        dates = [df.iloc[:, i] for i in range(df.shape[1]) if pd.api.types.is_datetime64_any_dtype(df.iloc[:, i])]
+        return any((d.dt.year == values).mean() >= 0.9 for d in dates)
+    return kinds <= _CALENDAR and (bool(_words(column) & _TIME_WORDS) or len(kinds) > 4)
+
+
+def _could_name(df: pd.DataFrame, used: Sequence[Any]) -> list[tuple[Any, np.ndarray, tuple[float, float]]]:
+    """Columns that nobody has decided about and that could name a series, with their names and the separation asked of them."""
     out = []
-    for column in name_columns(df, list(used))[: MAX_CANDIDATES * 3]:
+    for column in name_columns(df, list(used)):
         values = df[column]
-        names = values.map(series_key)
-        count = names.nunique()
-        if pd.api.types.is_numeric_dtype(values):
-            present = values.dropna()
-            if count > MAX_CODES or count * 3 > len(present) or present.between(1900, 2100).all():
-                continue  # Too many or too seldom used for codes; or years.
-            limit = CODE_EFFECT
-        else:
-            if {n for n in names.unique() if n} <= _CALENDAR:
-                continue  # Months, weekdays, quarters and seasons describe the date.
-            if count * 10 >= len(names) * 9:
-                continue  # Nearly every row has its own text: nothing can be compared.
-            limit = TEXT_EFFECT
-        out.append((column, names, limit))
-        if len(out) == MAX_CANDIDATES:
-            break
+        names = _keys(values)
+        numeric = pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
+        if numeric and names.nunique() * 3 > values.notna().sum():
+            continue  # Numbers that seldom come back are readings.
+        if _only_the_calendar(column, values, names, df):
+            continue
+        out.append((column, names.to_numpy(dtype=object), CODE_LIMITS if numeric else TEXT_LIMITS))
     return out
 
 
@@ -162,38 +221,77 @@ def unsure_readings(
         readings = pd.DataFrame({reading: values.replace([np.inf, -np.inf], np.nan)})
     if readings.empty:
         return {}
-    if label is None:
-        blocks = [np.arange(len(part))]
-    else:
-        names = label.iloc[rows].reset_index(drop=True)
-        blocks = [np.asarray(ix) for ix in names.groupby(names, sort=False).indices.values() if len(ix) >= MIN_READINGS][:MAX_GROUPS]
+    block = np.zeros(len(part), dtype=int) if label is None else pd.factorize(label.iloc[rows].to_numpy())[0]
     out: dict[Any, list[str]] = {}
-    for column, names, limit in _could_name(part, [*used, *skip, *([reading] if reading is not None else [])]):
-        apart: list[Any] = []
-        for block in blocks:
-            measures = readings.iloc[block].drop(columns=[column], errors="ignore")
-            apart += [c for c in _holds_apart(measures, names.iloc[block], limit) if c not in apart]
-        for held in apart:
-            medians = readings[held].groupby(names.to_numpy()).median().dropna()
-            spelled = dict(zip([series_key(n) for n in series_names(part[column])], series_names(part[column])))
-            shown = "; ".join(f"{spelled.get(k, k) or '(blank)'}: about {v:,.4g}" for k, v in list(medians.items())[:3])
-            out.setdefault(held, []).append(f"{column} ({shown})")
+    values = readings.to_numpy(dtype=float)
+    candidates = _could_name(part, [*used, *skip, *([reading] if reading is not None else [])])
+    for column, names, (limit, distance) in candidates:
+        codes, _ = pd.factorize(names)
+        held = _held_apart(values, block, codes, limit, distance, 2 * len(candidates) * values.shape[1])
+        apart = [c for c, h in zip(readings.columns, held) if h and c != column]
+        if not apart:
+            continue
+        first = ~pd.Series(names).duplicated().to_numpy()
+        spelled = dict(zip(names[first], part[column][first].map(shown_name)))
+        medians = readings[apart].groupby(names).median()
+        for held_reading in apart:
+            shown = "; ".join(f"{spelled.get(k, k)}: about {v:,.4g}" for k, v in list(medians[held_reading].dropna().items())[:3])
+            out.setdefault(held_reading, []).append(f"{column} ({shown})")
     return out
 
 
-def identify(df: pd.DataFrame, choice: Sequence[Any] | None = None, reading: Any = None, skip: Sequence[Any] = ()) -> SheetSeries:
-    """Split a table by the user's choice (an empty one says: one series) or, without one, by its headings, and say what is unsure."""
+def identify(df: pd.DataFrame, choice: Sequence[Any] | None = None, reading: Any = None, skip: Sequence[Any] = (), confirmed: bool = False) -> SheetSeries:
+    """Split a table by the user's choice (an empty one says: one series) or, without one, by its headings, and say what is unsure.
+
+    Readings that another column still holds apart within the chosen names stay unsure until the user has ``confirmed`` the groups.
+    """
     dropped: tuple[Any, ...] = ()
     if choice is not None:
         kept = [c for c in dict.fromkeys(choice) if c in df.columns]
         dropped = tuple(c for c in dict.fromkeys(choice) if c not in df.columns)
         if not dropped:
-            return SheetSeries(tuple(kept), True, series_label(df, exclude=[reading] if reading is not None else (), by=kept))
+            label = series_label(df, exclude=[reading] if reading is not None else (), by=kept)
+            still = unsure_readings(df, kept, label, reading, skip)
+            known = confirmed or not kept
+            return SheetSeries(tuple(kept), True, label, unsure={} if known else still, remaining=still if known else {})
         # A choice that no longer fits is not a decision about this table: ask again.
     exclude = [reading] if reading is not None else []
     columns = tuple(detected_series_columns(df, exclude))
     label = series_label(df, exclude=exclude)
-    return SheetSeries(columns, False, label, unsure_readings(df, columns, label, reading, skip), dropped)
+    return SheetSeries(columns, False, label, unsure_readings(df, columns, label, reading, skip), dropped=dropped)
+
+
+def fenced_outliers(df: pd.DataFrame, split: SheetSeries | None = None) -> tuple[dict[str, int], dict[str, str]]:
+    """Readings beyond 1.5 times the interquartile range of their own series, for each numeric column, and the columns that were not checked, with the reason.
+
+    A series needs 8 readings and some spread. A column is not checked when another column holds its readings apart and nobody
+    has said what that column is, or when it has 8 readings but no single machine or product has as many.
+    """
+    split = split if split is not None else identify(df)
+    counts: dict[str, int] = {}
+    unknown = {str(c): "another column holds the readings apart, and it is not known whether it names machines or products" for c in split.unsure}
+    readings = _readings(df, split.columns)
+    groups = np.zeros(len(df), dtype=int) if split.label is None else split.label.to_numpy()
+    for column in readings.columns:
+        if column in split.unsure:
+            continue
+        values = pd.Series(readings[column].to_numpy())
+        grouped = values.groupby(groups, sort=False)
+        low, high = pd.Series(groups).map(grouped.quantile(0.25)), pd.Series(groups).map(grouped.quantile(0.75))
+        spread = high - low
+        enough = grouped.transform("count") >= 8
+        if values.count() >= 8 and not enough.any():
+            unknown[str(column)] = "no machine or product has the 8 readings that are needed"
+            continue
+        checked = enough & (spread > 0)
+        counts[str(column)] = int((checked & ((values < low - 1.5 * spread) | (values > high + 1.5 * spread))).sum())
+    return counts, unknown
+
+
+def not_checked_text(unknown: dict[str, str]) -> str:
+    """One sentence per reason, for the columns whose outliers were not checked."""
+    reasons = dict.fromkeys(unknown.values())
+    return " ".join(f"Outliers were not checked in {', '.join(c for c, r in unknown.items() if r == reason)}: {reason}." for reason in reasons)
 
 
 def preview(df: pd.DataFrame, columns: Sequence[Any], limit: int = 2000) -> pd.DataFrame:
@@ -271,8 +369,11 @@ def confirm_groups(df: pd.DataFrame, picked: Sequence[Any], key: str, reading: A
     show_groups(df, picked, expanded=bool(unsure))
     if not unsure:
         return {}
-    # Another choice, or another column that holds the readings apart, asks again.
-    mark = hashlib.sha1("\x1f".join([*map(str, picked), "\x1e", *(r.split(" (")[0] for w in unsure.values() for r in w)]).encode("utf-8", "replace")).hexdigest()[:10]
+    # Another reading, another choice, or other names in the table ask again. New readings of the same machines do not.
+    reasons = [r for why in unsure.values() for r in why]
+    asked = [c for c in df.columns if list(df.columns).count(c) == 1 and (c in picked or any(r.startswith(f"{c} (") for r in reasons))]
+    names = [f"{c}={'|'.join(sorted(map(str, _keys(df[c]).unique())))}" for c in asked]
+    mark = hashlib.sha1("\x1f".join([*map(str, picked), "\x1e", *map(str, unsure), *names]).encode("utf-8", "replace")).hexdigest()[:16]
     return {} if st.checkbox("These groups are right: compare the readings within them", key=f"{key}_sure_{mark}") else unsure
 
 
@@ -290,6 +391,5 @@ def choose_split(df: pd.DataFrame, key: str, reading: Any = None, skip: Sequence
         "Columns that name the machine, product or unit", options, default=list(found.columns), key=f"{key}_by_{mark}", format_func=str,
         help="A reading is compared only with readings of the same machine, product or unit. Leave it empty if the whole table is one series.",
     )
-    split = identify(df, picked, reading, skip)
     unsure = confirm_groups(df, picked, f"{key}_{mark}", reading, skip)
-    return SheetSeries(tuple(picked), False, split.label, unsure) if unsure else split
+    return SheetSeries(tuple(picked), not unsure, series_label(df, exclude=[reading] if reading is not None else (), by=picked), unsure)

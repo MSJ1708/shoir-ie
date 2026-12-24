@@ -22,7 +22,7 @@ import plotly.express as px
 from itertools import islice
 
 from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
-from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, preview as series_preview, unsure_readings
+from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, preview as series_preview
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -1678,6 +1678,9 @@ def build_ultimate_workbook(
             ws.write_url("A1", "internal:'START HERE'!A1", string="← Back to START HERE")
             ws.write("A2", f"{clean_name} — {original}", title_fmt)
             ws.write("A3", f"Readiness: {profile.get('Readiness','—')} | Quality: {profile.get('Quality score',0):.1f}% | Schema: {profile.get('Schema fingerprint','—')}", subtitle_fmt)
+            if profile.get("Compared as"):
+                unknown = profile.get("Fields not checked for outliers (series not identified)", 0)
+                ws.write_string("A4", f"Outliers compared as: {profile['Compared as']}." + (f" Not checked in {unknown} column(s): it is not known which machine, product or unit the readings belong to. See the review register." if unknown else ""), subtitle_fmt)
             ws.write("A5", "CLEAN WORKING DATA", section_fmt)
             _safe_write_frame(ws, df, 5, 0, navy, date_fmt, datetime_fmt, number_fmt)
             if len(df.columns) and len(df):
@@ -3365,7 +3368,7 @@ def _excel_profile_enrichment(df: pd.DataFrame, sheet: str) -> list[dict[str, An
             "Examples": " | ".join(str(x) for x in non_null.head(5).tolist())[:240],
         }
         if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-            numeric = pd.to_numeric(series, errors="coerce").dropna()
+            numeric = pd.to_numeric(series, errors="coerce").dropna().astype(float)
             row.update({
                 "Min": float(numeric.min()) if not numeric.empty else None,
                 "Q1": float(numeric.quantile(0.25)) if not numeric.empty else None,
@@ -3752,13 +3755,14 @@ def _excel_report_save(saved: bool, done: str) -> None:
 
 def _sheet_split(result: dict[str, Any], sheet: str, df: pd.DataFrame) -> SheetSeries:
     """How a sheet divides into machines, products or units: by the user's choice when there is one, else by its headings."""
-    return identify(df, (result.get("series_choice") or {}).get(sheet))
+    return identify(df, (result.get("series_choice") or {}).get(sheet), confirmed=bool((result.get("series_confirmed") or {}).get(sheet)))
 
 
-def _excel_set_series(result: dict[str, Any], sheet: str, columns: Sequence[Any]) -> None:
+def _excel_set_series(result: dict[str, Any], sheet: str, columns: Sequence[Any], confirmed: bool = False) -> None:
     """Record which columns name the series of a sheet (none: the sheet is one series), and check the sheet again by them."""
     frame = result["cleaned_sheets"][sheet]
     result.setdefault("series_choice", {})[sheet] = list(columns)
+    result.setdefault("series_confirmed", {})[sheet] = bool(confirmed)
     split = _sheet_split(result, sheet, frame)
     result.setdefault("profiles", {})[sheet] = _enhanced_profile_dataframe(frame, split)
     result["field_intelligence"] = [r for r in result.get("field_intelligence", []) if r.get("Sheet") != sheet] + _field_intelligence_rows(frame, sheet, split)
@@ -3767,10 +3771,10 @@ def _excel_set_series(result: dict[str, Any], sheet: str, columns: Sequence[Any]
     _rebuild_excel_result(result)
 
 
-def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any]], None]) -> None:
+def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any], bool], None]) -> None:
     """Which column names the machines, products or units of a sheet, the groups that makes, and what is not checked until it is known.
 
-    ``apply(sheet, columns)`` checks the sheet again by the choice and keeps the result.
+    ``apply(sheet, columns, confirmed)`` checks the sheet again by the choice and keeps the result.
     """
     import streamlit as st
 
@@ -3781,6 +3785,10 @@ def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any]]
     splits = {name: kept.get(name) or _sheet_split(result, name, frame).summary() for name, frame in sheets.items()}
     waiting = [name for name, split in splits.items() if split["unsure"] or split["dropped"]]
     tag = str(result.get("signature", ""))[:12]
+    # Working these out takes seconds for a large sheet, and the page runs again on every click. Kept for this session and workbook only.
+    worked = st.session_state.get("_workspace_series_view")
+    if not worked or worked["for"] != result.get("signature"):
+        worked = st.session_state["_workspace_series_view"] = {"for": result.get("signature"), "names": {}, "view": {}}
     with st.expander("Machines, products and units: which readings are compared with each other", expanded=bool(waiting)):
         st.caption("A reading is compared only with readings of the same machine, product or unit. Choose the column that names them; the groups are shown before anything is checked.")
         names = list(sheets)
@@ -3792,31 +3800,40 @@ def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any]]
         if split["dropped"]:
             st.warning(f"The column you chose ({', '.join(map(str, split['dropped']))}) is not in this sheet any more, so the choice is not used. Choose again.")
         for reading, reasons in list(split["unsure"].items())[:5]:
-            st.warning(f"{reading}: the readings differ by {'; '.join(reasons)}. Its outliers are not checked until you say what that column is.")
+            st.warning(f"{reading}: the readings differ by {'; '.join(reasons)}. Its outliers are not checked until you choose that column or confirm the groups below.")
         if len(split["unsure"]) > 5:
             st.warning(f"{len(split['unsure']) - 5:,} more columns of readings are not checked for the same reason.")
-        options = [c for c in dict.fromkeys([*split["columns"], *name_columns(frame)]) if c in frame.columns]
+        if sheet not in worked["names"]:
+            worked["names"][sheet] = name_columns(frame)
+        options = [c for c in dict.fromkeys([*split["columns"], *worked["names"][sheet]]) if c in frame.columns]
         mark = hashlib.sha1("\x1f".join([sheet, *map(str, options)]).encode("utf-8", "replace")).hexdigest()[:10]
         picked = st.multiselect(
             "Columns that name the machine, product or unit", options, default=[c for c in split["columns"] if c in options],
             key=f"excel_series_by_{tag}_{mark}", format_func=str, help="Leave it empty if the whole sheet is one series.",
         )
-        groups = series_preview(frame, picked)
+        if (sheet, tuple(picked)) not in worked["view"]:
+            label = identify(frame, picked, confirmed=True)
+            worked["view"] = {(sheet, tuple(picked)): (series_preview(frame, picked), choice_notes(frame, picked), label.remaining)}
+        groups, notes, still = worked["view"][(sheet, tuple(picked))]
         st.markdown(f"Preview: {len(groups):,} group(s)" + (f" by {', '.join(map(str, picked))}" if picked else ", the whole sheet"))
         st.dataframe(groups.head(100), use_container_width=True, hide_index=True)
-        for note in choice_notes(frame, picked):
+        for note in notes:
             st.caption(note)
-        still = unsure_readings(frame, picked, None if not picked else identify(frame, picked).label)
+        confirmed = False
         if picked and still:
-            st.caption("Within these groups the readings still differ by another column: " + "; ".join(f"{r} by {', '.join(w)}" for r, w in list(still.items())[:3]) + ". Add that column if it names something separate.")
-        if split["decided"] and list(picked) == list(split["columns"]):
-            st.success("This choice is in use.")
+            st.warning("Within these groups the readings still differ by another column: " + "; ".join(f"{r} by {', '.join(w)}" for r, w in list(still.items())[:3]) + ". Add that column if it names something separate. Until you confirm the groups, outliers of these readings are not checked.")
+            confirmed = st.checkbox("These groups are right: compare the readings within them", value=bool(split["decided"] and split["remaining"] and list(picked) == list(split["columns"])), key=f"excel_series_sure_{tag}_{mark}_{hashlib.sha1(repr(picked).encode()).hexdigest()[:8]}")
+        if split["decided"] and list(picked) == list(split["columns"]) and (not picked or confirmed == bool(split["remaining"])):
+            if still and picked and not confirmed:
+                st.info("This choice is in use, but the readings named above are not checked until you add the other column or confirm the groups.")
+            else:
+                st.success("This choice is in use.")
         elif st.button(
             f"Compare each {' and '.join(map(str, picked))} on its own" if picked else "The whole sheet is one series",
             key=f"excel_series_apply_{tag}_{mark}", type="primary",
         ):
             with st.spinner("Checking the sheet again…"):
-                apply(sheet, list(picked))
+                apply(sheet, list(picked), confirmed)
             st.rerun()
 
 
@@ -4467,8 +4484,8 @@ def _excel_render_v2(tier: str, username: str) -> None:
     cards[4].metric("High priority", high)
     cards[5].metric("Validation fails", len(failures))
 
-    def _apply_series(sheet: str, columns: list[Any]) -> None:
-        _excel_set_series(result, sheet, columns)
+    def _apply_series(sheet: str, columns: list[Any], confirmed: bool) -> None:
+        _excel_set_series(result, sheet, columns, confirmed)
         st.session_state["excel_studio_result"] = result
         _excel_persist_result(username, result)
 

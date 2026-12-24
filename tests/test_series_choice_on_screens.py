@@ -99,3 +99,97 @@ def test_a_damaged_workbook_is_explained_without_library_words():
     with pytest.raises(ValueError) as caught:
         read_uploaded_workbook(b"this is not a workbook", "log.xlsx")
     assert "damaged" in str(caught.value) and "engine" not in str(caught.value) and "save a copy" in str(caught.value)
+
+
+def _by_machine(heading="Machine"):
+    return pd.concat([_two().drop(index=4), pd.DataFrame({"Rig": ["A"], "Value": [50.0]})], ignore_index=True).rename(columns={"Rig": heading})
+
+
+def test_every_data_profile_counts_outliers_within_a_machine_and_names_what_it_did_not_check():
+    from industrial_platform import data_quality_report
+    from industrial_platform_excellence import deep_data_quality
+    from shoir_enterprise_layer import profile_data_intelligence
+    from shoir_enterprise_ops import infer_data_intelligence
+    from shoir_enterprise_services import data_intelligence_profile
+    from shoir_series_identity import fenced_outliers
+    known, unknown = _by_machine(), _by_machine("Col 7")
+    assert fenced_outliers(known) == ({"Value": 1}, {}) and list(fenced_outliers(unknown)[1]) == ["Value"] and not fenced_outliers(unknown)[0]
+    for profile in (profile_data_intelligence, data_intelligence_profile):
+        assert profile(known)["outlier_counts"]["Value"] == 1 and profile(known)["outliers_not_checked"] == {}
+        assert list(profile(unknown)["outliers_not_checked"]) == ["Value"]
+    assert infer_data_intelligence(known).set_index("Column").loc["Value", "Outliers"] == 1
+    assert pd.isna(infer_data_intelligence(unknown).set_index("Column").loc["Value", "Outliers"])
+    for report in (data_quality_report, deep_data_quality):
+        assert any("not checked in Value" in issue for issue in report(unknown)["issues"])
+        assert not any("not checked" in issue for issue in report(known)["issues"])
+
+
+def test_the_module_checks_do_not_pass_readings_that_were_not_checked():
+    import shoir_module_parity as parity
+    import shoir_unified_product as product
+    unknown = _by_machine("Col 7")
+    check = next(c for c in parity.validate_module_dataframe(unknown)["checks"] if c["Check"] == "Outliers")
+    assert check["Status"] == "REVIEW" and "not checked in Value" in check["Detail"]
+    scan = next(c for c in product.assess_data_readiness(unknown)["checks"] if c["name"] == "Outlier scan")
+    assert scan["status"] is False and "not checked in Value" in scan["detail"]
+
+
+def test_the_shared_outlier_count_agrees_with_a_direct_calculation():
+    from shoir_series_identity import fenced_outliers
+    rng = np.random.default_rng(5)
+    frame = pd.DataFrame({"Machine": rng.choice(["A", "B", "C"], 300), "Speed": rng.standard_t(2, 300)})
+    direct = 0
+    for _, part in frame.groupby("Machine"):
+        q1, q3 = np.percentile(part["Speed"], [25, 75])
+        direct += int(((part["Speed"] < q1 - 1.5 * (q3 - q1)) | (part["Speed"] > q3 + 1.5 * (q3 - q1))).sum())
+    assert direct > 0 and fenced_outliers(frame)[0] == {"Speed": direct}
+
+
+def test_a_confirmation_ends_with_the_table_it_was_given_for():
+    at = AppTest.from_function(_picker, default_timeout=60)
+    at.session_state["table"] = _two()
+    at.run()
+    at.checkbox[0].check().run()
+    assert at.text[0].value == "[] False"
+    other = _two().replace({"Rig": {"A": "X", "B": "Y"}})
+    other["Value"] *= np.where(other["Rig"] == "Y", 10, 0.25)
+    at.session_state["table"] = other
+    at.run()
+    assert at.text[0].value == "[] True"
+    more = _two(n=60)  # New readings of the machines that were confirmed do not ask again.
+    at.session_state["table"] = more
+    at.run()
+    at.checkbox[0].check().run()
+    at.session_state["table"] = pd.concat([more, _two(n=10)], ignore_index=True)
+    at.run()
+    assert at.text[0].value == "[] False"
+
+
+def _pick_reading():
+    import streamlit as st
+    from shoir_series_identity import choose_split
+    st.text(str(bool(choose_split(st.session_state["table"], "t", reading=st.session_state["reading"]).unsure)))
+
+
+def test_a_confirmation_is_for_one_reading():
+    at = AppTest.from_function(_pick_reading, default_timeout=60)
+    at.session_state["table"] = _two("Flow").assign(Load=_two("Load", 40)["Load"] * 3)
+    at.session_state["reading"] = "Flow"
+    at.run()
+    at.checkbox[0].check().run()
+    assert at.text[0].value == "False"
+    at.session_state["reading"] = "Load"
+    at.run()
+    assert at.text[0].value == "True"
+
+
+def test_monitoring_reads_whole_numbers_with_blanks():
+    from shoir_enterprise_ops import build_realtime_monitoring
+    frame = pd.DataFrame({"Asset": "P1", "Value": pd.array([10, 11, None, 10, 12, 11, 10, 11, 12, 10, 11], dtype="Int64")})
+    assert list(build_realtime_monitoring(frame)["Anomaly Status"]).count("Within range") == 10
+
+
+def test_one_reading_per_machine_is_not_reported_as_no_outliers():
+    from shoir_series_identity import fenced_outliers
+    counts, unknown = fenced_outliers(pd.DataFrame({"Asset ID": list("ABCDEFGHI"), "Temp": [10, 11, 10, 12, 9, 10, 11, 10, 80.0]}))
+    assert "Temp" not in counts and unknown == {"Temp": "no machine or product has the 8 readings that are needed"}

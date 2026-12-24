@@ -211,7 +211,14 @@ def _number_arrangement(names: pd.Series, blanks: bool) -> str | None:
     return None
 
 
-def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str) -> str | None:
+def _separates(names: pd.Series, target: pd.Series) -> bool:
+    """Whether codes in an irregular order hold the target apart: 100 for code 1 and 5,000 for code 2 are not one series."""
+    from shoir_series_identity import CODE_LIMITS, held_apart  # That module needs this one.
+
+    return held_apart(target.to_numpy(dtype=float), names.to_numpy(dtype=object), *CODE_LIMITS)
+
+
+def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str, target_col: str | None = None) -> str | None:
     """Refuse a column under a heading the forecast does not know when its values sit in time like several series.
 
     Only the arrangement is judged: values that share dates, alternate or follow one another in blocks describe several
@@ -234,8 +241,10 @@ def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str) ->
                     "set it aside, use it as a driver or remove it."
                 )
             return "yes or no only: taken as a flag"
-        if pd.api.types.is_bool_dtype(values) or not len(filled) or not np.isfinite(filled.astype(float)).all() or not (filled % 1 == 0).all():
+        if pd.api.types.is_bool_dtype(values) or not len(filled) or not np.isfinite(filled.astype(float)).all():
             return None
+        if not (filled % 1 == 0).all() and (filled.nunique() > 20 or filled.nunique() * 4 > len(filled)):
+            return None  # Measured. A few decimals that come back ("1.1", "1.2") can be codes.
     names = values.map(series_key)
     blank = names == "(blank)"
     entered = names[~blank]
@@ -257,7 +266,15 @@ def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str) ->
     if arrangement == "change":
         return "two values, one after the other: taken as one change within a single series"
     if arrangement is None:
-        return None
+        if not numeric or names.nunique() > 20 or names.nunique() * 3 > len(names):
+            return None
+        if target_col is not None and _separates(names, pd.to_numeric(table[target_col], errors="coerce").reset_index(drop=True).loc[names.index]):
+            raise ValueError(
+                f"The column '{column}' holds {names.nunique()} different numbers, and '{target_col}' differs with them. A forecast describes one series. "
+                "If they are codes of separate products, sites or machines, choose this column as the series column and one of its values to "
+                "forecast. If it is a measurement or a count, use it as a driver or set it aside."
+            )
+        return "a few numbers in no fixed order: taken as a measurement"
     how = "that take turns in time" if arrangement == "overlap" else ", one after another in time"
     otherwise = "it only describes the rows" + (" or is a measurement" if numeric else "") if arrangement == "overlap" else (
         "they are phases or versions of the same thing" + (", or a measurement" if numeric else ""))
@@ -269,7 +286,7 @@ def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str) ->
     )
 
 
-def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = (), series_col: str | None = None) -> list[str]:
+def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = (), series_col: str | None = None, target_col: str | None = None) -> list[str]:
     """Refuse a table that holds several products, sites or assets: one trend through all of them describes none.
 
     Which columns name an item is decided by their heading. A number under a heading such as "Material" is taken as a
@@ -285,7 +302,7 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
         if column == date_col or column in used:
             continue
         if heading is None:
-            left_alone = _judge_unlisted_column(table, position, date_col)
+            left_alone = _judge_unlisted_column(table, position, date_col, target_col)
             if left_alone:
                 not_series.append(f"{column} ({left_alone})")
             continue
@@ -463,7 +480,7 @@ def engineering_forecast(
     if date_col not in df.columns or target_col not in df.columns:
         raise ValueError("Forecast requires date and target columns.")
     d = usable_rows_of_series(df, date_col, target_col, series_col, series_value)  # The user's own choice of one series, before anything is judged.
-    left_as_labels = require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
+    left_as_labels = require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col, target_col)
     if len(d) < 8:
         raise ValueError(series_rows_message(8, len(d), series_col, series_value, what="historical observations"))
     if int(horizon) < 1:

@@ -32,7 +32,7 @@ class ForecastSeries:
 
 
 def series_candidates(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[Any]:
-    """Columns that could name a series: text or whole numbers, with at least two and not too many different values.
+    """Columns that could name a series: text, yes/no, whole numbers or a few decimals that come back, with at least two values.
 
     A heading is returned as it is in the table, whatever its type, so that the choice can be applied to the column.
     """
@@ -42,15 +42,21 @@ def series_candidates(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[Any
         if column in exclude or headings.count(column) != 1:
             continue
         values = df[column]
-        if pd.api.types.is_bool_dtype(values) or pd.api.types.is_datetime64_any_dtype(values) or pd.api.types.is_timedelta64_dtype(values):
+        if pd.api.types.is_datetime64_any_dtype(values) or pd.api.types.is_timedelta64_dtype(values):
             continue
-        if pd.api.types.is_numeric_dtype(values):
-            numbers = values.dropna()
-            if not len(numbers) or not np.isfinite(numbers).all() or not (numbers % 1 == 0).all():
+        numeric = pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
+        if numeric:
+            numbers = values.dropna().astype(float)
+            if not len(numbers) or not np.isfinite(numbers).all():
                 continue
-        names = values.map(series_key).nunique()
-        if 2 <= names <= MAX_NAMES:
-            found.append(column)
+            if not (numbers % 1 == 0).all() and (numbers.nunique() > 20 or numbers.nunique() * 4 > len(numbers)):
+                continue  # Measured. A few decimals that come back ("3.1", "3.2") can be codes.
+        kinds = pd.Series(values.astype(object).unique()).map(series_key).nunique()
+        if kinds < 2 or numeric and kinds > MAX_NAMES:
+            continue
+        if kinds > MAX_NAMES and kinds * 10 >= len(values) * 9:
+            continue  # A remark or a serial number on every row.
+        found.append(column)
     return found
 
 

@@ -216,11 +216,10 @@ def data_quality_report(df: pd.DataFrame) -> dict:
     issues=[]
     if missing>10: issues.append(f"Missing values: {missing:.1f}%")
     if duplicate>5: issues.append(f"Duplicate rows: {duplicate:.1f}%")
-    for col in df.select_dtypes(include=np.number).columns:
-        s=pd.to_numeric(df[col],errors="coerce").dropna()
-        if len(s)>=8:
-            q1,q3=s.quantile(.25),s.quantile(.75); iqr=q3-q1
-            if iqr>0 and ((s<q1-1.5*iqr)|(s>q3+1.5*iqr)).mean()>0.1: issues.append(f"Potential outliers: {col}")
+    from shoir_series_identity import fenced_outliers, not_checked_text
+    outside,unknown=fenced_outliers(df)
+    issues+=[f"Potential outliers: {col}" for col,count in outside.items() if count>0.1*df[[c for c in df.columns if str(c)==col][0]].count()]
+    if unknown: issues.append(not_checked_text(unknown))
     score=max(0.0,min(100.0,100-missing*0.7-duplicate*0.5-min(30,len(issues)*5)))
     return {"score":round(score,1),"rows":len(df),"columns":len(df.columns),"missing_pct":round(missing,2),"duplicate_pct":round(duplicate,2),"issues":issues}
 

@@ -142,20 +142,18 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     ]
 
     negative_numeric_cells = 0
-    outlier_cells = 0
     unit_hints: list[dict[str, str]] = []
     id_like_columns: list[str] = []
     for col in numeric_columns:
         try:
             s = pd.to_numeric(df[col], errors="coerce").dropna()
             negative_numeric_cells += int(s.lt(0).sum())
-            if len(s) >= 8:
-                q1, q3 = s.quantile([0.25, 0.75])
-                iqr = q3 - q1
-                if iqr > 0:
-                    outlier_cells += int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum())
         except Exception:
             continue
+    from shoir_series_identity import fenced_outliers, not_checked_text
+
+    outliers, unknown_series = fenced_outliers(df)
+    outlier_cells = sum(outliers.values())
     for col in df.columns:
         name = str(col)
         low = name.lower()
@@ -190,6 +188,11 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
             "Check": "Empty text cells",
             "Status": "PASS" if empty_strings == 0 else "REVIEW",
             "Detail": "None" if empty_strings == 0 else f"{empty_strings:,} empty text cell(s)",
+        },
+        {
+            "Check": "Outliers",
+            "Status": "REVIEW" if unknown_series or outlier_cells else "PASS",
+            "Detail": (not_checked_text(unknown_series) + " " if unknown_series else "") + f"{outlier_cells:,} reading(s) far from the others of their series",
         },
         {
             "Check": "Numeric measures",

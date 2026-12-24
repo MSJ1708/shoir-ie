@@ -2159,7 +2159,6 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
     missing = int(df.isna().sum().sum()) if rows else 0
     duplicate_rows = int(duplicated_rows(df).sum()) if rows else 0
     duplicate_columns = int(len(df.columns) - len(set(map(str, df.columns))))
-    outliers: dict[str, int] = {}
 
     for column in df.columns:
         name = str(column)
@@ -2180,13 +2179,9 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
             uniqueness = float(series.nunique(dropna=True)) / max(1, int(series.notna().sum()))
             if uniqueness >= 0.98 and ("id" in lname or "code" in lname or "sku" in lname or "key" in lname):
                 ids.append(name)
-        if pd.api.types.is_numeric_dtype(series):
-            x = pd.to_numeric(series, errors="coerce").dropna()
-            if len(x) >= 8:
-                q1, q3 = x.quantile([0.25, 0.75]); iqr = q3 - q1
-                if float(iqr) > 0:
-                    mask = (x < q1 - 1.5 * iqr) | (x > q3 + 1.5 * iqr)
-                    outliers[name] = int(mask.sum())
+    from shoir_series_identity import fenced_outliers
+
+    outliers, unknown_series = fenced_outliers(df)
 
     missing_pct = (missing / max(1, rows * max(1, cols))) * 100
     duplicate_pct = (duplicate_rows / max(1, rows)) * 100
@@ -2212,7 +2207,7 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
         "date_like_columns": date_like, "id_columns": ids, "units": units,
         "missing_cells": missing, "missing_pct": round(missing_pct, 3),
         "duplicate_rows": duplicate_rows, "duplicate_row_pct": round(duplicate_pct, 3),
-        "duplicate_columns": duplicate_columns, "outlier_counts": outliers,
+        "duplicate_columns": duplicate_columns, "outlier_counts": outliers, "outliers_not_checked": unknown_series,
         "drift_psi": {k: round(v, 6) for k, v in drift.items()},
         "data_quality_score": round(score, 1),
     }
@@ -2446,6 +2441,10 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
             st.markdown("### 🔍 Data Intelligence")
             reference=st.session_state.get("data_intelligence_reference")
             report=profile_data_intelligence(df,reference if isinstance(reference,pd.DataFrame) else None)
+            if report["outliers_not_checked"]:
+                from shoir_series_identity import not_checked_text
+
+                st.warning(not_checked_text(report["outliers_not_checked"]))
             a,b,c,d=st.columns(4)
             a.metric("Quality score",f'{report["data_quality_score"]:.1f}')
             b.metric("Missing cells",f'{report["missing_cells"]:,}')

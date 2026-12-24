@@ -517,6 +517,7 @@ def test_twelve_different_product_codes_are_twelve_series(forecast):
 # --- The user's own choice of the series column (V11-15) ---
 
 from shoir_enterprise_ops import detected_series_columns, series_label
+from shoir_forecasting import require_one_series
 from shoir_series_choice import series_candidates, series_names
 
 
@@ -585,7 +586,7 @@ def test_candidates_for_a_choice_are_names_and_whole_codes_not_readings_dates_or
         "Date": _months(12), "Rig": ["A", "B"] * 6, "Code": [1, 2, 3] * 4, "Reading": np.linspace(1.5, 9.5, 12),
         "Serial": [f"S{i}" for i in range(12)] * 1, "Flag": [True, False] * 6,
     })
-    assert series_candidates(table, exclude=["Serial"]) == ["Rig", "Code"]
+    assert series_candidates(table, exclude=["Serial"]) == ["Rig", "Code", "Flag"]  # Yes/no can name two machines, so the user may choose it.
 
 
 def test_the_names_offered_for_a_choice_are_as_written_and_one_per_series():
@@ -669,11 +670,30 @@ def test_a_heading_that_appears_twice_names_the_series_by_both_columns():
     assert sorted(series_label(table, exclude=["Value"], by=["Machine"]).unique()) == ["P · x", "Q · y"]
 
 
-def test_many_names_are_not_offered_as_series_but_a_few_are():
-    # The limit is part of the rule shown to the user: up to 500 different names can be chosen from, 501 are an identifier.
-    few = pd.DataFrame({"Rig": [f"R{i}" for i in range(500)] * 2})
+def test_many_names_that_come_back_are_offered_but_a_name_per_row_is_not():
+    # A plant can have more than 500 machines: a user who is told to choose the column must find it in the list.
     many = pd.DataFrame({"Rig": [f"R{i}" for i in range(501)] * 2})
-    assert series_candidates(few) == ["Rig"] and series_candidates(many) == []
+    serial = pd.DataFrame({"Serial": [f"S{i}" for i in range(1002)]})
+    assert series_candidates(many) == ["Rig"] and series_candidates(serial) == []
+
+
+def _codes(kinds, low_high, n=60, seed=2):
+    """A number under an unknown heading, in random order, and a demand that goes with it."""
+    rng = np.random.default_rng(seed)
+    code = rng.choice(kinds, n)
+    level = dict(zip(kinds, low_high))
+    return pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=n), "Rig": code, "Demand": [level[c] + rng.normal(0, 5) for c in code]})
+
+
+@pytest.mark.parametrize("kinds, levels", [([101, 102, 103], [100, 5000, 100]), ([1.5, 2.5], [100, 5000])])
+def test_codes_in_irregular_order_that_hold_the_demand_apart_are_refused(kinds, levels):
+    with pytest.raises(ValueError, match="'Rig'.*'Demand' differs with them.*choose this column"):
+        require_one_series(_codes(kinds, levels), "Date", ["Demand"], target_col="Demand")
+
+
+def test_codes_that_do_not_go_with_the_demand_are_named_and_not_refused():
+    left = require_one_series(_codes([101, 102, 103], [100, 100, 100]), "Date", ["Demand"], target_col="Demand")
+    assert left == ["Rig (a few numbers in no fixed order: taken as a measurement)"]
 
 
 def test_machines_with_one_reading_each_are_not_judged_against_one_another():

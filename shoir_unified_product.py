@@ -137,15 +137,12 @@ def assess_data_readiness(df: pd.DataFrame, required: Optional[Sequence[str]] = 
     checks.append({"name": "Finite numeric values", "status": finite, "detail": "Numeric values are finite." if finite else "NaN/Inf values require attention."})
     negative_count = int((numeric < 0).sum().sum()) if not numeric.empty else 0
     checks.append({"name": "Negative values", "status": negative_count == 0, "detail": f"{negative_count:,} negative numeric value(s)."})
-    outliers = 0
-    for col in numeric.columns:
-        series = pd.to_numeric(df[col], errors="coerce").dropna()
-        if len(series) >= 8:
-            q1, q3 = series.quantile(0.25), series.quantile(0.75)
-            iqr = q3 - q1
-            if iqr > 0:
-                outliers += int(((series < q1 - 1.5 * iqr) | (series > q3 + 1.5 * iqr)).sum())
-    checks.append({"name": "Outlier scan", "status": outliers == 0, "detail": f"{outliers:,} potential outlier value(s) flagged."})
+    from shoir_series_identity import fenced_outliers, not_checked_text
+
+    counts, unknown_series = fenced_outliers(df)
+    outliers = sum(counts.values())
+    not_checked = " " + not_checked_text(unknown_series) if unknown_series else ""
+    checks.append({"name": "Outlier scan", "status": outliers == 0 and not unknown_series, "detail": f"{outliers:,} potential outlier value(s) flagged.{not_checked}"})
     passed = sum(bool(c["status"]) for c in checks)
     return {"score": round(100.0 * passed / max(1, len(checks)), 1), "checks": checks, "passed": passed, "total": len(checks)}
 

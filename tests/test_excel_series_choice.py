@@ -107,7 +107,7 @@ def _screen():
     import streamlit as st
     import shoir_excel_studio as studio
     result = st.session_state["excel_studio_result"]
-    studio._excel_series_panel(result, lambda sheet, columns: studio._excel_set_series(result, sheet, columns))
+    studio._excel_series_panel(result, lambda sheet, columns, confirmed: studio._excel_set_series(result, sheet, columns, confirmed))
 
 
 def test_on_the_screen_the_groups_are_shown_before_the_choice_is_applied():
@@ -158,4 +158,148 @@ def test_dates_written_as_text_place_readings_in_time_and_name_nothing():
     days = np.repeat([f"2026-01-{d:02d}" for d in range(1, 9)], 4)
     frame = pd.DataFrame({"Taken": days, "Line X": ["A-12", "A-13"] * 16, "Temp": np.repeat(np.arange(8) * 10.0 + 0.5, 4)})
     from shoir_series_identity import name_columns
-    assert name_columns(frame) == ["Line X"] and not identify(frame).unsure
+    # Temp can be picked: decimals that come back may be codes ("3.1", "3.2"). The dates may not.
+    assert name_columns(frame) == ["Line X", "Temp"] and not identify(frame).unsure
+
+
+def _levels(names, level, seed=0):
+    """One reading for each name in turn, at the level of that machine, with a scatter of 1."""
+    return pd.DataFrame({"Rig": names, "Temp": np.array([level[n] for n in names]) + np.random.default_rng(seed).normal(0, 1, len(names))})
+
+
+@pytest.mark.parametrize("few, many", [(20, 20), (12, 28), (8, 32), (4, 36)])
+@pytest.mark.parametrize("a, b", [("A", "B"), (101, 102)])
+def test_a_machine_with_few_of_the_rows_is_still_seen(few, many, a, b):
+    assert list(identify(_levels([a] * many + [b] * few, {a: 20, b: 80})).unsure) == ["Temp"]
+
+
+@pytest.mark.parametrize("machines", [3, 5, 10, 30])
+@pytest.mark.parametrize("name", ["R{}", None])
+def test_one_machine_that_differs_from_the_others_is_seen(machines, name):
+    names = [name.format(i) if name else i for i in range(1, machines + 1)]
+    assert list(identify(_levels(names * 8, {n: 80 if n == names[1] else 20 for n in names})).unsure) == ["Temp"]
+
+
+@pytest.mark.parametrize("pair", [
+    (2001, 2002), (True, False), (1.1, 1.2), ("May", "June"), ("Q1", "Q2"), ("12-01", "12-02"), ("1/1", "1/2"), ("2024-01", "2024-02"), ("01:01", "01:02"),
+])
+def test_names_that_look_like_years_months_dates_or_numbers_are_seen_and_offered(pair):
+    from shoir_series_identity import name_columns
+    frame = _levels(list(pair) * 20, {pair[0]: 20, pair[1]: 80})
+    assert list(identify(frame).unsure) == ["Temp"] and "Rig" in name_columns(frame)
+
+
+def test_the_column_is_found_behind_many_others():
+    rng = np.random.default_rng(1)
+    counts = pd.DataFrame({f"Count {i}": rng.integers(0, 30, 80) for i in range(40)})
+    assert "Temp" in identify(pd.concat([counts, _two(n=80)], axis=1)).unsure
+
+
+@pytest.mark.parametrize("machines", [60, 600])
+def test_many_machines_are_compared_and_not_skipped(machines):
+    names = [f"n{i}" for i in range(machines)] if machines == 600 else list(range(machines))
+    assert list(identify(_levels(names * 8, {n: 20 + 60 * (i % 2) for i, n in enumerate(names)})).unsure) == ["Temp"]
+
+
+def test_two_rigs_of_the_twenty_eighth_machine_are_seen():
+    frame = pd.DataFrame({"Machine": np.repeat([f"M{i}" for i in range(30)], 10), "Rig": ["A", "B"] * 150, "Temp": np.random.default_rng(1).normal(0, 1, 300)})
+    assert not identify(frame).unsure
+    frame.loc[(frame["Machine"] == "M27") & (frame["Rig"] == "B"), "Temp"] += 60
+    assert list(identify(frame).unsure) == ["Temp"]
+
+
+def test_machines_with_the_same_level_and_another_spread_are_seen():
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"Rig": ["A", "B"] * 40, "Temp": 50 + rng.normal(0, 1, 80) * np.tile([1, 30], 40)})
+    assert list(identify(frame).unsure) == ["Temp"]
+
+
+def test_random_tables_are_seldom_asked_about():
+    asked = 0
+    for seed in range(60):
+        rng = np.random.default_rng(seed)
+        n = int(rng.choice([8, 12, 30, 100]))
+        table = {f"text {i}": rng.choice(list("abcde"), n) for i in range(6)} | {f"number {i}": rng.normal(0, 1, n) for i in range(6)}
+        asked += bool(identify(pd.DataFrame(table)).unsure)
+    assert asked <= 3  # 5 in 100 is what the test allows; a detector that asks about chance would ask far more often.
+
+
+def _crews():
+    return _two(n=48).assign(Crew=np.random.default_rng(5).choice(["x", "y"], 48))
+
+
+def test_a_choice_that_does_not_help_leaves_the_question_open_until_the_groups_are_confirmed():
+    import shoir_excel_runtime as runtime
+    result = runtime.process_fast(_book(Log=_crews()), "log.xlsx")
+    runtime.set_series(result, "Log", ["Crew"])
+    assert _issues(result, studio.SERIES_NOT_IDENTIFIED)
+    runtime.set_series(result, "Log", ["Crew"], True)
+    assert not _issues(result, studio.SERIES_NOT_IDENTIFIED)
+
+
+def test_on_the_screen_an_unhelpful_choice_is_not_reported_as_settled():
+    at = AppTest.from_function(_screen, default_timeout=60)
+    at.session_state["excel_studio_result"] = studio.process_uploaded_workbook(_book(Log=_crews()), "log.xlsx")
+    at.run()
+    at.multiselect[0].set_value(["Crew"]).run()
+    at.button[0].click().run()
+    assert not at.exception and not at.success and any("Rig" in w.value for w in at.warning)
+    at.checkbox[0].check().run()
+    at.button[0].click().run()
+    assert not at.exception and at.success[0].value == "This choice is in use."
+
+
+@pytest.mark.parametrize("columns, words", [(["Rig"], "each Rig on its own"), ([], "one series (your choice)")])
+def test_the_workbook_says_how_the_readings_were_compared(columns, words):
+    import shoir_excel_runtime as runtime
+    result = runtime.process_fast(_book(Log=_two()), "log.xlsx")
+    runtime.set_series(result, "Log", columns)
+    runtime.prepare_exports(result)
+    cells = " ".join(str(v) for sheet in pd.read_excel(io.BytesIO(result["xlsx"]), sheet_name=None, header=None).values() for v in sheet.to_numpy().ravel())
+    assert f"Outliers compared as: {words}" in cells
+
+
+def test_a_result_saved_under_earlier_rules_is_checked_again():
+    import shoir_excel_runtime as runtime
+    result = runtime.process_fast(_book(Log=_two()), "log.xlsx")
+    for key in ("series_split", "series_rules"):
+        result.pop(key)
+    result["review_register"] = [{"Severity": "Low", "Sheet": "Log", "Field": "Temp", "Issue": "Potential statistical outliers", "Evidence": "12 values"}]
+    result["xlsx"] = result["bundle"] = b"old"
+    at = AppTest.from_function(_live_page, default_timeout=60)
+    at.session_state["excel_studio_safe_result"] = result
+    at.run()
+    after = at.session_state["excel_studio_safe_result"]
+    assert not at.exception and any("checked again" in i.value for i in at.info)
+    assert _issues(after, studio.SERIES_NOT_IDENTIFIED) and not _issues(after, "Potential statistical outliers") and after["xlsx"] is None
+    at.run()
+    assert not any("checked again" in i.value for i in at.info)
+
+
+@pytest.mark.parametrize("raw, words", [(b"", "empty"), (b"\n\n", "no table"), (b'a,b\n1,"2\n3,4\n', "quotation mark")])
+def test_a_text_file_that_cannot_be_read_is_explained_in_plain_words(raw, words):
+    import shoir_excel_runtime as runtime
+    with pytest.raises(ValueError, match=words) as caught:
+        runtime.process_fast(raw, "log.csv")
+    assert "tokeniz" not in str(caught.value) and "parse" not in str(caught.value)
+
+
+def test_a_constant_column_of_whole_numbers_with_blanks_does_not_stop_the_studio():
+    rows = studio._excel_profile_enrichment(pd.DataFrame({"Count": pd.array([5, 5, 5, None, 5], dtype="Int64")}), "Log")
+    assert pd.isna(rows[0]["Skewness"]) and rows[0]["Mean"] == 5.0  # A constant has no skewness.
+
+
+def test_one_of_ten_machines_four_sigma_away_is_seen():
+    # The gap is too small to be called wide and the ten names together explain little: only the comparison of one machine with the rest sees it.
+    names = [f"R{i}" for i in range(10)]
+    assert list(identify(_levels(names * 25, {n: 24 if n == "R3" else 20 for n in names})).unsure) == ["Temp"]
+
+
+def test_a_real_but_small_difference_between_crews_is_not_asked_about():
+    # Half a standard deviation in 2,000 rows is certain, but the readings overlap: judging them together hides nothing.
+    assert not identify(_levels(["day", "night"] * 1000, {"day": 20.0, "night": 20.5})).unsure
+
+
+def test_codes_above_2100_are_not_years_even_under_a_heading_that_speaks_of_time():
+    frame = _levels([5001, 5002] * 20, {5001: 20, 5002: 80}).rename(columns={"Rig": "Period press"})
+    assert list(identify(frame).unsure) == ["Temp"]

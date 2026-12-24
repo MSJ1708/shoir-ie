@@ -412,7 +412,7 @@ def forecast_series(
     if date_col not in df.columns or target_col not in df.columns:
         raise ValueError("Forecast requires a date column and target column.")
     d = usable_rows_of_series(df, date_col, target_col, series_col, series_value)  # The user's own choice of one series, before anything is judged.
-    left_as_labels = require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
+    left_as_labels = require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col, target_col)
     if len(d) < 10:
         raise ValueError(series_rows_message(10, len(d), series_col, series_value, purpose=" for time-aware validation"))
     ext = []

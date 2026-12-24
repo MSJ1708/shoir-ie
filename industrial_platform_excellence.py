@@ -223,15 +223,15 @@ def deep_data_quality(df: pd.DataFrame) -> dict:
         issues.append(f"Duplicate rows: {duplicate_pct:.1f}%")
     if df.columns.duplicated().any():
         issues.append("Duplicate column names")
-    for col in df.select_dtypes(include=np.number).columns:
-        s = pd.to_numeric(df[col], errors="coerce").dropna()
-        if len(s) >= 8:
-            q1, q3 = s.quantile(.25), s.quantile(.75)
-            iqr = q3-q1
-            if iqr > 0:
-                out_pct = float(((s < q1-1.5*iqr) | (s > q3+1.5*iqr)).mean()*100)
-                if out_pct > 1:
-                    issues.append(f"Potential outliers in {col}: {out_pct:.1f}%")
+    from shoir_series_identity import fenced_outliers, not_checked_text
+
+    outside, unknown = fenced_outliers(df)
+    for position, col in enumerate(df.columns):
+        out_pct = 100.0 * outside.get(str(col), 0) / max(1, int(df.iloc[:, position].count()))
+        if out_pct > 1:
+            issues.append(f"Potential outliers in {col}: {out_pct:.1f}%")
+    if unknown:
+        issues.append(not_checked_text(unknown))
     score = 100.0 - min(70.0, missing_pct*0.7) - min(20.0, duplicate_pct*0.5) - min(20.0, max(0,len(issues)-1)*3)
     return {
         "score": round(max(0,min(100,score)),1),

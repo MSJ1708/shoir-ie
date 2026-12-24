@@ -25,7 +25,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_enterprise_ops import ANOMALY_MIN_READINGS, robust_z_scores
-from shoir_series_identity import SheetSeries, choose_split, identify
+from shoir_series_identity import SheetSeries, choose_split, fenced_outliers, identify, not_checked_text
 from shoir_table_checks import duplicated_rows
 from shoir_records import connect_records
 
@@ -134,7 +134,6 @@ def data_intelligence_profile(df: pd.DataFrame, reference: pd.DataFrame | None =
     date_like: list[str] = []
     id_like: list[str] = []
     unit_hints: list[dict[str, str]] = []
-    outliers: dict[str, int] = {}
     for col in df.columns:
         name = str(col)
         low = name.lower()
@@ -145,12 +144,7 @@ def data_intelligence_profile(df: pd.DataFrame, reference: pd.DataFrame | None =
         unit = re.search(r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$", name)
         if unit:
             unit_hints.append({"Column": name, "Unit": next(x for x in unit.groups() if x)})
-        if pd.api.types.is_numeric_dtype(df[col]):
-            s = pd.to_numeric(df[col], errors="coerce").dropna()
-            if len(s) >= 8:
-                q1, q3 = s.quantile([0.25, 0.75])
-                iqr = q3 - q1
-                outliers[name] = int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum()) if iqr > 0 else 0
+    outliers, unknown_series = fenced_outliers(df)
     missing_pct = float(df.isna().mean().mean() * 100) if cols else 100.0
     duplicate_pct = float(duplicated_rows(df).mean() * 100) if rows else 0.0
     drift = detect_data_drift(df, reference) if isinstance(reference, pd.DataFrame) and not reference.empty else {"available": False}
@@ -162,6 +156,7 @@ def data_intelligence_profile(df: pd.DataFrame, reference: pd.DataFrame | None =
         "id_like_columns": id_like,
         "unit_hints": unit_hints,
         "outlier_counts": outliers,
+        "outliers_not_checked": unknown_series,
         "missing_pct": round(missing_pct, 3),
         "duplicate_pct": round(duplicate_pct, 3),
         "drift": drift,
@@ -559,6 +554,8 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                 st.dataframe(pd.DataFrame([{"Metric":"Missing %","Value":table["missing_pct"]},{"Metric":"Duplicate %","Value":table["duplicate_pct"]},{"Metric":"Quality Score","Value":table["quality_score"]}]), use_container_width=True, hide_index=True)
                 if table["unit_hints"]:
                     st.dataframe(pd.DataFrame(table["unit_hints"]), use_container_width=True, hide_index=True)
+                if table["outliers_not_checked"]:
+                    st.warning(not_checked_text(table["outliers_not_checked"]))
                 if table["outlier_counts"]:
                     st.dataframe(pd.DataFrame([{"Field":k,"Outliers":v} for k,v in table["outlier_counts"].items() if v]), use_container_width=True, hide_index=True)
         with tabs[2]:

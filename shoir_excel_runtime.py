@@ -29,6 +29,9 @@ from shoir_series_identity import identify
 MAX_UPLOAD_BYTES = 75 * 1024 * 1024
 
 
+SERIES_RULES = 2  # Raise this when the rules for telling machines apart change: results made by earlier rules are checked again.
+
+
 def _load_primitives():
     from shoir_excel_studio import (
         _deduplicate_headers,
@@ -96,6 +99,13 @@ def _read_raw_sheets(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
     if lower.endswith((".xlsx", ".xlsm", ".csv", ".tsv", ".txt")):
         try:
             return p["read"](raw, name)
+        except pd.errors.EmptyDataError as exc:
+            raise ValueError("The file holds no table.") from exc
+        except (pd.errors.ParserError, UnicodeDecodeError) as exc:
+            raise ValueError(
+                "This text file could not be read as a table. Check that every row has the same number of columns, that every quotation mark "
+                "is closed and that the file is saved as UTF-8. Or open it in Excel, save it as .xlsx and import that copy."
+            ) from exc
         except (zipfile.BadZipFile, KeyError) as exc:  # Not a workbook inside, whatever the file is called.
             raise ValueError(
                 "This file could not be opened as an Excel workbook. It may be damaged, protected by a password, or another kind of file "
@@ -179,6 +189,7 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
         "field_intelligence": fields,
         "review_register": reviews,
         "series_split": splits,
+        "series_rules": SERIES_RULES,
         "audits": audits,
         "header_rows": header_rows,
         "before_after": [
@@ -210,17 +221,32 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
     }
 
 
-def set_series(result: dict[str, Any], sheet: str, columns: list[Any]) -> None:
-    """Check one sheet again by the user's choice of the columns that name its series. A prepared download no longer fits and is dropped."""
+def set_series(result: dict[str, Any], sheet: str, columns: list[Any] | None, confirmed: bool = False) -> None:
+    """Check one sheet again by the user's choice of the columns that name its series. A prepared download no longer fits and is dropped.
+
+    ``confirmed`` says that the groups are right although another column still holds readings apart. None: no choice was made.
+    """
     p = _load_primitives()
     frame = result["cleaned_sheets"][sheet]
-    split = identify(frame, columns)
-    result.setdefault("series_choice", {})[sheet] = list(columns)
+    split = identify(frame, columns, confirmed=confirmed)
+    if columns is not None:
+        result.setdefault("series_choice", {})[sheet] = list(columns)
+        result.setdefault("series_confirmed", {})[sheet] = bool(confirmed)
     result.setdefault("series_split", {})[sheet] = split.summary()
     result.setdefault("profiles", {})[sheet] = p["profile"](frame, split)
     for key, rows in (("field_intelligence", p["field_intelligence"](frame, sheet, split)), ("review_register", p["review"](frame, sheet, split))):
         result[key] = [row for row in result.get(key) or [] if row.get("Sheet") != sheet] + rows
     result["xlsx"] = result["bundle"] = None
+
+
+def check_by_current_rules(result: dict[str, Any]) -> bool:
+    """Check a result again that was made, and perhaps saved, under earlier rules for telling machines apart. Says whether it was."""
+    if result.get("series_rules") == SERIES_RULES:
+        return False
+    for sheet in list(result.get("cleaned_sheets") or {}):
+        set_series(result, sheet, (result.get("series_choice") or {}).get(sheet), bool((result.get("series_confirmed") or {}).get(sheet)))
+    result["series_rules"] = SERIES_RULES
+    return True
 
 
 def _source_metadata(result: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -384,6 +410,9 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
         return
 
     cleaned = result.get("cleaned_sheets") or {}
+    if check_by_current_rules(result):
+        st.session_state["excel_studio_safe_result"] = result
+        st.info("This workbook was checked by an earlier version. It has been checked again, so outliers may differ. Prepare the export again before you download it.")
     profiles = result.get("profiles") or {}
     if not cleaned:
         st.warning("No usable tables are currently active.")
@@ -405,8 +434,8 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
     m4.metric("Review items", f"{len(result.get('review_register', [])):,}")
     m5.metric("High priority", high_reviews)
 
-    def _apply_series(sheet: str, columns: list[Any]) -> None:
-        set_series(result, sheet, columns)
+    def _apply_series(sheet: str, columns: list[Any], confirmed: bool) -> None:
+        set_series(result, sheet, columns, confirmed)
         st.session_state["excel_studio_safe_result"] = result
 
     _load_primitives()["series_panel"](result, _apply_series)

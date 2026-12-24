@@ -22,8 +22,11 @@ def test_data_intelligence_detects_ids_units_and_outliers():
     profile = data_intelligence_profile(df)
     assert "Asset ID" in profile["id_like_columns"]
     assert any(x["Column"] == "Temperature (C)" for x in profile["unit_hints"])
-    assert profile["outlier_counts"]["Temperature (C)"] >= 1
-    assert profile["quality_score"] < 100
+    # Nine assets with one reading each: none can be compared with itself, and that is said.
+    assert "Temperature (C)" in profile["outliers_not_checked"] and "Temperature (C)" not in profile["outlier_counts"]
+    one_asset = data_intelligence_profile(df.assign(**{"Asset ID": "A"}))
+    assert one_asset["outlier_counts"]["Temperature (C)"] == 1
+    assert one_asset["quality_score"] < 100
 
 
 def test_drift_reports_numeric_shift():
