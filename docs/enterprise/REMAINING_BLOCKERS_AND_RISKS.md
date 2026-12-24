@@ -46,11 +46,11 @@ Real-browser tests, accessibility audit, load and capacity tests, restore drill,
 
 ## Added in the V11.4 second portion
 
-- **Series are found by the words in a heading** (V11-15). Unlisted headings still pool in the Excel report and in forecasts.
-  Remedy proposed: a control that lets the user choose the series column.
+- **Series are found by the words in a heading** (V11-15). Forecasts and monitoring now let the user choose the series column (871e8e9a);
+  without a choice an unlisted heading is refused in forecasts. The Excel report and quality register still go by headings and can pool.
 - **Fail-closed refusals the owner should confirm:** a forecast table with an alternating item-like text column, or three
   versions one after another, is refused with a message that says what to remove.
-- **Fixes after the last review were not reviewed:** commit `4b9f62dc` (numeric machine codes, row-identifier rule, unclear-heading note).
+- **Fixes after the last review were not reviewed:** commits `4b9f62dc` (numeric machine codes, row-identifier rule, unclear-heading note) and `871e8e9a` (series chooser).
 - **Over-splitting and silent skips (V11-15):** Shift, Operator and Batch columns split one machine into small series; the quality
   register does not say so. Whole-number readings under Motor, Tank, Pump or Line headings are taken as codes without a note.
 - **Browser checks used a fake account service in an isolated copy**, in Chromium only; the live service and a phone size were

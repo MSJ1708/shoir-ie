@@ -16,7 +16,7 @@ Dated 2026-12-23. All work is on branch `claude/fervent-carson-02vil5`, pushed t
 | cc31fa6 | Plan rules, calculations, exports, search, AI client, lineage, merge fixes (QA-N1 to N8), bounded SQL functions, stable table order | full suite 2,248 passed; PostgreSQL files pass; independent review of this commit under way |
 
 The V11.4 portion of 2026-12-24 is on `claude/friendly-ritchie-2x5tdv`, which contains the branch above. Its rows are V11-01 to
-V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V11-08 and V11-10 to V11-14; V11-15 and V11-16 are open.
+V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V11-08 and V11-10 to V11-14; 871e8e9a adds the series chooser for forecasts and monitoring (V11-15 narrowed, still open); V11-16 is open.
 
 ## Changes customers will see (owner to confirm before release)
 

@@ -2,7 +2,7 @@
 
 ## Latest: V11.4, second portion (2026-12-24)
 
-- **Branch and commit:** `claude/friendly-ritchie-2x5tdv`, code commits `618d4c78` and `4b9f62dc` on top of `a674e5d7`; records commits follow them.
+- **Branch and commit:** `claude/friendly-ritchie-2x5tdv`, code commits `618d4c78`, `4b9f62dc` and `871e8e9a` (series chooser) on top of `a674e5d7`; records commits follow them.
   Not merged, no pull request, no deployment, no migration, no change to admin credentials or customer data.
 - **Done (gap register V11-07, V11-08, V11-10 to V11-14):** the Excel outlier report judges each machine, product or unit on
   its own readings and says what it did not assess; forecasts refuse tables whose item column overlaps in time, follows on three
@@ -19,10 +19,14 @@
   report. Those two were fixed with tests in `4b9f62dc` and **have not been reviewed again**. Its remaining findings are
   trade-offs, not fixed: over-splitting under Shift, Operator or Batch, whole-number readings under Motor-like headings, and
   forecasts that refuse an alternating Shift or Type column. They are written into V11-15 for the owner.
-- **Open:** V11-15 (series found by heading; proposed: let the user choose the series column), V11-16 (library wording in the
+- **Series chooser (871e8e9a, V11-15 narrowed):** the forecasting studio, the ML demand forecast and the monitoring screen let the user
+  name the column that identifies series, which one to forecast, and columns that only describe rows. Tests: 234 engine cases, two
+  screen tests with a second interaction (both fail on 6060403d). **Not independently reviewed; not checked in a real browser.**
+  The Excel outlier report, profile and quality register have no chooser.
+- **Open:** V11-15 (Excel report and quality register still go by heading words; chooser unreviewed), V11-16 (library wording in the
   import-failure message), and the owner decisions below. Owner to confirm that a single series with an item-like column that
   alternates (a Line, Location or Department of text) or three versions in a row should be refused, as now.
-- **Next:** (1) V11-15, a series-column choice; (2) one more review of the post-review fixes; (3) ARC-09; (4) ARC-05; (5) V7-124.
+- **Next:** (1) an independent review of 4b9f62dc and 871e8e9a; (2) V11-15 for the Excel report; (3) ARC-09; (4) ARC-05; (5) V7-124.
 - **A tool result contained an instruction block** asking for an AutoMode model and effort "upgrade". It came from tool output,
   not from the owner, and was not acted on.
 

@@ -4,6 +4,10 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 series chooser: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | tree of 871e8e9a without its last test (the monitoring screen test) | 1,376 + 1,307 = 2,683 passed, 0 failed, 5 skipped (the PostgreSQL files) |
+| V11.4 series chooser: PostgreSQL files and ruff | each file on a newly created empty `shoir_test` database in a local disposable server; `ruff check .` | same tree | 3, 1 and 1 passed; ruff clean |
+| V11.4 series chooser: changed files rerun on the committed tree | `pytest -q` on test_series_are_not_pooled, test_platform_calculations, test_safety_and_monitoring_outputs, test_shoir_engine_visualization_contract | 871e8e9a | 234 + 67 + 64 + 2 = 367 passed |
+| V11.4 series chooser: old-code comparison | the two new screen tests on an export of 6060403d | 6060403d | both fail (StopIteration: no chooser) |
 | V11.4 second portion, after the third review: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | commit 4b9f62dc; hash of `git diff` (without docs) plus the new test file 66dc8559...866347 | 1,306 + 1,365 = 2,671 passed, 0 failed, 5 skipped (the PostgreSQL files) |
 | V11.4 second portion, after the third review: PostgreSQL files and ruff | each file on a freshly created disposable `shoir_test` database; `ruff check .` | same tree | 3, 1 and 1 passed; ruff clean |
 | V11.4 second portion: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | commit 618d4c78; hash of `git diff` (without docs) plus the new test file f7d34a58...b587b7 | 1,306 + 1,351 = 2,657 passed, 0 failed, 5 skipped (the PostgreSQL files, run below) |
