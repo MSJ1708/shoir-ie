@@ -50,11 +50,12 @@ Real-browser tests, accessibility audit, load and capacity tests, restore drill,
   column (e1f0fc69), and forecasts refuse an unrecognised text column whose values take turns in time. Still open: the Excel report and quality
   register go by headings; two items one after the other (rig A, then rig B) are forecast as one series; Yes/No or Weekday/Weekend text columns that
   alternate are refused until set aside; monitoring compares names by exact case and spacing.
-- **The monitoring screen has no caller** (V11-17): customers cannot reach its anomaly check. The branch for Advanced ML Demand Forecasting in
-  `industrial_platform.py` near line 2063 cannot run. The owner decides whether to place the screen or remove it.
+- **The monitoring screen** (V11-17) is now on the IoT Telemetry tab of Digital Twin & DES (0aebfdfe). A table entered there has one reading per sensor,
+  so it says "Insufficient data" until several readings per sensor are entered or stored. The branch for Advanced ML Demand Forecasting in
+  `industrial_platform.py` near line 2063 still cannot run; the owner decides whether to remove it.
 - **Fail-closed refusals the owner should confirm:** a forecast table with an alternating item-like text column, or three
   versions one after another, is refused with a message that says what to remove.
-- **Fixes after the last review were not reviewed:** commit `e1f0fc69` (the series chooser corrected after the fourth review; `4b9f62dc` and `871e8e9a` were reviewed in that round).
+- **Fixes after the last review were not reviewed:** commits `e1f0fc69` (the series chooser corrected after the fourth review) and `0aebfdfe` (the monitoring screen placed). `4b9f62dc` and `871e8e9a` were reviewed in that round.
 - **Over-splitting and silent skips (V11-15):** Shift, Operator and Batch columns split one machine into small series; the quality
   register does not say so. Whole-number readings under Motor, Tank, Pump or Line headings are taken as codes without a note.
 - **Browser checks used a fake account service in an isolated copy**, in Chromium only; the live service and a phone size were

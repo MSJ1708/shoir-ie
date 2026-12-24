@@ -4,6 +4,8 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 monitoring screen placed: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | tree of 0aebfdfe | 1,394 + 1,313 = 2,707 passed, 0 failed, 5 skipped (the PostgreSQL files, last run on the tree of e1f0fc69; they do not use app.py) |
+| V11.4 monitoring screen placed: old-code comparison | the new test on an export of e1f0fc69 | e1f0fc69 | fails (KeyError 'Samples': the screen is not on the page) |
 | V11.4 series chooser after the fourth review: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | tree of e1f0fc69 | 1,394 + 1,312 = 2,706 passed, 0 failed, 5 skipped (the PostgreSQL files) |
 | V11.4 series chooser after the fourth review: PostgreSQL files and ruff | each file on an empty `shoir_test` database of a local disposable server; `ruff check .` | same tree | 3, 1 and 1 passed; ruff clean. A first run on a database that already held tables from an earlier run failed with "relation already exists"; the tests need a fresh database |
 | V11.4 series chooser after the fourth review: mutation checks | 11 single-line breaks of the new code, each run against the test that guards it | copies of e1f0fc69 | 10 caught; 1 survived (a constant widget-key fingerprint, which no longer matters because a choice that cannot be offered is removed and reported) |
