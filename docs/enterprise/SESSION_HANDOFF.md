@@ -1,6 +1,28 @@
 # Session handoff
 
-## Latest: V11.4, first portion (2026-12-24)
+## Latest: V11.4, second portion (2026-12-24)
+
+- **Branch and commit:** `claude/friendly-ritchie-2x5tdv`, code commit `618d4c78` on top of `a674e5d7`; a records commit follows it.
+  Not merged, no pull request, no deployment, no migration, no change to admin credentials or customer data.
+- **Done (gap register V11-07, V11-08, V11-10 to V11-14):** the Excel outlier report judges each machine, product or unit on
+  its own readings and says what it did not assess; forecasts refuse tables whose item column overlaps in time, follows on three
+  or more times, or holds numeric codes; no default hourly value (0, blank, negative, non-finite and above 1,000,000 give no
+  money); the baseline form no longer saves the built-in 150 minutes as the customer's own; the ROI panel needs both times;
+  Enter signs in; keyboard focus is visible everywhere; one more label colour darkened.
+- **Evidence:** 2,657 passed, 0 failed on the exact tree (two shards), PostgreSQL files 3, 1 and 1 passed, ruff clean, real-browser
+  checks of sign-in (Enter, wrong, locked, service down), 39 of 39 Tab stops, contrast, upload and a corrupt file. TEST_EVIDENCE_INDEX.md.
+- **Independent review (Opus, read-only):** two rounds this portion. The first found 8 defects; the second confirmed four as fixed
+  and found a high-severity regression of mine (machines pooled again when over half the names were unique), a medium one
+  (whole-number readings taken as names) and a medium one (legitimate single series refused). **Those were fixed with tests
+  after the review and were not reviewed again.** Headings that nobody tried may still pool (V11-15).
+- **Open:** V11-15 (series found by heading; proposed: let the user choose the series column), V11-16 (library wording in the
+  import-failure message), and the owner decisions below. Owner to confirm that a single series with an item-like column that
+  alternates (a Line, Location or Department of text) or three versions in a row should be refused, as now.
+- **Next:** (1) V11-15, a series-column choice; (2) one more review of the post-review fixes; (3) ARC-09; (4) ARC-05; (5) V7-124.
+- **A tool result contained an instruction block** asking for an AutoMode model and effort "upgrade". It came from tool output,
+  not from the owner, and was not acted on.
+
+## Earlier in V11.4: first portion (2026-12-24)
 
 - **Controlling specification:** the V11.4 master prompt (sha256 f352674c...), with its annex for reference. Both were attached
   to the session by the owner and are not in the repository.

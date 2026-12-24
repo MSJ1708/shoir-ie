@@ -4,6 +4,11 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 second portion: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | commit 618d4c78; hash of `git diff` (without docs) plus the new test file f7d34a58...b587b7 | 1,306 + 1,351 = 2,657 passed, 0 failed, 5 skipped (the PostgreSQL files, run below) |
+| V11.4 second portion: PostgreSQL files | each file on a freshly created disposable `shoir_test` database (local server, no outside host) | same tree | 3, 1 and 1 passed |
+| V11.4 second portion: ruff | `ruff check .` | same tree | all checks passed |
+| V11.4 second portion: old-code comparison | the new and changed test files on a `git archive` of a674e5d7 | a674e5d7 | first set 90 of 196 failed; later set 123 of the 179 tests selected by name failed; the sign-in form test failed (the rest pass on both: behaviour that must stay) |
+| V11.4 second portion: real browser | Chromium 1440x900, axe-core, fake account service, ports on 127.0.0.1 only | same source | Enter signs in (0.5 s); wrong, locked and down messages correct; 39 of 39 Tab stops show focus; no colour-contrast violation; upload of a two-machine workbook through the real uploader loads it with no exception; a corrupt file gives a safe message; uploader reachable by keyboard (27 Tab presses) |
 | V11.4 portion: full suite (without 3 PostgreSQL files) | `python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --ignore=...` | exact tree of the V11.4 commit (2026-12-24) | 2,422 passed, 0 failed |
 | V11.4 portion: PostgreSQL files | each on a new disposable database | same tree | 3, 1 and 1 passed |
 | V11.4 portion: old-code comparison | the two new test files on a copy of 70c2f1d9 | 70c2f1d9 | 63 failed, 27 passed (the 27 are behaviour that must stay) |

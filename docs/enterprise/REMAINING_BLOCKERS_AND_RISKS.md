@@ -43,3 +43,17 @@ Real-browser tests, accessibility audit, load and capacity tests, restore drill,
 ## Overlapping open pull requests (evidence only)
 
 #216, #226, #220, #213, #214, #236, #217, #248, #235, #240, #238 in msj1708/shoir-ie. Expect conflicts with #216. Nothing was merged, closed or changed on them.
+
+## Added in the V11.4 second portion
+
+- **Series are found by the words in a heading** (V11-15). Unlisted headings still pool in the Excel report and in forecasts.
+  Remedy proposed: a control that lets the user choose the series column.
+- **Fail-closed refusals the owner should confirm:** a forecast table with an alternating item-like text column, or three
+  versions one after another, is refused with a message that says what to remove.
+- **Fixes after the last review were not reviewed:** the unique-name fallback, whole-number readings and the forecast spelling and
+  count rules.
+- **Browser checks used a fake account service in an isolated copy**, in Chromium only; the live service and a phone size were
+  not checked this time.
+- **Deployment requirements:** none for this portion. It changes the app only; no migration and no edge-function change. Merge and
+  any deployment still need the owner.
+

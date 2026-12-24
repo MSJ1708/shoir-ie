@@ -85,3 +85,18 @@ To remove AutoMode: `claude plugin disable automode@automode`.
 - Everything ran in the Anthropic-hosted container. No computer of the owner is attached. No overage in use.
 - Smallest useful set: built-in tools, the project's own agents, rules and skills, pytest, ruff, local PostgreSQL, AppTest and
   Playwright. Opus for the work and for review, Sonnet for bounded checks, Haiku for searching only.
+
+## Check made in the second portion (2026-12-24)
+
+What was looked at: AutoMode's own report (`am-usage.mjs --routes`, `am-verify-log.mjs`) and the session record kept by Claude Code
+Remote. No plugin was added and no model call was made for the check. ECC stays enabled, as the owner decided.
+
+- AutoMode 0.12.0 (third party) is loaded in this session and keeps records: switches 7, router and judge calls 9 with none
+  failed (about $0.012 measured), one subagent routed opus/xhigh and one with no model named at high effort.
+- The session is configured for `claude-opus-5-6`; Claude Code Remote reports `last_served_model` as `claude-sonnet-5-5`, and
+  AutoMode's last decision is `claude-sonnet-5-5/high`. So the two records agree that routing changed the model that served turns.
+- Its own live checks T1, T2, T4 and T5 have **no data** (0 events), so its routing choices have not been checked against the
+  need of each prompt. **Not shown:** that the routing is correct, that it saves cost, or that it picks the right effort.
+- Its model ladder names `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5`; it does not route to Opus 5.6 or Fable
+  by itself. Nothing was changed in it.
+
