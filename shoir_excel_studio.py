@@ -1069,6 +1069,12 @@ def _quality_review_register(df: pd.DataFrame, sheet: str, split: SheetSeries | 
             })
         if col in split.unsure:
             issues.append(_series_not_identified(sheet, col, split))
+        if col in split.flags:
+            issues.append({
+                "Severity": "Info", "Sheet": sheet, "Field": str(col), "Issue": "Rows with a mark compared with the others",
+                "Evidence": f"{'; '.join(split.flags[col])} was taken as a mark on a few readings, not as the name of a machine.",
+                "Recommended action": "If that column does name machines, choose it under 'Machines, products and units'.",
+            })
         if series.nunique(dropna=True) <= 1 and len(series) >= 3:
             issues.append({
                 "Severity": "Low", "Sheet": sheet, "Field": str(col),

@@ -26,10 +26,12 @@ MIN_READINGS = 8  # Fewer readings than this are not checked for outliers, so th
 TEXT_LIMITS = (0.5, 0.8)
 CODE_LIMITS = (0.7, 0.95)
 WIDE_GAP = 8.0  # Robust standard deviations between one name and the nearest other, when it has few readings.
-CLEAR_GAP = 3.5  # The same when no reading of the name lies among the others and the gap is no coincidence.
 SAMPLE_ROWS = 5_000  # Rows looked at in a large table.
 _TIME_WORDS = frozenset("date time timestamp datetime day days weekday week month quarter season year yr hour clock period taken".split())
-_MARKS = frozenset("(blank) true false yes no y n 0 1 pass passed fail failed ok nok not_ok good bad alarm normal fault none reject rejected accept accepted".split())
+_YES_NO = frozenset("(blank) true false yes no y n 0 1".split())
+_VERDICTS = _YES_NO | frozenset("pass passed fail failed ok nok not_ok good bad alarm normal fault none reject rejected accept accepted".split())
+_FAULT_WORDS = frozenset("alarm alarms fault faults faulty failure failed fail pass passed defect defects defective reject rejected error errors anomaly warning trip tripped ok nok".split())
+_REMARK_WORDS = _FAULT_WORDS | frozenset("remark remarks note notes comment comments observation observations".split())
 _CALENDAR = frozenset(
     "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct "
     "nov dec monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun q1 q2 q3 q4 "
@@ -120,7 +122,7 @@ def _held_apart(values: np.ndarray, block: np.ndarray, names: np.ndarray, limit:
                     gap = np.nanmin(np.abs(others - centre[p, c])) / scatter[owner[p], c]
                     # Ranks cannot tell a gap of six standard deviations from chance when a wide table is searched. The size of the gap can.
                     t = gap / (1.2533 * np.sqrt(1 / size[p, c] + 1 / rest[p, c]))
-                    sure = gap >= CLEAR_GAP and t > student.isf(0.025 / (count * tests), max(1.0, whole[owner[p], c] - kinds[owner[p], c]))
+                    sure = t > student.isf(0.025 / (count * tests), max(1.0, whole[owner[p], c] - kinds[owner[p], c]))
                     held[c] |= bool(scatter[owner[p], c] > 0 and (gap > WIDE_GAP or sure))
     return held
 
@@ -169,22 +171,33 @@ def _only_the_calendar(column: Any, values: pd.Series, names: pd.Series, df: pd.
     words = _words(column) - {""}
     if words & _TIME_WORDS and words <= _TIME_WORDS | {"of", "the", "no", "number", "num", "start", "end"}:
         return True
+    if words & {"date", "time", "timestamp", "day", "week", "month"} and not pd.api.types.is_numeric_dtype(values):
+        text = values.dropna().astype(str)
+        if len(text) and pd.to_datetime(text, errors="coerce", format="mixed", dayfirst=True).notna().mean() >= 0.9:
+            return True
     if pd.api.types.is_numeric_dtype(values):
         dates = [df.iloc[:, i] for i in range(df.shape[1]) if pd.api.types.is_datetime64_any_dtype(df.iloc[:, i])]
         return any((d.dt.year == values).mean() >= 0.9 for d in dates)
     return {n for n in names.unique() if n != "(blank)"} <= _CALENDAR and (bool(words & _TIME_WORDS) or names.nunique() > 4)
 
 
-def _is_a_mark(values: pd.Series, names: np.ndarray) -> bool:
-    """Whether a column marks a few rows (an alarm, a failed test, a remark) and does not name machines.
+def _is_a_mark(column: Any, names: np.ndarray, reading: pd.Series, block: np.ndarray) -> bool:
+    """Whether a column marks a few rows (an alarm, a failed test, a remark) and surely does not name machines.
 
-    At most a tenth of the rows are marked, and the column is yes/no, pass/fail or otherwise blank. The readings are then
-    judged together: if the marked ones differ, they stand out as outliers, so nothing is hidden.
+    At most a tenth of the rows are marked, and the marks are a verdict (pass/fail), a yes/no under a heading that speaks of
+    faults, or text under a heading that speaks of faults or remarks. Text could still name a machine ("Note: Line B"): it is
+    a mark only for fewer rows than a machine needs to be checked, each of them an outlier among the others. Anything else,
+    such as "Line B" or a yes under "Backup pump", is asked about: a second machine that is judged with the first makes its
+    normal readings look like faults and its faults look normal.
     """
     shares = pd.Series(names).value_counts(normalize=True)
     if len(shares) < 2 or shares.iloc[0] < 0.9:
         return False
-    return shares.index[0] == "(blank)" or set(shares.index) <= _MARKS
+    words, kinds = _words(column), set(shares.index)
+    if kinds <= _VERDICTS and (words & _FAULT_WORDS or not kinds <= _YES_NO):
+        return True
+    marked = (names != shares.index[0]) & reading.notna().to_numpy()
+    return bool(words & _REMARK_WORDS) and shares.index[0] == "(blank)" and 0 < marked.sum() < MIN_READINGS and bool(_outside(reading, block)[marked].all())
 
 
 def _could_name(df: pd.DataFrame, used: Sequence[Any]) -> list[tuple[Any, np.ndarray, tuple[float, float]]]:
@@ -245,12 +258,12 @@ def unsure_readings(
         apart = [c for c, h in zip(readings.columns, held) if h and c != column]
         if not apart:
             continue
-        mark = _is_a_mark(part[column], names)
         first = ~pd.Series(names).duplicated().to_numpy()
         spelled = dict(zip(names[first], part[column][first].map(shown_name)))
         medians = readings[apart].groupby(names).median()
         for held_reading in apart:
             shown = "; ".join(f"{spelled.get(k, k)}: about {v:,.4g}" for k, v in list(medians[held_reading].dropna().items())[:3])
+            mark = _is_a_mark(column, names, readings[held_reading], block)
             (out if not mark else flags if flags is not None else {}).setdefault(held_reading, []).append(f"{column} ({shown})")
     return out
 
@@ -277,6 +290,28 @@ def identify(df: pd.DataFrame, choice: Sequence[Any] | None = None, reading: Any
     return SheetSeries(columns, False, label, unsure_readings(df, columns, label, reading, skip, flags), dropped=dropped, flags=flags)
 
 
+def _outside(series: pd.Series, groups: np.ndarray | None = None) -> np.ndarray:
+    """For each row, whether the reading lies far from the others of its own series (see ``outlier_count``)."""
+    out = np.zeros(len(series), dtype=bool)
+    key = np.zeros(len(series), dtype=int) if groups is None else groups
+    frame = pd.DataFrame({"v": pd.to_numeric(series, errors="coerce").to_numpy(dtype=float), "g": key}).dropna(subset=["v"])
+    grouped = frame.groupby("g", sort=False)["v"]
+    frame = frame[((grouped.transform("size") >= MIN_READINGS) & (grouped.transform("nunique") >= 2)).to_numpy()]
+    if frame.empty:
+        return out
+    grouped = frame.groupby("g", sort=False)["v"]
+    q1, q3 = frame["g"].map(grouped.quantile(0.25)), frame["g"].map(grouped.quantile(0.75))
+    median = frame["g"].map(grouped.median())
+    mad = frame["g"].map((frame["v"] - median).abs().groupby(frame["g"], sort=False).median())
+    spread = frame["g"].map(grouped.max() - grouped.min())
+    iqr, v = q3 - q1, frame["v"]
+    out[frame.index] = np.where(
+        iqr > 0, (v < q1 - 1.5 * iqr) | (v > q3 + 1.5 * iqr),
+        np.where(mad > 0, (0.6745 * (v - median) / mad).abs() > 3.5, np.where(spread > 0, v != median, False)),
+    )
+    return out
+
+
 def outlier_count(series: pd.Series, groups: pd.Series | None = None) -> int:
     """Readings far from the others of their own series.
 
@@ -287,23 +322,19 @@ def outlier_count(series: pd.Series, groups: pd.Series | None = None) -> int:
     """
     if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
         return 0
-    key = np.zeros(len(series), dtype=int) if groups is None else pd.factorize(groups.astype(object))[0]
-    frame = pd.DataFrame({"v": pd.to_numeric(series, errors="coerce").to_numpy(dtype=float), "g": key}).dropna(subset=["v"])
-    grouped = frame.groupby("g", sort=False)["v"]
-    frame = frame[((grouped.transform("size") >= 8) & (grouped.transform("nunique") >= 2)).to_numpy()]
-    if frame.empty:
-        return 0
-    grouped = frame.groupby("g", sort=False)["v"]
-    q1, q3 = frame["g"].map(grouped.quantile(0.25)), frame["g"].map(grouped.quantile(0.75))
-    median = frame["g"].map(grouped.median())
-    mad = frame["g"].map((frame["v"] - median).abs().groupby(frame["g"], sort=False).median())
-    spread = frame["g"].map(grouped.max() - grouped.min())
-    iqr, v = q3 - q1, frame["v"]
-    outside = np.where(
-        iqr > 0, (v < q1 - 1.5 * iqr) | (v > q3 + 1.5 * iqr),
-        np.where(mad > 0, (0.6745 * (v - median) / mad).abs() > 3.5, np.where(spread > 0, v != median, False)),
-    )
-    return int(outside.sum())
+    return int(_outside(series, None if groups is None else pd.factorize(groups.astype(object))[0]).sum())
+
+
+def _way_out(df: pd.DataFrame, reasons: Sequence[str]) -> str:
+    """How to settle, in the table itself, what a column is: a heading that is known and that the table does not have yet."""
+    taken = {re.sub(r"[\s_]+", "", str(c)).lower() for c in df.columns}
+    free = [h for h in ("Machine", "Product", "Asset", "Equipment", "Device", "Machine ID", "Product ID") if h.replace(" ", "").lower() not in taken][:2]
+    named = [c for c in df.columns if list(df.columns).count(c) == 1 and any(r.startswith(f"{c} (") for r in reasons)]
+    decimals = [c for c in named if pd.api.types.is_float_dtype(df[c]) and (df[c].dropna() % 1 != 0).any()]
+    write = " and write its codes as text, such as 'M 1.1'" if decimals else ""
+    if not free:
+        return "Leave that column out of the table if it does not name them"
+    return f"If it does, give it the heading {' or '.join(map(repr, free))}{write}; if not, leave it out of the table"
 
 
 def fenced_outliers(df: pd.DataFrame, split: SheetSeries | None = None) -> tuple[dict[str, int], dict[str, str]]:
@@ -315,8 +346,7 @@ def fenced_outliers(df: pd.DataFrame, split: SheetSeries | None = None) -> tuple
     split = split if split is not None else identify(df)
     counts: dict[str, int] = {}
     unknown = {
-        str(c): f"the readings differ by {'; '.join(why)}, and it is not known whether that column names machines or products. "
-        "If it does, give it the heading 'Machine' or 'Product'; if not, leave it out of the table"
+        str(c): f"the readings differ by {'; '.join(why)}, and it is not known whether that column names machines or products. {_way_out(df, why)}"
         for c, why in split.unsure.items()
     }
     readings = _readings(df, split.columns)

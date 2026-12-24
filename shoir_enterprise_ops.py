@@ -1179,21 +1179,22 @@ _UNIT_RE = re.compile(r"(?:\(|\[)?\s*(kg|g|mg|lb|ton|t|m|km|cm|mm|l|ml|m3|m²|m2
 
 def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = None) -> pd.DataFrame:
     from shoir_series_identity import fenced_outliers, not_checked_text  # That module needs this one.
+    from shoir_table_checks import different_values
 
     d = _df(df)
     outside, unknown_series = fenced_outliers(d)
     rows = []
-    for col in d.columns:
+    for position, col in enumerate(d.columns):
         name = str(col)
         lower = name.lower()
         unit = ""
         m = _UNIT_RE.search(name)
         if m:
             unit = m.group(1)
-        series = d[col]
+        series = d.iloc[:, position]
         parsed_date = pd.to_datetime(series, errors="coerce") if series.dtype == object else series
         date_like = bool(pd.api.types.is_datetime64_any_dtype(series) or (len(series.dropna()) >= 5 and parsed_date.notna().mean() >= 0.8))
-        unique_ratio = float(series.nunique(dropna=True) / max(1, len(series)))
+        unique_ratio = float(different_values(series) / max(1, len(series)))
         numeric = pd.api.types.is_numeric_dtype(series)
         outliers = outside.get(str(col), None if str(col) in unknown_series else 0)  # Blank: not checked.
         id_like = bool(re.search(r"(^id$|_id$|id_|identifier|code$|sku|asset|order|wo)", lower))

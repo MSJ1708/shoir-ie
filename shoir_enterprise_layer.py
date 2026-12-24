@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 import numpy as np
 import pandas as pd
 import streamlit as st
-from shoir_table_checks import duplicated_rows
+from shoir_table_checks import different_values, duplicated_rows
 from shoir_records import connect_records, keep_account
 
 import shoir_connector_guard as connector_guard
@@ -2152,7 +2152,7 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Data Intelligence expects a pandas DataFrame.")
     rows, cols = df.shape
-    numeric = [str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    numeric = [str(c) for i, c in enumerate(df.columns) if pd.api.types.is_numeric_dtype(df.iloc[:, i])]
     date_like: list[str] = []
     ids: list[str] = []
     units: dict[str, str] = {}
@@ -2160,13 +2160,13 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
     duplicate_rows = int(duplicated_rows(df).sum()) if rows else 0
     duplicate_columns = int(len(df.columns) - len(set(map(str, df.columns))))
 
-    for column in df.columns:
+    for position, column in enumerate(df.columns):
         name = str(column)
         lname = name.lower()
         unit_match = re.search(r"(?:^|[ _])(?:unit|units)\s*[:=]\s*([^,]+)$|\(([^()]+)\)$", name)
         if unit_match:
             units[name] = str(unit_match.group(1) or unit_match.group(2) or "").strip()
-        series = df[column]
+        series = df.iloc[:, position]
         if pd.api.types.is_datetime64_any_dtype(series):
             date_like.append(name)
         elif series.dtype == object:
@@ -2176,7 +2176,7 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
                 if float(parsed.notna().mean()) >= 0.8:
                     date_like.append(name)
         if rows:
-            uniqueness = float(series.nunique(dropna=True)) / max(1, int(series.notna().sum()))
+            uniqueness = float(different_values(series)) / max(1, int(series.notna().sum()))
             if uniqueness >= 0.98 and ("id" in lname or "code" in lname or "sku" in lname or "key" in lname):
                 ids.append(name)
     from shoir_series_identity import fenced_outliers

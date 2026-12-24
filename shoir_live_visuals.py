@@ -1014,6 +1014,8 @@ def _control_chart_figure(df: pd.DataFrame, x: str | None, y: str | None, title:
         notes.append(f"first {CONTROL_CHART_MAX_SERIES} of {len(groups)} series shown")
     if not limits and metric in split.unsure:
         notes.append(f"no limits: the readings differ by {'; '.join(split.unsure[metric])}, and it is not known whether that column names machines or products")
+    if not limits and metric in split.flags:
+        notes.append(f"{'; '.join(split.flags[metric])} taken as a mark on a few readings, not as the name of a machine")
     fig = go.Figure()
     for name, rows in groups[:CONTROL_CHART_MAX_SERIES]:
         prefix = f"{name} · " if len(groups) > 1 else ""

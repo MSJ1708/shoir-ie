@@ -387,3 +387,40 @@ def test_a_count_that_goes_with_the_reading_is_not_asked_about():
     rng = np.random.default_rng(8)
     pieces = rng.integers(1, 9, 300)
     assert not identify(pd.DataFrame({"Pieces": pieces, "Energy": pieces + rng.normal(0, 2.3, 300)})).unsure
+
+
+@pytest.mark.parametrize("heading, dates", [("Inspection date", ["01/01/26", "02/02/26", "03/03/26"]), ("Production month", ["2024-01", "2024-02", "2024-03"])])
+def test_short_dates_under_a_heading_that_says_so_are_not_asked_about(heading, dates):
+    frame = _levels(dates * 20, {d: 20.0 * i for i, d in enumerate(dates)}).rename(columns={"Rig": heading})
+    assert not identify(frame).unsure
+    assert identify(frame.rename(columns={heading: "Slot"})).unsure  # Elsewhere such text can be a code.
+
+
+def test_a_result_checked_by_the_rules_of_the_last_release_is_checked_again():
+    import shoir_excel_runtime as runtime
+    result = runtime.process_fast(_book(Log=_two()), "log.xlsx")
+    result["series_rules"] = 2
+    assert runtime.check_by_current_rules(result) and not runtime.check_by_current_rules(result)
+
+
+@pytest.mark.parametrize("heading, few, usual", [("Result", "Fail", "Pass"), ("Alarm", "Yes", "No"), ("Remark", "Line B", None)])
+def test_a_mark_on_more_than_a_tenth_of_the_rows_is_asked_about(heading, few, usual):
+    frame = _levels(["A", "A", "A", "B"] * 10, {"A": 20, "B": 80}).rename(columns={"Rig": heading})
+    frame[heading] = [few if n == "B" else usual for n in frame[heading]]
+    assert list(identify(frame).unsure) == ["Temp"]
+
+
+@pytest.mark.parametrize("heading, rows, usual_ones, asked", [
+    ("Remark", 5, 0, False),  # Five hot readings with a remark: found as outliers, and the remark is named.
+    ("Remark", 10, 0, True),  # Enough readings to be a machine of its own.
+    ("Remark", 7, 1, True),  # One of the remarked readings would pass as normal.
+    ("Rig", 5, 0, True),  # The heading does not speak of remarks.
+])
+def test_text_in_an_otherwise_blank_column_is_a_remark_only_when_nothing_can_be_hidden(heading, rows, usual_ones, asked):
+    temp = 60 + np.random.default_rng(5).normal(0, 1, 120)
+    marked = np.arange(rows) * 11 + 3
+    temp[marked[usual_ones:]] += 20
+    frame = pd.DataFrame({heading: [None] * 120, "Temp": temp}).astype({heading: object})
+    frame.loc[marked, heading] = "Line B"
+    split = identify(frame)
+    assert (list(split.unsure), list(split.flags)) == ((["Temp"], []) if asked else ([], ["Temp"]))

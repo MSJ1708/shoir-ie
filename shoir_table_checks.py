@@ -18,3 +18,11 @@ def duplicated_rows(frame: pd.DataFrame) -> pd.Series:
             if dtype == object:
                 comparable.isetitem(position, frame.iloc[:, position].map(repr))
         return comparable.duplicated()
+
+
+def different_values(values: pd.Series, dropna: bool = True) -> int:
+    """How many different values a column holds, also when its cells hold lists or records (compared as text)."""
+    try:
+        return int(values.nunique(dropna=dropna))
+    except TypeError:
+        return int(values.map(repr, na_action="ignore").nunique(dropna=dropna))

@@ -29,7 +29,7 @@ from shoir_series_identity import identify
 MAX_UPLOAD_BYTES = 75 * 1024 * 1024
 
 
-SERIES_RULES = 2  # Raise this when the rules for telling machines apart change: results made by earlier rules are checked again.
+SERIES_RULES = 3  # Raise this when the rules for telling machines apart change: results made by earlier rules are checked again.
 
 
 def _load_primitives():

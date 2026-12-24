@@ -1,6 +1,9 @@
 """Control charts and Digital Twin alerts do not judge readings of different machines together."""
+import io
+
 import numpy as np
 import pandas as pd
+import pytest
 from streamlit.testing.v1 import AppTest
 
 import shoir_live_visuals as visuals
@@ -225,3 +228,65 @@ def test_the_profile_names_the_column_says_what_to_do_and_claims_no_zero():
     at.session_state["table"] = _by_machine("Machine")  # Doing what it says settles it.
     at.run()
     assert not at.warning and {m.label: m.value for m in at.metric}["Total outliers"] == "1"
+
+
+def _main_line_and(heading, name, level, spread=1.0, usual=None):
+    """300 readings: one row in twelve is of a second machine, at another level, and one of its readings is at the first one's."""
+    rng = np.random.default_rng(12)
+    second = np.arange(300) % 12 == 5
+    temp = np.where(second, level + spread * rng.normal(0, 1, 300), 60 + rng.normal(0, 1, 300))
+    temp[5] = 60.0  # The real fault of the second machine.
+    return pd.DataFrame({heading: [name if s else usual for s in second], "Value": temp})
+
+
+@pytest.mark.parametrize("frame", [
+    _main_line_and("Rig", "Line B", 80), _main_line_and("Backup pump", "Yes", 80, usual="No"), _main_line_and("Backup pump", 1, 80, usual=0),
+    _main_line_and("Remark", "Line B", 80), _main_line_and("Rig", "Line B", 63.5, 0.3), _main_line_and("Rig", "true", 80),
+])
+def test_a_second_machine_with_few_rows_is_asked_about_and_not_judged_with_the_first(frame):
+    from shoir_enterprise_services import detect_twin_anomalies
+    from shoir_series_identity import identify
+    split = identify(frame)
+    assert list(split.unsure) == ["Value"] and not split.flags
+    alerts = detect_twin_anomalies(frame)["Alert"]
+    assert set(alerts) == {"Series not identified"}  # Neither its usual readings nor its fault get a verdict.
+
+
+def test_a_mark_is_said_in_the_register_and_under_the_chart():
+    import shoir_excel_runtime as runtime
+    values = 60 + np.random.default_rng(2).normal(0, 1, 120)
+    values[[10, 50, 90]] = [95.0, 97.0, 99.0]
+    frame = pd.DataFrame({"Temp": values, "Alarm": [v > 90 for v in values]})
+    book = io.BytesIO()
+    frame.to_excel(book, index=False)
+    register = runtime.process_fast(book.getvalue(), "log.xlsx")["review_register"]
+    assert any("Alarm" in str(item["Evidence"]) and "mark" in str(item["Evidence"]) for item in register)
+    assert "Alarm" in str(visuals._control_chart_figure(frame, None, "Temp", "Temp").to_dict()["layout"])
+
+
+@pytest.mark.parametrize("codes, others", [(["A", "B"], ["Machine", "Product"]), ([1.1, 1.2], []), (["A", "B"], [])])
+def test_what_the_profile_advises_settles_the_question(codes, others):
+    import re
+    from shoir_series_identity import fenced_outliers
+    frame = pd.DataFrame({"Rig": codes * 60, "Temp": [20.0, 80.0] * 60 + np.random.default_rng(4).normal(0, 1, 120)})
+    for heading in others:
+        frame[heading] = "one"
+    advice = fenced_outliers(frame)[1]["Temp"]
+    heading = re.search(r"heading '([^']+)'", advice)[1]
+    assert heading not in frame.columns
+    if "as text" in advice:
+        frame["Rig"] = "M " + frame["Rig"].astype(str)
+    counts, unknown = fenced_outliers(frame.rename(columns={"Rig": heading}))
+    assert "Temp" in counts and not unknown
+
+
+def test_the_profiles_read_repeated_headings_and_lists_in_cells():
+    from shoir_enterprise_layer import profile_data_intelligence
+    from shoir_enterprise_ops import infer_data_intelligence
+    from shoir_module_parity import validate_module_dataframe
+    frame = pd.DataFrame({"Rig": ["A", "B"] * 20, "Temp": np.arange(40.0), "Tags": [["x"], ["y"]] * 20})
+    frame.insert(0, "Rig", ["P"] * 40, allow_duplicates=True)
+    assert profile_data_intelligence(frame) and validate_module_dataframe(frame)
+    table = infer_data_intelligence(frame)
+    assert table["Column"].tolist() == ["Rig", "Rig", "Temp", "Tags"]
+    assert table["Unique %"].tolist() == [2.5, 5.0, 100.0, 5.0]  # 1, 2, 40 and 2 different values in 40 rows.

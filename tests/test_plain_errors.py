@@ -19,6 +19,28 @@ def test_a_message_written_for_the_user_is_shown_as_it_is(error, words):
     assert plain_reason(error) == words
 
 
+def _caught(action):
+    with pytest.raises(Exception) as caught:
+        action()
+    return caught.value
+
+
+def test_who_raised_the_error_decides_and_not_its_kind():
+    import numpy as np
+    import pandas as pd
+    from industrial_platform import upsert_entities
+    from shoir_adoption_engine import evaluate_engineering_function
+    table = pd.DataFrame({"Temp": [1, 2]})
+    # Written by the app: shown as it is, with nothing added.
+    assert plain_reason(_caught(lambda: evaluate_engineering_function("TAKTTIME", [480, 0]))) == "Demand cannot be zero for TAKTTIME."
+    assert plain_reason(_caught(lambda: upsert_entities(table, "asset", "Asset ID"))) == "Asset ID not found"
+    # A column that the table does not have.
+    assert plain_reason(_caught(lambda: table["Load"])) == "Load is missing."
+    # The words of Python and of libraries say nothing to a user.
+    for action in (lambda: table[["Load", "Speed"]], lambda: table[["Temp", "Load"]], lambda: np.ones(3) + np.ones(2), lambda: float("abc"), lambda: pd.DataFrame({"a": [1]}, index=[0]).reindex(columns=["a"]).set_axis(["a", "b"], axis=1)):
+        assert plain_reason(_caught(action)).startswith("an unexpected problem (")
+
+
 def test_a_message_of_a_library_is_not_shown():
     with pytest.raises(json.JSONDecodeError) as caught:
         json.loads("{")

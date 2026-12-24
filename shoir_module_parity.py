@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from shoir_table_checks import duplicated_rows
+from shoir_table_checks import different_values, duplicated_rows
 
 from shoir_performance import (
     DEFAULT_PREVIEW_ROWS,
@@ -123,10 +123,10 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
             except Exception:
                 continue
 
-    numeric_columns = [str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    numeric_columns = [str(c) for i, c in enumerate(df.columns) if pd.api.types.is_numeric_dtype(df.iloc[:, i])]
     date_like_columns: list[str] = []
-    for col in df.columns:
-        series = df[col]
+    for i, col in enumerate(df.columns):
+        series = df.iloc[:, i]
         if pd.api.types.is_datetime64_any_dtype(series):
             date_like_columns.append(str(col))
             continue
@@ -138,8 +138,8 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
                     date_like_columns.append(str(col))
 
     constant_columns = [
-        str(c) for c in df.columns
-        if len(df) > 1 and df[c].nunique(dropna=False) <= 1
+        str(c) for i, c in enumerate(df.columns)
+        if len(df) > 1 and different_values(df.iloc[:, i], dropna=False) <= 1
     ]
 
     negative_numeric_cells = 0
