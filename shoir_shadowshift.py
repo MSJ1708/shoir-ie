@@ -226,7 +226,7 @@ _EVENT_ALIASES = {
 }
 
 
-_DAY_OR_MONTH = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}\b")
+_DAY_OR_MONTH = re.compile(r"(?<!\d)(\d{1,2})[-/., ]+(\d{1,2})[-/., ]+\d{4}(?!\d)")
 _WITH_A_YEAR = re.compile(r"(?<!\d)\d{4}(?!\d)\D")  # "14:30" would be read as today, and "46115" as nanoseconds since 1970.
 
 
@@ -278,7 +278,7 @@ def _text_or_blank(value: Any) -> str:
 def _time_stamp(value: Any) -> str:
     """The time of an event in one spelling, or "" when it is missing or cannot be read. 03/04/2026 can be two dates, so it is not read."""
     text = _text_or_blank(value)
-    if not _WITH_A_YEAR.search(text + " ") or text.isdecimal() or ((day := _DAY_OR_MONTH.match(text)) and max(int(day[1]), int(day[2])) <= 12 and day[1] != day[2]):
+    if not _WITH_A_YEAR.search(text + " ") or re.fullmatch(r"[-+]?[\d.,]+", text) and not _DAY_OR_MONTH.search(text) or ((day := _DAY_OR_MONTH.search(text)) and max(int(day[1]), int(day[2])) <= 12 and day[1] != day[2]):
         return ""
     parsed = pd.to_datetime(text, utc=True, errors="coerce")
     return parsed.isoformat(timespec="seconds") if pd.notna(parsed) else ""
@@ -329,15 +329,21 @@ def clean_event_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
         .fillna(1).clip(lower=1, upper=10000).astype(int)
     )
     d["Evidence strength (1-5)"] = pd.array([_strength(v) for v in d["Evidence strength (1-5)"]], dtype="Int64")
-    blank = d["Event ID"].fillna("").astype(str).str.strip().eq("")
-    d["Event ID"] = d["Event ID"].fillna("").astype(str)
+    # As stored: 64 characters, and 9 for the 9.0 that a column of numbers with a gap gives.
+    d["Event ID"] = d["Event ID"].map(lambda v: str(int(v)) if isinstance(v, float) and v.is_integer() else _text_or_blank(v)[:64]).astype(object)
+    blank = d["Event ID"].eq("")
     d.loc[blank, "Event ID"] = ["SSE-" + uuid.uuid4().hex[:12].upper() for _ in range(int(blank.sum()))]
     d["Observed at"] = d["Observed at"].map(_time_stamp).astype(object)
     d["Event type"] = d["Event type"].astype(str).where(d["Event type"].astype(str).isin(EVENT_TYPES), "Other / unclassified")
     d["Suspected cause"] = d["Suspected cause"].astype(str).where(d["Suspected cause"].astype(str).isin(CAUSES), "Unknown / not yet tested")
+    # A source that is not in the list is kept in the notes.
+    told = d["Evidence source"].map(lambda v: "" if _source_name(v) != NOT_STATED or _text_or_blank(v) in ("", NOT_STATED) else f"Source in the log: {_text_or_blank(v)}. ")
     d["Evidence source"] = d["Evidence source"].map(_source_name).astype(object)
     for col in ("Station", "Notes"):
-        d[col] = d[col].fillna("").astype(str).str.slice(0, 2000)
+        d[col] = d[col].fillna("").astype(str)
+    d["Notes"] = told + d["Notes"]
+    for col in ("Station", "Notes"):
+        d[col] = d[col].str.slice(0, 2000)
     return d.reset_index(drop=True)
 
 
@@ -468,7 +474,7 @@ def calculate_loss_metrics(
 
 def rank_next_experiments(events: pd.DataFrame) -> pd.DataFrame:
     """Prioritize tests using burden, evidence gap, repeat count and test effort."""
-    columns = ["Rank", "Cause", "Observed events", "Observed burden min", "Mean evidence (1-5)",
+    columns = ["Rank", "Cause", "Observed events", "Observed burden min", "Mean evidence (1-5)", "Events with stated evidence",
                "Evidence gap", "Priority score (relative)", "Hypothesis", "Prediction", "Recommended test",
                "Primary metric", "Target observations", "Effort min", "Control", "Test condition"]
     d = clean_event_frame(events)
@@ -485,7 +491,7 @@ def rank_next_experiments(events: pd.DataFrame) -> pd.DataFrame:
         raw = max(0.1, burden) * gap * math.sqrt(max(1, count)) / max(1.0, float(play["effort_min"]))
         rows.append({
             "Cause": key, "Observed events": count, "Observed burden min": burden,
-            "Mean evidence (1-5)": strength, "Evidence gap": gap, "_raw": raw,
+            "Mean evidence (1-5)": strength, "Events with stated evidence": len(stated), "Evidence gap": gap, "_raw": raw,
             "Hypothesis": play["hypothesis"], "Prediction": play["prediction"], "Recommended test": play["test"],
             "Primary metric": play["metric"], "Target observations": play["target_n"],
             "Effort min": play["effort_min"], "Control": play["control"], "Test condition": play["treatment"],
@@ -519,11 +525,21 @@ def save_experiment(study_id: str, owner: str, design: dict[str, Any], db_path: 
 def list_experiments(study_id: str, owner: str, db_path: str = DB_PATH) -> pd.DataFrame:
     ensure_shadowshift_schema(db_path)
     with connect_records(db_path, timeout=30) as conn:
-        return pd.read_sql_query("""SELECT experiment_id AS 'Experiment ID',hypothesis AS 'Hypothesis',
+        found = pd.read_sql_query("""SELECT experiment_id AS 'Experiment ID',hypothesis AS 'Hypothesis',
             comparison_condition AS 'Comparison',test_condition AS 'Test condition',primary_metric AS 'Primary metric',
             unit AS 'Unit',target_n AS 'Target n',planned_minutes AS 'Planned min',
             expected_direction AS 'Expected direction',status AS 'Status',result_json AS 'Result',created_at AS 'Created at'
             FROM shadowshift_experiments WHERE study_id=? AND owner=? ORDER BY created_at DESC""", conn, params=(study_id, owner))
+    # Earlier versions stored an empty form as a measured result of 0.
+    found.loc[found["Status"].eq("Measured") & found["Result"].map(_observations).lt(1), "Status"] = "No observations recorded"
+    return found
+
+
+def _observations(result_json: Any) -> float:
+    try:
+        return _num(json.loads(result_json).get("observations_completed"))
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
 
 
 def record_experiment_result(experiment_id: str, study_id: str, owner: str, result: dict[str, Any], db_path: str = DB_PATH) -> bool:
@@ -657,7 +673,7 @@ def render_shadowshift(tier: str, username: str) -> None:
             {"Metric": "Projected labor hours / shift", "Value": metrics["projected_labor_hours_per_shift"], "Status": "Modelled"},
             {"Metric": "Annual gross labor exposure SAR", "Value": metrics["annual_gross_labor_exposure_sar"], "Status": "Modelled"},
         ]).dropna(subset=["Value"])
-        st.session_state["shadowshift_next_experiments_df"] = rank_next_experiments(events)
+        st.session_state["shadowshift_next_experiments_df"] = pd.DataFrame() if events.empty else rank_next_experiments(events)
         st.session_state["shadowshift_experiments_df"] = list_experiments(study_id, owner).drop(columns=["Result"], errors="ignore")
         cols = st.columns(5)
         cols[0].metric("Observed events", f'{metrics["event_count"]:,}')
@@ -759,7 +775,13 @@ def render_shadowshift(tier: str, username: str) -> None:
                         imported = pd.read_excel(upload) if upload.name.lower().endswith(".xlsx") else pd.read_csv(upload)
                         require_event_numbers(imported)
                         normalized = clean_event_frame(imported.dropna(how="all"))
-                        combined = pd.concat([load_events(study_id, owner), normalized], ignore_index=True)
+                        saved_log = load_events(study_id, owner)
+                        if len(saved_log):
+                            try:
+                                require_event_numbers(saved_log)
+                            except ValueError as problem:
+                                raise ValueError(f"Correct the events that are already in this study first. {problem}") from None
+                        combined = pd.concat([saved_log, normalized], ignore_index=True)
                         replace_events(study_id, owner, combined)
                         st.success(f"Imported {len(normalized):,} rows. Review the mappings in the editable log.")
                         st.rerun()
@@ -806,7 +828,7 @@ def render_shadowshift(tier: str, username: str) -> None:
             st.write("A transparent heuristic ranks high-burden patterns with weak evidence and affordable tests. It helps choose what to investigate; it does not prove causation.")
             events = load_events(study_id, owner)
             ranked = rank_next_experiments(events)
-            st.dataframe(ranked[["Rank", "Cause", "Observed events", "Observed burden min", "Mean evidence (1-5)", "Priority score (relative)"]], use_container_width=True, hide_index=True)
+            st.dataframe(ranked[["Rank", "Cause", "Observed events", "Observed burden min", "Mean evidence (1-5)", "Events with stated evidence", "Priority score (relative)"]], use_container_width=True, hide_index=True)
             top = ranked.iloc[0].to_dict()
             st.markdown("##### Recommended low-cost test")
             st.markdown(f"**Hypothesis:** {top['Hypothesis']}")
@@ -845,6 +867,8 @@ def render_shadowshift(tier: str, username: str) -> None:
                     current_result = json.loads(str(experiments.loc[experiments["Experiment ID"].astype(str).eq(chosen), "Result"].iloc[0] or "{}"))
                 except Exception:
                     pass
+                if _num(current_result.get("observations_completed")) < 1:
+                    current_result = {}
                 with st.form(f"shadowshift_result_{chosen}"):
                     x, y = st.columns(2)
                     control_value = x.number_input("Control / baseline value", value=current_result.get("control_value"), key=f"ss_control_{chosen}")

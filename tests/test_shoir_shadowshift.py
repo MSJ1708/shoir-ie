@@ -7,7 +7,7 @@ from shoir_shadowshift import (
     CAUSES, EVENT_TYPES, add_event, calculate_loss_metrics, clean_event_frame,
     create_study, ensure_shadowshift_schema, list_experiments, list_studies, load_events,
     rank_next_experiments, record_experiment_result, save_analysis_snapshot, save_experiment,
-    load_snapshots, replace_events, require_event_numbers,
+    load_snapshots, replace_events, require_event_numbers, update_study,
 )
 
 
@@ -272,7 +272,8 @@ def test_what_a_log_does_not_say_is_kept_as_not_stated(tmp_path):
 
 @pytest.mark.parametrize("column, value", [
     ("Evidence strength (1-5)", "abc"), ("Evidence strength (1-5)", 9), ("Evidence strength (1-5)", 2.5),
-    ("Observed at", "yesterday"), ("Observed at", "03/04/2026"), ("Observed at", "14:30"), ("Observed at", 46115),
+    ("Observed at", "yesterday"), ("Observed at", "03/04/2026"), ("Observed at", "14:30"), ("Observed at", 46115), ("Observed at", "Fri 03/04/2026"), ("Observed at", "10:30 03/04/2026"),
+    ("Observed at", "03 04 2026"), ("Observed at", "3,4,2026"), ("Observed at", 2026.5),
     ("People affected", 20_000), ("Interruption min", 600_000_000),
 ])
 def test_what_is_written_but_not_usable_is_refused(column, value):
@@ -329,3 +330,61 @@ def test_the_screen_does_not_store_an_empty_result(tmp_path, monkeypatch):
     next(b for b in at.button if b.label == "Save measured result").click().run()
     assert not at.exception and any("The result was not saved" in e.value for e in at.error)
     assert list_experiments(study, "synthetic-user", db_path=db).iloc[0]["Status"] == "Planned"
+
+
+def test_ids_are_compared_as_they_are_stored(tmp_path):
+    db = str(tmp_path / "shadowshift.sqlite")
+    study = create_study("alice", db_path=db)
+    with pytest.raises(ValueError, match="more than once"):
+        replace_events(study, "alice", _events().assign(**{"Event ID": ["x" * 64 + "1", "x" * 64 + "2"]}), db_path=db)
+    # A column of numbers with a gap is read as 9.0.
+    assert clean_event_frame(_events().assign(**{"Event ID": [9.0, float("nan")]}))["Event ID"].iloc[0] == "9"
+
+
+def test_a_source_that_is_not_in_the_list_is_kept_in_the_notes():
+    once = clean_event_frame(_events().assign(**{"Evidence source": ["Sensor 4", "operator report"]}))
+    assert once["Evidence source"].tolist() == ["Not stated", "Operator report"]
+    assert clean_event_frame(once)["Notes"].tolist() == ["Source in the log: Sensor 4. Observed", "Observed"]
+
+
+def test_an_empty_result_of_an_earlier_version_is_not_shown_as_measured(tmp_path):
+    from shoir_records import connect_records
+    db = str(tmp_path / "shadowshift.sqlite")
+    study = create_study("alice", db_path=db)
+    old, real = (save_experiment(study, "alice", {"hypothesis": h}, db_path=db) for h in "ab")
+    record_experiment_result(real, study, "alice", {"control_value": 0, "test_value": 0, "observations_completed": 3}, db_path=db)
+    with connect_records(db) as conn:
+        conn.execute("UPDATE shadowshift_experiments SET status='Measured', result_json=? WHERE experiment_id=?",
+                     (json.dumps({"control_value": 0.0, "test_value": 0.0, "observations_completed": 0}), old))
+    shown = list_experiments(study, "alice", db_path=db).set_index("Experiment ID")["Status"]
+    assert shown[old] == "No observations recorded" and shown[real] == "Measured"
+
+
+def test_the_report_has_null_for_what_is_not_stated():
+    from shoir_shadowshift import _records
+    log = clean_event_frame(_events().drop(columns="Evidence strength (1-5)"))
+    for table, field in ((log, "Evidence strength (1-5)"), (rank_next_experiments(log), "Mean evidence (1-5)")):
+        assert json.loads(json.dumps(_records(table), allow_nan=False))[0][field] is None
+
+
+def test_more_minutes_than_the_window_are_pointed_out(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    at, db, study = _signed_in_study()
+    replace_events(study, "synthetic-user", _events(), db_path=db)  # 40 minutes.
+    for window, warned in ((40, False), (39, True)):
+        update_study(study, "synthetic-user", {"observation_window_min": window}, db_path=db)
+        at.run()
+        assert any("more than the observed window" in w.value for w in at.warning) == warned
+
+
+def test_a_saved_event_that_blocks_an_import_is_said_to_be_the_saved_one(tmp_path, monkeypatch):
+    from shoir_records import connect_records
+    monkeypatch.chdir(tmp_path)
+    at, db, study = _signed_in_study()
+    replace_events(study, "synthetic-user", _events().iloc[[0]], db_path=db)
+    with connect_records(db) as conn:
+        conn.execute("UPDATE shadowshift_events SET interruption_min=5e8")
+    at.run()
+    at.file_uploader[0].upload("log.csv", b"Interruption min,Recovery min,People affected\n1,1,1\n", "text/csv").run()
+    next(b for b in at.button if b.label == "Append imported events").click().run()
+    assert any("already in this study" in e.value for e in at.error)

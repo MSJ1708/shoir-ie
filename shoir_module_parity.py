@@ -56,6 +56,9 @@ from shoir_safe_export import safe_csv
 LARGE_TABLE_ROWS = 50_000
 
 
+_FROM_HUB, _FROM_MODULE = "Shared Data Hub", "Existing module state · "  # Where a table came from that nobody imported here.
+
+
 def module_token(module: str) -> str:
     return hashlib.sha1(str(module).encode("utf-8")).hexdigest()[:12]
 
@@ -295,7 +298,34 @@ def summarize_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def _forget_an_outdated_copy(module: str, keys: dict[str, str]) -> None:
+    """Drop a table that was copied here from a result of the module or from the Data Hub, once that source shows something else.
+
+    Only a copy that nobody changed is dropped: what the user edited, cleaned or imported here stays.
+    """
+    meta, data, original = (st.session_state.get(keys[k]) for k in ("meta", "data", "original"))
+    source = str(meta.get("source", "")) if isinstance(meta, dict) else ""
+    if not isinstance(data, pd.DataFrame) or data.empty or not isinstance(original, pd.DataFrame):
+        return
+    if source == _FROM_HUB:
+        now = st.session_state.get("universal_active_dataset")
+    elif source.startswith(_FROM_MODULE):
+        from shoir_live_visuals import _MODULE_KEYS
+        tables = (st.session_state.get(key) for key in _MODULE_KEYS.get(module, []))
+        now = next((t for t in tables if isinstance(t, pd.DataFrame) and not t.empty), None)
+    else:
+        return
+    if (isinstance(now, pd.DataFrame) and now.equals(original)) or not data.equals(original):
+        return
+    empty = pd.DataFrame()
+    st.session_state[keys["data"]], st.session_state[keys["original"]] = empty, empty.copy()
+    st.session_state[keys["validation"]] = validate_module_dataframe(empty)
+    st.session_state[keys["results"]] = summarize_module_dataframe(empty)
+    st.session_state[keys["meta"]] = {"source": "No dataset imported yet", "source_sheet": "", "imported_at": ""}
+
+
 def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
+    _forget_an_outdated_copy(module, keys)
     if isinstance(st.session_state.get(keys["data"]), pd.DataFrame) and not st.session_state[keys["data"]].empty:
         return
 
@@ -310,7 +340,7 @@ def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
         st.session_state[keys["validation"]] = validate_module_dataframe(seed)
         st.session_state[keys["results"]] = summarize_module_dataframe(seed)
         st.session_state[keys["meta"]] = {
-            "source": "Shared Data Hub",
+            "source": _FROM_HUB,
             "source_sheet": str(st.session_state.get("shoir_active_workbook_sheet", "")),
             "imported_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -327,7 +357,7 @@ def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
                 st.session_state[keys["validation"]] = validate_module_dataframe(seed)
                 st.session_state[keys["results"]] = summarize_module_dataframe(seed)
                 st.session_state[keys["meta"]] = {
-                    "source": f"Existing module state · {state_key}",
+                    "source": f"{_FROM_MODULE}{state_key}",
                     "source_sheet": "",
                     "imported_at": datetime.now(timezone.utc).isoformat(),
                 }
