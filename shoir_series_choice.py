@@ -87,19 +87,24 @@ def _drop_unoffered(state_key: str, options: Sequence[Any], empty: Any) -> list[
 
 
 def choose_forecast_series(df: pd.DataFrame, exclude: Sequence[Any], key: str) -> ForecastSeries:
-    """Controls for a forecast: which column names the series, which one to forecast, which columns only describe rows."""
+    """Controls for a forecast: which column names the series, which one to forecast, which columns only describe rows.
+
+    The widgets are kept by screen, not by the table's columns, so that adding a column does not cost the user their choice.
+    A choice that can no longer be offered is removed and said so, above the controls where it cannot be missed.
+    """
     candidates = series_candidates(df, exclude)
-    tag = f"{key}_{_fingerprint(list(df.columns))}"
+    tag = key
+    gone = _drop_unoffered(f"{tag}_column", [NONE_CHOSEN, *candidates], NONE_CHOSEN) + _drop_unoffered(f"{tag}_ignore", candidates, [])
+    if gone:
+        st.warning(f"Your earlier choice of {', '.join(map(str, gone))} is no longer available for this table, so it was removed. Choose again if you need it.")
     if not candidates:
         return ForecastSeries()
-    with st.expander("Several products, sites or machines in this table?", expanded=False):
+    active = st.session_state.get(f"{tag}_column", NONE_CHOSEN) != NONE_CHOSEN
+    with st.expander("Several products, sites or machines in this table?", expanded=active or bool(gone)):
         st.caption(
             "A forecast describes one series. If a column names the products, sites or machines, choose it and the one to forecast: "
             "the others are left out, never added in. Columns that only describe the rows can be set aside below."
         )
-        gone = _drop_unoffered(f"{tag}_column", [NONE_CHOSEN, *candidates], NONE_CHOSEN) + _drop_unoffered(f"{tag}_ignore", candidates, [])
-        if gone:
-            st.warning(f"Your earlier choice of {', '.join(map(str, gone))} is no longer available for this table, so it was removed. Choose again.")
         column = st.selectbox("Column that names the series", [NONE_CHOSEN, *candidates], key=f"{tag}_column", format_func=str)
         value = None
         if column != NONE_CHOSEN:
@@ -118,17 +123,17 @@ def choose_series_columns(df: pd.DataFrame, exclude: Sequence[Any], detected: Se
 
     Every column the headings name is on offer, even one that is not a usual series column (a flag, or very many names),
     so that the starting choice is never smaller than the guess. A choice that disappears is reported, never turned into one series.
+    The widget is kept by screen, not by the table's columns, so that adding a column does not cost the user their choice.
     """
     candidates = series_candidates(df, exclude)
     offered = candidates + [c for c in detected if c not in candidates and c not in exclude]
-    tag = f"{key}_{_fingerprint(list(df.columns))}"
-    gone = _drop_unoffered(f"{tag}_by", offered, [])
+    gone = _drop_unoffered(f"{key}_by", offered, [])
     if gone:
         st.warning(f"Your earlier choice of {', '.join(map(str, gone))} is no longer available, so it was removed. Choose again; until then each reading is compared with the whole table.")
-    if f"{tag}_by" not in st.session_state:
-        st.session_state[f"{tag}_by"] = [c for c in detected if c in offered]  # The headings' guess, until the user changes it.
+    if f"{key}_by" not in st.session_state:
+        st.session_state[f"{key}_by"] = [c for c in detected if c in offered]  # The headings' guess, until the user changes it.
     return list(st.multiselect(
         "Columns that name the machine, product or unit of a reading", offered,
-        key=f"{tag}_by", format_func=str,
+        key=f"{key}_by", format_func=str,
         help="A reading is compared only with the readings of the same machine, product or unit. Leave it empty if the whole table is one series.",
     ))

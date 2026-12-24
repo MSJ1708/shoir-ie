@@ -752,25 +752,120 @@ def test_the_forecast_screen_a_customer_reaches_offers_the_chooser_and_takes_an_
     assert at.session_state["forecast_universal_result"]["Actual"].dropna().max() == 111.0
 
 
-def test_digital_twin_screen_checks_the_entered_readings_and_follows_the_users_choice_of_series(open_app):
-    # V11-17: the monitoring check was written and tested but nothing called it. It is now on the IoT Telemetry tab.
+def test_digital_twin_screen_checks_each_sensor_on_its_own_readings(open_app):
+    # V11-17 and the second review. The check is on the IoT Telemetry tab. Sensors entered through the form get a new random
+    # sensor_id every time, so the sensors are told apart by name and type, never by that id.
     at = open_app("Digital Twin & Discrete-Event Simulation")
     assert not at.exception, [e.value for e in at.exception]
     shown = metrics_of(at)
     assert (shown["Samples"], shown["Anomalies"], shown["Not assessed for anomalies"]) == ("3", "n/a", "3")  # Three sensors, one reading each.
+    assert any("SNS-901 to SNS-903 are example readings" in c.value for c in at.caption)  # Sample data says so.
+    at.session_state["iot_sensors"] = []
+    at.run()
+    for name, reading in [("Motor 0", 2.0), ("Motor 1", 2.1), ("Motor 2", 1.9), ("Motor 3", 2.0), ("Hammer mill", 45.0)]:
+        next(t for t in at.text_input if t.label == "Sensor Asset Name").set_value(name)
+        next(n for n in at.number_input if n.label == "Reading").set_value(reading)
+        next(b for b in at.button if b.label == "📥 Register IoT Sensor").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+    shown = metrics_of(at)
+    # One reading of five different machines: none can be judged, and the 45 is not called an anomaly by comparing it with the motors.
+    assert (shown["Samples"], shown["Anomalies"], shown["Not assessed for anomalies"]) == ("5", "n/a", "5")
+    picker = next(m for m in at.multiselect if m.label.startswith("Columns that name the machine"))
+    assert picker.value == ["name", "type"]
+    # Several readings of each: the check judges each sensor against itself.
     steady = [0, 1, -1, 0, 2, -2, 0, 1, -1, 0, 1, 0]
-    rows = [{"sensor_id": f"SNS-{i}", "name": name, "type": "Temperature", "reading": base + d, "threshold": 1000.0, "status": "Normal"}
-            for name, base, last in (("Rig A", 20, 20), ("Rig B", 520, 900)) for i, d in enumerate(steady[:-1] + [last - base], start=100 * (name == "Rig B"))]
+    rows = [{"sensor_id": f"SNS-{i + (100 if name == 'Rig B' else 0)}", "name": name, "type": "Temperature (°C)", "reading": base + d, "threshold": 1000.0, "status": "Normal"}
+            for name, base, last in (("Rig A", 20, 20), ("Rig B", 520, 900)) for i, d in enumerate(steady[:-1] + [last - base])]
     at.session_state["iot_sensors"] = rows
     at.run()
-    assert not at.exception and metrics_of(at)["Samples"] == "24"
-    picker = next(m for m in at.multiselect if m.label.startswith("Columns that name the machine"))
-    pooled = metrics_of(at)["Anomalies"]
-    picker.select("name").run()
-    assert not at.exception and metrics_of(at)["Anomalies"] == "1"  # Rig B's 900 among its own readings near 520.
-    assert pooled == "0"  # Judged with Rig A's readings near 20, the 900 hides.
-    next(m for m in at.multiselect if m.label.startswith("Columns that name the machine")).unselect("name").run()
-    assert metrics_of(at)["Anomalies"] == "0"
+    assert not at.exception and metrics_of(at)["Samples"] == "24" and metrics_of(at)["Anomalies"] == "1"  # Rig B's 900 among its own readings near 520.
+    next(m for m in at.multiselect if m.label.startswith("Columns that name the machine")).unselect("name").unselect("type").run()
+    assert metrics_of(at)["Anomalies"] == "0"  # The user cleared the choice: judged with Rig A's readings near 20, the 900 hides.
+
+
+def _blocks_table():
+    days = pd.date_range("2026-01-01", periods=24, freq="D")
+    return pd.DataFrame({"Date": days, "Rig": ["A"] * 12 + ["B"] * 12, "Demand": [100.5] * 12 + [5000.5] * 12})
+
+
+def test_studio_keeps_the_choice_when_a_column_is_added_and_says_when_it_has_to_remove_one():
+    # Second review, finding 2. A column added to the table must not cost the user their choice; a choice that can no longer
+    # be offered is removed with a warning above the controls, never silently turned into "the whole table".
+    at = _studio(_blocks_table())
+    _box(at, "Column that names the series").select("Rig").run()
+    _box(at, "Forecast which Rig").select("A").run()
+    at.session_state["forecast_universal_df"] = _blocks_table().assign(Extra="x")
+    at.run()
+    assert _box(at, "Column that names the series").value == "Rig" and _box(at, "Forecast which Rig").value == "A"
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_metrics"]["Series"] == "Rig = A"
+    assert not any("no longer available" in w.value for w in at.warning)
+    # Rig is a whole-number code in this table, and it becomes the forecast KPI: it cannot name the series any more.
+    at2 = _studio(_blocks_table().assign(Rig=[1] * 12 + [2] * 12))
+    _box(at2, "Forecast KPI").select("Demand").run()  # The first number column is the default KPI, and a KPI cannot name the series.
+    _box(at2, "Column that names the series").select("Rig").run()
+    next(b for b in at2.selectbox if b.label == "Forecast KPI").select("Rig").run()
+    assert any("Your earlier choice of Rig is no longer available" in w.value for w in at2.warning)
+    assert _box(at2, "Forecast KPI").value == "Rig"
+
+
+def test_studio_says_so_when_the_value_chosen_is_no_longer_in_the_table():
+    at = _studio(_blocks_table())
+    _box(at, "Column that names the series").select("Rig").run()
+    _box(at, "Forecast which Rig").select("B").run()
+    at.session_state["forecast_universal_df"] = _blocks_table().assign(Rig=["A"] * 12 + ["C"] * 12)
+    at.run()
+    assert _box(at, "Forecast which Rig").value is None
+    assert any("The value you chose is no longer in 'Rig'" in w.value for w in at.warning)
+
+
+def test_studio_removes_a_forecast_when_the_table_or_the_horizon_changed_and_keeps_an_older_one_with_a_note():
+    at = _studio(_blocks_table())
+    _box(at, "Column that names the series").select("Rig").run()
+    _box(at, "Forecast which Rig").select("A").run()
+    press(at, "forecast_universal_run")
+    assert "forecast_universal_result" in at.session_state
+    at.session_state["forecast_universal_df"] = _blocks_table().assign(Demand=lambda t: t["Demand"] + 1.0)  # One value of the table changed.
+    at.run()
+    assert "forecast_universal_result" not in at.session_state and any("earlier forecast was removed" in i.value for i in at.info)
+    at = _studio(_blocks_table())
+    _box(at, "Column that names the series").select("Rig").run()
+    _box(at, "Forecast which Rig").select("A").run()
+    press(at, "forecast_universal_run")
+    at.number_input(key="forecast_universal_horizon").set_value(7).run()
+    assert "forecast_universal_result" not in at.session_state
+    # A forecast saved before the app recorded its inputs is kept, and the screen says it cannot vouch for it.
+    press(at, "forecast_universal_run")
+    del at.session_state["forecast_universal_inputs"]
+    at.run()
+    assert "forecast_universal_result" in at.session_state and any("saved before the app recorded" in i.value for i in at.info)
+
+
+def test_studio_names_the_text_columns_it_took_as_labels():
+    months = pd.date_range("2024-01-01", periods=36, freq="MS")
+    table = pd.DataFrame({"Date": months, "Season": pd.Series(months.quarter).map({1: "Winter", 2: "Spring", 3: "Summer", 4: "Autumn"}), "Demand": np.linspace(100.0, 135.0, 36)})
+    at = _studio(table)
+    press(at, "forecast_universal_run")
+    assert any("Text columns taken as labels, not as series: Season (its values follow from the date)" in c.value for c in at.caption)
+
+
+def test_an_imported_table_whose_time_column_is_not_called_date_can_be_forecast(open_app):
+    import industrial_platform as platform
+    from shoir_engine_studio import _time_column_choices
+
+    at = open_app("Advanced ML Demand Forecasting")
+    slug = platform._module_slug("Advanced ML Demand Forecasting")
+    months = pd.date_range("2026-01-01", periods=24, freq="MS").strftime("%Y-%m-%d")
+    at.session_state[f"{slug}_import_df"] = pd.DataFrame({"Month": months, "Demand": np.linspace(100.0, 160.0, 24)})
+    at.session_state[f"{slug}_import_source"] = "months.csv"
+    at.run()
+    at.button(key=f"{slug}_apply_import").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    table = at.session_state["forecast_universal_df"]
+    assert _time_column_choices(table) == ["Month"]  # The sample's blank Date column is not offered.
+    assert _box(at, "Time column").options == ["Month"]
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_result"]["Forecast"].notna().sum() == 12
 
 
 def test_experiment_screen_opens_and_names_the_levels_behind_each_effect():

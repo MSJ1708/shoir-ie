@@ -684,6 +684,27 @@ def test_monitoring_choice_survives_a_change_of_measure_and_a_dropped_choice_is_
     assert metrics(at)["Anomalies"] == "0"  # One series of 24 readings: 520s and 900 are no longer judged against A's 20s.
 
 
+def test_monitoring_keeps_the_choice_when_a_column_is_added(monkeypatch, tmp_path):
+    # Second review, finding 2c: adding a Remark column used to empty the picker, with no warning.
+    at = _page(_two_measures(), tmp_path, monkeypatch)
+    _picker(at).select("Rig").run()
+    assert metrics(at)["Anomalies"] == "1"
+    at.session_state["page_table"] = _two_measures().assign(Remark=["ok", "check"] * 12)
+    at.run()
+    assert _picker(at).value == ["Rig"] and metrics(at)["Anomalies"] == "1" and not at.warning
+
+
+def test_monitoring_refuses_a_table_with_two_columns_of_one_name_and_names_stored_telemetry(monkeypatch, tmp_path):
+    twice = pd.DataFrame([[1.0, 2.0]] * 12, columns=["Value", "Value"])
+    at = _page(twice, tmp_path, monkeypatch)
+    assert not at.exception and any("two columns headed Value" in w.value for w in at.warning)
+    stored = pd.DataFrame({"Asset": ["P1"] * 12, "Timestamp": pd.date_range("2026-01-01", periods=12), "Metric": "Temp", "Value": _steady(20), "Source": "simulated"})
+    monkeypatch.setattr(ops, "_load_persisted_telemetry", lambda: stored)
+    at = _page(pd.DataFrame({"name": ["A"] * 3, "reading": [1.0, 2.0, 3.0]}), tmp_path, monkeypatch)
+    assert not at.exception
+    assert any("Checking the 12 stored telemetry rows (source: simulated). Some of these rows are simulated." in c.value for c in at.caption)
+
+
 def test_monitoring_chart_draws_the_chosen_series_not_the_guessed_ones(monkeypatch, tmp_path):
     import json
 

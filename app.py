@@ -7760,13 +7760,15 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
             df_iot = pd.DataFrame(st.session_state.iot_sensors)
             if not df_iot.empty:
                 st.caption("Readings typed in on this page. No sensor is connected.")
+                if {"SNS-901", "SNS-902", "SNS-903"} & set(df_iot["sensor_id"].astype(str)):
+                    st.caption("SNS-901 to SNS-903 are example readings that come with this screen, not data from your plant. Remove them or add your own.")
                 st.dataframe(df_iot.rename(columns={"sensor_id": "ID", "name": "Sensor", "type": "Metric", "reading": "Reading", "status": "Status"}), use_container_width=True, hide_index=True)
                 fig_iot = px.bar(df_iot, x="name", y="reading", color="status", color_discrete_map={"Normal": "#34d399", "Warning": "#f59e0b"}, title="Entered Readings by Sensor")
                 fig_iot.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=280)
                 st.plotly_chart(fig_iot, use_container_width=True)
 
         st.divider()
-        render_realtime_monitoring_extension(module="Digital Twin & DES")  # Anomaly check of the readings entered above, per machine or sensor.
+        render_realtime_monitoring_extension(module="Digital Twin & DES", series_hint=("name", "type"))  # Each sensor is checked against its own readings: "sensor_id" is new on every entry, so it is not used.
 
     # ----------------------------------------------------
     # TAB 4: KANBAN WIP & BUFFERS

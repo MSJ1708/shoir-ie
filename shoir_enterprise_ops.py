@@ -1462,8 +1462,11 @@ def _plural(word: str) -> str:
 _PLURAL_NAMES = frozenset(_compact(_plural(word)) for word in _ITEM_WORDS)  # "Parts", "Customers": counts when they hold numbers.
 _EQUIPMENT_WORDS = tuple(_compact(w) for w in (
     "machine", "asset", "equipment", "sensor", "device", "pump", "motor", "tank", "valve", "fan", "compressor", "conveyor", "robot",
-    "press", "furnace", "vehicle", "truck", "station", "workstation", "site", "plant",
+    "press", "furnace", "vehicle", "truck", "station", "workstation",
 ))
+_EQUIPMENT_HEADINGS = frozenset(w + end for w in _EQUIPMENT_WORDS for end in ("", "s", "name", "names"))
+
+
 _SERIES_COLUMNS = (
     _names(_ITEM_WORDS, (*_NAME_ENDINGS, " names", " type", " description", " family", " group"), plurals=tuple(_plural(word) for word in _ITEM_WORDS)),
     _names(("metric", "type", "measure", "parameter", "signal", "tag"), (" name", " id", " code")) | _names(("metric", "type", "measure", "parameter", "signal", "tag"), ("",)),
@@ -1561,7 +1564,8 @@ def _detected_series(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[tupl
             # label), not a series. Equipment named by its own plain heading ("Machine", "Asset") is the exception: a table of
             # machines with one reading each leaves every machine with too few readings to judge, which is said, instead of
             # judging the machines against one another.
-            names_equipment = _compact(column).startswith(_EQUIPMENT_WORDS) and not _compact(column).endswith(_ID_ENDINGS)
+            # Only a text column under the plain heading ("Machine", "Station Name"): numbers, "Type" and "Description" columns are not.
+            names_equipment = _compact(column) in _EQUIPMENT_HEADINGS and not pd.api.types.is_numeric_dtype(values)
             if not names_equipment and text.nunique() * 10 >= len(text) * 9 and text.value_counts().max() <= 2:
                 continue  # Nearly every name is used once or twice: a row identifier, not a machine.
             # Many different "units" with one or two readings each are serial numbers, not units of measure.
@@ -1697,15 +1701,27 @@ def _load_persisted_telemetry(limit: int = 500) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "Digital Twin & DES") -> None:
+def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "Digital Twin & DES", series_hint: Sequence[Any] = ()) -> None:
+    """The readings check. ``series_hint`` names columns that start as the choice of series when the table has them."""
     source = _df(sensor_df if sensor_df is not None else st.session_state.get("iot_sensors", []))
     persisted = _load_persisted_telemetry()
-    if not persisted.empty and (source.empty or "Timestamp" not in source.columns):
+    from_stored = not persisted.empty and (source.empty or "Timestamp" not in source.columns)
+    if from_stored:
         source = persisted
+    if source.columns.duplicated().any():
+        twice = ", ".join(sorted({str(c) for c in source.columns[source.columns.duplicated()]}))
+        st.markdown("### 📡 Monitoring & Anomaly Detection")
+        st.warning(f"The table has two columns headed {twice}, so nothing was checked. Rename one of them.")
+        return
     monitor = build_realtime_monitoring(source)
     st.session_state[f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}"] = monitor
     st.markdown("### 📡 Monitoring & Anomaly Detection")
-    st.caption("Uses the readings entered or imported here. No sensor feed is connected.")
+    if from_stored:
+        sources = ", ".join(sorted({str(v) for v in source["Source"].dropna().unique()})) if "Source" in source.columns else "not recorded"
+        simulated = " Some of these rows are simulated." if "Source" in source.columns and source["Source"].astype(str).str.contains("simul", case=False).any() else ""
+        st.caption(f"Checking the {len(source):,} stored telemetry rows (source: {sources}).{simulated} Readings entered on this page are not included while stored telemetry exists. No sensor feed is connected.")
+    else:
+        st.caption("Uses the readings entered or imported here. No sensor feed is connected.")
     if monitor.empty:
         st.info("There are no readings yet.")
         return
@@ -1726,7 +1742,9 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
     from shoir_series_choice import choose_series_columns
 
     time_name = next((c for c in source.columns if any(x in str(c).lower() for x in ("timestamp", "time", "date"))), None)
-    series_by = choose_series_columns(source, [metric, time_name], detected_series_columns(source, [metric]), f"rt_series_{module}")
+    start = detected_series_columns(source, [metric])
+    start += [c for c in series_hint if c in source.columns and c != metric and c not in start]  # The caller knows which columns name the sensors.
+    series_by = choose_series_columns(source, [metric, time_name], start, f"rt_series_{module}")
     updated = build_realtime_monitoring(source, threshold, metric if metric in source.columns else None, series_by=series_by)
     st.session_state[f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}"] = updated
     anomalies = int(updated.get("Anomaly", pd.Series(dtype=bool)).sum()) if "Anomaly" in updated.columns else 0

@@ -684,3 +684,78 @@ def test_machines_with_one_reading_each_are_not_judged_against_one_another():
     # A "Batch" with a different code on every row is a sample label of one process, and stays one series.
     batches = pd.DataFrame({"Batch": [f"B{i}" for i in range(12)], "Metric": "Temp", "Value": STEADY + [20.0, 20.1, 90.0]})
     assert build_realtime_monitoring(batches)["Anomaly"].tolist() == [False] * 11 + [True]
+
+
+# --- After the second independent review ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_three_or_more_blocks_of_an_unlisted_text_column_are_refused_but_one_change_is_not(forecast):
+    days = pd.date_range("2026-01-01", periods=36, freq="D")
+    three = pd.DataFrame({"Date": days, "Rig": ["A"] * 12 + ["B"] * 12 + ["C"] * 12, "Demand": [100.0] * 12 + [3000.0] * 12 + [9000.0] * 12})
+    with pytest.raises(ValueError, match="'Rig' holds 3 different values, one after another in time"):
+        forecast(three, "Date", "Demand")
+    result, _ = forecast(three, "Date", "Demand", horizon=2, series_col="Rig", series_value="B")
+    assert np.allclose(result["Forecast"].dropna(), 3000.0)
+    one_change = three.assign(Rig=["A"] * 18 + ["B"] * 18)  # A single change from one to the next is allowed, as for the known headings.
+    forecast(one_change, "Date", "Demand", horizon=2)
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_labels_that_follow_from_the_date_are_reported_not_hidden(forecast):
+    months = pd.date_range("2024-01-01", periods=36, freq="MS")
+    season = pd.Series(months.quarter).map({1: "Winter", 2: "Spring", 3: "Summer", 4: "Autumn"})
+    table = pd.DataFrame({"Date": months, "Season": season, "Note": [f"entry {i}" for i in range(36)], "Demand": np.linspace(100.0, 135.0, 36)})
+    _, metrics = forecast(table, "Date", "Demand", horizon=2)
+    assert metrics["Text columns not treated as series"] == [
+        "Season (its values follow from the date)", "Note (nearly every value is different, so none can be a series)",
+    ]
+    plain = pd.DataFrame({"Date": months, "Demand": np.linspace(100.0, 135.0, 36)})
+    assert "Text columns not treated as series" not in forecast(plain, "Date", "Demand", horizon=2)[1]
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_a_weekday_name_is_a_label_of_the_date_and_a_value_every_few_rows_is_a_series(forecast):
+    days = pd.date_range("2026-01-05", periods=70, freq="D")
+    labelled = pd.DataFrame({"Date": days, "Day": days.day_name(), "Demand": np.linspace(100.0, 170.0, 70)})
+    forecast(labelled, "Date", "Demand", horizon=2)  # Seven names, each a function of the date: not refused.
+    short = pd.DataFrame({"Date": days[:12], "Rig": list("ABCDE") * 2 + list("AB"), "Demand": [100.0, 5000.0] * 6})
+    forecast(short, "Date", "Demand", horizon=2)  # 5 names over 12 rows: about two rows each, too few to be series.
+    longer = pd.DataFrame({"Date": days[:15], "Rig": list("ABCDE") * 3, "Demand": [100.0, 5000.0, 100.0, 5000.0, 100.0] * 3})
+    with pytest.raises(ValueError, match="'Rig' holds 5 different values that take turns"):
+        forecast(longer, "Date", "Demand")  # Three rows each: now each could be a series.
+
+
+@pytest.mark.parametrize("heading", ["Fan", "Tank", "Motor", "Pump", "Machine", "Station", "Equipment", "Sensor"])
+def test_whole_numbers_under_an_equipment_heading_that_never_repeat_stay_one_series(heading):
+    # Second review, finding 3: rpm or level readings in an equipment-headed column must not split the table into one-reading series.
+    values = [20.0, 20.1, 19.9, 20.2, 19.8, 20.0, 20.1, 19.9, 20.0, 20.1, 19.9, 90.0]
+    table = pd.DataFrame({heading: range(1446, 1458), "Metric": "Temp", "Value": values})
+    assert build_realtime_monitoring(table)["Anomaly"].tolist() == [False] * 11 + [True]
+    twin = detect_twin_anomalies(table.rename(columns={heading: "Reading", "Value": "Value"}))
+    assert "Investigate" in set(twin["Alert"])
+
+
+@pytest.mark.parametrize("heading", ["Machine", "Asset", "Equipment", "Sensor", "Pump", "Station Name", "Machines"])
+def test_text_names_under_a_plain_equipment_heading_with_one_reading_each_are_not_judged_together(heading):
+    table = pd.DataFrame({heading: [f"M{i}" for i in range(12)], "Metric": "Temp", "Value": STEADY + [20.0, 20.1, 90.0]})
+    result = build_realtime_monitoring(table)
+    assert not result["Anomaly"].any() and set(result["Anomaly Status"].str.slice(0, 17)) == {"Insufficient data"}
+
+
+@pytest.mark.parametrize("heading", ["Machine Description", "Sensor Type", "Press Type", "Site", "Plant", "Asset Description"])
+def test_other_headings_with_a_different_value_on_every_row_stay_one_series(heading):
+    # Only the plain equipment name splits; a description, a type or a place that differs on every row is a label of the row.
+    table = pd.DataFrame({heading: [f"x{i}" for i in range(12)], "Metric": "Temp", "Value": STEADY + [20.0, 20.1, 90.0]})
+    assert build_realtime_monitoring(table)["Anomaly"].tolist() == [False] * 11 + [True]
+
+
+def test_the_excel_profile_says_how_many_series_were_too_short_to_check():
+    from shoir_excel_studio import _enhanced_profile_dataframe
+
+    one_each = pd.DataFrame({"Machine": [f"M{i}" for i in range(12)], "Value": STEADY + [20.0, 20.1, 90.0]})
+    profile = _enhanced_profile_dataframe(one_each)
+    assert (profile["Potential outliers"], profile["Series too short to check for outliers"], profile["Series in the table"]) == (0, 12, 12)
+    one_machine = pd.DataFrame({"Value": STEADY * 2 + [90.0]})
+    profile = _enhanced_profile_dataframe(one_machine)
+    assert (profile["Potential outliers"], profile["Series too short to check for outliers"], profile["Series in the table"]) == (1, 0, 1)

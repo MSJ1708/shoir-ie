@@ -141,47 +141,61 @@ def apply_series_choice(table: pd.DataFrame, series_col: str | None, series_valu
     return table[keep].reset_index(drop=True)
 
 
-def _unlisted_names_taking_turns(table: pd.DataFrame, position: int, date_col: str) -> int:
-    """How many different values an unrecognised text column holds when they take turns in time, else 0.
+def _unlisted_text_column(table: pd.DataFrame, position: int, date_col: str) -> tuple[str | None, int, str | None]:
+    """Judge an unrecognised text column: (how its values sit in time, how many there are, why it was left alone).
 
-    The heading is not one the forecast knows, so only the arrangement is judged: a text column whose values share dates
-    or alternate describes several things at once, and one trend through them describes none. Labels that follow from the
-    date (a season, a quarter, a weekday) are not series, and neither is free text where each value appears about twice.
+    The heading is not one the forecast knows, so only the arrangement is judged: a text column whose values share dates,
+    alternate or follow one another in blocks describes several things at once, and one trend through them describes none.
+    Labels that follow from the date (a season, a quarter, a weekday) are not series, and neither is free text where each
+    value appears about twice. Those two are reported, so that the user can see what was not treated as a series.
     """
     values = table.iloc[:, position].reset_index(drop=True)
     if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
-        return 0
+        return None, 0, None
     text = values.astype(object).where(values.notna(), "").map(lambda v: " ".join(str(v).split()).casefold())
     keyed = text[text != ""]
     names = keyed.nunique()
-    if names < 2 or names * 3 > len(keyed):
-        return 0
+    if names < 2:
+        return None, 0, None
+    if names * 3 > len(keyed):
+        return None, names, "nearly every value is different, so none can be a series"
     dates = pd.DatetimeIndex(table[date_col].reset_index(drop=True).loc[keyed.index])
     if names >= 3:
         for part in (dates.month, dates.quarter, dates.dayofweek, dates.year):
             if keyed.groupby(np.asarray(part)).nunique().max() == 1:
-                return 0  # The label follows from the date.
-    return names if _arrangement(pd.Series(dates, index=keyed.index), keyed) == "overlap" else 0
+                return None, names, "its values follow from the date"
+    return _arrangement(pd.Series(dates, index=keyed.index), keyed), names, None
 
 
-def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = (), series_col: str | None = None) -> None:
+def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = (), series_col: str | None = None) -> list[str]:
     """Refuse a table that holds several products, sites or assets: one trend through all of them describes none.
 
     Which columns name an item is decided by their heading. A number under a heading such as "Material" is taken as a
     quantity unless the heading ends in id, code, number or no.
+
+    Returns the text columns that were left alone as labels, with the reason, so that a result can say so.
     """
+    not_series: list[str] = []
     for position, column in enumerate(table.columns):
         heading = _heading_base(column)
         if column == date_col or column in used:
             continue
         if heading is None:
-            names = _unlisted_names_taking_turns(table, position, date_col)
-            if names:
+            arrangement, names, left_alone = _unlisted_text_column(table, position, date_col)
+            if arrangement == "overlap":
                 raise ValueError(
                     f"The column '{column}' holds {names} different values that take turns in time. A forecast describes one "
                     "series. If they are separate products, sites or machines, choose this column as the series column and one "
                     "of its values to forecast. If it only describes the rows, set it aside or remove it."
                 )
+            if arrangement == "sequence":
+                raise ValueError(
+                    f"The column '{column}' holds {names} different values, one after another in time. A forecast describes one "
+                    "series. If they are separate products, sites or machines, choose this column as the series column and one "
+                    "of its values to forecast. If they are phases or versions of the same thing, set it aside or remove it."
+                )
+            if left_alone:
+                not_series.append(f"{column} ({left_alone})")
             continue
         base, rest = heading
         values = table.iloc[:, position].reset_index(drop=True)  # Positions, in case the table repeats an index label.
@@ -226,6 +240,7 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
             f"{repeated.iloc[0]:%Y-%m-%d %H:%M}. A forecast needs one row per period: keep one product, site or asset, "
             "or add up the rows of each period first."
         )
+    return not_series
 
 
 def next_dates(dates: Any, horizon: int) -> pd.DatetimeIndex:
@@ -348,7 +363,7 @@ def engineering_forecast(
     if date_col not in df.columns or target_col not in df.columns:
         raise ValueError("Forecast requires date and target columns.")
     d = usable_rows_of_series(df, date_col, target_col, series_col, series_value)  # The user's own choice of one series, before anything is judged.
-    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
+    left_as_labels = require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
     if len(d) < 8:
         raise ValueError(series_rows_message(8, len(d), series_col, series_value, what="historical observations"))
     if int(horizon) < 1:
@@ -397,6 +412,7 @@ def engineering_forecast(
         "Upper 95%": upper,
     })
     metrics = {
+        **({"Text columns not treated as series": left_as_labels} if left_as_labels else {}),
         "R2 (in-sample)": float(r2_score(train[target_col], fitted)),
         # Backward-compatible aggregate metric expected by existing platform consumers.
         "R2": float(r2_score(train[target_col], fitted)),

@@ -411,7 +411,7 @@ def forecast_series(
     if date_col not in df.columns or target_col not in df.columns:
         raise ValueError("Forecast requires a date column and target column.")
     d = usable_rows_of_series(df, date_col, target_col, series_col, series_value)  # The user's own choice of one series, before anything is judged.
-    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
+    left_as_labels = require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
     if len(d) < 10:
         raise ValueError(series_rows_message(10, len(d), series_col, series_value, purpose=" for time-aware validation"))
     ext = []
@@ -450,6 +450,7 @@ def forecast_series(
         combined["Series name"] = chosen  # The table and its download say which series they describe.
     metrics = {
         "Series": chosen or "The whole table, as one series",
+        **({"Text columns not treated as series": left_as_labels} if left_as_labels else {}),
         "Holdout Observations": int(len(test)),
         "Validation R2": float(r2_score(y_test, test_pred)) if len(np.unique(y_test)) > 1 else 0.0,
         "Validation MAE": float(mean_absolute_error(y_test, test_pred)),
@@ -940,7 +941,7 @@ def render_forecasting_studio(tier: str, username: str) -> None:
         num_rows="dynamic", use_container_width=True, key="forecast_universal_editor",
     )
     numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
-    date_cols = [c for c in df.columns if str(c).lower().find("date") >= 0]
+    date_cols = _time_column_choices(df)
     date_col = st.selectbox("Time column", date_cols or list(df.columns), key="forecast_universal_date")
     target_col = st.selectbox("Forecast KPI", numeric or list(df.columns), key="forecast_universal_target")
     drivers = st.multiselect("Known/assumed external drivers", [c for c in numeric if c != target_col], key="forecast_universal_drivers")
@@ -959,13 +960,18 @@ def render_forecasting_studio(tier: str, username: str) -> None:
         except Exception as exc:
             st.session_state.pop("forecast_universal_result", None)
             st.error(f"Forecast failed safely: {exc}")
-    if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame) and st.session_state.get("forecast_universal_inputs") != inputs:
+    kept_mark = st.session_state.get("forecast_universal_inputs")
+    if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame) and kept_mark is not None and kept_mark != inputs:
         # The table, a column, the horizon or the series changed since this forecast: it describes something else now.
         st.session_state.pop("forecast_universal_result", None)
         st.info("The inputs have changed, so the earlier forecast was removed. Generate it again.")
+    elif isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame) and kept_mark is None:
+        st.info("This forecast was saved before the app recorded what it was made from. Generate it again to be sure it matches the table on screen.")
     if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame):
         forecast_metrics = st.session_state.get("forecast_universal_metrics", {})
         st.caption(f"Forecast of {target_col}: {forecast_metrics.get('Series', 'the whole table, as one series')}.")
+        if forecast_metrics.get("Text columns not treated as series"):
+            st.caption("Text columns taken as labels, not as series: " + "; ".join(forecast_metrics["Text columns not treated as series"]) + ". If one of them names products, sites or machines, choose it above.")
         if forecast_metrics.get("Band"):
             measured = forecast_metrics.get("Held-back Points Inside Band")
             st.caption(forecast_metrics["Band"] + (f" On this series, {measured} held-back points fell inside it." if measured else ""))
@@ -974,11 +980,37 @@ def render_forecasting_studio(tier: str, username: str) -> None:
         _df_download(st.session_state["forecast_universal_result"], "shoir_ie_forecast_evidence.csv")
 
 
+def _time_column_choices(df: pd.DataFrame) -> list[Any]:
+    """Columns that can hold the time of each row: dated columns, headings with "date" or "time", and text that reads as dates.
+
+    A column with no values is left out (an imported table keeps the sample's blank columns), and so are plain numbers,
+    which would read as dates counted from 1970.
+    """
+    found = []
+    for position, column in enumerate(df.columns):
+        values = df.iloc[:, position]
+        if values.notna().sum() == 0:
+            continue
+        named = any(word in str(column).lower() for word in ("date", "time"))
+        if pd.api.types.is_datetime64_any_dtype(values) or named:
+            found.append(column)
+        elif not pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+            parsed = pd.to_datetime(values.dropna().astype(str).head(200), errors="coerce", format="mixed")
+            if parsed.notna().mean() >= 0.9:
+                found.append(column)
+    return found
+
+
 def _forecast_inputs_mark(df: pd.DataFrame, *choices: Any) -> str:
-    """A mark of what a forecast was made from, so that a result is shown only beside the inputs that made it."""
+    """A mark of what a forecast was made from, so that a result is shown only beside the inputs that made it.
+
+    The table is hashed by value with pandas' vectorised hashing: this runs on every rerun, and writing a large table to text is slow.
+    """
     import hashlib
 
-    text = [df.to_csv(index=True), *(repr(c) for c in choices)]
+    from workspace_persistence import _dataframe_content_signature
+
+    text = [_dataframe_content_signature(df), *(repr(c) for c in choices)]
     return hashlib.sha256("\x1f".join(text).encode("utf-8", "replace")).hexdigest()
 
 

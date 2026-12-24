@@ -1151,6 +1151,9 @@ def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     return {
         **base,
         "Potential outliers": outliers,
+        # Series (machines, products, units) with fewer than 8 readings were not compared with anything: say how many.
+        "Series too short to check for outliers": int((machines.value_counts() < 8).sum()) if machines is not None else 0,
+        "Series in the table": int(machines.nunique()) if machines is not None else 1,
         "Duplicate identifier occurrences": duplicate_ids,
         "Constant columns": constants,
         "Review items": review_count,
@@ -1965,6 +1968,10 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
             counts = review_frame["Severity"].value_counts().rename_axis("Severity").reset_index(name="Count")
             st.dataframe(counts, use_container_width=True, hide_index=True)
         st.caption("Potential outliers are flagged for review; Shoir-IE does not delete them automatically.")
+        short = {sheet: p.get("Series too short to check for outliers", 0) for sheet, p in profiles.items() if isinstance(p, dict)}
+        for sheet, count in short.items():
+            if count:
+                st.caption(f"{sheet}: {count} of {profiles[sheet].get('Series in the table', count)} series (machines, products or units) have fewer than 8 readings and were not checked for outliers.")
 
     with tabs[3]:
         field_frame = pd.DataFrame(result.get("field_intelligence", []))
