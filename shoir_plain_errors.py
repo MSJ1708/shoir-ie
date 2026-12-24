@@ -13,6 +13,8 @@ def _raised_by_the_app(error: BaseException) -> bool:
     The kind of an error does not tell: Python and the libraries raise ValueError and KeyError too, and an operation in our
     code (``row["Temp"]``, ``float("x")``) fails with their words. An error that was never raised has no origin: its text counts.
     """
+    if isinstance(error, AssertionError):
+        return False  # A check of the program itself.
     trace = error.__traceback__
     if trace is None:
         return type(error) is not KeyError and (
@@ -33,7 +35,10 @@ def plain_reason(error: BaseException) -> str:
     """
     text = str(error.args[0] if isinstance(error, KeyError) and error.args else error).strip()
     if _raised_by_the_app(error) and text:
+        cause = error.__cause__ or error.__context__
+        if cause is not None and len(str(cause)) >= 8 and str(cause) in text and not _raised_by_the_app(cause):
+            text = text.replace(str(cause), plain_reason(cause))  # Our sentence around the words of a library.
         return text if " " in text or not isinstance(error, KeyError) else f"{text} is missing."
-    if isinstance(error, KeyError) and text and len(text) <= 60 and not any(sign in text for sign in "[](){}"):
+    if isinstance(error, KeyError) and text and len(text) <= 60 and not text.startswith("_") and not any(sign in text for sign in "[](){}:"):
         return f"{text} is missing."  # A column or an entry that the table does not have.
     return f"an unexpected problem ({type(error).__name__}). Check the input and try again. If it stays, tell support what you were doing."

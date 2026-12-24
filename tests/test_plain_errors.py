@@ -41,6 +41,22 @@ def test_who_raised_the_error_decides_and_not_its_kind():
         assert plain_reason(_caught(action)).startswith("an unexpected problem (")
 
 
+def test_our_sentence_around_the_words_of_a_library_keeps_only_ours():
+    from shoir_adoption_engine import evaluate_engineering_function  # Its own errors have no library text in them.
+
+    def read():
+        try:
+            float("abc")
+        except ValueError as error:
+            evaluate_engineering_function(f"READ {error}", [])
+    shown = plain_reason(_caught(read))
+    assert "could not convert" not in shown.lower() and shown.startswith("Unknown engineering function: READ")
+    # A failed check of the program itself, as if it stood in one of the app's files.
+    check = compile("assert False, 'x > 0'", str(Path(__file__).resolve().parents[1] / "shoir_example.py"), "exec")
+    assert "x > 0" not in plain_reason(_caught(lambda: exec(check, {})))
+    assert "_state" not in plain_reason(_caught(lambda: {}["_state"]))
+
+
 def test_a_message_of_a_library_is_not_shown():
     with pytest.raises(json.JSONDecodeError) as caught:
         json.loads("{")

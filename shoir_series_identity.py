@@ -31,6 +31,11 @@ _TIME_WORDS = frozenset("date time timestamp datetime day days weekday week mont
 _YES_NO = frozenset("(blank) true false yes no y n 0 1".split())
 _VERDICTS = _YES_NO | frozenset("pass passed fail failed ok nok not_ok good bad alarm normal fault none reject rejected accept accepted".split())
 _FAULT_WORDS = frozenset("alarm alarms fault faults faulty failure failed fail pass passed defect defects defective reject rejected error errors anomaly warning trip tripped ok nok".split())
+_PLAIN_WORDS = frozenset("status flag flags result results outcome verdict check inspection test quality state is has was any of the in".split())  # Beside a fault word they name nothing.
+_NOT_A_TIME = frozenset("code codes line lane station cell unit machine rig pump id tag no number slot location lot batch name type".split())
+_LOOKS_LIKE_A_TIME = re.compile(
+    r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}([T ].*)?|\d{4}[-/.]\d{1,2}|\d{1,2}[-/.]\d{4}|\d{1,2}:\d{2}(:\d{2})?( ?[ap]m)?|"
+    r"(\d{1,2}[ -])?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[ ,.-]+(\d{1,2},? )?\d{2,4}", re.IGNORECASE)
 _REMARK_WORDS = _FAULT_WORDS | frozenset("remark remarks note notes comment comments observation observations".split())
 _CALENDAR = frozenset(
     "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct "
@@ -171,9 +176,10 @@ def _only_the_calendar(column: Any, values: pd.Series, names: pd.Series, df: pd.
     words = _words(column) - {""}
     if words & _TIME_WORDS and words <= _TIME_WORDS | {"of", "the", "no", "number", "num", "start", "end"}:
         return True
-    if words & {"date", "time", "timestamp", "day", "week", "month"} and not pd.api.types.is_numeric_dtype(values):
-        text = values.dropna().astype(str)
-        if len(text) and pd.to_datetime(text, errors="coerce", format="mixed", dayfirst=True).notna().mean() >= 0.9:
+    if words & {"date", "time", "timestamp", "day", "week", "month"} and not words & _NOT_A_TIME and not pd.api.types.is_numeric_dtype(values):
+        text = values.dropna().astype(str).str.strip()
+        # pandas also reads "M1", "T2" and "10-1" as dates.
+        if len(text) and text.map(lambda t: bool(_LOOKS_LIKE_A_TIME.fullmatch(t))).mean() >= 0.9 and pd.to_datetime(text, errors="coerce", format="mixed", dayfirst=True).notna().mean() >= 0.9:
             return True
     if pd.api.types.is_numeric_dtype(values):
         dates = [df.iloc[:, i] for i in range(df.shape[1]) if pd.api.types.is_datetime64_any_dtype(df.iloc[:, i])]
@@ -181,23 +187,25 @@ def _only_the_calendar(column: Any, values: pd.Series, names: pd.Series, df: pd.
     return {n for n in names.unique() if n != "(blank)"} <= _CALENDAR and (bool(words & _TIME_WORDS) or names.nunique() > 4)
 
 
-def _is_a_mark(column: Any, names: np.ndarray, reading: pd.Series, block: np.ndarray) -> bool:
+def _is_a_mark(column: Any, names: np.ndarray, reading: pd.Series, block: np.ndarray, rows: float = 1.0) -> bool:
     """Whether a column marks a few rows (an alarm, a failed test, a remark) and surely does not name machines.
 
-    At most a tenth of the rows are marked, and the marks are a verdict (pass/fail), a yes/no under a heading that speaks of
-    faults, or text under a heading that speaks of faults or remarks. Text could still name a machine ("Note: Line B"): it is
+    At most a tenth of the rows are marked, and the column holds verdicts (pass/fail) or a yes/no under a heading that speaks of
+    a fault or a check and of nothing else ("Alarm", "Test result", not "Reject lane"), or text under a heading that speaks of
+    faults or remarks. Text could still name a machine ("Note: Line B"): it is
     a mark only for fewer rows than a machine needs to be checked, each of them an outlier among the others. Anything else,
     such as "Line B" or a yes under "Backup pump", is asked about: a second machine that is judged with the first makes its
-    normal readings look like faults and its faults look normal.
+    normal readings look like faults and its faults look normal. ``rows`` is the number of rows that each row stands for in a
+    sample of a large table.
     """
     shares = pd.Series(names).value_counts(normalize=True)
     if len(shares) < 2 or shares.iloc[0] < 0.9:
         return False
     words, kinds = _words(column), set(shares.index)
-    if kinds <= _VERDICTS and (words & _FAULT_WORDS or not kinds <= _YES_NO):
+    if kinds <= _VERDICTS and words - {""} <= _FAULT_WORDS | _PLAIN_WORDS and (words & _FAULT_WORDS or not kinds <= _YES_NO):
         return True
     marked = (names != shares.index[0]) & reading.notna().to_numpy()
-    return bool(words & _REMARK_WORDS) and shares.index[0] == "(blank)" and 0 < marked.sum() < MIN_READINGS and bool(_outside(reading, block)[marked].all())
+    return bool(words & _REMARK_WORDS) and shares.index[0] == "(blank)" and 0 < marked.sum() * rows < MIN_READINGS and bool(_outside(reading, block)[marked].all())
 
 
 def _could_name(df: pd.DataFrame, used: Sequence[Any]) -> list[tuple[Any, np.ndarray, tuple[float, float]]]:
@@ -263,7 +271,7 @@ def unsure_readings(
         medians = readings[apart].groupby(names).median()
         for held_reading in apart:
             shown = "; ".join(f"{spelled.get(k, k)}: about {v:,.4g}" for k, v in list(medians[held_reading].dropna().items())[:3])
-            mark = _is_a_mark(column, names, readings[held_reading], block)
+            mark = _is_a_mark(column, names, readings[held_reading], block, len(df) / len(part))
             (out if not mark else flags if flags is not None else {}).setdefault(held_reading, []).append(f"{column} ({shown})")
     return out
 

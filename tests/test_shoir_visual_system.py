@@ -77,3 +77,10 @@ def test_ribbon_reports_the_real_save_outcome(monkeypatch, status, expected, pro
     render_workspace_status(user="tenant-a", tier="Starter Tier", durable=True, save_status=status)
     assert f">{expected}<" in calls[0]
     assert ('class="system-value warn"' in calls[0]) is problem
+
+
+def test_a_function_that_a_test_page_replaced_comes_back(put_back):
+    original = st.file_uploader
+    with put_back():
+        st.file_uploader = lambda *a, **k: None
+    assert st.file_uploader is original

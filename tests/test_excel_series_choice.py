@@ -424,3 +424,38 @@ def test_text_in_an_otherwise_blank_column_is_a_remark_only_when_nothing_can_be_
     frame.loc[marked, heading] = "Line B"
     split = identify(frame)
     assert (list(split.unsure), list(split.flags)) == ((["Temp"], []) if asked else ([], ["Temp"]))
+
+
+@pytest.mark.parametrize("heading, codes", [
+    ("Day line", ["T1", "T2"]), ("Real time station", ["M1", "M2"]), ("Date code", ["10-1", "10-2"]), ("Date code", ["01-02-03", "01-02-04"]),
+    ("Day shift", ["M1", "M2"]), ("Time group", ["1/2", "1/3"]),
+])
+def test_codes_that_a_library_reads_as_dates_are_asked_about(heading, codes):
+    frame = _levels(codes * 60, {codes[0]: 20, codes[1]: 80}).rename(columns={"Rig": heading})
+    assert list(identify(frame).unsure) == ["Temp"]
+
+
+@pytest.mark.parametrize("heading, few, usual", [("Reject lane", "Yes", "No"), ("Trip unit", 1, 0), ("Fail-safe pump", "Yes", "No"), ("Lane", "Reject", "Good")])
+def test_a_yes_under_a_heading_that_names_equipment_is_asked_about(heading, few, usual):
+    second = np.arange(300) % 12 == 5
+    frame = _levels(np.where(second, "B", "A"), {"A": 60, "B": 80}).rename(columns={"Rig": heading})
+    frame[heading] = [few if s else usual for s in second]
+    assert list(identify(frame).unsure) == ["Temp"]
+
+
+def test_the_rows_with_a_remark_are_counted_in_the_whole_table_and_not_in_a_sample():
+    second = np.arange(20_000) % 1_000 == 7  # 20 rows of the table, about 5 in the sample of 5,000 rows that is looked at.
+    frame = _levels(np.where(second, "B", "A"), {"A": 60, "B": 80}).rename(columns={"Rig": "Remark"})
+    frame["Remark"] = np.where(second, "Line B", None)
+    split = identify(frame)
+    assert list(split.unsure) == ["Temp"] and not split.flags
+
+
+def test_a_machine_three_deviations_away_is_nearly_always_seen():
+    # 30 and 6 readings, 30 other columns. A power test: 40 tables, and 36 are found; a rule that is ten times stricter finds 14.
+    found = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        frame = _levels(["A"] * 30 + ["B"] * 6, {"A": 20, "B": 23}, seed)
+        found += "Temp" in identify(pd.concat([frame, pd.DataFrame(rng.normal(0, 1, (36, 30))).add_prefix("Other ")], axis=1)).unsure
+    assert found >= 30
