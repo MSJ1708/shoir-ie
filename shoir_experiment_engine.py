@@ -476,7 +476,7 @@ def render_experiment_engine(module: str, username: str, protocol: Mapping[str, 
                 st.session_state["experiment_doe_design"] = design
                 st.success(f"Generated {len(design):,} factorial runs ({len(factors)} factors × 2 levels).")
             except Exception as exc:
-                st.error(f"DOE generation failed safely: {exc}")
+                st.error(f"DOE generation failed: {exc}")
 
         if "experiment_doe_design" in st.session_state:
             st.markdown("#### Editable run sheet")
@@ -491,7 +491,7 @@ def render_experiment_engine(module: str, username: str, protocol: Mapping[str, 
                     st.session_state["experiment_factorial_summary"] = summary
                 except Exception as exc:
                     st.session_state.pop("experiment_factorial_effects", None)
-                    st.error(f"Factorial analysis failed safely: {exc}")
+                    st.error(f"Factorial analysis failed: {exc}")
             if "experiment_factorial_effects" in st.session_state:
                 eff = st.session_state["experiment_factorial_effects"]
                 st.caption("A main effect is the change in the mean response from the low level to the high level shown in the table.")
@@ -525,7 +525,7 @@ def render_experiment_engine(module: str, username: str, protocol: Mapping[str, 
                     st.session_state["experiment_mc_result_summary"]=summary
                     st.session_state["experiment_mc_results"]=draws
                     st.success(f"Completed {len(draws):,} uncertainty simulations.")
-                except Exception as exc: st.error(f"Monte Carlo failed safely: {exc}")
+                except Exception as exc: st.error(f"Monte Carlo failed: {exc}")
             if "experiment_mc_result_summary" in st.session_state:
                 st.metric("Mean propagated KPI",f'{st.session_state["experiment_mc_result_summary"]["Mean"]:,.4g}')
                 st.dataframe(pd.DataFrame([st.session_state["experiment_mc_result_summary"]]),use_container_width=True,hide_index=True)
@@ -552,12 +552,12 @@ def render_experiment_engine(module: str, username: str, protocol: Mapping[str, 
                         try:
                             summ,dist=bootstrap_group_effect(source,group_col,metric,a,b,replicates=int(reps),seed=int(boot_seed),confidence=float(conf))
                             st.session_state["experiment_bootstrap_summary"]=summ; st.session_state["experiment_bootstrap_results"]=dist
-                        except Exception as exc: st.error(f"Bootstrap group effect failed safely: {exc}")
+                        except Exception as exc: st.error(f"Bootstrap group effect failed: {exc}")
             if st.button("🔁 Bootstrap Single-Metric CI",use_container_width=True,key="experiment_boot_single_run"):
                 try:
                     summ,dist=bootstrap_statistic(source[metric],statistic="mean",replicates=int(reps),seed=int(boot_seed),confidence=float(conf))
                     st.session_state["experiment_bootstrap_summary"]=summ; st.session_state["experiment_bootstrap_results"]=dist
-                except Exception as exc: st.error(f"Bootstrap failed safely: {exc}")
+                except Exception as exc: st.error(f"Bootstrap failed: {exc}")
             if "experiment_bootstrap_summary" in st.session_state:
                 st.dataframe(pd.DataFrame([st.session_state["experiment_bootstrap_summary"]]),use_container_width=True,hide_index=True)
                 st.plotly_chart(px.histogram(st.session_state["experiment_bootstrap_results"],x=st.session_state["experiment_bootstrap_results"].columns[0],nbins=50,title="Bootstrap Distribution"),use_container_width=True)
@@ -575,14 +575,14 @@ def render_experiment_engine(module: str, username: str, protocol: Mapping[str, 
             if st.button("📊 Summarize Replications",use_container_width=True,key="experiment_rep_summary"):
                 try:
                     st.session_state["experiment_replication_summary"]=replication_summary(source,resp,scenario_col=None if scen=="(none)" else scen,replication_col=None if repl=="(none)" else repl,confidence=float((protocol or {}).get("confidence_level",0.95)))
-                except Exception as exc: st.error(f"Replication summary failed safely: {exc}")
+                except Exception as exc: st.error(f"Replication summary failed: {exc}")
             if "experiment_replication_summary" in st.session_state:
                 st.dataframe(st.session_state["experiment_replication_summary"],use_container_width=True,hide_index=True)
             inputs=[c for c in nums if c!=resp]
             selected_inputs=st.multiselect("Sensitivity drivers",inputs,default=inputs[:min(5,len(inputs))],key="experiment_sensitivity_inputs")
             if st.button("🌪️ Compute Sensitivity",use_container_width=True,key="experiment_sensitivity_run"):
                 try: st.session_state["experiment_sensitivity_results"]=sensitivity_table(source,resp,selected_inputs)
-                except Exception as exc: st.error(f"Sensitivity analysis failed safely: {exc}")
+                except Exception as exc: st.error(f"Sensitivity analysis failed: {exc}")
             if "experiment_sensitivity_results" in st.session_state:
                 sens=st.session_state["experiment_sensitivity_results"]; st.dataframe(sens,use_container_width=True,hide_index=True)
                 if not sens.empty: st.plotly_chart(px.bar(sens.sort_values("Sensitivity"),x="Sensitivity",y="Driver",orientation="h",hover_data=["Direction"],title="Sensitivity Strength"),use_container_width=True)

@@ -68,7 +68,10 @@ def test_excel_studio_profile_flags_duplicate_keys_and_outliers():
     from shoir_excel_studio import profile_dataframe
     profile = profile_dataframe(table)
     assert profile["Duplicate identifier occurrences"] == 1
-    assert profile["Potential outliers"] >= 1
+    # Nine assets with one or two readings each: none is judged against another asset, and the profile says so.
+    assert profile["Potential outliers"] == 0 and profile["Series too short to check for outliers"] == 9
+    one_asset = profile_dataframe(table.assign(**{"Asset ID": "A-1"}))
+    assert one_asset["Potential outliers"] == 1  # Ten readings of one asset: the 100 among the tens is found.
     assert profile["Schema fingerprint"]
     assert profile["Readiness"] in {"READY WITH REVIEW", "REVIEW REQUIRED"}
 

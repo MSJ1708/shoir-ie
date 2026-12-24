@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import math
+import re
 import zipfile
 from itertools import product
 from typing import Any, Mapping, Sequence
@@ -21,7 +22,7 @@ from scipy import stats
 from scipy.optimize import linprog
 import pulp
 
-from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series, series_rows_message, usable_rows_of_series
+from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series, series_rows_message, set_aside_by_user, usable_rows_of_series
 from shoir_optimization import pareto_mask, solve_quadratic_program
 from shoir_safe_export import safe_csv
 
@@ -449,8 +450,10 @@ def forecast_series(
     if chosen:
         combined["Series name"] = chosen  # The table and its download say which series they describe.
     metrics = {
+        "KPI": str(target_col),
         "Series": chosen or "The whole table, as one series",
         **({"Text columns not treated as series": left_as_labels} if left_as_labels else {}),
+        **set_aside_by_user(d, ignore_columns),
         "Holdout Observations": int(len(test)),
         "Validation R2": float(r2_score(y_test, test_pred)) if len(np.unique(y_test)) > 1 else 0.0,
         "Validation MAE": float(mean_absolute_error(y_test, test_pred)),
@@ -760,7 +763,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
                 st.session_state["experiment_engine_results_df"] = pd.DataFrame()
                 st.success(f"Generated {len(design):,} randomized runs.")
             except Exception as exc:
-                st.error(f"DOE generation failed safely: {exc}")
+                st.error(f"DOE generation failed: {exc}")
         design = st.session_state.get("experiment_engine_design_df", pd.DataFrame())
         if isinstance(design, pd.DataFrame) and not design.empty:
             factor_names = factors["Factor"].astype(str).str.strip().replace("", np.nan).dropna().drop_duplicates().tolist()
@@ -795,7 +798,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
                         st.warning(summary["Inference"])
                 except Exception as exc:
                     st.session_state.pop("experiment_engine_effects_df", None)
-                    st.error(f"Factorial analysis failed safely: {exc}")
+                    st.error(f"Factorial analysis failed: {exc}")
         if isinstance(st.session_state.get("experiment_engine_effects_df"), pd.DataFrame):
             st.dataframe(st.session_state["experiment_engine_effects_df"], use_container_width=True, hide_index=True)
             st.json(st.session_state.get("experiment_engine_summary", {}))
@@ -834,7 +837,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
                 st.session_state["experiment_engine_run_id"] = run_id
                 st.success("Monte Carlo uncertainty propagation completed.")
             except Exception as exc:
-                st.error(f"Monte Carlo failed safely: {exc}")
+                st.error(f"Monte Carlo failed: {exc}")
         if st.session_state.get("experiment_engine_mc_summary"):
             st.json(st.session_state["experiment_engine_mc_summary"])
         if isinstance(st.session_state.get("experiment_engine_mc_samples"), pd.DataFrame):
@@ -860,7 +863,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
                 st.session_state["experiment_engine_run_id"] = run_id
                 st.success("Bootstrap confidence interval and effect-size evidence calculated.")
             except Exception as exc:
-                st.error(f"Bootstrap/effect-size analysis failed safely: {exc}")
+                st.error(f"Bootstrap/effect-size analysis failed: {exc}")
         if st.session_state.get("experiment_engine_bootstrap_summary"):
             st.json(st.session_state["experiment_engine_bootstrap_summary"])
         if isinstance(st.session_state.get("experiment_engine_bootstrap_df"), pd.DataFrame):
@@ -889,7 +892,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
                         st.session_state["experiment_engine_run_id"] = run_id
                         st.dataframe(sens, use_container_width=True, hide_index=True)
                     except Exception as exc:
-                        st.error(f"Sensitivity screening failed safely: {exc}")
+                        st.error(f"Sensitivity screening failed: {exc}")
             if isinstance(st.session_state.get("experiment_engine_sensitivity_df"), pd.DataFrame):
                 _df_download(st.session_state["experiment_engine_sensitivity_df"], "shoir_ie_sensitivity.csv")
 
@@ -915,7 +918,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
                     st.dataframe(summary_df, use_container_width=True, hide_index=True)
                     st.json(summary)
                 except Exception as exc:
-                    st.error(f"Replication summary failed safely: {exc}")
+                    st.error(f"Replication summary failed: {exc}")
             if isinstance(st.session_state.get("experiment_engine_replication_df"), pd.DataFrame):
                 _df_download(st.session_state["experiment_engine_replication_df"], "shoir_ie_replication_summary.csv")
 
@@ -942,7 +945,9 @@ def render_forecasting_studio(tier: str, username: str) -> None:
     )
     numeric = [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
     date_cols = _time_column_choices(df)
-    date_col = st.selectbox("Time column", date_cols or list(df.columns), key="forecast_universal_date")
+    if not date_cols:
+        st.warning("The table has no column of dates, so nothing can be forecast. Add a column with the date of each row, for example 2026-01-31.")
+    date_col = st.selectbox("Time column", date_cols, key="forecast_universal_date")
     target_col = st.selectbox("Forecast KPI", numeric or list(df.columns), key="forecast_universal_target")
     drivers = st.multiselect("Known/assumed external drivers", [c for c in numeric if c != target_col], key="forecast_universal_drivers")
     from shoir_series_choice import choose_forecast_series
@@ -959,7 +964,7 @@ def render_forecasting_studio(tier: str, username: str) -> None:
             st.success(f"Forecast generated for {target_col}" + (f" ({series.describe()})." if series.column else "."))
         except Exception as exc:
             st.session_state.pop("forecast_universal_result", None)
-            st.error(f"Forecast failed safely: {exc}")
+            st.error(f"Forecast failed: {exc}")
     kept_mark = st.session_state.get("forecast_universal_inputs")
     if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame) and kept_mark is not None and kept_mark != inputs:
         # The table, a column, the horizon or the series changed since this forecast: it describes something else now.
@@ -969,7 +974,12 @@ def render_forecasting_studio(tier: str, username: str) -> None:
         st.info("This forecast was saved before the app recorded what it was made from. Generate it again to be sure it matches the table on screen.")
     if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame):
         forecast_metrics = st.session_state.get("forecast_universal_metrics", {})
-        st.caption(f"Forecast of {target_col}: {forecast_metrics.get('Series', 'the whole table, as one series')}.")
+        if kept_mark is not None:
+            st.caption(f"Forecast of {target_col}: {forecast_metrics.get('Series', 'the whole table, as one series')}.")
+        else:
+            st.caption(_older_forecast_label(forecast_metrics))
+        if forecast_metrics.get("Columns set aside by you"):
+            st.caption(f"Columns set aside by you: {', '.join(forecast_metrics['Columns set aside by you'])}. Their values were not checked for separate series.")
         if forecast_metrics.get("Text columns not treated as series"):
             st.caption("Text columns taken as labels, not as series: " + "; ".join(forecast_metrics["Text columns not treated as series"]) + ". If one of them names products, sites or machines, choose it above.")
         if forecast_metrics.get("Band"):
@@ -980,25 +990,39 @@ def render_forecasting_studio(tier: str, username: str) -> None:
         _df_download(st.session_state["forecast_universal_result"], "shoir_ie_forecast_evidence.csv")
 
 
-def _time_column_choices(df: pd.DataFrame) -> list[Any]:
-    """Columns that can hold the time of each row: dated columns, headings with "date" or "time", and text that reads as dates.
+def _older_forecast_label(metrics: Mapping[str, Any]) -> str:
+    """What a forecast without recorded inputs was made for: only what the result itself says, never the selection on screen."""
+    known = [f"{name}: {metrics[name]}" for name in ("KPI", "Series") if metrics.get(name)]
+    if len(known) == 2:
+        return f"This forecast was made for {', '.join(known)}."
+    if known:
+        return f"This forecast was made for {known[0]}. The {'series' if metrics.get('KPI') else 'KPI'} it was made for was not recorded."
+    return "This forecast has no label. The KPI and the series it was made for were not recorded."
 
-    A column with no values is left out (an imported table keeps the sample's blank columns), and so are plain numbers,
-    which would read as dates counted from 1970.
+
+def _time_column_choices(df: pd.DataFrame) -> list[Any]:
+    """Columns that can hold the time of each row, the surest first: real dates, then headings with the word "date", "time",
+    "timestamp", "datetime" or "period", then text of which nine in ten filled cells read as dates.
+
+    Number and True/False columns are never offered, whatever their heading: "Lead Time" is a measurement, and plain numbers
+    would read as dates counted from 1970. A column with no values is left out (an imported table keeps the sample's blank columns).
     """
-    found = []
+    dated, named, readable = [], [], []
     for position, column in enumerate(df.columns):
-        values = df.iloc[:, position]
-        if values.notna().sum() == 0:
+        values = df.iloc[:, position].dropna()
+        if values.empty or pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
             continue
-        named = any(word in str(column).lower() for word in ("date", "time"))
-        if pd.api.types.is_datetime64_any_dtype(values) or named:
-            found.append(column)
-        elif not pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
-            parsed = pd.to_datetime(values.dropna().astype(str).head(200), errors="coerce", format="mixed")
-            if parsed.notna().mean() >= 0.9:
-                found.append(column)
-    return found
+        spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column))  # "OrderDate" is "Order Date".
+        if pd.api.types.is_datetime64_any_dtype(values):
+            dated.append(column)
+        elif {"date", "time", "timestamp", "datetime", "period"} & set(re.split(r"[^a-z]+", spaced.lower())):
+            named.append(column)
+        else:
+            cells = values.astype(str).value_counts()  # Each different text is read once.
+            parsed = pd.to_datetime(pd.Series(cells.index, dtype=object), errors="coerce", format="mixed", utc=True).notna().to_numpy()
+            if cells.to_numpy()[parsed].sum() * 10 >= len(values) * 9:
+                readable.append(column)
+    return dated + named + readable
 
 
 def _forecast_inputs_mark(df: pd.DataFrame, *choices: Any) -> str:
@@ -1052,7 +1076,7 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 st.success(f"{summary['Method']} solved successfully.")
             except Exception as exc:
                 st.session_state.pop("optimization_solution_df", None)
-                st.error(f"Optimization failed safely: {exc}")
+                st.error(f"Optimization failed: {exc}")
         if isinstance(st.session_state.get("optimization_solution_df"), pd.DataFrame):
             st.dataframe(st.session_state["optimization_solution_df"], use_container_width=True, hide_index=True)
             st.json(st.session_state.get("optimization_solution_summary", {}))
@@ -1088,7 +1112,7 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 (st.success if summary["Proven optimal"] else st.warning)(summary["Optimality"])
             except Exception as exc:
                 st.session_state.pop("optimization_nonlinear_solution_df", None)
-                st.error(f"Nonlinear optimization failed safely: {exc}")
+                st.error(f"Nonlinear optimization failed: {exc}")
         if isinstance(st.session_state.get("optimization_nonlinear_solution_df"), pd.DataFrame):
             st.dataframe(st.session_state["optimization_nonlinear_solution_df"], use_container_width=True, hide_index=True)
             st.json(st.session_state.get("optimization_nonlinear_summary", {}))
@@ -1122,7 +1146,7 @@ def render_optimization_studio(tier: str, username: str) -> None:
                         st.warning(f"{pareto.attrs['incomplete_rows']} candidate(s) left out: an objective value is missing.")
                 except Exception as exc:
                     st.session_state.pop("optimization_pareto_df", None)
-                    st.error(f"Pareto analysis failed safely: {exc}")
+                    st.error(f"Pareto analysis failed: {exc}")
             if isinstance(st.session_state.get("optimization_pareto_df"), pd.DataFrame):
                 st.dataframe(st.session_state["optimization_pareto_df"], use_container_width=True, hide_index=True)
 
@@ -1151,7 +1175,7 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 st.session_state["optimization_robust_scored_df"] = scored
                 st.success("Expected and worst-state decision evidence generated.")
             except Exception as exc:
-                st.error(f"Robust/stochastic analysis failed safely: {exc}")
+                st.error(f"Robust/stochastic analysis failed: {exc}")
         if isinstance(st.session_state.get("optimization_stochastic_summary_df"), pd.DataFrame):
             st.dataframe(st.session_state["optimization_stochastic_summary_df"], use_container_width=True, hide_index=True)
         if isinstance(st.session_state.get("optimization_robust_scored_df"), pd.DataFrame):
@@ -1314,7 +1338,7 @@ def render_decision_center_studio(tier: str, username: str) -> None:
                 except (json.JSONDecodeError, ValueError, PermissionError) as exc:
                     st.error(f"Outcome evidence could not be recorded: {exc}")
                 except Exception as exc:
-                    st.error(f"Outcome persistence failed safely: {type(exc).__name__}: {exc}")
+                    st.error(f"Outcome persistence failed: {exc}")
 
         from industrial_experience import decision_to_value_frame
         value_frame = decision_to_value_frame(owner=username, decision_id=decision_id)

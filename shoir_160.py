@@ -1041,7 +1041,7 @@ def render_160_command_center(username: str,tier: str) -> None:
                 df=pd.read_excel(io.BytesIO(raw)) if uploaded.name.lower().endswith(("xlsx","xls")) else pd.read_csv(io.BytesIO(raw))
                 source_label=uploaded.name
             except Exception as exc:
-                st.error(f"Import failed safely: {exc}"); df=pd.DataFrame(); source_label=uploaded.name
+                st.error(f"Import failed: {exc}"); df=pd.DataFrame(); source_label=uploaded.name
         if not df.empty:
             prof=profile_dataset(df); contract=dataset_contract(df,source_label)
             p1,p2,p3,p4=st.columns(4)
@@ -1190,7 +1190,7 @@ def render_160_command_center(username: str,tier: str) -> None:
                 note=st.text_input("Transition note",value="Evidence reviewed.",key="os160_dec_note")
                 if st.button("↪ Transition decision",key="os160_transition"):
                     try: transition_os_decision(did,username,next_state,note); st.success(f"{did} → {next_state}"); st.rerun()
-                    except Exception as exc: st.error(f"Transition failed safely: {exc}")
+                    except Exception as exc: st.error(f"Transition failed: {exc}")
                 if st.button("💬 Add implementation note",key="os160_comment"):
                     add_os_comment(None,did,username,"Implementation verification scheduled after baseline comparison."); st.success("Implementation note stored.")
         with d2:

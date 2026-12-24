@@ -369,7 +369,7 @@ def _data_lab(username: str) -> None:
         try:
             df = pd.read_csv(upload)
         except Exception as exc:
-            st.error(f"Could not read this CSV safely: {exc}")
+            st.error(f"Could not read this CSV file: {exc}")
             return
     else:
         df = pd.DataFrame({

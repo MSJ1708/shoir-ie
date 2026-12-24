@@ -14,14 +14,16 @@ import json
 import re
 import zipfile
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 from itertools import islice
 
-from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name, series_label
+from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
+from shoir_series_choice import series_candidates
+from shoir_series_identity import SheetSeries, choice_notes, identify, preview as series_preview, unsure_readings
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -1038,8 +1040,13 @@ def _schema_fingerprint(df: pd.DataFrame) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16].upper()
 
 
-def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
+SERIES_NOT_IDENTIFIED = "Series not identified"
+
+
+def _quality_review_register(df: pd.DataFrame, sheet: str, split: SheetSeries | None = None) -> list[dict[str, Any]]:
+    """What to review in a sheet. ``split`` says how its rows divide into machines, products or units; without it, the headings do."""
     issues: list[dict[str, Any]] = []
+    split = split if split is not None else identify(df)
     rows = len(df)
     duplicates = int(duplicated_rows(df).sum()) if rows else 0
     if duplicates:
@@ -1049,13 +1056,19 @@ def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
             "Evidence": f"{duplicates:,} exact duplicate row(s).",
             "Recommended action": "Confirm whether repeats are genuine events or accidental duplicates.",
         })
-    machines = series_label(df)
+    machines = split.label
+    if split.dropped:
+        issues.append({
+            "Severity": "High", "Sheet": sheet, "Field": ", ".join(map(str, split.dropped)), "Issue": "Series choice no longer fits",
+            "Evidence": "The column chosen to name the machines, products or units is not in the sheet any more, so the choice is not used.",
+            "Recommended action": "Choose again under 'Machines, products and units'.",
+        })
     for col in df.columns:
         series = df[col]
         missing = int(series.isna().sum())
         missing_pct = float(series.isna().mean() * 100) if rows else 100.0
         role = _column_role(str(col), series)
-        outliers = _potential_outlier_count(series, machines)
+        outliers = 0 if col in split.unsure else _potential_outlier_count(series, machines)
         duplicate_ids = 0
         if role == "Identifier":
             duplicate_ids = int(series.dropna().astype("string").duplicated().sum())
@@ -1083,6 +1096,8 @@ def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
                 "Issue": "Potential statistical outliers", "Evidence": f"{outliers:,} value(s) outside the 1.5×IQR fence.",
                 "Recommended action": "Review the records; do not delete automatically.",
             })
+        if col in split.unsure:
+            issues.append(_series_not_identified(sheet, col, split))
         if series.nunique(dropna=True) <= 1 and len(series) >= 3:
             issues.append({
                 "Severity": "Low", "Sheet": sheet, "Field": str(col),
@@ -1117,21 +1132,47 @@ def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
     return issues
 
 
-def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
+def _series_too_short(df: pd.DataFrame, machines: pd.Series | None) -> int:
+    """How many series (machines, products, units) had fewer than 8 numeric readings in a column, and so were not compared
+    with anything: the largest number over the numeric columns. Rows without a reading do not count as readings."""
+    if machines is None:
+        return 0
+    most = 0
+    for position, col in enumerate(df.columns):
+        series = df.iloc[:, position]
+        if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+            continue
+        if is_identifier_heading(col) or is_series_column(col, series):
+            continue  # Codes are not readings.
+        most = max(most, int((series.notna().groupby(machines.to_numpy()).sum() < 8).sum()))
+    return most
+
+
+def _series_not_identified(sheet: str, col: Any, split: SheetSeries) -> dict[str, Any]:
+    return {
+        "Severity": "High", "Sheet": sheet, "Field": str(col), "Issue": SERIES_NOT_IDENTIFIED,
+        "Evidence": f"The readings differ by {'; '.join(split.unsure[col])}. It is not known whether that column names machines, products or units, so the outliers of {col} were not checked.",
+        "Recommended action": "Under 'Machines, products and units', choose the column that names them, or say that the sheet is one series.",
+    }
+
+
+def _enhanced_profile_dataframe(df: pd.DataFrame, split: SheetSeries | None = None) -> dict[str, Any]:
+    split = split if split is not None else identify(df)
     base = _BASE_PROFILE_DATAFRAME(df)
     rows = int(len(df))
     duplicate_ids = 0
     outliers = 0
     constants = 0
-    machines = series_label(df)
+    machines = split.label
+    too_short = _series_too_short(df, machines)
     for col in df.columns:
         role = _column_role(str(col), df[col])
         if role == "Identifier":
             duplicate_ids += int(df[col].dropna().astype("string").duplicated().sum())
-        outliers += _potential_outlier_count(df[col], machines)
+        outliers += 0 if col in split.unsure else _potential_outlier_count(df[col], machines)
         if len(df) >= 3 and int(df[col].nunique(dropna=True)) <= 1:
             constants += 1
-    review_count = len(_quality_review_register(df, "_profile"))
+    review_count = len(_quality_review_register(df, "_profile", split))
     missing_pct = float(base.get("Missing %", 0.0))
     duplicate_ratio = float(base.get("Duplicate rows", 0)) / max(1, rows) * 100
     duplicate_id_ratio = duplicate_ids / max(1, rows) * 100
@@ -1151,9 +1192,10 @@ def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     return {
         **base,
         "Potential outliers": outliers,
-        # Series (machines, products, units) with fewer than 8 readings were not compared with anything: say how many.
-        "Series too short to check for outliers": int((machines.value_counts() < 8).sum()) if machines is not None else 0,
+        "Series too short to check for outliers": too_short,
         "Series in the table": int(machines.nunique()) if machines is not None else 1,
+        "Compared as": split.describe(),
+        "Fields not checked for outliers (series not identified)": len(split.unsure),
         "Duplicate identifier occurrences": duplicate_ids,
         "Constant columns": constants,
         "Review items": review_count,
@@ -1163,9 +1205,10 @@ def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def _field_intelligence_rows(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
+def _field_intelligence_rows(df: pd.DataFrame, sheet: str, split: SheetSeries | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    machines = series_label(df)
+    split = split if split is not None else identify(df)
+    machines = split.label
     for col in df.columns:
         series = df[col]
         role = _column_role(str(col), series)
@@ -1173,12 +1216,14 @@ def _field_intelligence_rows(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
         missing = int(series.isna().sum())
         examples = " | ".join(str(x) for x in series.dropna().head(3).tolist())[:180]
         unique = int(series.nunique(dropna=True))
-        outliers = _potential_outlier_count(series, machines)
+        outliers = None if col in split.unsure else _potential_outlier_count(series, machines)  # Blank: not checked.
         action = "Use as analysis field"
         if role == "Identifier":
             action = "Protect as key / join candidate"
         elif missing:
             action = "Review missing values"
+        elif outliers is None:
+            action = "Say which column names the series"
         elif outliers:
             action = "Review potential outliers"
         elif series.nunique(dropna=True) <= 1:
@@ -1971,7 +2016,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
         short = {sheet: p.get("Series too short to check for outliers", 0) for sheet, p in profiles.items() if isinstance(p, dict)}
         for sheet, count in short.items():
             if count:
-                st.caption(f"{sheet}: {count} of {profiles[sheet].get('Series in the table', count)} series (machines, products or units) have fewer than 8 readings and were not checked for outliers.")
+                st.caption(f"{sheet}: up to {count} of {profiles[sheet].get('Series in the table', count)} series (machines, products or units) have fewer than 8 numeric readings in a column and were not checked for outliers there.")
 
     with tabs[3]:
         field_frame = pd.DataFrame(result.get("field_intelligence", []))
@@ -2802,11 +2847,12 @@ def _definitive_process_uploaded_workbook(
             table.columns = headers
             table = table.dropna(axis=1, how="all").dropna(axis=0, how="all")
         cleaned_df, audit = _final_clean_dataframe(table)
+        split = identify(cleaned_df)
         cleaned[source_name] = cleaned_df
         audits[source_name] = [{"Action": "Detect table header", "Details": f"Detected source header row {header_row + 1}."}] + audit
-        profiles[source_name] = _enhanced_profile_dataframe(cleaned_df)
-        fields.extend(_field_intelligence_rows(cleaned_df, source_name))
-        reviews.extend(_quality_review_register(cleaned_df, source_name))
+        profiles[source_name] = _enhanced_profile_dataframe(cleaned_df, split)
+        fields.extend(_field_intelligence_rows(cleaned_df, source_name, split))
+        reviews.extend(_quality_review_register(cleaned_df, source_name, split))
         before_after.append({
             "Sheet": source_name,
             "Source rows": int(len(table)),
@@ -2940,7 +2986,7 @@ def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
     result["formula_quality"] = _formula_quality_inventory(result.get("formula_inventory", []))
     result["data_contract"] = _data_contract(result["cleaned_sheets"], result.get("field_intelligence", []))
     result["review_register"] = [
-        issue for sheet, frame in result["cleaned_sheets"].items() for issue in _quality_review_register(frame, sheet)
+        issue for sheet, frame in result["cleaned_sheets"].items() for issue in _quality_review_register(frame, sheet, _sheet_split(result, sheet, frame))
     ]
     for meta in result.get("source_metadata", []):
         blocks = int(meta.get("Detected table blocks", 1) or 1)
@@ -3189,7 +3235,7 @@ def _excel_duplicate_intelligence(df: pd.DataFrame, sheet: str) -> list[dict[str
 EXTENDED_REVIEW_MAX_SERIES = 200
 
 
-def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
+def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str, split: SheetSeries | None = None) -> list[dict[str, Any]]:
     """Outlier review of each numeric column, one series at a time.
 
     The rows of different machines, products or units are never compared with each other: a value that is ordinary for
@@ -3198,7 +3244,8 @@ def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str) -> list[dict[
     reviewed only the first of them.
     """
     findings: list[dict[str, Any]] = []
-    label = series_label(df)
+    split = split if split is not None else identify(df)
+    label = split.label
     unassessed: list[str] = []  # Columns that were not tested, because they look like machine or product codes.
     too_short = 0  # The most series that a field had to leave out for lack of readings.
     for position, col in enumerate(df.columns):
@@ -3208,6 +3255,9 @@ def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str) -> list[dict[
         if is_identifier_heading(col) or is_series_column(col, series):
             if not is_identifier_heading(col) and is_unclear_name(col):
                 unassessed.append(str(col))
+            continue
+        if col in split.unsure:
+            findings.append(_series_not_identified(sheet, col, split))
             continue
         total = 1 if label is None else int(label.nunique())
         left_out = 0
@@ -3301,14 +3351,15 @@ def _excel_engineering_limits(df: pd.DataFrame, sheet: str, limits: dict[str, An
 
 def _excel_profile_enrichment(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
     rows = []
-    for col in df.columns:
+    kinds = [row.get("Type", "Text") for row in _field_intelligence_rows(df, sheet, SheetSeries())]  # Only the types are used here.
+    for position, col in enumerate(df.columns):
         series = df[col]
         non_null = series.dropna()
         row = {
             "Sheet": sheet,
             "Field": str(col),
             "Role": _column_role(str(col), series),
-            "Type": _field_intelligence_rows(df, sheet)[list(df.columns).index(col)].get("Type", "Text"),
+            "Type": kinds[position],
             "Cardinality": int(series.nunique(dropna=True)),
             "Cardinality %": round(float(series.nunique(dropna=True) / max(1, len(series)) * 100), 2),
             "Missing %": round(float(series.isna().mean() * 100), 2),
@@ -3700,15 +3751,86 @@ def _excel_report_save(saved: bool, done: str) -> None:
         st.warning(f"{done} This is not saved yet. The line under the page header says why.")
 
 
+def _sheet_split(result: dict[str, Any], sheet: str, df: pd.DataFrame) -> SheetSeries:
+    """How a sheet divides into machines, products or units: by the user's choice when there is one, else by its headings."""
+    return identify(df, (result.get("series_choice") or {}).get(sheet))
+
+
+def _excel_set_series(result: dict[str, Any], sheet: str, columns: Sequence[Any]) -> None:
+    """Record which columns name the series of a sheet (none: the sheet is one series), and check the sheet again by them."""
+    frame = result["cleaned_sheets"][sheet]
+    result.setdefault("series_choice", {})[sheet] = list(columns)
+    split = _sheet_split(result, sheet, frame)
+    result.setdefault("profiles", {})[sheet] = _enhanced_profile_dataframe(frame, split)
+    result["field_intelligence"] = [r for r in result.get("field_intelligence", []) if r.get("Sheet") != sheet] + _field_intelligence_rows(frame, sheet, split)
+    _excel_refresh_governance(result)
+    result["lineage_manifest"] = _excel_build_lineage_manifest(result)
+    _rebuild_excel_result(result)
+
+
+def _excel_series_panel(result: dict[str, Any], username: str) -> None:
+    """Which column names the machines, products or units of a sheet, the groups that makes, and what is not checked until it is known."""
+    import streamlit as st
+
+    sheets = {name: frame for name, frame in result.get("cleaned_sheets", {}).items() if isinstance(frame, pd.DataFrame) and len(frame)}
+    if not sheets:
+        return
+    kept = result.get("series_split") or {}
+    splits = {name: kept.get(name) or _sheet_split(result, name, frame).summary() for name, frame in sheets.items()}
+    waiting = [name for name, split in splits.items() if split["unsure"] or split["dropped"]]
+    tag = str(result.get("signature", ""))[:12]
+    with st.expander("Machines, products and units: which readings are compared with each other", expanded=bool(waiting)):
+        st.caption("A reading is compared only with readings of the same machine, product or unit. Choose the column that names them; the groups are shown before anything is checked.")
+        names = list(sheets)
+        sheet = names[0]
+        if len(names) > 1:
+            sheet = st.selectbox("Sheet", names, index=names.index(waiting[0]) if waiting else 0, key=f"excel_series_sheet_{tag}")
+        frame, split = sheets[sheet], splits[sheet]
+        st.markdown(f"**{sheet}** is compared as: {split['text']}.")
+        if split["dropped"]:
+            st.warning(f"The column you chose ({', '.join(map(str, split['dropped']))}) is not in this sheet any more, so the choice is not used. Choose again.")
+        for reading, reasons in list(split["unsure"].items())[:5]:
+            st.warning(f"{reading}: the readings differ by {'; '.join(reasons)}. Its outliers are not checked until you say what that column is.")
+        if len(split["unsure"]) > 5:
+            st.warning(f"{len(split['unsure']) - 5:,} more columns of readings are not checked for the same reason.")
+        options = [c for c in dict.fromkeys([*split["columns"], *series_candidates(frame)]) if c in frame.columns]
+        mark = hashlib.sha1("\x1f".join([sheet, *map(str, options)]).encode("utf-8", "replace")).hexdigest()[:10]
+        picked = st.multiselect(
+            "Columns that name the machine, product or unit", options, default=[c for c in split["columns"] if c in options],
+            key=f"excel_series_by_{tag}_{mark}", format_func=str, help="Leave it empty if the whole sheet is one series.",
+        )
+        groups = series_preview(frame, picked)
+        st.markdown(f"Preview: {len(groups):,} group(s)" + (f" by {', '.join(map(str, picked))}" if picked else ", the whole sheet"))
+        st.dataframe(groups.head(100), use_container_width=True, hide_index=True)
+        for note in choice_notes(frame, picked):
+            st.caption(note)
+        still = unsure_readings(frame, picked, None if not picked else identify(frame, picked).label)
+        if picked and still:
+            st.caption("Within these groups the readings still differ by another column: " + "; ".join(f"{r} by {', '.join(w)}" for r, w in list(still.items())[:3]) + ". Add that column if it names something separate.")
+        if split["decided"] and list(picked) == list(split["columns"]):
+            st.success("This choice is in use.")
+        elif st.button(
+            f"Compare each {' and '.join(map(str, picked))} on its own" if picked else "The whole sheet is one series",
+            key=f"excel_series_apply_{tag}_{mark}", type="primary",
+        ):
+            with st.spinner("Checking the sheet again…"):
+                _excel_set_series(result, sheet, picked)
+            st.session_state["excel_studio_result"] = result
+            _excel_persist_result(username, result)
+            st.rerun()
+
+
 def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
     cleaned = result.get("cleaned_sheets", {})
+    splits = {sheet: _sheet_split(result, sheet, df) for sheet, df in cleaned.items()}
+    result["series_split"] = {sheet: split.summary() for sheet, split in splits.items()}
     result["validation_rules"] = result.get("validation_rules") or _EXCEL_DEFAULT_RULES
     result["engineering_limits"] = result.get("engineering_limits") or {}
     result["field_profile"] = [row for sheet, df in cleaned.items() for row in _excel_profile_enrichment(df, sheet)]
     result["missingness_patterns"] = [row for sheet, df in cleaned.items() for row in _excel_missingness_patterns(df, sheet)]
     result["duplicate_intelligence"] = [item for sheet, df in cleaned.items() for item in _excel_duplicate_intelligence(df, sheet)]
     result["duplicate_candidates"] = [item for sheet, frame in cleaned.items() for item in _normalised_duplicate_candidates(frame, sheet)]
-    result["extended_outliers"] = [item for sheet, df in cleaned.items() for item in _excel_extended_outlier_findings(df, sheet)]
+    result["extended_outliers"] = [item for sheet, df in cleaned.items() for item in _excel_extended_outlier_findings(df, sheet, splits[sheet])]
     result["engineering_limit_findings"] = [item for sheet, df in cleaned.items() for item in _excel_engineering_limits(df, sheet, result["engineering_limits"])]
     result["semantic_mapping"] = [item for sheet, df in cleaned.items() for item in _excel_semantic_mapping(df)]
     result["validation_results"] = [
@@ -3740,7 +3862,7 @@ def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
     result["data_contract"] = _data_contract(cleaned, result.get("field_intelligence", []))
     base_reviews = [
         issue for sheet, frame in cleaned.items()
-        for issue in _quality_review_register(frame, sheet)
+        for issue in _quality_review_register(frame, sheet, splits[sheet])
     ]
     for meta in result.get("source_metadata", []):
         blocks = int(meta.get("Detected table blocks", 1) or 1)
@@ -3766,7 +3888,8 @@ def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
             "Recommended action": item["Action"],
         })
     for issue in result["extended_outliers"] + result["engineering_limit_findings"]:
-        base_reviews.append(issue)
+        if issue.get("Issue") != SERIES_NOT_IDENTIFIED:  # The register has it already.
+            base_reviews.append(issue)
     for item in result.get("privacy_scan", []):
         base_reviews.append({
             "Severity": "High",
@@ -4190,7 +4313,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 st.success("Remediation applied and governance metrics refreshed.")
                 st.rerun()
         except Exception as exc:
-            st.error(f"Remediation preview failed safely: {exc}")
+            st.error(f"Remediation preview failed: {exc}")
     with tabs[5]:
         st.subheader("Universal visualization")
         frames = result.get("table_datasets", {}) or cleaned
@@ -4327,7 +4450,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 if not persisted:
                     st.info("Dataset is active in this session. Durable workspace persistence is not currently available.")
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         st.stop()
 
     cleaned = result.get("cleaned_sheets", {})
@@ -4343,6 +4466,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
     cards[3].metric("Review", len(review))
     cards[4].metric("High priority", high)
     cards[5].metric("Validation fails", len(failures))
+    _excel_series_panel(result, username)
 
     # Always expose verified downloads above the tabbed workflow. This keeps
     # export reachable even when a user never opens the Version & Export tab.
@@ -4370,7 +4494,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
         )
         ex3.caption(f"Verified XLSX: {len(result['xlsx'])/1024:.1f} KB · bundle: {len(result['bundle'])/1024:.1f} KB")
     except Exception as exc:
-        st.error(f"Export preparation failed safely: {type(exc).__name__}: {exc}")
+        st.error(f"Export preparation failed: {exc}")
 
     chosen_key = st.session_state.get("excel_studio_active_dataset")
     if chosen_key not in frames:
@@ -4436,6 +4560,8 @@ def _excel_render_v2(tier: str, username: str) -> None:
             st.markdown("#### Duplicate intelligence")
             st.dataframe(pd.DataFrame(result.get("duplicate_intelligence", [])), use_container_width=True, hide_index=True)
             st.markdown("#### Outlier intelligence")
+            for name, split in (result.get("series_split") or {}).items():
+                st.caption(f"{name}: compared as {split['text']}." + (f" Not checked: {', '.join(map(str, split['unsure']))}." if split["unsure"] else ""))
             st.dataframe(pd.DataFrame(result.get("extended_outliers", [])), use_container_width=True, hide_index=True)
         with st.expander("Quality rules", expanded=False):
             rule_frame = pd.DataFrame(result.get("validation_rules", _EXCEL_DEFAULT_RULES))

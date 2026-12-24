@@ -24,7 +24,8 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from shoir_enterprise_ops import ANOMALY_MIN_READINGS, robust_z_scores, series_label
+from shoir_enterprise_ops import ANOMALY_MIN_READINGS, robust_z_scores
+from shoir_series_identity import SheetSeries, choose_split, identify
 from shoir_table_checks import duplicated_rows
 from shoir_records import connect_records
 
@@ -326,12 +327,13 @@ def replay_twin_frame() -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def detect_twin_anomalies(df: pd.DataFrame, z_threshold: float = 3.0) -> pd.DataFrame:
+def detect_twin_anomalies(df: pd.DataFrame, z_threshold: float = 3.0, split: SheetSeries | None = None) -> pd.DataFrame:
     """Flag statistical anomalies without claiming machine-failure diagnosis.
 
     Each asset is compared only with its own readings of the same metric. A reading is flagged when its ordinary or its
     robust z-score reaches the threshold. A missing reading, or a series with fewer than ``ANOMALY_MIN_READINGS``
-    readings, is named as such and never called normal.
+    readings, is named as such and never called normal. ``split`` is the user's decision on what separates the assets;
+    without it the headings decide, and readings that another column holds apart are not judged.
     """
     if not isinstance(df, pd.DataFrame) or df.empty or "Value" not in df.columns:
         return pd.DataFrame()
@@ -342,7 +344,8 @@ def detect_twin_anomalies(df: pd.DataFrame, z_threshold: float = 3.0) -> pd.Data
     out["Value"] = pd.to_numeric(out["Value"], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
     if "Metric" not in out.columns:
         out["Metric"] = "Value"
-    label = series_label(out, exclude=["Value"])
+    split = split if split is not None else identify(out, reading="Value")
+    label = split.label
     series = out["Value"].groupby(label if label is not None else np.zeros(len(out)))
     out["Readings"] = series.transform("count").astype(int)
     out["Mean"] = series.transform("mean")
@@ -353,10 +356,11 @@ def detect_twin_anomalies(df: pd.DataFrame, z_threshold: float = 3.0) -> pd.Data
     out["Alert"] = np.select(
         [
             out["Value"].isna(),
+            np.full(len(out), "Value" in split.unsure),
             out["Readings"] < ANOMALY_MIN_READINGS,
             (out["Z-Score"].abs() >= threshold) | (out["Robust Z-Score"].abs() >= threshold),
         ],
-        ["No reading", "Not enough readings", "Investigate"],
+        ["No reading", "Series not identified", "Not enough readings", "Investigate"],
         default="Normal",
     )
     return out
@@ -507,7 +511,7 @@ def render_knowledge_layer(username: str) -> None:
             record_workspace_artifact("knowledge", upload.name, username, {"sha256": meta["sha256"], "linked_modules": linked})
             st.success("Knowledge document linked to the workspace.")
         except Exception as exc:
-            st.error(f"Knowledge import failed safely: {exc}")
+            st.error(f"Knowledge import failed: {exc}")
     docs = st.session_state.get("knowledge_documents", [])
     if docs:
         st.dataframe(pd.DataFrame([{k:d.get(k) for k in ["title","extension","bytes","sha256","captured_at","linked_modules"]} for d in docs]), use_container_width=True, hide_index=True)
@@ -565,28 +569,31 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                 else:
                     st.dataframe(twin.head(100), use_container_width=True, hide_index=True)
                     z_threshold = st.number_input("Anomaly alert z-score threshold", 1.0, 6.0, 3.0, 0.1, key=f"twin_z_threshold_{hash(module)&0xffff:04x}")
-                    anomalies = detect_twin_anomalies(twin, z_threshold)
+                    split = choose_split(twin, f"twin_series_{hash(module)&0xffff:04x}", reading="Value")
+                    anomalies = detect_twin_anomalies(twin, z_threshold, split)
                     st.session_state["enterprise_twin_anomalies_df"] = anomalies.copy(deep=True)
                     if not anomalies.empty:
                         flagged = anomalies[anomalies["Alert"] == "Investigate"]
                         st.metric("Telemetry observations flagged", f"{len(flagged):,}")
                         if not flagged.empty:
                             st.dataframe(flagged.head(100), use_container_width=True, hide_index=True)
+                        if (anomalies["Alert"] == "Series not identified").any():
+                            st.warning("The readings were not judged: say above which column names the machines.")
                         not_judged = int(anomalies["Alert"].isin(["No reading", "Not enough readings"]).sum())
                         if not_judged:
                             st.warning(
                                 f"{not_judged:,} observation(s) could not be judged: the reading is missing, or the "
                                 f"signal has fewer than {ANOMALY_MIN_READINGS} readings. They are not counted as normal."
                             )
-                        if "Asset" not in anomalies.columns:
+                        if "Asset" not in anomalies.columns and not split.columns:
                             st.caption("The table has no asset column, so all readings of a metric are compared together.")
                     metrics = sorted(twin["Metric"].dropna().astype(str).unique()) if "Metric" in twin.columns else []
                     if metrics:
                         metric = st.selectbox("Replay metric", metrics, key=f"twin_replay_metric_{hash(module)&0xffff:04x}")
-                        metric_df = twin[twin["Metric"].astype(str) == metric].copy()
+                        metric_df = twin.assign(Series=split.label if split.label is not None else "All readings")[twin["Metric"].astype(str) == metric].copy()
                         if "Timestamp" in metric_df.columns:
                             x = pd.to_datetime(metric_df["Timestamp"], errors="coerce")
-                            fig = px.line(metric_df.assign(_time=x).sort_values("_time"), x="_time", y="Value", color=series_label(metric_df.assign(_time=x).sort_values("_time"), exclude=["Value"]), markers=True, title=f"{metric} · Scenario Replay")
+                            fig = px.line(metric_df.assign(_time=x).sort_values("_time"), x="_time", y="Value", color="Series", markers=True, title=f"{metric} · Scenario Replay")
                             st.plotly_chart(fig, use_container_width=True)
                         delta = st.slider("What-if delta (%)", -50.0, 50.0, 0.0, 0.5, key=f"twin_whatif_delta_{hash(module)&0xffff:04x}")
                         if st.button("🔄 Replay what-if scenario", use_container_width=True, key=f"twin_whatif_{hash(module)&0xffff:04x}"):
@@ -844,7 +851,7 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                     st.session_state["enterprise_tco_summary"] = summary
                     record_workspace_artifact("economics", "Total Cost of Ownership", username, summary)
                 except Exception as exc:
-                    st.error(f"TCO calculation failed safely: {exc}")
+                    st.error(f"TCO calculation failed: {exc}")
             if st.session_state.get("enterprise_tco_summary"):
                 ts = st.session_state["enterprise_tco_summary"]
                 a1, a2, a3 = st.columns(3)

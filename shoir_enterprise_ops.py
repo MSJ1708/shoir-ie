@@ -21,6 +21,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_forecasting import names_each_row, series_key, shown_name
 from shoir_records import connect_records
 from shoir_safe_export import safe_csv
 
@@ -700,7 +701,7 @@ def render_connectivity_extension() -> None:
             except PermissionError as exc:
                 st.error(str(exc))
             except Exception as exc:
-                st.error("Scheduled connector checks failed safely: " + str(exc))
+                st.error("Scheduled connector checks failed: " + str(exc))
     due_result = st.session_state.get("connector_due_run_result")
     if isinstance(due_result, pd.DataFrame) and not due_result.empty:
         st.markdown("#### Latest scheduled synchronization result")
@@ -799,7 +800,7 @@ def render_security_extension() -> None:
                 if not scan_result["safe"]:
                     st.error("File rejected by the secure upload gate.")
             except Exception as exc:
-                st.error("Secure upload scan failed safely: " + str(exc))
+                st.error("Secure upload scan failed: " + str(exc))
 
     st.markdown("### 🔐 Enterprise Security Posture")
     st.dataframe(posture, use_container_width=True, hide_index=True)
@@ -1464,7 +1465,8 @@ _EQUIPMENT_WORDS = tuple(_compact(w) for w in (
     "machine", "asset", "equipment", "sensor", "device", "pump", "motor", "tank", "valve", "fan", "compressor", "conveyor", "robot",
     "press", "furnace", "vehicle", "truck", "station", "workstation",
 ))
-_EQUIPMENT_HEADINGS = frozenset(w + end for w in _EQUIPMENT_WORDS for end in ("", "s", "name", "names"))
+# Headings that name one machine or site by its name or id: "Machine", "Station Name", "Asset Tag", "Site". Not a type or a description.
+_EQUIPMENT_HEADINGS = frozenset(w + end for w in (*_EQUIPMENT_WORDS, "site", "plant") for end in ("", "s", "name", "names", *_ID_ENDINGS))
 
 
 _SERIES_COLUMNS = (
@@ -1489,6 +1491,11 @@ def _code_like(values: pd.Series) -> bool:
     return _is_whole_numbers(values) and values.nunique() * 2 <= values.notna().sum()
 
 
+def _repeats_like_codes(values: pd.Series) -> bool:
+    """Whether whole numbers come back the way codes do: at most about half (60%) of the rows hold a different number."""
+    return _is_whole_numbers(values) and values.nunique() * 10 <= values.notna().sum() * 6
+
+
 # Whole numbers under these headings are codes of a machine or product. Under any other heading of the groups (a "Parts" count,
 # a "Sensor" reading, "Units") they are measurements, unless the heading ends in id, code, number, no or tag.
 _NUMERIC_NAME_HEADINGS = _names(("asset", "machine", "equipment", "device", "product", "sku", "supplier", "vendor", "category", "station", "workstation",
@@ -1500,8 +1507,9 @@ def _is_name(column: Any, values: pd.Series) -> bool:
     """Whether the values under a series-like heading name the series, as opposed to being measured or counted.
 
     Text names. Fractional numbers are readings. Whole numbers under a plural heading ("Parts") are counts. Under a heading
-    that names a machine or product, or ends in id, code, number, no or tag, they are codes however often they repeat. Under
-    any other heading ("Sensor", "Shift") repeating whole numbers are taken as codes too: the choice that never mixes series.
+    that ends in id, code, number, no or tag, or names a product or place, they are codes however often they repeat. Under a
+    heading that names equipment or a site ("Fan", "Machine") they are codes when they repeat like codes, and otherwise
+    readings such as a speed. Under any other heading ("Sensor", "Shift") repeating whole numbers are taken as codes too: the choice that never mixes series.
     """
     if not pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
         return True
@@ -1510,8 +1518,10 @@ def _is_name(column: Any, values: pd.Series) -> bool:
     name = _compact(column)
     if name in _PLURAL_NAMES:
         return False
-    if name.endswith(_ID_ENDINGS) or name in _NUMERIC_NAME_HEADINGS:
+    if name.endswith(_ID_ENDINGS):
         return True
+    if name in _NUMERIC_NAME_HEADINGS:
+        return name not in _EQUIPMENT_HEADINGS or _repeats_like_codes(values)
     return _code_like(values)
 
 
@@ -1543,8 +1553,15 @@ def _column_name(column: Any) -> str:  # Kept for callers that compare plain hea
 
 
 def _names_as_text(values: pd.Series) -> pd.Series:
-    text = values.astype(object).where(values.notna(), "").map(str).str.strip()
-    return text.where(text != "", "(blank)")  # A blank name is a series of its own: its rows are neither lost nor mixed in.
+    """The names of a column, one text per name: "Pump A" and "pump  a" are one machine, shown as it was first written.
+
+    A blank name is a series of its own, "(blank)": its rows are neither lost nor mixed in.
+    """
+    cells = values.astype(object)
+    keys = cells.map(series_key)
+    first = ~keys.duplicated()
+    shown = dict(zip(keys[first], cells[first].map(shown_name)))
+    return keys.map(shown).astype(object)
 
 
 def _detected_series(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[tuple[Any, pd.Series]]:
@@ -1561,12 +1578,14 @@ def _detected_series(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[tupl
             if text.nunique() < 2:
                 continue
             # A heading whose values are mostly different on every row names the row (a serial number, a batch or sample
-            # label), not a series. Equipment named by its own plain heading ("Machine", "Asset") is the exception: a table of
-            # machines with one reading each leaves every machine with too few readings to judge, which is said, instead of
-            # judging the machines against one another.
-            # Only a text column under the plain heading ("Machine", "Station Name"): numbers, "Type" and "Description" columns are not.
-            names_equipment = _compact(column) in _EQUIPMENT_HEADINGS and not pd.api.types.is_numeric_dtype(values)
-            if not names_equipment and text.nunique() * 10 >= len(text) * 9 and text.value_counts().max() <= 2:
+            # label), not a series. Text that names equipment or a site ("Machine", "Asset Tag", "Site") is the exception: a table
+            # of machines with one reading each leaves every machine with too few readings to judge, which is said, instead of
+            # judging the machines against one another. Numbers under those headings must repeat like codes to be names.
+            equipment = _compact(column) in _EQUIPMENT_HEADINGS
+            numeric = pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
+            if equipment and numeric and not _repeats_like_codes(values):
+                continue
+            if not (equipment and not numeric) and names_each_row(text):
                 continue  # Nearly every name is used once or twice: a row identifier, not a machine.
             # Many different "units" with one or two readings each are serial numbers, not units of measure.
             if "uom" in names and text.nunique() > 4 and text.nunique() * 3 > len(text):
@@ -1619,7 +1638,9 @@ def _reading_columns(d: pd.DataFrame) -> list[str]:
         and not pd.api.types.is_datetime64_any_dtype(d[c]) and _numeric(d[c]).notna().any()
     ]
     named = [c for c in usable if any(x in str(c).lower() for x in ("value", "reading", "measurement", "vibration", "temperature", "pressure"))]
-    return named + [c for c in usable if c not in named and pd.api.types.is_numeric_dtype(d[c])]
+    others = [c for c in usable if c not in named and pd.api.types.is_numeric_dtype(d[c])]
+    # Whole numbers under "Fan" or "Machine" may be readings (a speed), but they are never the first guess.
+    return named + sorted(others, key=lambda c: _compact(c) in _EQUIPMENT_HEADINGS and _is_whole_numbers(d[c]))
 
 
 def robust_z_scores(values: pd.Series) -> pd.Series:
@@ -1637,12 +1658,14 @@ def robust_z_scores(values: pd.Series) -> pd.Series:
     return distance / (1.253314 * mean_spread) if mean_spread > 0 else distance
 
 
-def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, value_col: str | None = None, series_by: Sequence[Any] | None = None) -> pd.DataFrame:
+def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, value_col: str | None = None, series_by: Sequence[Any] | None = None, series_known: bool | None = None) -> pd.DataFrame:
     """Compare each reading with the median of the same asset and metric, and with its limit.
 
     A series needs ``ANOMALY_MIN_READINGS`` readings before it is assessed for anomalies.
     ``threshold`` applies to every row; without it, the table's own threshold column is used.
     ``series_by`` is the user's own choice of the columns that name the series; without it they are found by their headings.
+    ``series_known=False`` says that another column holds the readings apart and nobody has said what it is: nothing is then
+    called an anomaly or within range. Without a choice by the user this is worked out here.
     """
     d = _df(df)
     if d.empty:
@@ -1659,14 +1682,22 @@ def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, 
     values = _numeric(d[value_col]).replace([np.inf, -np.inf], np.nan)
     values.index = d.index
     label = series_label(d, exclude=[value_col], by=series_by)
+    if series_known is None:
+        series_known = True
+        if series_by is None:
+            from shoir_series_identity import unsure_readings  # That module needs this one.
+
+            series_known = not unsure_readings(d, detected_series_columns(d, [value_col]), label, value_col, [time_col] if time_col is not None else [])
     grouped = values.groupby(label if label is not None else np.zeros(len(d)), sort=False)
     readings = grouped.transform("count")
     enough = readings >= ANOMALY_MIN_READINGS
     d["Robust Z-Score"] = grouped.transform(robust_z_scores).where(enough)
     d["Anomaly"] = d["Robust Z-Score"].abs() > ANOMALY_LIMIT
+    if not series_known:
+        d["Robust Z-Score"], d["Anomaly"] = np.nan, False
     d["Anomaly Status"] = np.select(
-        [values.isna(), ~enough, d["Anomaly"]],
-        ["No reading", "Insufficient data (" + readings.astype(int).astype(str) + f" of {ANOMALY_MIN_READINGS} readings)", "Anomaly"],
+        [values.isna(), np.full(len(d), not series_known), ~enough, d["Anomaly"]],
+        ["No reading", "Series not identified", "Insufficient data (" + readings.astype(int).astype(str) + f" of {ANOMALY_MIN_READINGS} readings)", "Anomaly"],
         default="Within range",
     )
     limit = None
@@ -1743,9 +1774,15 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
 
     time_name = next((c for c in source.columns if any(x in str(c).lower() for x in ("timestamp", "time", "date"))), None)
     start = detected_series_columns(source, [metric])
-    start += [c for c in series_hint if c in source.columns and c != metric and c not in start]  # The caller knows which columns name the sensors.
+    hinted = [c for c in series_hint if c in source.columns and c != metric]
+    if hinted:  # The caller knows which columns name the sensors: an id that is new on every row is then not one of them.
+        start = [c for c in start if c in hinted or not names_each_row(_names_as_text(source[c]))]
+        start += [c for c in hinted if c not in start]
     series_by = choose_series_columns(source, [metric, time_name], start, f"rt_series_{module}")
-    updated = build_realtime_monitoring(source, threshold, metric if metric in source.columns else None, series_by=series_by)
+    from shoir_series_identity import confirm_groups
+
+    unsure = confirm_groups(source, series_by, f"rt_groups_{module}", metric, [time_name] if time_name is not None else []) if metric in source.columns else {}
+    updated = build_realtime_monitoring(source, threshold, metric if metric in source.columns else None, series_by=series_by, series_known=not unsure)
     st.session_state[f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}"] = updated
     anomalies = int(updated.get("Anomaly", pd.Series(dtype=bool)).sum()) if "Anomaly" in updated.columns else 0
     breaches = int(updated.get("Threshold Breach", pd.Series(dtype=bool)).sum()) if "Threshold Breach" in updated.columns else 0

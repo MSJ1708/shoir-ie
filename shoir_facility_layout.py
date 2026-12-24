@@ -1126,7 +1126,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                     st.rerun()
                 st.error("No recognizable department or flow table was found. Use Department columns ID, Name, X, Y, Area and flow columns From_ID, To_ID, Loads_Day, Distance_M, Relationship.")
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         st.markdown("#### Export current facility model")
         export=_export_workbook(depts,flows,slp)
         st.download_button("📥 Download Facility Model Workbook",data=export,file_name="shoir_ie_facility_layout.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="fl_export_workbook")

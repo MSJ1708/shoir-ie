@@ -451,7 +451,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
                     st.success("Download package prepared.")
                 except Exception as exc:
                     st.error(
-                        f"The source workbook is loaded, but export preparation failed safely: "
+                        f"The source workbook is loaded, but export preparation failed: "
                         f"{type(exc).__name__}: {exc}"
                     )
         if result.get("xlsx") is not None:

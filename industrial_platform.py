@@ -985,7 +985,7 @@ def render_module_data_exchange(module: str, st, tier: str, username: str) -> No
                     st.session_state[f"{slug}_import_df"] = imported_frame
                     st.session_state[f"{slug}_import_source"] = f"{up.name} · {sheet}"
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
 
         imported = st.session_state.get(f"{slug}_import_df")
         if isinstance(imported, pd.DataFrame) and not imported.empty:
@@ -1336,7 +1336,7 @@ def render_module(module: str, tier: str, username: str):
                     n=upsert_entities(df,entity_type,id_col)
                     st.success(f"{n:,} {entity_type} record(s) persisted to the Digital Thread.")
                     st.rerun()
-                except Exception as exc: st.error(f"Entity registration failed safely: {exc}")
+                except Exception as exc: st.error(f"Entity registration failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
                 ent=pd.read_sql("SELECT entity_id,entity_type,name,attributes_json,updated_at FROM industrial_entities ORDER BY updated_at DESC LIMIT 500",con)
             st.dataframe(ent,use_container_width=True,hide_index=True)
@@ -1462,7 +1462,7 @@ def render_module(module: str, tier: str, username: str):
                     except sqlite3.IntegrityError:
                         st.error("That work-order ID already exists.")
                     except Exception as exc:
-                        st.error(f"Work-order creation failed safely: {exc}")
+                        st.error(f"Work-order creation failed: {exc}")
             with right:
                 # Only created orders have a state. The table above is a plan.
                 ids=sorted(set(summary["Work Order"].astype(str))) if not summary.empty else []
@@ -1474,7 +1474,7 @@ def render_module(module: str, tier: str, username: str):
                     try:
                         mes_transition_work_order(selected_wo,lifecycle,operator); st.success(f"{selected_wo} moved to {lifecycle}."); st.rerun()
                     except Exception as exc:
-                        st.error(f"Lifecycle transition failed safely: {exc}")
+                        st.error(f"Lifecycle transition failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
                 saved=pd.read_sql("SELECT * FROM mes_work_orders ORDER BY updated_at DESC",con)
             st.dataframe(saved,use_container_width=True,hide_index=True)
@@ -1498,7 +1498,7 @@ def render_module(module: str, tier: str, username: str):
                         if event_type in status_map: mes_transition_work_order(selected_event_wo,status_map[event_type],event_operator)
                         st.success("Event recorded and work-order state synchronized."); st.rerun()
                     except Exception as exc:
-                        st.error(f"Event capture failed safely: {exc}")
+                        st.error(f"Event capture failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
                 events=pd.read_sql("SELECT id,work_order,event_type,event_time,quantity,reason,operator FROM mes_events ORDER BY id DESC LIMIT 500",con)
             st.dataframe(events,use_container_width=True,hide_index=True)
@@ -1642,7 +1642,7 @@ def render_module(module: str, tier: str, username: str):
                         pairs.append({"From":df.iloc[i]["Asset"],"To":df.iloc[j]["Asset"],"Distance":float(np.linalg.norm(pts[i]-pts[j]))})
                 st.session_state["factory3d_dist_result"]=pd.DataFrame(pairs).sort_values("Distance")
             except Exception as exc:
-                st.error(f"Travel analysis failed safely: {exc}")
+                st.error(f"Travel analysis failed: {exc}")
         _factory3d_dist_result = _safe_df(st.session_state.get("factory3d_dist_result"))
         if not _factory3d_dist_result.empty:
             st.dataframe(_factory3d_dist_result.head(50),use_container_width=True)
@@ -1695,7 +1695,7 @@ def render_module(module: str, tier: str, username: str):
                     st.session_state["multiobj_result"]=multiobjective_score(df,weights,{"Service":False,"Cost":True,"Carbon":True,"Risk":True})
                     st.session_state["pareto"]=pareto_frontier(df,["Cost","Carbon","Risk","Service"],[True,True,True,False])
                     st.session_state["optimization_pareto_df"]=pareto_weight_sweep(df,["Cost","Carbon","Risk"],weights=[weights["Cost"],weights["Carbon"],weights["Risk"]],minimize=[True,True,True])
-                except Exception as exc: st.error(f"Multi-objective analysis failed safely: {exc}")
+                except Exception as exc: st.error(f"Multi-objective analysis failed: {exc}")
             result=st.session_state.get("multiobj_result",df); st.dataframe(result,use_container_width=True,hide_index=True)
             pareto=st.session_state.get("pareto",pd.DataFrame())
             if not pareto.empty:
@@ -1733,7 +1733,7 @@ def render_module(module: str, tier: str, username: str):
                     st.session_state["optimization_result_df"]=pd.DataFrame([out])
                     st.session_state["optimization_summary"]={k:v for k,v in sol.items() if k not in {"variables","scenario_objectives","probabilities","expected_coefficients","scenario_std"}}
                     st.success(f"{method} solve completed: {sol.get('status')}")
-                except Exception as exc: st.error(f"{method} optimization failed safely: {exc}")
+                except Exception as exc: st.error(f"{method} optimization failed: {exc}")
             if "optimization_result_df" in st.session_state:
                 st.dataframe(st.session_state["optimization_result_df"],use_container_width=True,hide_index=True)
                 st.json(st.session_state.get("optimization_summary",{}))
@@ -1752,7 +1752,7 @@ def render_module(module: str, tier: str, username: str):
                     vals=d.set_index("Metric")["Value"].to_dict()
                     res=robust_risk_analysis(float(vals["Demand Mean"]),float(vals["Demand Std"]),float(vals["Capacity"]),float(vals["Lead Time Mean"]),float(vals["Lead Time Std"]),float(vals["Disruption Probability"]),float(vals["Disruption Capacity Multiplier"]),int(sims))
                     st.session_state["robust_result"]=res; st.session_state["robust_result_df"]=pd.DataFrame([res])
-                except Exception as exc: st.error(f"Robust risk analysis failed safely: {exc}")
+                except Exception as exc: st.error(f"Robust risk analysis failed: {exc}")
             if "robust_result_df" in st.session_state:
                 st.dataframe(st.session_state["robust_result_df"],use_container_width=True,hide_index=True)
                 st.metric("Service probability",f'{float(st.session_state["robust_result"]["Service Probability"])*100:.1f}%')
@@ -1831,7 +1831,7 @@ def render_module(module: str, tier: str, username: str):
                 st.session_state["decision_active_id"]=did
                 st.success(f"Decision card saved: {did}")
             except Exception as exc:
-                st.error(f"Decision card save failed safely: {exc}")
+                st.error(f"Decision card save failed: {exc}")
 
         did=st.session_state.get("decision_active_id")
         if did:
@@ -1881,7 +1881,7 @@ def render_module(module: str, tier: str, username: str):
                     st.success(f"Registered dataset {did}")
                 with connect_records("enterprise_full_workspace.db") as c: cat=pd.read_sql("SELECT * FROM platform_datasets ORDER BY created_at DESC",c)
                 st.dataframe(cat,use_container_width=True,hide_index=True)
-            except Exception as exc: st.error(f"Ingestion failed safely: {exc}")
+            except Exception as exc: st.error(f"Ingestion failed: {exc}")
     elif module=="Capital Investment & Engineering Economics":
         cf=st.data_editor(st.session_state.setdefault("capex_df",pd.DataFrame({"Year":[1,2,3,4,5],"Cash Flow":[45000,50000,55000,60000,65000]})),num_rows="dynamic",use_container_width=True,key="capex_editor")
         initial=st.number_input("Initial investment",0.0,100000000.0,180000.0,key="capex_initial"); rate=st.number_input("Discount rate",0.0,1.0,.1,key="capex_rate")
@@ -2086,12 +2086,14 @@ def render_module(module: str, tier: str, username: str):
         with c3: horizon=st.number_input("Forecast periods",1,104,12,key="forecast_horizon")
         ext=st.multiselect("Optional external drivers",[x for x in cols if x not in {date_col,target_col}],key="forecast_ext")
         holdout=st.number_input("Holdout periods",0,24,6,key="forecast_holdout")
+        from shoir_series_choice import choose_forecast_series
+        chosen=choose_forecast_series(df,[date_col,target_col,*ext],"forecast_ml")
         if st.button("🧠 Train, Validate & Forecast",type="primary",use_container_width=True,key="forecast_run"):
             def _forecast():
-                result,st.session_state["forecast_metrics"]=engineering_forecast(df,date_col,target_col,ext,int(horizon),holdout=int(holdout))
+                result,st.session_state["forecast_metrics"]=engineering_forecast(df,date_col,target_col,ext,int(horizon),holdout=int(holdout),series_col=chosen.column,series_value=chosen.value,ignore_columns=chosen.ignore)
                 return result
-            _run_result("forecast_result","The forecast was not made.",_forecast,df,date_col,target_col,ext,horizon,holdout)
-        if _is_current("forecast_result",df,date_col,target_col,ext,horizon,holdout):
+            _run_result("forecast_result","The forecast was not made.",_forecast,df,date_col,target_col,ext,horizon,holdout,chosen.column,chosen.value,chosen.ignore)
+        if _is_current("forecast_result",df,date_col,target_col,ext,horizon,holdout,chosen.column,chosen.value,chosen.ignore):
             fr=st.session_state["forecast_result"]; met=st.session_state.get("forecast_metrics",{})
             future=fr[fr["Series"].astype(str).eq("Forecast")].copy() if "Series" in fr.columns else fr
             k1,k2,k3,k4=st.columns(4)

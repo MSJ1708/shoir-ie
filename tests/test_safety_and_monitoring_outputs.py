@@ -615,14 +615,18 @@ def test_monitoring_screen_follows_the_users_choice_of_series_column(monkeypatch
     monkeypatch.chdir(tmp_path)
     at = AppTest.from_function(_two_rigs_page, default_timeout=60).run()
     assert not at.exception
-    # "Rig" is not a heading the screen knows, so the whole table is one series and rig A's spread hides the fault in rig B.
+    # "Rig" is not a heading the screen knows, but it holds the readings apart: nothing is judged until the user decides.
+    assert metrics(at)["Anomalies"] == "n/a"
+    _confirm(at)  # As one series, rig A's spread hides the fault in rig B.
     assert metrics(at)["Anomalies"] == "0"
     picker = next(m for m in at.multiselect if m.label.startswith("Columns that name the machine"))
     assert picker.value == []
     picker.select("Rig").run()
     assert not at.exception and metrics(at)["Anomalies"] == "1"
-    # A second interaction: taking the choice away goes back to one series, with no trace of the last choice.
+    # A second interaction: taking the choice away asks again, with no trace of the last choice or confirmation.
     next(m for m in at.multiselect if m.label.startswith("Columns that name the machine")).unselect("Rig").run()
+    assert metrics(at)["Anomalies"] == "n/a"
+    _confirm(at)
     assert metrics(at)["Anomalies"] == "0"
 
 
@@ -631,6 +635,10 @@ def _table_page():
     import shoir_enterprise_ops as ops
 
     ops.render_realtime_monitoring_extension(st.session_state["page_table"], "Test Page")
+
+
+def _confirm(at):
+    next(c for c in at.checkbox if c.label.startswith("These groups are right")).check().run()
 
 
 def _picker(at):
@@ -692,6 +700,73 @@ def test_monitoring_keeps_the_choice_when_a_column_is_added(monkeypatch, tmp_pat
     at.session_state["page_table"] = _two_measures().assign(Remark=["ok", "check"] * 12)
     at.run()
     assert _picker(at).value == ["Rig"] and metrics(at)["Anomalies"] == "1" and not at.warning
+
+
+NOTHING_CHOSEN = "Nothing is chosen: the whole table is treated as one series"
+
+
+def _fault_in_b(column):
+    # A holds near 20, B near 520 with one fault at 900. Judged apart: one anomaly. Pooled: none, A hides it.
+    return pd.DataFrame({column: ["A"] * 12 + ["B"] * 12, "Value": _steady(20) + _steady(520)[:11] + [900]})
+
+
+def _swap(at, table):
+    at.session_state["page_table"] = table
+    return at.run()
+
+
+def test_monitoring_follows_the_headings_of_a_new_table_when_the_user_chose_nothing(monkeypatch, tmp_path):
+    # N4a: a table of one series, then a table of two machines.
+    at = _page(pd.DataFrame({"Value": _steady(20)}), tmp_path, monkeypatch)
+    assert _picker(at).value == []
+    _swap(at, _fault_in_b("Machine"))
+    assert _picker(at).value == ["Machine"] and metrics(at)["Anomalies"] == "1"
+    # N4b: readings typed into the sensor form, then stored telemetry with other headings.
+    form = pd.DataFrame({"name": ["Motor"] * 10 + ["Hammer mill"], "type": "pump", "sensor_id": [f"SNS-{i:04d}" for i in range(11)], "Value": _steady(20, 10) + [450]})
+    at = _page(form, tmp_path, monkeypatch)
+    _swap(at, _fault_in_b("Asset").assign(Metric="Temp", Timestamp=pd.date_range("2026-01-01", periods=24, freq="h")))
+    assert _picker(at).value == ["Asset"] and metrics(at)["Anomalies"] == "1" and not at.warning
+    at.run()
+    assert _picker(at).value == ["Asset"] and metrics(at)["Anomalies"] == "1"
+
+
+def test_monitoring_goes_back_to_the_headings_when_the_users_columns_are_gone(monkeypatch, tmp_path):
+    # N4c. The user chose Rig; the next table has no Rig but names its machines.
+    at = _page(_fault_in_b("Rig"), tmp_path, monkeypatch)
+    _picker(at).select("Rig").run()
+    _swap(at, _fault_in_b("Machine"))
+    assert _picker(at).value == ["Machine"] and metrics(at)["Anomalies"] == "1"
+    assert any("earlier choice of Rig" in w.value for w in at.warning)
+
+
+def test_monitoring_keeps_what_is_left_of_the_users_choice(monkeypatch, tmp_path):
+    table = _fault_in_b("Rig").assign(Bay=["x", "y"] * 12, Machine=["M", "N"] * 12)
+    at = _page(table, tmp_path, monkeypatch)
+    assert _picker(at).value == ["Machine"]
+    _picker(at).unselect("Machine").select("Rig").select("Bay").run()
+    _swap(at, table.drop(columns="Bay"))
+    assert _picker(at).value == ["Rig"] and metrics(at)["Anomalies"] == "1" and any("earlier choice of Bay" in w.value for w in at.warning)
+    # The headings now name Rig's replacement too, but the choice is the user's: it does not move.
+    _swap(at, table.drop(columns=["Bay", "Machine"]).assign(Asset=["P", "Q"] * 12))
+    assert _picker(at).value == ["Rig"] and metrics(at)["Anomalies"] == "1"
+
+
+def test_monitoring_says_on_every_run_that_nothing_is_chosen(monkeypatch, tmp_path):
+    at = _page(_fault_in_b("Machine"), tmp_path, monkeypatch)
+    assert not any(NOTHING_CHOSEN in c.value for c in at.caption)
+    _picker(at).unselect("Machine").run()
+    assert metrics(at)["Anomalies"] == "n/a"
+    _confirm(at)
+    for _ in range(2):
+        at.run()
+        assert _picker(at).value == [] and metrics(at)["Anomalies"] == "0" and any(NOTHING_CHOSEN in c.value for c in at.caption)
+    # A column added to the same table does not undo the user's choice; a table with other machines starts again.
+    _swap(at, _fault_in_b("Machine").assign(Remark=["ok", "check"] * 12))
+    assert _picker(at).value == [] and any(NOTHING_CHOSEN in c.value for c in at.caption)
+    _swap(at, _fault_in_b("Asset"))
+    assert _picker(at).value == ["Asset"] and metrics(at)["Anomalies"] == "1"
+    # A table with nothing to choose from needs no reminder.
+    assert not any(NOTHING_CHOSEN in c.value for c in _page(pd.DataFrame({"Value": [v + 0.5 for v in _steady(20)]}), tmp_path, monkeypatch).caption)
 
 
 def test_monitoring_refuses_a_table_with_two_columns_of_one_name_and_names_stored_telemetry(monkeypatch, tmp_path):

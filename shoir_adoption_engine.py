@@ -858,7 +858,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
                     source = pd.read_csv(io.BytesIO(raw))
                 st.session_state["adoption_quick_analyze_source"] = source
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         source = st.session_state.get("adoption_quick_analyze_source", source)
         analysis = instant_analyze(source)
         st.dataframe(analysis["profile"], use_container_width=True, hide_index=True)
@@ -882,7 +882,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
                     result = industrial_pivot(data, idx or [cols[0]], None if col == "(none)" else col, vals, agg)
                     st.session_state["adoption_pivot_result"] = result
                 except Exception as exc:
-                    st.error(f"Pivot failed safely: {type(exc).__name__}: {exc}")
+                    st.error(f"Pivot failed: {exc}")
         pivot_result = st.session_state.get("adoption_pivot_result", pd.DataFrame())
         if isinstance(pivot_result, pd.DataFrame) and not pivot_result.empty:
             st.dataframe(pivot_result, use_container_width=True, hide_index=True)

@@ -762,16 +762,21 @@ def test_digital_twin_screen_checks_each_sensor_on_its_own_readings(open_app):
     assert any("SNS-901 to SNS-903 are example readings" in c.value for c in at.caption)  # Sample data says so.
     at.session_state["iot_sensors"] = []
     at.run()
-    for name, reading in [("Motor 0", 2.0), ("Motor 1", 2.1), ("Motor 2", 1.9), ("Motor 3", 2.0), ("Hammer mill", 45.0)]:
+    # Ten readings: enough to be judged if they were pooled, so the 45 would then be called an anomaly.
+    for name, reading in [("Motor", v) for v in (2.0, 2.1, 1.9, 2.0, 2.2, 1.8, 2.0, 2.1, 1.9)] + [("Hammer mill", 45.0)]:
         next(t for t in at.text_input if t.label == "Sensor Asset Name").set_value(name)
         next(n for n in at.number_input if n.label == "Reading").set_value(reading)
         next(b for b in at.button if b.label == "📥 Register IoT Sensor").click().run()
         assert not at.exception, [e.value for e in at.exception]
     shown = metrics_of(at)
-    # One reading of five different machines: none can be judged, and the 45 is not called an anomaly by comparing it with the motors.
-    assert (shown["Samples"], shown["Anomalies"], shown["Not assessed for anomalies"]) == ("5", "n/a", "5")
+    # Nine readings of the motor and one of the mill: neither can be judged, and the 45 is not compared with the motor.
+    assert (shown["Samples"], shown["Anomalies"], shown["Not assessed for anomalies"]) == ("10", "n/a", "10")
     picker = next(m for m in at.multiselect if m.label.startswith("Columns that name the machine"))
     assert picker.value == ["name", "type"]
+    picker.unselect("name").unselect("type").run()
+    assert metrics_of(at)["Anomalies"] == "1"  # Pooled, the 45 is called an anomaly: this table does show the difference.
+    next(m for m in at.multiselect if m.label.startswith("Columns that name the machine")).select("name").select("type").run()
+    assert metrics_of(at)["Anomalies"] == "n/a"
     # Several readings of each: the check judges each sensor against itself.
     steady = [0, 1, -1, 0, 2, -2, 0, 1, -1, 0, 1, 0]
     rows = [{"sensor_id": f"SNS-{i + (100 if name == 'Rig B' else 0)}", "name": name, "type": "Temperature (°C)", "reading": base + d, "threshold": 1000.0, "status": "Normal"}
@@ -780,7 +785,9 @@ def test_digital_twin_screen_checks_each_sensor_on_its_own_readings(open_app):
     at.run()
     assert not at.exception and metrics_of(at)["Samples"] == "24" and metrics_of(at)["Anomalies"] == "1"  # Rig B's 900 among its own readings near 520.
     next(m for m in at.multiselect if m.label.startswith("Columns that name the machine")).unselect("name").unselect("type").run()
-    assert metrics_of(at)["Anomalies"] == "0"  # The user cleared the choice: judged with Rig A's readings near 20, the 900 hides.
+    assert metrics_of(at)["Anomalies"] == "n/a"  # The names hold the readings apart: nothing is judged until the user confirms.
+    next(c for c in at.checkbox if c.label.startswith("These groups are right")).check().run()
+    assert metrics_of(at)["Anomalies"] == "0"  # The user cleared the choice and confirmed it: judged with Rig A's readings near 20, the 900 hides.
 
 
 def _blocks_table():
@@ -839,6 +846,95 @@ def test_studio_removes_a_forecast_when_the_table_or_the_horizon_changed_and_kee
     del at.session_state["forecast_universal_inputs"]
     at.run()
     assert "forecast_universal_result" in at.session_state and any("saved before the app recorded" in i.value for i in at.info)
+
+
+def _forecast_captions(at):
+    return " ".join(c.value for c in at.caption if c.value.startswith(("Forecast of", "This forecast")))
+
+
+def test_an_older_forecast_is_never_labelled_with_the_current_selection():
+    # N6. The forecast was made for Demand; the KPI on screen is then changed to Other.
+    table = pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=24), "Demand": np.linspace(100.0, 160.0, 24), "Other": np.linspace(5.5, 9.5, 24)})
+    at = _studio(table)
+    press(at, "forecast_universal_run")
+    del at.session_state["forecast_universal_inputs"]
+    _box(at, "Forecast KPI").select("Other").run()
+    assert "forecast_universal_result" in at.session_state
+    assert "Forecast of Other" not in _forecast_captions(at) and "Demand" in _forecast_captions(at)  # The name the result itself recorded.
+    # A result that recorded neither: the screen says so and names nothing.
+    at.session_state["forecast_universal_metrics"] = {"Horizon": 12}
+    at.run()
+    assert "The KPI and the series it was made for were not recorded" in _forecast_captions(at)
+    assert "Other" not in _forecast_captions(at) and "whole table" not in _forecast_captions(at)
+    # Made again, it is labelled with what it was made from.
+    press(at, "forecast_universal_run")
+    assert "Forecast of Other: The whole table, as one series" in _forecast_captions(at)
+
+
+def _set_aside(at):
+    return next(m for m in at.multiselect if m.label.startswith("Columns that only describe"))
+
+
+def test_a_column_set_aside_for_one_table_is_not_set_aside_for_another():
+    # N5. Rig alternates in both tables; the user set it aside for the first one only.
+    days = pd.date_range("2026-01-01", periods=24)
+    first = pd.DataFrame({"Date": days, "Rig": ["A", "B"] * 12, "Demand": [100.5, 5000.5] * 12})
+    at = _studio(first)
+    _set_aside(at).select("Rig").run()
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_metrics"]["Columns set aside by you"] == ["Rig"]
+    assert any("Columns set aside by you: Rig" in c.value for c in at.caption)
+    assert next(e for e in at.expander if e.label.startswith("Several products")).proto.expanded
+    # A change to another column keeps the setting.
+    at.session_state["forecast_universal_df"] = first.assign(Demand=first["Demand"] + 1.0)
+    at.run()
+    assert _set_aside(at).value == ["Rig"] and not at.warning
+    # Another table with a column of the same name does not.
+    at.session_state["forecast_universal_df"] = pd.DataFrame({"Date": days, "Rig": ["X", "Y"] * 12, "Demand": [20.5, 9000.5] * 12})
+    at.run()
+    assert _set_aside(at).value == [] and any("You set aside Rig, but the values have changed" in w.value for w in at.warning)
+    press(at, "forecast_universal_run")
+    assert "forecast_universal_result" not in at.session_state and any("'Rig' holds 2 different values" in e.value for e in at.error)
+    # Set aside again for this table, it stays so.
+    _set_aside(at).select("Rig").run()
+    press(at, "forecast_universal_run")
+    assert "forecast_universal_result" in at.session_state and _set_aside(at).value == ["Rig"]
+
+
+def test_a_column_set_aside_can_then_be_chosen_as_the_series():
+    at = _studio(_blocks_table())
+    _set_aside(at).select("Rig").run()
+    _box(at, "Column that names the series").select("Rig").run()
+    assert not at.exception and "Rig" not in _set_aside_or_nothing(at)
+    _box(at, "Forecast which Rig").select("A").run()
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_metrics"]["Series"] == "Rig = A"
+    assert "Columns set aside by you" not in at.session_state["forecast_universal_metrics"]
+
+
+def _set_aside_or_nothing(at):
+    return next((m.value for m in at.multiselect if m.label.startswith("Columns that only describe")), [])
+
+
+def test_time_columns_are_never_plain_numbers_and_real_dates_come_first():
+    # N3. "Lead Time", "Downtime" and "Cycle Time" are measurements; "Overdate" does not hold the word "date".
+    days = pd.date_range("2026-01-05", periods=12)
+    table = pd.DataFrame({
+        "Lead Time": range(3, 15), "Downtime": np.linspace(0.5, 6.0, 12), "Late date": [True, False] * 6,
+        "Written": days.strftime("%Y-%m-%d"), "Order_Date": days.strftime("%d %b"), "Overdate": ["x", "y"] * 6, "Finished": days, "Demand": np.arange(12.0),
+    })
+    assert studio._time_column_choices(table) == ["Finished", "Order_Date", "Written"]
+    # Dates count when nine in ten of the cells that are filled in can be read, wherever in the table the others are.
+    mostly = [d for d in pd.date_range("2025-01-01", periods=270).strftime("%Y-%m-%d")]
+    assert studio._time_column_choices(pd.DataFrame({"Written": mostly + ["soon"] * 30})) == ["Written"]
+    assert studio._time_column_choices(pd.DataFrame({"Written": mostly + ["soon"] * 31})) == []
+
+
+def test_a_table_without_dates_is_not_forecast_from_a_number_column():
+    at = _studio(pd.DataFrame({"Lead Time": range(3, 27), "Demand": np.linspace(100.0, 160.0, 24)}))
+    assert not at.exception and any("no column of dates" in w.value for w in at.warning)
+    press(at, "forecast_universal_run")
+    assert "forecast_universal_result" not in at.session_state and at.error
 
 
 def test_studio_names_the_text_columns_it_took_as_labels():

@@ -509,7 +509,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 y.metric("Columns",f"{len(df.columns):,}")
                 z.metric("Quality",f"{profile['quality_score']:.1f}%")
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         if not assets.empty:
             st.markdown("#### Shared asset register")
             st.dataframe(assets,use_container_width=True,hide_index=True)

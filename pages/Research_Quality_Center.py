@@ -68,7 +68,7 @@ with tabs[0]:
         target = st.number_input("Reference mean", value=10.0)
         if st.button("▶ Compute test", type="primary", key="rq_t1"):
             try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, expected=[target])
-            except Exception as exc: st.error(f"Statistical test failed safely: {exc}")
+            except Exception as exc: st.error(f"Statistical test failed: {exc}")
     else:
         value_col = st.selectbox("Measurement", [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])], key="rq_val")
         group_col = st.selectbox("Group", list(df.columns), key="rq_group")
@@ -77,14 +77,14 @@ with tabs[0]:
             ready = len(groups) >= 2
             if st.button("▶ Compute ANOVA", type="primary", disabled=not ready, key="rq_anova"):
                 try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col)
-                except Exception as exc: st.error(f"ANOVA failed safely: {exc}")
+                except Exception as exc: st.error(f"ANOVA failed: {exc}")
         else:
             g1,g2 = st.columns(2)
             ga = g1.selectbox("Group A", groups, key="rq_ga")
             gb = g2.selectbox("Group B", groups, index=min(1,len(groups)-1), key="rq_gb")
             if st.button("▶ Compute comparison", type="primary", key="rq_comp"):
                 try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col, group_a=ga, group_b=gb)
-                except Exception as exc: st.error(f"Comparison failed safely: {exc}")
+                except Exception as exc: st.error(f"Comparison failed: {exc}")
     result = st.session_state.get("rq_test")
     if result:
         r1,r2,r3,r4 = st.columns(4)
@@ -106,7 +106,7 @@ with tabs[1]:
             from research_quality import regression_analysis
             coef, metrics, residuals = regression_analysis(reg, "Response", features, degree)
             st.session_state.rq_reg = (coef, metrics, residuals)
-        except Exception as exc: st.error(f"Regression failed safely: {exc}")
+        except Exception as exc: st.error(f"Regression failed: {exc}")
     if st.session_state.get("rq_reg"):
         coef, metrics, residuals = st.session_state.rq_reg
         x1,x2,x3 = st.columns(3)
@@ -119,7 +119,7 @@ with tabs[1]:
         try:
             pred, metrics = fit_surrogate(reg[features], reg["Response"], seed=2026)
             st.session_state.rq_surrogate=(pred,metrics)
-        except Exception as exc: st.error(f"Surrogate fit failed safely: {exc}")
+        except Exception as exc: st.error(f"Surrogate fit failed: {exc}")
     if st.session_state.get("rq_surrogate"):
         pred,metrics=st.session_state.rq_surrogate
         st.dataframe(pd.DataFrame([metrics]), use_container_width=True, hide_index=True)

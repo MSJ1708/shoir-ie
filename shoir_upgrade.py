@@ -244,7 +244,10 @@ def read_uploaded_workbook(raw: bytes, filename: str) -> dict[str,pd.DataFrame]:
         except ValueError:
             raise
         except Exception as exc:
-            raise ValueError(f"Could not read the {ext.upper()} file: {exc}") from exc
+            raise ValueError(
+                f"This file could not be read as a table (.{ext}). Check that every row has the same number of columns, or save it "
+                "again from Excel as .xlsx or CSV UTF-8 and import that copy."
+            ) from exc
 
     if ext in {"xlsx", "xlsm", "xls"}:
         try:
@@ -259,7 +262,10 @@ def read_uploaded_workbook(raw: bytes, filename: str) -> dict[str,pd.DataFrame]:
                 raise ValueError("Legacy .xls support requires xlrd. Save the workbook as .xlsx and retry.") from exc
             raise ValueError(f"Spreadsheet reader dependency is unavailable: {exc}") from exc
         except Exception as exc:
-            raise ValueError(f"Could not open the {ext.upper()} workbook: {exc}") from exc
+            raise ValueError(
+                f"This file could not be opened as an Excel workbook (.{ext}). It may be damaged, protected by a password, or another "
+                f"kind of file with a changed ending. Open it in Excel, save a copy as .xlsx and import that copy."
+            ) from exc
 
     raise ValueError("Supported imports are .xlsx, .xlsm, .xls, .csv, .tsv and .txt.")
 

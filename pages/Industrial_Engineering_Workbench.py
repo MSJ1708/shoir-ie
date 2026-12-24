@@ -3260,7 +3260,7 @@ elif selected == "Industrial Simulation Lab":
                 nums=[float(x.strip()) for x in series.split(",") if x.strip()]
                 render_engineering_result(warmup_diagnostic(nums,int(window)),"Warm-up diagnostics","warmup_result")
             except Exception as exc:
-                st.error(f"Warm-up diagnostic failed safely: {exc}")
+                st.error(f"Warm-up diagnostic failed: {exc}")
 
 elif selected == "3D Factory Designer":
     st.subheader("🧱 3D Factory Engineering")
@@ -3329,7 +3329,7 @@ elif selected == "Capital Investment & Engineering Economics":
             out=economics_sensitivity(capex,cf,rates,mult)
             st.session_state["wb_econ"]=out
         except Exception as exc:
-            st.error(f"Economics calculation failed safely: {exc}")
+            st.error(f"Economics calculation failed: {exc}")
     if "wb_econ" in st.session_state:
         st.dataframe(st.session_state["wb_econ"],use_container_width=True,hide_index=True)
         st.plotly_chart(px.density_heatmap(st.session_state["wb_econ"],x="Discount Rate",y="CAPEX Multiplier",z="NPV",text_auto=".0f"),use_container_width=True)

@@ -570,7 +570,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
                 _store_import(module, books[current_sheet], up.name, current_sheet, import_signature)
                 st.success(f"Imported {len(books[current_sheet]):,} rows × {len(books[current_sheet].columns):,} columns from {current_sheet}.")
         except Exception as exc:
-            st.error(f"Import failed safely: {exc}")
+            st.error(f"Import failed: {exc}")
 
     df = st.session_state.get(keys["data"], pd.DataFrame())
     if not isinstance(df, pd.DataFrame):
@@ -637,7 +637,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
                 st.session_state[keys["clean_audit"]] = audit
                 st.success("Cleaning completed; the original imported snapshot remains available for reset.")
             except Exception as exc:
-                st.error(f"Cleaning failed safely: {exc}")
+                st.error(f"Cleaning failed: {exc}")
     with c3:
         if st.button("↩️ Reset to Imported Snapshot", use_container_width=True, key=f"module_parity_reset_{token}"):
             original = st.session_state.get(keys["original"], pd.DataFrame())
@@ -688,7 +688,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                 else:
                     st.info("No compatible native input table was found for this dataset.")
             except Exception as exc:
-                st.error(f"Native input bridge failed safely: {exc}")
+                st.error(f"Native input bridge failed: {exc}")
 
     result_options: list[tuple[str, str, pd.DataFrame]] = [("Universal Module Dataset", keys["data"], df)]
     try:

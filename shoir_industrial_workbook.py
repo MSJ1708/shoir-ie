@@ -1441,7 +1441,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
         try:
             wid=save_workbook(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),f"Shoir-IE Workbook · {current_sheet}",st.session_state.get("industrial_workbook_id"),variables=variables)
             st.session_state["industrial_workbook_id"]=wid; st.success(f"Saved workbook {wid}.")
-        except Exception as exc: st.error(f"Workbook save failed safely: {exc}")
+        except Exception as exc: st.error(f"Workbook save failed: {exc}")
     saved=list_saved_workbooks()
     if c6.button("📂 Load saved",use_container_width=True): st.session_state["industrial_workbook_show_saved"]=True
 
@@ -1465,7 +1465,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                     "Headers, nulls, duplicates and structure were processed before workbook editing."
                 )
                 st.rerun()
-        except Exception as exc: st.error(f"Excel import failed safely: {exc}")
+        except Exception as exc: st.error(f"Excel import failed: {exc}")
 
     if st.session_state.pop("industrial_workbook_show_saved",False):
         st.markdown("### Saved workbooks in this workspace")
@@ -1476,7 +1476,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 try:
                     loaded_wb,loaded_formulas,semantic=load_workbook(choice); loaded_variables=load_workbook_variables(choice); st.session_state[WORKBOOK_STATE_KEY]=loaded_wb; st.session_state[FORMULA_STATE_KEY]=loaded_formulas
                     st.session_state["industrial_workbook_semantic_map"]=semantic; st.session_state["industrial_workbook_variables"]=loaded_variables; st.session_state["industrial_workbook_id"]=choice; st.success("Workbook loaded."); st.rerun()
-                except Exception as exc: st.error(f"Workbook load failed safely: {exc}")
+                except Exception as exc: st.error(f"Workbook load failed: {exc}")
 
     wb=st.session_state[WORKBOOK_STATE_KEY]; formulas=st.session_state[FORMULA_STATE_KEY]
     current_sheet=st.selectbox("Active sheet",list(wb.keys()),index=min(list(wb.keys()).index(current_sheet),len(wb)-1),key="industrial_workbook_active_sheet")
@@ -1496,14 +1496,14 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             st.success("Workbook recalculated and validation refreshed.")
             st.rerun()
         except Exception as exc:
-            st.error(f"Workbook recalculation failed safely: {type(exc).__name__}: {exc}")
+            st.error(f"Workbook recalculation failed: {exc}")
     if a2.button("💾 Save checkpoint",use_container_width=True,key="iw_save_checkpoint"):
         try:
             wid=save_workbook(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),f"Shoir-IE Workbook · {current_sheet}",st.session_state.get("industrial_workbook_id"),variables=variables,version_label="Checkpoint")
             st.session_state["industrial_workbook_id"]=wid
             st.success(f"Checkpoint saved · {wid}")
         except Exception as exc:
-            st.error(f"Checkpoint failed safely: {exc}")
+            st.error(f"Checkpoint failed: {exc}")
     verified_xlsx=_serialize_workbook(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),variables)
     verified_bundle=_build_workbook_evidence_bundle(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),variables)
     a3.download_button("📥 Verified Excel",verified_xlsx,file_name=f"shoir_ie_{_slug(current_sheet)}_workbook.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",use_container_width=True,key="iw_verified_xlsx")
@@ -1572,7 +1572,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                             st.success(f"Version {selected_version} restored as the new current workbook state.")
                             st.rerun()
                         except Exception as exc:
-                            st.warning(f"Version restore failed safely: {exc}")
+                            st.warning(f"Version restore failed: {exc}")
                 st.markdown("#### Scenario branch")
                 branch_name=st.text_input("Branch name",placeholder="e.g. Demand +5%",key="iw_branch_name")
                 if st.button("🌿 Create scenario branch",key="iw_branch_create"):
@@ -1679,7 +1679,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
         if b2.button("▶ Run pipeline",key="iw_query_run"):
             try:
                 result=apply_query_pipeline(current,st.session_state["industrial_workbook_query_steps"]); st.session_state["industrial_workbook_query_result_df"]=result; st.success(f"Pipeline produced {len(result):,} row(s) × {len(result.columns):,} column(s).")
-            except Exception as exc: st.error(f"Pipeline execution failed safely: {exc}")
+            except Exception as exc: st.error(f"Pipeline execution failed: {exc}")
         if b3.button("🧹 Clear steps",key="iw_query_clear"): st.session_state["industrial_workbook_query_steps"]=[]; st.session_state["industrial_workbook_query_result_df"]=pd.DataFrame()
         if st.session_state["industrial_workbook_query_steps"]: st.dataframe(pd.DataFrame(st.session_state["industrial_workbook_query_steps"]),use_container_width=True,hide_index=True)
         result=st.session_state["industrial_workbook_query_result_df"]

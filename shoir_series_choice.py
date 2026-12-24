@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from shoir_forecasting import series_key
+from shoir_forecasting import series_key, shown_name
 
 MAX_NAMES = 500  # More distinct names than this is an identifier, not a list to choose from.
 NONE_CHOSEN = "(none: the table is one series)"
@@ -58,16 +58,19 @@ def series_names(values: pd.Series) -> list[str]:
     """The names in a column as the user wrote them, one per series: "A" and "a " are one name; the first spelling is shown."""
     shown: dict[str, str] = {}
     for value in values:
-        key = series_key(value)
-        if key not in shown:
-            number = int(value) if isinstance(value, (float, np.floating)) and np.isfinite(value) and float(value).is_integer() else value
-            shown[key] = " ".join(str(number).split()) if pd.notna(value) and str(number).strip() else key
+        shown.setdefault(series_key(value), shown_name(value))
     return [shown[key] for key in sorted(shown)]
 
 
 def _fingerprint(options: Sequence[Any]) -> str:
     """Part of a widget key: when the table's headings change, a choice made for the old ones is not carried over."""
     return hashlib.sha1("\x1f".join(map(str, options)).encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def _content_mark(values: pd.Series) -> str:
+    """A mark of what a column holds, row by row, so that a setting made for one table is not applied to another."""
+    keys = values.map(series_key).astype(object)
+    return hashlib.sha1(pd.util.hash_pandas_object(keys, index=False).to_numpy().tobytes()).hexdigest()
 
 
 def _drop_unoffered(state_key: str, options: Sequence[Any], empty: Any) -> list[Any]:
@@ -91,16 +94,23 @@ def choose_forecast_series(df: pd.DataFrame, exclude: Sequence[Any], key: str) -
 
     The widgets are kept by screen, not by the table's columns, so that adding a column does not cost the user their choice.
     A choice that can no longer be offered is removed and said so, above the controls where it cannot be missed.
+    A column that was set aside is checked again as soon as its values change: it may name products in the new table.
     """
     candidates = series_candidates(df, exclude)
     tag = key
     gone = _drop_unoffered(f"{tag}_column", [NONE_CHOSEN, *candidates], NONE_CHOSEN) + _drop_unoffered(f"{tag}_ignore", candidates, [])
     if gone:
         st.warning(f"Your earlier choice of {', '.join(map(str, gone))} is no longer available for this table, so it was removed. Choose again if you need it.")
+    marks = st.session_state.get(f"{tag}_ignore_marks", {})
+    set_aside = st.session_state.get(f"{tag}_ignore", [])
+    changed = [c for c in set_aside if str(c) in marks and marks[str(c)] != _content_mark(df[c])]
+    if changed:
+        st.session_state[f"{tag}_ignore"] = [c for c in set_aside if c not in changed]
+        st.warning(f"You set aside {', '.join(map(str, changed))}, but the values have changed since, so the setting was removed and the values are checked again. Choose again below if they still only describe the rows.")
     if not candidates:
         return ForecastSeries()
-    active = st.session_state.get(f"{tag}_column", NONE_CHOSEN) != NONE_CHOSEN
-    with st.expander("Several products, sites or machines in this table?", expanded=active or bool(gone)):
+    active = st.session_state.get(f"{tag}_column", NONE_CHOSEN) != NONE_CHOSEN or bool(st.session_state.get(f"{tag}_ignore"))
+    with st.expander("Several products, sites or machines in this table?", expanded=active or bool(gone or changed)):
         st.caption(
             "A forecast describes one series. If a column names the products, sites or machines, choose it and the one to forecast: "
             "the others are left out, never added in. Columns that only describe the rows can be set aside below."
@@ -113,8 +123,16 @@ def choose_forecast_series(df: pd.DataFrame, exclude: Sequence[Any], key: str) -
             if _drop_unoffered(slot, names, None):
                 st.warning(f"The value you chose is no longer in '{column}'. Choose which one to forecast.")
             value = st.selectbox(f"Forecast which {column}", names, index=None, placeholder="Choose one", key=slot)
+            from shoir_series_identity import choice_notes, preview  # That module needs this one.
+
+            st.caption(f"Groups in '{column}':")
+            st.dataframe(preview(df, [column]).head(100), use_container_width=True, hide_index=True)
+            for note in choice_notes(df, [column]):
+                if "outliers" not in note:
+                    st.caption(note)
         others = [c for c in candidates if c != column]
         ignore = st.multiselect("Columns that only describe the rows (not separate series)", others, key=f"{tag}_ignore", format_func=str)
+    st.session_state[f"{tag}_ignore_marks"] = {str(c): _content_mark(df[c]) for c in ignore}
     return ForecastSeries(None if column == NONE_CHOSEN else column, value, tuple(ignore))
 
 
@@ -122,18 +140,44 @@ def choose_series_columns(df: pd.DataFrame, exclude: Sequence[Any], detected: Se
     """Controls for readings: the columns that name the machine, product or unit. The headings' guess is the starting choice.
 
     Every column the headings name is on offer, even one that is not a usual series column (a flag, or very many names),
-    so that the starting choice is never smaller than the guess. A choice that disappears is reported, never turned into one series.
-    The widget is kept by screen, not by the table's columns, so that adding a column does not cost the user their choice.
+    so that the starting choice is never smaller than the guess. The widget is kept by screen, not by the table's columns, so
+    that adding a column does not cost the user their choice.
+
+    Until the user changes the picker it follows the headings of each new table. After that the choice is theirs: the columns
+    that still exist are kept, and when none is left the headings decide again. Either way the user is told.
     """
     candidates = series_candidates(df, exclude)
     offered = candidates + [c for c in detected if c not in candidates and c not in exclude]
-    gone = _drop_unoffered(f"{key}_by", offered, [])
-    if gone:
-        st.warning(f"Your earlier choice of {', '.join(map(str, gone))} is no longer available, so it was removed. Choose again; until then each reading is compared with the whole table.")
-    if f"{key}_by" not in st.session_state:
-        st.session_state[f"{key}_by"] = [c for c in detected if c in offered]  # The headings' guess, until the user changes it.
-    return list(st.multiselect(
+    guess = [c for c in detected if c in offered]
+    slot, memory_slot = f"{key}_by", f"{key}_memory"
+    current = st.session_state.get(slot)
+    # The guess and the value of the last run, and whether the value was the user's own.
+    memory = st.session_state.get(memory_slot) or {"guess": [], "shown": [], "own": bool(current)}
+    own = memory["own"]
+    if current is not None and set(current) != set(memory["shown"]):
+        own = set(current) != set(memory["guess"])  # The user has just changed the picker.
+    if current is None or not own:
+        chosen, own = guess, False
+    else:
+        chosen = [c for c in current if c in offered]
+        gone = [c for c in current if c not in offered]
+        rejected_gone = not current and bool(memory["guess"]) and not any(c in offered for c in memory["guess"])
+        if rejected_gone or (gone and not chosen):
+            chosen, own = guess, False
+        if gone or (rejected_gone and guess):
+            earlier = f"Your earlier choice of {', '.join(map(str, gone))} is no longer available, so it was removed." if gone else "This table has other columns, so your earlier choice of no column was not kept."
+            now = f"Each reading is now compared with the readings of the same {', '.join(map(str, chosen))}." if chosen else "Each reading is now compared with the whole table."
+            st.warning(f"{earlier} {now} Choose again if that is not right.")
+    if current != chosen:
+        st.session_state[slot] = chosen
+    picked = list(st.multiselect(
         "Columns that name the machine, product or unit of a reading", offered,
-        key=f"{key}_by", format_func=str,
+        key=slot, format_func=str,
         help="A reading is compared only with the readings of the same machine, product or unit. Leave it empty if the whole table is one series.",
     ))
+    # An empty choice keeps the guess that it turned down, so that a column added to the same table does not undo it.
+    turned_down = own and not picked and any(c in offered for c in memory["guess"])
+    st.session_state[memory_slot] = {"guess": memory["guess"] if turned_down and not guess else guess, "shown": picked, "own": own}
+    if not picked and offered:
+        st.caption("Nothing is chosen: the whole table is treated as one series. If a column names the machines, products or units, choose it above.")
+    return picked

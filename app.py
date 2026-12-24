@@ -8602,7 +8602,7 @@ else:
                             st.session_state.copilot_clean_audit = []
                             st.success(f"Loaded {uploaded.name} with {len(st.session_state.copilot_workbook)} sheet(s).")
                         except Exception as exc:
-                            st.error(f"Could not read the workbook safely: {exc}")
+                            st.error(f"Could not read the workbook: {exc}")
     
             workbook = st.session_state.get("copilot_workbook", {})
             if workbook:

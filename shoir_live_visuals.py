@@ -22,6 +22,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from shoir_enterprise_ops import series_label
+from shoir_series_identity import choose_split, identify
 from shoir_target_engines import analyze_spc_individuals
 from shoir_performance import (
     DEFAULT_PLOT_POINTS,
@@ -746,7 +747,11 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
 
         actual_chart = _suggest_chart(df, x, y) if chart_choice == "Auto" else chart_choice
         prepared = _prepare(df, x, y, aggregation, None if filter_col == "(none)" else filter_col, filter_value)
-        fig = _make_figure(prepared, actual_chart, x, y, z, title)
+        split = None
+        if actual_chart in {"Control Chart", "SPC"} and y in prepared.columns and _plain_name(y) not in _ORDER_COLUMNS and not _limits_in_table(prepared)[0]:
+            order = [c for c in prepared.columns if _plain_name(c) in _ORDER_COLUMNS]
+            split = choose_split(prepared, f"liveviz_series_{_module_widget_token(module)}", reading=y, skip=order)
+        fig = _make_figure(prepared, actual_chart, x, y, z, title, split)
 
         if fig is None:
             fig = guaranteed_figure(prepared, title)
@@ -949,11 +954,12 @@ def _fits_limits(values: pd.Series, limits: dict[str, pd.Series]) -> bool:
     return bool(inside.mean() >= 0.5)
 
 
-def _control_chart_figure(df: pd.DataFrame, x: str | None, y: str | None, title: str) -> go.Figure | None:
+def _control_chart_figure(df: pd.DataFrame, x: str | None, y: str | None, title: str, split: Any = None) -> go.Figure | None:
     """Individuals chart. Every asset and metric gets its own limits, from its moving ranges in time order.
 
     Limits that the table already holds (one UCL, one LCL, with or without a unit) are drawn as they are. Without
-    usable limits only the readings are drawn, and the chart says why.
+    usable limits only the readings are drawn, and the chart says why. ``split`` is the user's decision on what separates
+    the assets; when that is not known and a column holds the readings apart, no limits are calculated.
     """
     df = df.reset_index(drop=True)
     limits, limits_note = _limits_in_table(df)
@@ -968,7 +974,8 @@ def _control_chart_figure(df: pd.DataFrame, x: str | None, y: str | None, title:
         metric = next(iter(fitting or numeric), None)
     if metric is None:
         return None
-    label = series_label(df, exclude=[metric])
+    split = split if split is not None else identify(df, reading=metric, skip=[c for c in df.columns if _plain_name(c) in _ORDER_COLUMNS])
+    label = split.label
     work = df.loc[:, ~df.columns.duplicated()].copy()
     work["__series"] = label if label is not None else ""
     for limit, values in limits.items():
@@ -1000,18 +1007,20 @@ def _control_chart_figure(df: pd.DataFrame, x: str | None, y: str | None, title:
         if order != x:
             notes.append(f"readings in order of {order}")
     if x:
-        if label is not None and series_label(work[[x]]) is not None:
+        if x in split.columns or label is not None and series_label(work[[x]]) is not None:
             x = None  # The machine name is the series, not the position of a reading.
     groups = list(work.groupby("__series", sort=False))
     if len(groups) > CONTROL_CHART_MAX_SERIES:
         notes.append(f"first {CONTROL_CHART_MAX_SERIES} of {len(groups)} series shown")
+    if not limits and metric in split.unsure:
+        notes.append(f"no limits: the readings differ by {'; '.join(split.unsure[metric])}, and it is not known whether that column names machines or products")
     fig = go.Figure()
     for name, rows in groups[:CONTROL_CHART_MAX_SERIES]:
         prefix = f"{name} · " if len(groups) > 1 else ""
         lines: dict[str, Any] = {}
         if limits:
             lines = {limit: rows[f"__{limit}"] for limit in limits} if fits else {}
-        else:
+        elif metric not in split.unsure:
             try:
                 result = analyze_spc_individuals(rows[metric].tolist())
                 lines = {"Center line": result["mean"], "UCL": result["individuals_ucl"], "LCL": result["individuals_lcl"]}
@@ -1069,11 +1078,12 @@ def _make_figure(
     y: str | None,
     z: str | None,
     title: str,
+    split: Any = None,
 ) -> go.Figure | None:
     if df.empty:
         return None
     if chart in {"Control Chart", "SPC"}:
-        return _control_chart_figure(df, x, y, title)  # Limits need every reading, so nothing is sampled first.
+        return _control_chart_figure(df, x, y, title, split)  # Limits need every reading, so nothing is sampled first.
     df = sample_for_plot(df, max_points=DEFAULT_PLOT_POINTS, chart=chart)
 
     numeric = _numeric_columns(df)

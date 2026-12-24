@@ -545,7 +545,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                             record_action("pivot_saved", {"module": module, "rows": list(rows), "values": list(vals), "aggregation": agg}, username)
                             st.success("Industrial Pivot result added to the workspace.")
                     except Exception as exc:
-                        st.error(f"Pivot generation failed safely: {exc}")
+                        st.error(f"Pivot generation failed: {exc}")
 
         with tabs[2]:
             if not tables:

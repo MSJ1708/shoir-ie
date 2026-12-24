@@ -408,7 +408,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
         match=st.selectbox("Matching",["Row"]+sorted(set(a.columns)&set(b.columns)),key="os_compare_match")
         if st.button("Compare",type="primary",use_container_width=True,key="os_compare_run"):
             try: st.session_state["os_compare_result"]=compare_frames(a,b,None if match=="Row" else match)
-            except Exception as exc: st.error(f"Comparison failed safely: {exc}")
+            except Exception as exc: st.error(f"Comparison failed: {exc}")
         r=st.session_state.get("os_compare_result")
         if isinstance(r,pd.DataFrame) and not r.empty:
             st.dataframe(r,use_container_width=True,hide_index=True)
@@ -442,7 +442,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
                     numeric=comp.dropna(subset=["Delta"])
                     if not numeric.empty: st.plotly_chart(px.bar(numeric,x="KPI",y="Delta",title="Scenario KPI Delta"),use_container_width=True)
                     render_exports("Scenario Git",[("Scenario Comparison",comp)],[],tier,username)
-                except Exception as exc: st.error(f"Scenario comparison failed safely: {exc}")
+                except Exception as exc: st.error(f"Scenario comparison failed: {exc}")
 
     with tabs[4]:
         st.subheader("🔎 Process Mining & Conformance")
@@ -453,7 +453,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
         expected=st.text_input("Expected sequence","Create,Pick,Ship",key="os_expected_sequence")
         if st.button("Discover Process",type="primary",use_container_width=True,key="os_process_run"):
             try: st.session_state["os_process_result"]=process_mining_discovery(ev,expected_sequence=[x.strip() for x in expected.split(",") if x.strip()])
-            except Exception as exc: st.error(f"Process mining failed safely: {exc}")
+            except Exception as exc: st.error(f"Process mining failed: {exc}")
         r=st.session_state.get("os_process_result")
         if isinstance(r,dict):
             q1,q2,q3,q4=st.columns(4); q1.metric("Cases",r["cases"]); q2.metric("Events",r["event_count"]); q3.metric("Variants",r["variant_count"]); q4.metric("Conformance",f'{r["conformance"]:.1f}%')
@@ -477,7 +477,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
         cur=st.data_editor(st.session_state.setdefault("os_drift_cur",pd.DataFrame({"FeatureA":np.random.default_rng(21).normal(108,15,100),"FeatureB":["A","B","C","C","C"]*20})),num_rows="dynamic",use_container_width=True,key="os_drift_cur_editor")
         if st.button("Run Drift Analysis",type="primary",use_container_width=True,key="os_drift_run"):
             try: st.session_state["os_drift_result"]=drift_report(ref,cur)
-            except Exception as exc: st.error(f"Drift analysis failed safely: {exc}")
+            except Exception as exc: st.error(f"Drift analysis failed: {exc}")
         dr=st.session_state.get("os_drift_result")
         if isinstance(dr,pd.DataFrame) and not dr.empty:
             flagged=int(dr["Flagged"].sum())
@@ -495,7 +495,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
         act=st.data_editor(st.session_state.setdefault("os_actual",pd.DataFrame({"Metric":["Cost","Service","Carbon"],"Value":[108,94,83]})),num_rows="dynamic",use_container_width=True,key="os_actual_editor")
         if st.button("Verify Decision",type="primary",use_container_width=True,key="os_verify_run"):
             try: st.session_state["os_verify_result"]=decision_verify(did,pred,act,verified_by=username)
-            except Exception as exc: st.error(f"Decision verification failed safely: {exc}")
+            except Exception as exc: st.error(f"Decision verification failed: {exc}")
         vr=st.session_state.get("os_verify_result")
         if isinstance(vr,pd.DataFrame) and not vr.empty:
             st.dataframe(vr,use_container_width=True,hide_index=True)

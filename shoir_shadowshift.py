@@ -669,7 +669,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                         st.success(f"Imported {len(normalized):,} rows. Review the mappings in the editable log.")
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"Import failed safely: {exc}")
+                        st.error(f"Import failed: {exc}")
 
         with tabs[1]:
             st.markdown("#### Where observed loss concentrates")

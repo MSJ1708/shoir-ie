@@ -346,7 +346,7 @@ def supply_chain_network_plan(payload: Mapping[str, Any]) -> dict[str, Any]:
         method="highs",
     )
     if not solved.success or solved.x is None:
-        raise ValueError(f"Supply-chain optimization failed safely: {solved.message}")
+        raise ValueError(f"Supply-chain optimization failed: {solved.message}")
     allocations = []
     for i, route in enumerate(parsed_routes):
         amount = float(solved.x[i])

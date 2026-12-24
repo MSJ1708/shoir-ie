@@ -94,8 +94,18 @@ def series_key(value: Any) -> str:
     """A name as compared for a choice: case, spacing and a blank cell do not make a second series; 101.0 is 101."""
     if isinstance(value, (float, np.floating)) and np.isfinite(value) and float(value).is_integer():
         value = int(value)
-    text = " ".join(str(value).split()).casefold() if pd.notna(value) else ""
+    missing = pd.api.types.is_scalar(value) and pd.isna(value)
+    text = "" if missing else " ".join(str(value).split()).casefold()
     return text or "(blank)"
+
+
+def shown_name(value: Any) -> str:
+    """The name as the user wrote it, for display: 101.0 is shown as 101 and a blank cell as "(blank)"."""
+    if series_key(value) == "(blank)":
+        return "(blank)"
+    if isinstance(value, (float, np.floating)) and np.isfinite(value) and float(value).is_integer():
+        value = int(value)
+    return " ".join(str(value).split())
 
 
 def usable_rows_of_series(
@@ -141,30 +151,122 @@ def apply_series_choice(table: pd.DataFrame, series_col: str | None, series_valu
     return table[keep].reset_index(drop=True)
 
 
-def _unlisted_text_column(table: pd.DataFrame, position: int, date_col: str) -> tuple[str | None, int, str | None]:
-    """Judge an unrecognised text column: (how its values sit in time, how many there are, why it was left alone).
+def names_each_row(names: pd.Series) -> bool:
+    """Whether nearly every value is different and none is used more than twice: a remark or a serial number, not a series."""
+    return len(names) > 0 and names.nunique() * 10 >= len(names) * 9 and int(names.value_counts().max()) <= 2
 
-    The heading is not one the forecast knows, so only the arrangement is judged: a text column whose values share dates,
-    alternate or follow one another in blocks describes several things at once, and one trend through them describes none.
-    Labels that follow from the date (a season, a quarter, a weekday) are not series, and neither is free text where each
-    value appears about twice. Those two are reported, so that the user can see what was not treated as a series.
+
+def _follows_calendar(names: pd.Series, dates: pd.DatetimeIndex) -> bool:
+    """Whether the names are labels of the calendar: a season, quarter or month seen in two years, a weekday over two weeks.
+
+    Each month (quarter, weekday) must hold one name, each name must be one stretch of the cycle, and the names must have
+    come back in a second cycle. Three rigs that worked for a month each also have one name a month, but none came back.
+    Every weekday must have come back; for months and quarters two names are enough, because two full years take long to record.
     """
+    count = names.nunique()
+    week = dates.normalize() - pd.to_timedelta(dates.dayofweek, unit="D")
+    for part, cycle, needed in ((dates.month, dates.year, 2), (dates.quarter, dates.year, 2), (dates.dayofweek, week, count)):
+        seen = pd.DataFrame({"part": np.asarray(part), "name": names.to_numpy(), "cycle": np.asarray(cycle)}).drop_duplicates()
+        if seen.groupby("part")["name"].nunique().max() > 1:
+            continue
+        by_part = seen.groupby("part").agg(name=("name", "first"), cycles=("cycle", "nunique"))
+        order = by_part["name"].to_numpy(dtype=object)
+        if int((order != np.roll(order, 1)).sum()) > count:
+            continue  # A name that returns within the cycle is a rotation, not a season.
+        if by_part.loc[by_part["cycles"] >= 2, "name"].nunique() >= needed:
+            return True
+    return False
+
+
+def _number_arrangement(names: pd.Series, blanks: bool) -> str | None:
+    """How whole numbers sit in time: "overlap" when they rotate or return in blocks, "sequence" when three or more blocks
+    follow one another, "change" for one block and then another, None when they vary like a measurement.
+
+    A code is recognised by its regularity. It rotates when the order repeats itself exactly, or in four of five rows when
+    that is no coincidence (one missing day shifts the rest). It runs in blocks when every number stays for three rows or
+    more on average (two when no number returns). A count of units that goes up and down does neither.
+    """
+    codes, kinds = pd.factorize(names)
+    n, count = len(codes), len(kinds)
+    if count < 2 or count * 2 > n:
+        return None
+    starts = np.flatnonzero(np.r_[True, codes[1:] != codes[:-1]])
+    used = np.bincount(codes, minlength=count)
+    stay = used / np.bincount(codes[starts], minlength=count)  # Rows in a row, on average, for each number.
+    if not blanks:  # Stretches of blank cells are gaps in a measurement.
+        if len(starts) == count and stay.min() >= 2:
+            return "sequence" if count > 2 else "change"
+        if stay.min() >= 3:
+            return "overlap"
+    by_chance = float(((used / n) ** 2).sum())
+    neighbours = float((codes[1:] == codes[:-1]).mean())
+    for step in range(2, min(n // 2, 500) + 1):
+        same = codes[step:] == codes[:-step]
+        share = float(same.mean())
+        if share == 1.0:
+            if step == count or by_chance ** len(same) <= 0.005:
+                return "overlap"
+        elif share >= 0.8 and share >= neighbours + 0.2 and stats.binom.sf(int(same.sum()) - 1, len(same), by_chance) <= 0.001:
+            return "overlap"
+    return None
+
+
+def _judge_unlisted_column(table: pd.DataFrame, position: int, date_col: str) -> str | None:
+    """Refuse a column under a heading the forecast does not know when its values sit in time like several series.
+
+    Only the arrangement is judged: values that share dates, alternate or follow one another in blocks describe several
+    things at once, and one trend through them describes none. Labels of the calendar, free text and a single change are not
+    refused; the reason is returned, so that the user can see what was not treated as a series.
+    """
+    column = table.columns[position]
     values = table.iloc[:, position].reset_index(drop=True)
-    if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
-        return None, 0, None
-    text = values.astype(object).where(values.notna(), "").map(lambda v: " ".join(str(v).split()).casefold())
-    keyed = text[text != ""]
-    names = keyed.nunique()
-    if names < 2:
-        return None, 0, None
-    if names * 3 > len(keyed):
-        return None, names, "nearly every value is different, so none can be a series"
-    dates = pd.DatetimeIndex(table[date_col].reset_index(drop=True).loc[keyed.index])
-    if names >= 3:
-        for part in (dates.month, dates.quarter, dates.dayofweek, dates.year):
-            if keyed.groupby(np.asarray(part)).nunique().max() == 1:
-                return None, names, "its values follow from the date"
-    return _arrangement(pd.Series(dates, index=keyed.index), keyed), names, None
+    if pd.api.types.is_datetime64_any_dtype(values) or pd.api.types.is_timedelta64_dtype(values):
+        return None
+    filled = values.dropna()
+    numeric = pd.api.types.is_numeric_dtype(values)  # True for True/False too.
+    if numeric:
+        if filled.nunique() == 2 and set(filled.astype(float)) == {0.0, 1.0}:
+            in_time = filled.loc[table[date_col].reset_index(drop=True).loc[filled.index].sort_values(kind="stable").index].astype(float).to_numpy()
+            if len(in_time) >= 6 and (np.diff(in_time) != 0).all():
+                raise ValueError(
+                    f"The column '{column}' holds 0 and 1 that take turns on every row, like two machines read in turn. If they are separate "
+                    "products, sites or machines, choose this column as the series column and one of its values to forecast. If it is a flag, "
+                    "set it aside, use it as a driver or remove it."
+                )
+            return "yes or no only: taken as a flag"
+        if pd.api.types.is_bool_dtype(values) or not len(filled) or not np.isfinite(filled.astype(float)).all() or not (filled % 1 == 0).all():
+            return None
+    names = values.map(series_key)
+    blank = names == "(blank)"
+    entered = names[~blank]
+    if not numeric and names_each_row(entered):
+        return "nearly every value is different, so none can be a series" if len(entered) > 1 else "only one row is filled in"
+    # As under a known heading: a few blank cells are missing labels, a fifth of the rows or more are a name of their own.
+    blanks_count = bool(blank.any()) and blank.mean() >= 0.2 and len(entered) > 0
+    if not blanks_count:
+        names = entered
+    if names.nunique() < 2:
+        return None
+    dates = table[date_col].reset_index(drop=True).loc[names.index].sort_values(kind="stable")
+    names, when = names.loc[dates.index], pd.DatetimeIndex(dates)
+    if (names == when.year.astype(str)).all():
+        return "it is the year of the date"
+    if names.nunique() >= 3 and _follows_calendar(names, when):
+        return "its values follow from the date"
+    arrangement = _number_arrangement(names, blanks_count) if numeric else (_arrangement(dates, names) or ("change" if names.nunique() == 2 else None))
+    if arrangement == "change":
+        return "two values, one after the other: taken as one change within a single series"
+    if arrangement is None:
+        return None
+    how = "that take turns in time" if arrangement == "overlap" else ", one after another in time"
+    otherwise = "it only describes the rows" + (" or is a measurement" if numeric else "") if arrangement == "overlap" else (
+        "they are phases or versions of the same thing" + (", or a measurement" if numeric else ""))
+    raise ValueError(
+        f"The column '{column}' holds {names.nunique()} different values{' ' if arrangement == 'overlap' else ''}{how}. A forecast describes one "
+        "series. If they are separate products, sites or machines, choose this column as the series column and one "
+        f"of its values to forecast. If {otherwise}, set it aside or remove it."
+        + (" Blank cells were counted as a value: fill them in if they are only missing." if blanks_count else "")
+    )
 
 
 def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = (), series_col: str | None = None) -> list[str]:
@@ -173,7 +275,9 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
     Which columns name an item is decided by their heading. A number under a heading such as "Material" is taken as a
     quantity unless the heading ends in id, code, number or no.
 
-    Returns the text columns that were left alone as labels, with the reason, so that a result can say so.
+    Under any other heading the values are judged by how they sit in time (``_judge_unlisted_column``).
+
+    Returns the columns that were left alone as labels, with the reason, so that a result can say so.
     """
     not_series: list[str] = []
     for position, column in enumerate(table.columns):
@@ -181,19 +285,7 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
         if column == date_col or column in used:
             continue
         if heading is None:
-            arrangement, names, left_alone = _unlisted_text_column(table, position, date_col)
-            if arrangement == "overlap":
-                raise ValueError(
-                    f"The column '{column}' holds {names} different values that take turns in time. A forecast describes one "
-                    "series. If they are separate products, sites or machines, choose this column as the series column and one "
-                    "of its values to forecast. If it only describes the rows, set it aside or remove it."
-                )
-            if arrangement == "sequence":
-                raise ValueError(
-                    f"The column '{column}' holds {names} different values, one after another in time. A forecast describes one "
-                    "series. If they are separate products, sites or machines, choose this column as the series column and one "
-                    "of its values to forecast. If they are phases or versions of the same thing, set it aside or remove it."
-                )
+            left_alone = _judge_unlisted_column(table, position, date_col)
             if left_alone:
                 not_series.append(f"{column} ({left_alone})")
             continue
@@ -214,6 +306,8 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
         if keyed.nunique() < 2:
             continue
         arrangement = _arrangement(table[date_col].reset_index(drop=True).loc[keyed.index], keyed)
+        if arrangement is None:
+            not_series.append(f"{column} (two values, one after the other: taken as one change within a single series)")
         if arrangement == "overlap":
             raise ValueError(
                 f"The column '{column}' holds {keyed.nunique()} different values that run side by side in time. A forecast "
@@ -241,6 +335,12 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
             "or add up the rows of each period first."
         )
     return not_series
+
+
+def set_aside_by_user(table: pd.DataFrame, ignore_columns: Sequence[Any]) -> dict[str, list[str]]:
+    """The metrics entry that names the columns the user set aside, so that a result says what was not checked."""
+    named = [str(c) for c in ignore_columns if c in table.columns]
+    return {"Columns set aside by you": named} if named else {}
 
 
 def next_dates(dates: Any, horizon: int) -> pd.DatetimeIndex:
@@ -413,6 +513,7 @@ def engineering_forecast(
     })
     metrics = {
         **({"Text columns not treated as series": left_as_labels} if left_as_labels else {}),
+        **set_aside_by_user(d, ignore_columns),
         "R2 (in-sample)": float(r2_score(train[target_col], fitted)),
         # Backward-compatible aggregate metric expected by existing platform consumers.
         "R2": float(r2_score(train[target_col], fitted)),
