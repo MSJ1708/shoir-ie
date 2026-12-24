@@ -512,3 +512,81 @@ def test_twelve_different_product_codes_are_twelve_series(forecast):
     table = pd.DataFrame({"Date": _months(12), "Product ID": range(101, 113), "Demand": np.arange(100.0, 112.0)})
     with pytest.raises(ValueError, match="different values"):
         forecast(table, "Date", "Demand")
+
+
+# --- The user's own choice of the series column (V11-15) ---
+
+from shoir_enterprise_ops import detected_series_columns, series_label
+from shoir_series_choice import series_candidates, series_names
+
+
+def _two_rigs():
+    """Two rigs under a heading that no list knows ("Rig"): 12 months of 100 and of 1000, two rows a month."""
+    months = _months(12)
+    return pd.DataFrame({"Date": list(months) * 2, "Rig": ["A"] * 12 + ["B"] * 12, "Demand": [100.0 + i for i in range(12)] + [1000.0 + i for i in range(12)]})
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_an_unlisted_heading_is_still_refused_without_a_choice_and_forecast_per_series_with_one(forecast):
+    table = _two_rigs()
+    with pytest.raises(ValueError, match="one row per period"):
+        forecast(table, "Date", "Demand")
+    result, _ = forecast(table, "Date", "Demand", horizon=2, series_col="Rig", series_value="B")
+    future = result[result["Forecast"].notna() & (pd.to_datetime(result["Date"]) > _months(12)[-1])]
+    assert 1000 < future["Forecast"].min() < 1030  # B alone: 1000 to 1011 and rising; A (100) is not in it.
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_a_choice_without_a_value_or_with_an_unknown_one_is_refused(forecast):
+    with pytest.raises(ValueError, match="Choose which value of 'Rig'"):
+        forecast(_two_rigs(), "Date", "Demand", series_col="Rig")
+    with pytest.raises(ValueError, match="No row has Rig = C"):
+        forecast(_two_rigs(), "Date", "Demand", series_col="Rig", series_value="C")
+    with pytest.raises(ValueError, match="'Nope' is not in the table"):
+        forecast(_two_rigs(), "Date", "Demand", series_col="Nope", series_value="A")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_a_column_that_only_describes_the_rows_can_be_set_aside_by_the_user(forecast):
+    months = _months(12)
+    table = pd.DataFrame({"Date": months, "Shift": ["Day", "Night"] * 6, "Demand": np.arange(100.0, 112.0)})
+    with pytest.raises(ValueError, match="side by side"):
+        forecast(table, "Date", "Demand")
+    forecast(table, "Date", "Demand", ignore_columns=["Shift"])
+
+
+def test_the_choice_compares_names_by_case_spacing_and_whole_numbers():
+    table = pd.DataFrame({"Date": _months(12), "Rig": ["a "] * 6 + ["A"] * 6, "Code": [101.0] * 12, "Demand": np.arange(100.0, 112.0)})
+    result, _ = engineering_forecast(table, "Date", "Demand", series_col="Rig", series_value="A")
+    assert result["Actual"].notna().sum() == 12  # "a " and "A" are one rig: all twelve rows.
+    engineering_forecast(table, "Date", "Demand", series_col="Code", series_value="101")
+
+
+def test_an_explicit_series_choice_replaces_the_guess_from_the_headings():
+    table = pd.DataFrame({"Rig": ["A", "B"] * 6, "Shift": ["Day"] * 6 + ["Night"] * 6, "Value": np.arange(12.0)})
+    assert series_label(table, by=["Rig"]).tolist() == ["A", "B"] * 6
+    assert series_label(table, by=["Rig", "Shift"]).iloc[0] == "A · Day"
+    assert series_label(table, by=[]) is None  # An empty choice says that the whole table is one series.
+    assert detected_series_columns(table) == ["Shift"]  # Only the heading it knows; "Rig" is the user's to name.
+
+
+def test_monitoring_follows_the_users_choice_of_series_column():
+    STEADY_12 = STEADY + [20.1, 19.9, 20.0]
+    table = pd.DataFrame({"Rig": ["A"] * 12 + ["B"] * 12, "Metric": "Temp", "Value": STEADY_12 + [v + 500 for v in STEADY_12[:11]] + [900.0]})
+    pooled = build_realtime_monitoring(table)
+    apart = build_realtime_monitoring(table, series_by=["Rig"])
+    # Pooled, rig A's spread hides the fault in rig B; apart, only B's last reading (900) stands out.
+    assert pooled["Anomaly"].sum() == 0 and apart["Anomaly"].tolist() == [False] * 23 + [True]
+    assert build_realtime_monitoring(table, series_by=[])["Anomaly"].tolist() == pooled["Anomaly"].tolist()
+
+
+def test_candidates_for_a_choice_are_names_and_whole_codes_not_readings_dates_or_row_identifiers():
+    table = pd.DataFrame({
+        "Date": _months(12), "Rig": ["A", "B"] * 6, "Code": [1, 2, 3] * 4, "Reading": np.linspace(1.5, 9.5, 12),
+        "Serial": [f"S{i}" for i in range(12)] * 1, "Flag": [True, False] * 6,
+    })
+    assert series_candidates(table, exclude=["Serial"]) == ["Rig", "Code"]
+
+
+def test_the_names_offered_for_a_choice_are_as_written_and_one_per_series():
+    assert series_names(pd.Series(["Rig 2", "rig  2", "A ", "a", None, 101.0, 101])) == ["(blank)", "101", "A", "Rig 2"]

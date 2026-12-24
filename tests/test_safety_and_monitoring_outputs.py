@@ -598,6 +598,34 @@ def _freight_page():
     ops.render_geospatial_extension()
 
 
+def _two_rigs_page():
+    import numpy as np
+    import pandas as pd
+    import shoir_enterprise_ops as ops
+
+    steady = [20.0, 20.1, 19.9, 20.2, 19.8, 20.0, 20.1, 19.9, 20.0, 20.1, 19.9, 20.0]
+    # Rig A holds near 20; rig B holds near 520 and its last reading (900) is the one real fault.
+    values = steady + [v + 500 for v in steady[:11]] + [900.0]
+    ops.render_realtime_monitoring_extension(pd.DataFrame({"Rig": ["A"] * 12 + ["B"] * 12, "Metric": "Temp", "Value": np.array(values)}), "Two Rigs")
+
+
+def test_monitoring_screen_follows_the_users_choice_of_series_column(monkeypatch, tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_function(_two_rigs_page, default_timeout=60).run()
+    assert not at.exception
+    # "Rig" is not a heading the screen knows, so the whole table is one series and rig A's spread hides the fault in rig B.
+    assert metrics(at)["Anomalies"] == "0"
+    picker = next(m for m in at.multiselect if m.label.startswith("Columns that name the machine"))
+    assert picker.value == []
+    picker.select("Rig").run()
+    assert not at.exception and metrics(at)["Anomalies"] == "1"
+    # A second interaction: taking the choice away goes back to one series, with no trace of the last choice.
+    next(m for m in at.multiselect if m.label.startswith("Columns that name the machine")).unselect("Rig").run()
+    assert metrics(at)["Anomalies"] == "0"
+
+
 def test_operations_panels_show_the_corrected_results(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
 

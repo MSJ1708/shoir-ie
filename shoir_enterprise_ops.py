@@ -1535,12 +1535,14 @@ def _column_name(column: Any) -> str:  # Kept for callers that compare plain hea
     return re.sub(r"[\s_]+", " ", spaced).strip().casefold()
 
 
-def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | None:
-    """Name the series (asset, metric, place, unit) of every row, or None when the table holds a single series.
+def _names_as_text(values: pd.Series) -> pd.Series:
+    text = values.astype(object).where(values.notna(), "").map(str).str.strip()
+    return text.where(text != "", "(blank)")  # A blank name is a series of its own: its rows are neither lost nor mixed in.
 
-    A blank name is a series of its own, "(blank)": its rows are neither lost nor mixed with a named machine.
-    """
-    parts = []
+
+def _detected_series(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[tuple[Any, pd.Series]]:
+    """The columns that name the series, found by their heading, each with its names as text."""
+    found = []
     for names in _SERIES_COLUMNS:
         for position, column in enumerate(df.columns):
             if _compact(column) not in names or column in exclude:
@@ -1548,8 +1550,7 @@ def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | N
             values = df.iloc[:, position]
             if not _is_name(column, values):
                 continue  # Measured or counted numbers under such a heading are readings, not names.
-            text = values.astype(object).where(values.notna(), "").map(str).str.strip()
-            text = text.where(text != "", "(blank)")
+            text = _names_as_text(values)
             if text.nunique() < 2:
                 continue
             # A heading whose values are mostly different on every row names the row (a serial number), not a series.
@@ -1558,7 +1559,30 @@ def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | N
             # Many different "units" with one or two readings each are serial numbers, not units of measure.
             if "uom" in names and text.nunique() > 4 and text.nunique() * 3 > len(text):
                 continue
-            parts.append(text)
+            found.append((column, text))
+    return found
+
+
+def detected_series_columns(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[Any]:
+    """The columns that series_label would use on its own, shown to the user as the default of their choice."""
+    return [column for column, _ in _detected_series(df, exclude)]
+
+
+def series_label(df: pd.DataFrame, exclude: Sequence[Any] = (), by: Sequence[Any] | None = None) -> pd.Series | None:
+    """Name the series (asset, metric, place, unit) of every row, or None when the table holds a single series.
+
+    ``by`` is the user's own choice of the columns that name the series: it replaces the guess from the headings. An empty
+    choice says that the whole table is one series. A blank name is a series of its own, "(blank)".
+    """
+    if by is None:
+        parts = [text for _, text in _detected_series(df, exclude)]
+    else:
+        parts = []
+        for column in dict.fromkeys(by):
+            if column not in df.columns or column in exclude:
+                continue
+            values = df.loc[:, column]
+            parts.append(_names_as_text(values.iloc[:, 0] if isinstance(values, pd.DataFrame) else values))
     if not parts:
         return None
     label = parts[0]
@@ -1594,11 +1618,12 @@ def robust_z_scores(values: pd.Series) -> pd.Series:
     return distance / (1.253314 * mean_spread) if mean_spread > 0 else distance
 
 
-def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, value_col: str | None = None) -> pd.DataFrame:
+def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, value_col: str | None = None, series_by: Sequence[Any] | None = None) -> pd.DataFrame:
     """Compare each reading with the median of the same asset and metric, and with its limit.
 
     A series needs ``ANOMALY_MIN_READINGS`` readings before it is assessed for anomalies.
     ``threshold`` applies to every row; without it, the table's own threshold column is used.
+    ``series_by`` is the user's own choice of the columns that name the series; without it they are found by their headings.
     """
     d = _df(df)
     if d.empty:
@@ -1614,7 +1639,7 @@ def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, 
         return d
     values = _numeric(d[value_col]).replace([np.inf, -np.inf], np.nan)
     values.index = d.index
-    label = series_label(d, exclude=[value_col])
+    label = series_label(d, exclude=[value_col], by=series_by)
     grouped = values.groupby(label if label is not None else np.zeros(len(d)), sort=False)
     readings = grouped.transform("count")
     enough = readings >= ANOMALY_MIN_READINGS
@@ -1683,7 +1708,11 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
         refreshed = _load_persisted_telemetry()
         if not refreshed.empty:
             source = refreshed
-    updated = build_realtime_monitoring(source, threshold, metric if metric in source.columns else None)
+    from shoir_series_choice import choose_series_columns
+
+    time_name = next((c for c in source.columns if any(x in str(c).lower() for x in ("timestamp", "time", "date"))), None)
+    series_by = choose_series_columns(source, [metric, time_name], detected_series_columns(source, [metric]), f"rt_series_{module}")
+    updated = build_realtime_monitoring(source, threshold, metric if metric in source.columns else None, series_by=series_by)
     st.session_state[f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}"] = updated
     anomalies = int(updated.get("Anomaly", pd.Series(dtype=bool)).sum()) if "Anomaly" in updated.columns else 0
     breaches = int(updated.get("Threshold Breach", pd.Series(dtype=bool)).sum()) if "Threshold Breach" in updated.columns else 0
@@ -1695,12 +1724,13 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
     c4.metric("Threshold breaches", f"{breaches:,}" if "Threshold Breach" in updated.columns else "No limit set")
     st.caption(
         f"An anomaly is a reading more than {ANOMALY_LIMIT} robust standard deviations from the median of the same asset and metric. "
-        f"A series needs at least {ANOMALY_MIN_READINGS} readings. A reading within range has not been shown to be acceptable for the machine; set a limit for that."
+        f"A series needs at least {ANOMALY_MIN_READINGS} readings. A reading within range has not been shown to be acceptable for the machine; set a limit for that. "
+        + (f"Series are named by: {', '.join(map(str, series_by))}." if series_by else "The whole table is treated as one series.")
     )
     st.dataframe(updated, use_container_width=True, hide_index=True)
     if metric in updated.columns:
         time_col = next((c for c in updated.columns if pd.api.types.is_datetime64_any_dtype(updated[c])), None)
-        series = series_label(updated, exclude=[metric])
+        series = series_label(updated, exclude=[metric], by=series_by)
         fig = px.line(updated, x=time_col if time_col else updated.index, y=metric, color=series, markers=True, title=f"{module} · Telemetry readings")
         st.plotly_chart(fig, use_container_width=True)
     _render_universal_viz(module, f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}")

@@ -21,7 +21,7 @@ from scipy import stats
 from scipy.optimize import linprog
 import pulp
 
-from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series
+from shoir_forecasting import BAND_NOTE, apply_series_choice, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series
 from shoir_optimization import pareto_mask, solve_quadratic_program
 from shoir_safe_export import safe_csv
 
@@ -404,6 +404,9 @@ def forecast_series(
     external_cols: Sequence[str] = (),
     horizon: int = 12,
     holdout_fraction: float = 0.2,
+    series_col: str | None = None,
+    series_value: Any = None,
+    ignore_columns: Sequence[str] = (),
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     if date_col not in df.columns or target_col not in df.columns:
         raise ValueError("Forecast requires a date column and target column.")
@@ -411,7 +414,8 @@ def forecast_series(
     d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
     d[target_col] = pd.to_numeric(d[target_col], errors="coerce")
     d = d.dropna(subset=[date_col, target_col]).sort_values(date_col).reset_index(drop=True)
-    require_one_series(d, date_col, [target_col, *external_cols])
+    d = apply_series_choice(d, series_col, series_value)  # The user's own choice of one series, before anything is judged.
+    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns])
     if len(d) < 10:
         raise ValueError("At least 10 observations are required for time-aware validation.")
     ext = []
@@ -940,13 +944,16 @@ def render_forecasting_studio(tier: str, username: str) -> None:
     date_col = st.selectbox("Time column", date_cols or list(df.columns), key="forecast_universal_date")
     target_col = st.selectbox("Forecast KPI", numeric or list(df.columns), key="forecast_universal_target")
     drivers = st.multiselect("Known/assumed external drivers", [c for c in numeric if c != target_col], key="forecast_universal_drivers")
+    from shoir_series_choice import choose_forecast_series
+
+    series = choose_forecast_series(df, [date_col, target_col, *drivers], "forecast_universal_series")
     horizon = st.number_input("Forecast horizon", 1, 104, 12, key="forecast_universal_horizon")
     if st.button("🔮 Generate forecast", type="primary", use_container_width=True, key="forecast_universal_run"):
         try:
-            result, metrics = forecast_series(df, date_col, target_col, drivers, int(horizon))
+            result, metrics = forecast_series(df, date_col, target_col, drivers, int(horizon), series_col=series.column, series_value=series.value, ignore_columns=series.ignore)
             st.session_state["forecast_universal_result"] = result
             st.session_state["forecast_universal_metrics"] = metrics
-            st.success(f"Forecast generated for {target_col}.")
+            st.success(f"Forecast generated for {target_col}" + (f" ({series.describe()})." if series.column else "."))
         except Exception as exc:
             st.session_state.pop("forecast_universal_result", None)
             st.error(f"Forecast failed safely: {exc}")

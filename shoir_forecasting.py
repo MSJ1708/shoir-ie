@@ -90,6 +90,32 @@ def _arrangement(dates: pd.Series, items: pd.Series) -> str | None:
     return "sequence" if len(spans) > 2 else None
 
 
+def series_key(value: Any) -> str:
+    """A name as compared for a choice: case, spacing and a blank cell do not make a second series; 101.0 is 101."""
+    if isinstance(value, (float, np.floating)) and np.isfinite(value) and float(value).is_integer():
+        value = int(value)
+    text = " ".join(str(value).split()).casefold() if pd.notna(value) else ""
+    return text or "(blank)"
+
+
+def apply_series_choice(table: pd.DataFrame, series_col: str | None, series_value: Any = None) -> pd.DataFrame:
+    """Keep only the rows of the one series that the user chose, or the whole table when no column was chosen.
+
+    The choice is the user's: a column that names the products, sites or machines, and which one of them to forecast.
+    Nothing is forecast across the others.
+    """
+    if series_col is None:
+        return table
+    if series_col not in table.columns:
+        raise ValueError(f"The series column '{series_col}' is not in the table.")
+    if series_value is None:
+        raise ValueError(f"Choose which value of '{series_col}' to forecast: a forecast describes one series.")
+    keep = table[series_col].map(series_key) == series_key(series_value)
+    if not keep.any():
+        raise ValueError(f"No row has {series_col} = {series_value}.")
+    return table[keep].reset_index(drop=True)
+
+
 def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = ()) -> None:
     """Refuse a table that holds several products, sites or assets: one trend through all of them describes none.
 
@@ -248,6 +274,9 @@ def engineering_forecast(
     external_cols: Sequence[str] = (),
     horizon: int = 12,
     holdout: int | None = None,
+    series_col: str | None = None,
+    series_value: Any = None,
+    ignore_columns: Sequence[str] = (),
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Fit a transparent trend/seasonality regression and produce a forecast.
 
@@ -259,7 +288,8 @@ def engineering_forecast(
     d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
     d[target_col] = pd.to_numeric(d[target_col], errors="coerce")
     d = d.dropna(subset=[date_col, target_col]).sort_values(date_col).reset_index(drop=True)
-    require_one_series(d, date_col, [target_col, *external_cols])
+    d = apply_series_choice(d, series_col, series_value)  # The user's own choice of one series, before anything is judged.
+    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns])
     if len(d) < 8:
         raise ValueError("At least 8 historical observations are required.")
     if int(horizon) < 1:

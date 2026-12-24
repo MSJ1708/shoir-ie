@@ -645,6 +645,26 @@ def test_optimisation_and_forecast_studios_say_what_was_proven():
         assert any("held-back points fell inside" in c.value for c in at.caption)
 
 
+def test_forecast_screen_lets_the_user_name_the_series_and_forecasts_only_that_one():
+    # "Rig" is a heading nobody foresaw: without the user's choice the screen refuses, and it never pools the rigs.
+    months = pd.date_range("2026-01-01", periods=12, freq="MS")
+    table = pd.DataFrame({"Date": list(months) * 2, "Rig": ["A"] * 12 + ["B"] * 12, "Demand": list(np.arange(100.0, 112.0)) + list(np.arange(5000.0, 5012.0))})
+    at = AppTest.from_string("import shoir_engine_studio as s\ns.render_forecasting_studio('Enterprise Plus Tier', 'synthetic-user')", default_timeout=60)
+    at.session_state["forecast_universal_df"] = table
+    at.run()
+    press(at, "forecast_universal_run")
+    assert "forecast_universal_result" not in at.session_state and at.error
+    at.selectbox(key=next(s.key for s in at.selectbox if s.label == "Column that names the series")).select("Rig").run()
+    at.selectbox(key=next(s.key for s in at.selectbox if s.label == "Forecast which Rig")).select("A").run()
+    press(at, "forecast_universal_run")
+    result = at.session_state["forecast_universal_result"]
+    assert result["Actual"].dropna().max() == 111.0 and any("Rig = A" in s.value for s in at.success)
+    # A second interaction: choosing the other rig forecasts that one alone, with no trace of the first.
+    at.selectbox(key=next(s.key for s in at.selectbox if s.label == "Forecast which Rig")).select("B").run()
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_result"]["Actual"].dropna().min() == 5000.0
+
+
 def test_experiment_screen_opens_and_names_the_levels_behind_each_effect():
     # The screen used to crash on opening, because its data lookup used a name that did not exist.
     at = AppTest.from_string("import shoir_experiment_engine as e\ne.render_experiment_engine('Experiment Lab', 'synthetic-user')", default_timeout=60).run()
