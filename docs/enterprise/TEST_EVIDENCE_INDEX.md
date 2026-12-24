@@ -4,6 +4,10 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 portion: full suite (without 3 PostgreSQL files) | `python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --ignore=...` | exact tree of the V11.4 commit (2026-12-24) | 2,422 passed, 0 failed |
+| V11.4 portion: PostgreSQL files | each on a new disposable database | same tree | 3, 1 and 1 passed |
+| V11.4 portion: old-code comparison | the two new test files on a copy of 70c2f1d9 | 70c2f1d9 | 63 failed, 27 passed (the 27 are behaviour that must stay) |
+| V11.4 portion: real browser | Chromium 1440x900 and iPhone 13 size, axe-core WCAG 2 A/AA, fake account service, no outside request | working tree before the contrast fix | 9 page views: no page error, no exception, no sideways scroll; one finding (V11-09), fixed. Not re-scanned after the fix. No sign-in form, upload or keyboard journey was run |
 | Full suite (without 3 PostgreSQL files) | `PYTHONPATH=. python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal --ignore=...` on `git checkout-index` of cc31fa6 | cc31fa6 | 2,248 passed, 0 failed, 543 warnings, 6 min 27 s |
 | PostgreSQL files | each file on a freshly created disposable database | cc31fa6 | test_atomic_subscription_migration_postgres 1 passed; test_full_migration_history_postgres 1 passed; test_direct_postgres_tables 3 passed |
 | Earlier full run (before the follow-up fixes) | same, working copy | uncommitted state before cc31fa6 | 2,183 passed; the 5 other tests needed PostgreSQL that was off, then passed on their own |

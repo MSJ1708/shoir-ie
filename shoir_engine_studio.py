@@ -21,7 +21,7 @@ from scipy import stats
 from scipy.optimize import linprog
 import pulp
 
-from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band
+from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series
 from shoir_optimization import pareto_mask, solve_quadratic_program
 from shoir_safe_export import safe_csv
 
@@ -411,6 +411,7 @@ def forecast_series(
     d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
     d[target_col] = pd.to_numeric(d[target_col], errors="coerce")
     d = d.dropna(subset=[date_col, target_col]).sort_values(date_col).reset_index(drop=True)
+    require_one_series(d, date_col, [target_col, *external_cols])
     if len(d) < 10:
         raise ValueError("At least 10 observations are required for time-aware validation.")
     ext = []

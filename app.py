@@ -2834,17 +2834,6 @@ except Exception as _value_engine_error:
     with st.expander("Value engine diagnostic", expanded=False):
         st.code(f"{type(_value_engine_error).__name__}: {_value_engine_error}")
 
-# The ROI estimator moved out of the sidebar; keep its calculation available to
-# economics modules through a non-UI session value for compatibility.
-try:
-    st.session_state["shoir_roi_estimate"] = float(
-        st.session_state.get("monthly_shipments", 2500)
-        * st.session_state.get("avg_transport_cost", 120)
-        * 0.12
-    )
-except Exception:
-    st.session_state["shoir_roi_estimate"] = None
-
 def _render_pretty_result(value, title="Result", key_prefix="result"):
     """Present structured engineering output as cards/tables/charts instead of raw JSON."""
     st.markdown(f"### {html.escape(title)}")

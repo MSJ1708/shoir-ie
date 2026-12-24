@@ -37,9 +37,9 @@ def test_drift_reports_numeric_shift():
 
 def test_twin_what_if_and_anomaly_detection():
     twin = pd.DataFrame({
-        "Asset": ["CNC-01"] * 5,
-        "Metric": ["Temperature"] * 5,
-        "Value": [50.0, 51.0, 49.0, 50.5, 90.0],
+        "Asset": ["CNC-01"] * 10,
+        "Metric": ["Temperature"] * 10,
+        "Value": [50.0, 51.0, 49.0, 50.5, 49.5, 50.0, 51.0, 49.0, 50.5, 90.0],
     })
     result = replay_twin_what_if(twin, "Temperature", 10)
     assert np.isclose(result.loc[0, "Baseline Value"], 50.0)

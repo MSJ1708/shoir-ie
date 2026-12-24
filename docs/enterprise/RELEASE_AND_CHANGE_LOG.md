@@ -15,7 +15,14 @@ Dated 2026-12-23. All work is on branch `claude/fervent-carson-02vil5`, pushed t
 | 5b2859b | Safety and monitoring screens report only what the inputs support | tests |
 | cc31fa6 | Plan rules, calculations, exports, search, AI client, lineage, merge fixes (QA-N1 to N8), bounded SQL functions, stable table order | full suite 2,248 passed; PostgreSQL files pass; independent review of this commit under way |
 
+The V11.4 portion of 2026-12-24 is on `claude/friendly-ritchie-2x5tdv`, which contains the branch above. Its rows are V11-01 to
+V11-09 in the gap register.
+
 ## Changes customers will see (owner to confirm before release)
+
+- Control charts show limits for each machine, from the moving range, in time order. Limits differ from before.
+- The digital-twin check needs 10 readings of a series before it judges it, and says when it cannot judge.
+- A forecast table that holds several products, sites or assets over the same dates is refused with an explanation.
 
 - Saved workbooks with NPV, CAPEX_NPV, CPK or OEE formulas, `-x^2`, `a^b^c`, and AVERAGE, COUNT or MIN over blanks now evaluate differently.
 - Maintenance scores stay blank until limits are entered; Cp/Cpk and Pp/Ppk are named correctly; IRR is omitted when the signs change several times; footprint, FMEA, MRP and currency tables refuse blanks.

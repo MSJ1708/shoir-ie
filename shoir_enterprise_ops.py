@@ -1433,11 +1433,41 @@ ANOMALY_LIMIT = 3.5
 _SERIES_COLUMNS = (
     {"asset", "asset id", "machine", "machine id", "equipment", "equipment id", "sensor", "sensor id", "device", "device id"},
     {"metric", "type", "measure", "parameter", "signal", "tag"},
+    {"station", "station id", "workstation", "workstation id", "node", "node id", "line", "line id", "production line"},
+    {"site", "site id", "plant", "plant id"},
+    {"unit", "uom", "unit of measure"},  # The same metric in two units is two series.
 )
 
 
 def _column_name(column: Any) -> str:
     return re.sub(r"[\s_]+", " ", str(column)).strip().casefold()
+
+
+def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | None:
+    """Name the series (asset, metric, place, unit) of every row, or None when the table holds a single series.
+
+    A blank name is a series of its own, "(blank)": its rows are neither lost nor mixed with a named machine.
+    """
+    parts = []
+    for names in _SERIES_COLUMNS:
+        for position, column in enumerate(df.columns):
+            if _column_name(column) not in names or column in exclude:
+                continue
+            values = df.iloc[:, position]
+            text = values.astype(object).where(values.notna(), "").map(str).str.strip()
+            text = text.where(text != "", "(blank)")
+            if text.nunique() < 2:
+                continue
+            # Many different "units" with one or two readings each are serial numbers, not units of measure.
+            if "uom" in names and text.nunique() > 4 and text.nunique() * 3 > len(text):
+                continue
+            parts.append(text)
+    if not parts:
+        return None
+    label = parts[0]
+    for part in parts[1:]:
+        label = label + " · " + part
+    return label.rename("Series")
 
 
 def _reading_columns(d: pd.DataFrame) -> list[str]:
@@ -1487,8 +1517,8 @@ def build_realtime_monitoring(df: pd.DataFrame, threshold: float | None = None, 
         return d
     values = _numeric(d[value_col]).replace([np.inf, -np.inf], np.nan)
     values.index = d.index
-    groups = [d[c].astype(str) for names in _SERIES_COLUMNS for c in d.columns if _column_name(c) in names and c != value_col]
-    grouped = values.groupby(groups if groups else np.zeros(len(d)), sort=False)
+    label = series_label(d, exclude=[value_col])
+    grouped = values.groupby(label if label is not None else np.zeros(len(d)), sort=False)
     readings = grouped.transform("count")
     enough = readings >= ANOMALY_MIN_READINGS
     d["Robust Z-Score"] = grouped.transform(robust_z_scores).where(enough)
@@ -1573,7 +1603,7 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
     st.dataframe(updated, use_container_width=True, hide_index=True)
     if metric in updated.columns:
         time_col = next((c for c in updated.columns if pd.api.types.is_datetime64_any_dtype(updated[c])), None)
-        series = next((c for names in _SERIES_COLUMNS for c in updated.columns if _column_name(c) in names), None)
+        series = series_label(updated, exclude=[metric])
         fig = px.line(updated, x=time_col if time_col else updated.index, y=metric, color=series, markers=True, title=f"{module} · Telemetry readings")
         st.plotly_chart(fig, use_container_width=True)
     _render_universal_viz(module, f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}")

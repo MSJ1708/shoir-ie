@@ -70,3 +70,15 @@ None wrote to the repository.
 Restart Claude Code (or run `/reload-plugins` as a command in the app) to load the mod. To keep one model for critical
 work, pin it with `/model` and `/effort`, or begin a prompt with `am:opus` / `am:high`; a pin holds until `am:reset`.
 To remove AutoMode: `claude plugin disable automode@automode`.
+
+## Session of 2026-12-24 (V11.4): what was found
+
+- AutoMode is not installed or loaded in this session (`claude plugin list`). The permission mode "auto" is a built-in
+  setting of Claude Code and has nothing to do with it. AutoMode is the third-party plugin `mralexivy/AutoMode`.
+- Main session: Opus 5.6 at medium effort. Named subagent models work: transcripts show answers from Haiku 5.5, Sonnet 5.6
+  and Opus 5.6. Each subagent loads about 58,000 tokens before it starts.
+- ECC 2.2.3 adds about 50,000 tokens to a session by `claude plugin details`, 72 agents, 329 skills and hooks on 8 events.
+  Its edit gate refused the first edit of each file. The owner decided to keep its hooks on.
+- Everything ran in the Anthropic-hosted container. No computer of the owner is attached. No overage in use.
+- Smallest useful set: built-in tools, the project's own agents, rules and skills, pytest, ruff, local PostgreSQL, AppTest and
+  Playwright. Opus for the work and for review, Sonnet for bounded checks, Haiku for searching only.

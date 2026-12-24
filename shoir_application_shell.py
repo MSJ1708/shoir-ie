@@ -689,7 +689,7 @@ def render_shell_css() -> None:
 <style>
 .shoir-shell-top {display:grid;grid-template-columns:minmax(270px,1.7fr) repeat(5,minmax(95px,.55fr));gap:8px;margin:0 0 14px;padding:8px;border:1px solid #dbe4ef;border-radius:17px;background:rgba(255,255,255,.82);backdrop-filter:blur(12px);box-shadow:0 8px 25px rgba(15,23,42,.045);}
 .shoir-shell-cell {min-height:52px;padding:8px 10px;border-radius:11px;background:#f8fafc;}
-.shoir-shell-label {font-size:9px;font-weight:900;letter-spacing:.09em;text-transform:uppercase;color:#94a3b8;}
+.shoir-shell-label {font-size:9px;font-weight:900;letter-spacing:.09em;text-transform:uppercase;color:#475569;}
 .shoir-shell-value {margin-top:3px;font-size:12px;font-weight:850;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .shoir-shell-workflow {display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:4px 0 16px;}
 .shoir-shell-step {padding:6px 9px;border-radius:999px;border:1px solid #dbe4ef;background:#fff;color:#64748b;font-size:10px;font-weight:850;}

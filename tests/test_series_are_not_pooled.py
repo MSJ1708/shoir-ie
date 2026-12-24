@@ -1,0 +1,371 @@
+"""Readings of different machines, products or units are never judged or forecast as one series."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from shoir_engine_studio import forecast_series
+from shoir_enterprise_ops import build_realtime_monitoring
+from shoir_enterprise_services import detect_twin_anomalies
+from shoir_forecasting import engineering_forecast
+from shoir_live_visuals import _make_figure
+
+STEADY = [20.0, 20.1, 19.9, 20.2, 19.8, 20.0, 20.1, 19.9, 20.0]
+
+
+def readings(name: str, values, column: str = "Asset") -> pd.DataFrame:
+    return pd.DataFrame({column: name, "Metric": "Temperature", "Value": values})
+
+
+def alerts(table: pd.DataFrame, **options) -> dict:
+    result = detect_twin_anomalies(table, **options)
+    return dict(zip(result["Value"], result["Alert"]))
+
+
+def test_a_jump_on_one_machine_is_not_hidden_by_another_machine():
+    pump = readings("Pump", STEADY + [40.0])
+    oven = readings("Oven", [v + 60 for v in STEADY] + [80.1])
+    alone = detect_twin_anomalies(pump)
+    together = detect_twin_anomalies(pd.concat([pump, oven], ignore_index=True))
+    flagged = together[together["Alert"] == "Investigate"]
+    assert flagged[["Asset", "Value"]].values.tolist() == [["Pump", 40.0]]
+    pd.testing.assert_frame_equal(together.iloc[: len(pump)], alone)
+
+
+def test_a_flat_signal_that_jumps_is_flagged():
+    assert alerts(readings("Pump", [20.0] * 9 + [500.0])) == {20.0: "Normal", 500.0: "Investigate"}
+
+
+def test_a_constant_signal_is_not_flagged_because_of_rounding():
+    assert set(detect_twin_anomalies(readings("Pump", [0.1] * 30))["Alert"]) == {"Normal"}
+
+
+@pytest.mark.parametrize("missing", [None, "n/a", np.inf])
+def test_missing_or_too_few_readings_are_never_called_normal(missing):
+    result = detect_twin_anomalies(readings("Pump", STEADY + [20.0, missing]))
+    assert result["Alert"].tolist() == ["Normal"] * 10 + ["No reading"]
+    assert set(detect_twin_anomalies(readings("Pump", STEADY))["Alert"]) == {"Not enough readings"}
+
+
+def test_the_verdict_does_not_depend_on_the_unit_of_measure():
+    celsius = readings("Pump", STEADY + [23.0])
+    fahrenheit = celsius.assign(Value=celsius["Value"] * 9 / 5 + 32)
+    assert detect_twin_anomalies(celsius)["Alert"].tolist() == detect_twin_anomalies(fahrenheit)["Alert"].tolist()
+
+
+@pytest.mark.parametrize("threshold", [0, -1, float("nan"), float("inf")])
+def test_a_threshold_that_cannot_be_used_is_refused(threshold):
+    with pytest.raises(ValueError, match="positive number"):
+        detect_twin_anomalies(readings("Pump", STEADY + [20.0]), threshold)
+
+
+@pytest.mark.parametrize("column", ["Asset", "Station", "Workstation ID", "Line", "Site", "Unit"])
+def test_monitoring_separates_series_by_every_identifying_column(column):
+    table = pd.concat(
+        [readings("A", [10.0, 11.0] * 5 + [10.0, 30.0], column), readings("B", [100.0, 101.0] * 6, column)],
+        ignore_index=True,
+    )
+    result = build_realtime_monitoring(table)
+    assert result.loc[result["Anomaly"], [column, "Value"]].values.tolist() == [["A", 30.0]]
+
+
+def test_a_quantity_column_named_units_is_still_a_reading():
+    result = build_realtime_monitoring(pd.DataFrame({"Asset": "A", "Units": [10, 11] * 5 + [10, 90]}))
+    assert result.loc[result["Anomaly"], "Units"].tolist() == [90]
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_a_forecast_of_two_products_in_one_table_is_refused(forecast):
+    months = pd.date_range("2025-01-01", periods=12, freq="MS")
+    a = pd.DataFrame({"Date": months, "Variant": "A", "Demand": 100.0})
+    b = pd.DataFrame({"Date": months, "Variant": "B", "Demand": 1000.0})
+    with pytest.raises(ValueError, match="one row per period"):
+        forecast(pd.concat([a, b]), "Date", "Demand")
+    result, _ = forecast(a, "Date", "Demand", horizon=2)
+    future = result[result["Forecast"].notna() & (pd.to_datetime(result["Date"]) > months[-1])]
+    assert np.allclose(future["Forecast"], 100.0)
+    assert pd.to_datetime(future["Date"]).dt.strftime("%Y-%m-%d").tolist() == ["2026-01-01", "2026-02-01"]
+
+
+def lines(figure) -> dict:
+    return {trace.name: np.asarray(trace.y, dtype=float) for trace in figure.data}
+
+
+def test_control_limits_come_from_the_moving_range_in_time_order():
+    values = [10.0, 12.0, 11.0, 13.0, 9.0]
+    table = pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=5), "Width": values})
+    # Moving ranges 2, 1, 2, 4: mean 2.25. Published factor for individuals limits: 3 / 1.128 = 2.6596.
+    drawn = lines(_make_figure(table.sample(frac=1, random_state=3), "SPC", "Date", "Width", None, ""))
+    assert drawn["Width"].tolist() == values
+    assert drawn["UCL"][0] == pytest.approx(11 + 2.6596 * 2.25, abs=1e-3)
+    assert drawn["LCL"][0] == pytest.approx(11 - 2.6596 * 2.25, abs=1e-3)
+
+
+def test_each_machine_has_its_own_control_limits():
+    table = pd.DataFrame({"Machine": ["M1"] * 11 + ["M2"] * 10, "Size": [10.0, 10.2] * 5 + [20.0] + [20.0, 20.2] * 5})
+    drawn = lines(_make_figure(table, "Control Chart", None, "Size", None, ""))
+    assert drawn["M1 · Size"][-1] > drawn["M1 · UCL"][-1]
+    assert (drawn["M2 · Size"] <= drawn["M2 · UCL"]).all()
+
+
+def test_limits_that_the_table_already_holds_are_drawn_unchanged():
+    table = pd.DataFrame({"Share": [0.1, 0.2, 0.1, 0.3], "UCL": [0.4, 0.5, 0.4, 0.6], "LCL": 0.0})
+    drawn = lines(_make_figure(table, "Control Chart", None, "Share", None, ""))
+    assert drawn["UCL"].tolist() == [0.4, 0.5, 0.4, 0.6]
+    assert drawn["LCL"].tolist() == [0.0] * 4
+
+
+@pytest.mark.parametrize("values", [[5.0, 5.0, 5.0, 5.0], [5.0, 6.0]])
+def test_without_usable_limits_the_chart_shows_the_readings_and_says_why(values):
+    figure = _make_figure(pd.DataFrame({"Size": values}), "SPC", None, "Size", None, "")
+    assert list(lines(figure)) == ["Size"]
+    assert "no limits" in figure.layout.title.text
+
+
+def test_control_limits_use_every_reading_of_a_large_table():
+    values = np.where(np.arange(40_000) % 2, 12.0, 10.0)
+    figure = _make_figure(pd.DataFrame({"Size": values}), "SPC", None, "Size", None, "")
+    assert lines(figure)["UCL"][0] == pytest.approx(11 + 3 * 2 / 1.128, abs=1e-6)
+    assert len(figure.data[0].y) < 40_000
+
+
+# --- Found by the independent review of the first version ---
+
+MACHINES = pd.DataFrame({"Machine": ["M1"] * 11 + ["M2"] * 10, "Size": [10.0, 10.2] * 5 + [20.0] + [20.0, 20.2] * 5})
+
+
+@pytest.mark.parametrize("column", ["Asset", "Metric", "Line", "Unit"])
+@pytest.mark.parametrize("blank", [None, "", " "])
+def test_a_row_with_a_blank_name_is_kept_and_does_not_crash(column, blank):
+    table = pd.concat([readings("P", STEADY + [20.0]).assign(Line="L", Unit="C")] * 2, ignore_index=True)
+    table.loc[len(table) - 1, column] = blank
+    for result in (detect_twin_anomalies(table), build_realtime_monitoring(table)):
+        assert len(result) == 20
+    assert detect_twin_anomalies(table)["Alert"].tolist() == ["Normal"] * 19 + ["Not enough readings"]
+
+
+def test_a_chart_draws_the_readings_of_a_machine_without_a_name():
+    figure = _make_figure(MACHINES.replace("M2", None), "SPC", None, "Size", None, "")
+    assert sum(len(trace.y) for trace in figure.data if trace.name.endswith("Size")) == 21
+    unnamed = _make_figure(MACHINES.assign(Machine=None), "SPC", None, "Size", None, "")
+    assert len(unnamed.data[0].y) == 21
+
+
+def test_machines_stay_apart_when_the_machine_is_the_x_axis():
+    assert lines(_make_figure(MACHINES, "SPC", "Machine", "Size", None, ""))["M2 · UCL"][0] == pytest.approx(
+        20.1 + 3 * 0.2 / 1.128, abs=1e-6
+    )
+
+
+@pytest.mark.parametrize("dtype", ["str", object])
+@pytest.mark.parametrize("days", [["2026-01-04", "2026-01-01", "2026-01-05", "2026-01-02", "2026-01-06", "2026-01-03"],
+                                  ["22/01/2026", "03/01/2026", "25/01/2026", "14/01/2026", "28/01/2026", "15/01/2026"]])
+def test_dates_stored_as_text_are_put_in_time_order(days, dtype):
+    table = pd.DataFrame({"Date": pd.Series(days, dtype=dtype), "Width": [20.0, 10.0, 20.0, 10.0, 20.0, 10.0]})
+    drawn = lines(_make_figure(table, "SPC", "Date", "Width", None, ""))
+    # In time order the widths are 10, 10, 10, 20, 20, 20: one moving range of 10 in five, mean 2.
+    assert drawn["Width"].tolist() == [10.0] * 3 + [20.0] * 3
+    assert drawn["UCL"][0] == pytest.approx(15 + 3 * 2 / 1.128, abs=1e-6)
+
+
+def test_rows_with_an_unreadable_date_are_drawn_and_named():
+    table = pd.DataFrame({"Date": ["2026-01-01", "2026-01-02", "soon", "2026-01-04"], "Width": [1.0, 2.0, 3.0, 5.0]})
+    figure = _make_figure(table, "SPC", "Date", "Width", None, "")
+    assert len(figure.data[0].y) == 4
+    assert "1 date(s) could not be read" in figure.layout.title.text
+
+
+def test_the_replay_screen_keeps_machine_and_unit_and_missing_readings(monkeypatch):
+    import shoir_enterprise_services as services
+
+    table = pd.DataFrame({
+        "Machine": ["P"] * 11 + ["Q"] * 10, "Metric": "Temp", "Units": 1,
+        "Unit": ["C"] * 11 + ["F"] * 10, "Value": STEADY + [40.0, None] + [v + 60 for v in STEADY] + [80.0],
+    })
+    monkeypatch.setattr(services.st, "session_state", {"twin_tel": table})
+    result = detect_twin_anomalies(services.replay_twin_frame())
+    assert result.loc[result["Alert"] == "Investigate", ["Asset", "Unit", "Value"]].values.tolist() == [["P", "C", 40.0]]
+    assert (result["Alert"] == "No reading").sum() == 1
+
+
+def test_control_chart_tables_plot_the_readings_and_not_the_sample_number():
+    from industrial_platform_excellence import control_chart, proportion_chart
+
+    individuals = control_chart([10, 12, 11, 13, 9, 30])
+    drawn = lines(_make_figure(individuals, "Control Chart", None, "Observation", None, ""))
+    assert drawn["Value"].tolist() == [10, 12, 11, 13, 9, 30]
+    share = lines(_make_figure(proportion_chart([3, 5, 4], [50, 60, 50]), "Control Chart", None, "Sample", None, ""))
+    assert share["Rate"] == pytest.approx([3 / 50, 5 / 60, 4 / 50])
+
+
+def test_one_sided_and_unit_labelled_limits_are_used_and_blank_ones_are_not():
+    table = pd.DataFrame({"Size": [1.0, 2.0, 4.0, 3.0], "UCL (mm)": 5.0})
+    drawn = lines(_make_figure(table, "SPC", None, "Size", None, ""))
+    assert set(drawn) == {"Size", "UCL"} and drawn["UCL"].tolist() == [5.0] * 4
+    blank = lines(_make_figure(table.assign(**{"UCL (mm)": np.nan}), "SPC", None, "Size", None, ""))
+    # Moving ranges 1, 2, 1: mean 4/3.
+    assert blank["UCL"][0] == pytest.approx(2.5 + 4 / 1.128, abs=1e-6)
+
+
+@pytest.mark.parametrize("serials", [range(1, 13), [f"U-{n}" for n in range(1, 13)], [f"U-{n // 2}" for n in range(12)]])
+def test_a_serial_number_called_unit_does_not_split_the_series(serials):
+    table = pd.DataFrame({"Unit": serials, "Value": STEADY + [20.1, 19.9, 40.0]})
+    assert build_realtime_monitoring(table)["Anomaly"].tolist() == [False] * 11 + [True]
+    assert len(_make_figure(table, "SPC", None, "Value", None, "").data) == 4
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_products_with_different_dates_are_not_forecast_together(forecast):
+    a = pd.DataFrame({"Date": pd.date_range("2025-01-01", periods=12, freq="MS"), "Product_ID": "A", "Demand": 100.0})
+    b = a.assign(Date=a["Date"] + pd.Timedelta(days=1), Product_ID="B", Demand=1000.0)
+    with pytest.raises(ValueError, match="'Product_ID' holds 2 different values"):
+        forecast(pd.concat([a, b]), "Date", "Demand")
+
+
+def test_a_reading_outside_the_limits_is_drawn_from_a_large_table():
+    values = np.where(np.arange(40_000) % 2, 12.0, 10.0)
+    values[12_346] = 500.0
+    assert max(_make_figure(pd.DataFrame({"Size": values}), "SPC", None, "Size", None, "").data[0].y) == 500.0
+
+
+def test_two_columns_with_the_same_name_do_not_crash():
+    table = pd.DataFrame([["L1", "a", v] for v in STEADY + [40.0]], columns=["Line", "Line", "Value"])
+    assert detect_twin_anomalies(table)["Alert"].tolist() == ["Normal"] * 9 + ["Investigate"]
+    assert _make_figure(table, "SPC", None, "Value", None, "") is not None
+
+
+def test_sample_numbers_out_of_order_are_put_in_order():
+    table = pd.DataFrame({"Sample": [3, 1, 2, 4], "Size": [3.0, 1.0, 2.0, 4.0]})
+    assert lines(_make_figure(table, "SPC", "Sample", "Size", None, ""))["Size"].tolist() == [1, 2, 3, 4]
+
+
+# --- Found by the second review, in the fixes for the first ---
+
+
+def test_a_table_with_one_row_of_limits_is_drawn():
+    from industrial_platform import spc_limits
+
+    drawn = lines(_make_figure(pd.DataFrame({"Mean": [10.0], "UCL": [12.0], "LCL": [8.0]}), "SPC", None, "Mean", None, ""))
+    assert (drawn["UCL"][0], drawn["LCL"][0]) == (12.0, 8.0)
+    assert _make_figure(pd.DataFrame([spc_limits([10, 12, 11, 13, 9])]), "Control Chart", None, None, None, "") is not None
+
+
+def test_numbered_plant_units_are_judged_apart():
+    table = pd.DataFrame({"Unit": [1] * 10 + [2] * 10, "Metric": "Temp", "Value": STEADY + [40.0] + [v + 60 for v in STEADY] + [80.0]})
+    for result in (detect_twin_anomalies(table)["Alert"] == "Investigate", build_realtime_monitoring(table)["Anomaly"]):
+        assert result.tolist() == [False] * 9 + [True] + [False] * 10
+
+
+def test_text_dates_on_both_sides_of_a_clock_change_are_put_in_order():
+    stamps = ["2026-03-30T00:00:00+02:00", "2026-03-28T00:00:00+01:00", "2026-03-29T00:00:00+01:00", "2026-03-31T00:00:00+02:00"]
+    table = pd.DataFrame({"Time": pd.Series(stamps, dtype="str"), "Size": [3.0, 1.0, 2.0, 4.0]})
+    assert lines(_make_figure(table, "SPC", "Time", "Size", None, ""))["Size"].tolist() == [1, 2, 3, 4]
+
+
+def test_limits_of_another_column_are_never_drawn():
+    from industrial_platform_excellence import control_chart
+
+    table = pd.DataFrame({"Mean": [10.0, 10.2, 9.9, 10.1], "Range": [1.0, 1.2, 0.8, 1.0], "UCL (Mean)": 10.6, "LCL (Mean)": 9.4, "UCL (Range)": 2.1})
+    # Moving ranges of Range: 0.2, 0.4, 0.2.
+    assert lines(_make_figure(table, "SPC", None, "Range", None, ""))["UCL"][0] == pytest.approx(1.0 + 3 * (0.8 / 3) / 1.128)
+    figure = _make_figure(control_chart([10, 12, 11, 13, 9, 30]), "SPC", None, "Z", None, "")
+    assert len(figure.data) == 1 and "do not fit Z" in figure.layout.title.text
+    flags = pd.DataFrame({"Size": [1.0, 2.0, 4.0, 3.0], "UCL exceeded": [False] * 4})
+    assert lines(_make_figure(flags, "SPC", None, "Size", None, ""))["UCL"][0] == pytest.approx(2.5 + 4 / 1.128)
+
+
+@pytest.mark.parametrize("codes", [["M3", "M1", "M2", "M4"], ["1201", "1101", "1301", "1001"]])
+def test_codes_are_not_taken_for_dates(codes):
+    table = pd.DataFrame({"Batch": pd.Series(codes, dtype="str"), "Size": [3.0, 1.0, 2.0, 4.0]})
+    figure = _make_figure(table, "SPC", "Batch", "Size", None, "")
+    assert lines(figure)["Size"].tolist() == [3, 1, 2, 4] and list(figure.data[0].x) == codes
+
+
+def test_day_first_dates_that_are_already_in_order_stay_in_order():
+    days = ["10/01/2026", "11/01/2026", "12/01/2026", "01/02/2026", "02/02/2026", "03/02/2026"]
+    table = pd.DataFrame({"Date": days, "Size": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]})
+    assert lines(_make_figure(table, "SPC", "Date", "Size", None, ""))["Size"].tolist() == [1, 2, 3, 4, 5, 6]
+
+
+def test_the_column_the_user_chose_is_the_one_drawn():
+    table = pd.DataFrame({"Cost": [1.0, 2.0, 3.0], "Order": [100.0, 130.0, 110.0]})
+    assert lines(_make_figure(table, "SPC", None, "Order", None, ""))["Order"].tolist() == [100, 130, 110]
+
+
+@pytest.mark.parametrize("extra", [
+    {"Material": [5.0, 7.5, 6.1, 8.2, 5.5, 7.1, 6.6, 8.8, 5.9, 7.7, 6.3, 8.1]}, {"Item": list(range(1, 13))},
+    {"Line": ["L1"] * 6 + ["L2"] * 6}, {"Supplier": ["A", "B"] * 6},
+])
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_one_series_with_a_descriptive_column_is_still_forecast(forecast, extra):
+    months = pd.date_range("2025-01-01", periods=12, freq="MS")
+    forecast(pd.DataFrame({"Date": months, "Demand": np.arange(100.0, 112.0), **extra}), "Date", "Demand")
+
+
+@pytest.mark.parametrize("other", ["Sensor", "Asset Type"])
+def test_the_replay_screen_uses_the_asset_column_whatever_stands_before_it(monkeypatch, other):
+    import shoir_enterprise_services as services
+
+    table = pd.DataFrame({other: "S", "Asset": ["P"] * 10 + ["Q"] * 10, "Metric": "Temp", "Value": STEADY + [40.0] + [v + 60 for v in STEADY] + [80.0]})
+    monkeypatch.setattr(services.st, "session_state", {"twin_tel": table})
+    result = detect_twin_anomalies(services.replay_twin_frame())
+    assert result.loc[result["Alert"] == "Investigate", ["Asset", "Value"]].values.tolist() == [["P", 40.0]]
+
+
+# --- Found by the third review ---
+
+
+@pytest.mark.parametrize("clock", ["", " 06:00:00"])
+def test_year_first_dates_are_never_read_day_first(clock):
+    days = ["2026-02-01", "2026-02-02", "2026-01-03", "2026-01-04", "2026-01-05"]
+    figure = _make_figure(pd.DataFrame({"Date": [d + clock for d in days], "Size": [4.0, 5.0, 1.0, 2.0, 3.0]}), "SPC", "Date", "Size", None, "")
+    assert lines(figure)["Size"].tolist() == [1, 2, 3, 4, 5] and "month/day" not in figure.layout.title.text
+
+
+def test_limits_stay_when_most_readings_breach_them():
+    table = pd.DataFrame({"Width": [10.0, 10.1, 9.9, 10.0] + [15.0] * 6, "UCL": 10.5, "LCL": 9.5})
+    assert lines(_make_figure(table, "SPC", None, "Width", None, ""))["UCL"].tolist() == [10.5] * 10
+
+
+def test_a_limit_with_a_unit_in_its_name_is_used_and_two_of_a_kind_are_explained():
+    table = pd.DataFrame({"Size": [1.0, 2.0, 4.0, 3.0], "UCL_mm": 12.0})
+    assert lines(_make_figure(table, "SPC", None, "Size", None, ""))["UCL"].tolist() == [12.0] * 4
+    two = table.assign(**{"UCL (Range)": 2.0})
+    assert "several UCL columns" in _make_figure(two, "SPC", None, "Size", None, "").layout.title.text
+
+
+def test_the_date_column_orders_the_readings_when_x_is_the_machine():
+    table = pd.DataFrame({"Machine": "M1", "Date": ["2026-01-04", "2026-01-01", "2026-01-05", "2026-01-02", "2026-01-06", "2026-01-03"],
+                          "Width": [20.0, 10.0, 20.0, 10.0, 20.0, 10.0]})
+    assert lines(_make_figure(table, "SPC", "Machine", "Width", None, ""))["UCL"][0] == pytest.approx(15 + 3 * 2 / 1.128, abs=1e-6)
+
+
+@pytest.mark.parametrize("extra", [{"Material": [5, 6] * 6}, {"Line": ["L1", "L2"] * 6}])
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_one_row_a_month_with_an_alternating_description_is_one_series(forecast, extra):
+    months = pd.date_range("2025-01-01", periods=12, freq="MS")
+    forecast(pd.DataFrame({"Date": months, "Demand": np.arange(100.0, 112.0), **extra}), "Date", "Demand")
+
+
+# --- Found by the last review ---
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_products_that_take_turns_on_even_dates_are_not_forecast_together(forecast):
+    table = pd.DataFrame({"Date": pd.date_range("2025-01-01", periods=24), "Product": ["A", "B"] * 12, "Demand": [100.0, 1000.0] * 12})
+    with pytest.raises(ValueError, match="'Product' holds 2 different values"):
+        forecast(table, "Date", "Demand")
+
+
+def test_the_moving_range_is_not_drawn_against_the_limits_of_the_readings():
+    from industrial_platform_excellence import control_chart
+
+    figure = _make_figure(control_chart([10, 12, 11, 13, 9, 30]), "SPC", None, "MovingRange", None, "")
+    assert len(figure.data) == 1 and "do not fit MovingRange" in figure.layout.title.text
+
+
+def test_readings_stored_as_text_are_drawn_with_the_limits_of_the_table():
+    table = pd.DataFrame({"Size": ["10", "11", "12", "11"], "UCL": 13.0, "LCL": 9.0})
+    drawn = lines(_make_figure(table, "SPC", None, "Size", None, ""))
+    assert drawn["Size"].tolist() == [10, 11, 12, 11] and drawn["UCL"].tolist() == [13.0] * 4

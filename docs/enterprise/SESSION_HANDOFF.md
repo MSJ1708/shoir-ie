@@ -1,5 +1,24 @@
 # Session handoff
 
+## Latest: V11.4, first portion (2026-12-24)
+
+- **Controlling specification:** the V11.4 master prompt (sha256 f352674c...), with its annex for reference. Both were attached
+  to the session by the owner and are not in the repository.
+- **Branch:** `claude/friendly-ritchie-2x5tdv`. It starts from `70c2f1d9`, the end of `claude/fervent-carson-02vil5`, so it holds
+  all earlier work. `main` is untouched. No pull request, merge, deployment or migration.
+- **Done:** V11-01 to V11-06 and V11-09 in the gap register: readings of different machines, products or units are no longer
+  pooled in anomaly checks, control charts and forecasts; `hypothesis` declared; one invented figure removed; label contrast.
+- **Evidence:** 2,422 passed, 0 failed on the exact tree; PostgreSQL files 3, 1 and 1 passed; ruff clean; first real-browser
+  check of 9 page views. Details in TEST_EVIDENCE_INDEX.md.
+- **Independent review (Opus, separate agent, read-only):** it found 11, 13, 5 and 3 defects in four rounds, most of them in the
+  fixes themselves. Last verdict: approve with notes; its three notes were then fixed with tests, and those last fixes were not reviewed again.
+- **Open:** V11-07 (Excel outlier list pools assets), V11-08 (an hourly rate of 0 becomes 250), and the owner decisions below.
+- **Next:** (1) V11-08 and V11-07; (2) ARC-09, fix the tested versions; (3) browser journeys: sign-in, upload, keyboard;
+  (4) ARC-05, one engine per method; (5) V7-124, worked end-to-end examples.
+- **Lesson:** column guessing caused most review findings. Prefer a control that lets the user choose the series column.
+
+# Third portion (2026-12-23)
+
 Written 2026-12-23 at the end of the third working portion. Continue with `/shoir-ie-continue`, which reads this file. The
 live repository wins over this file: re-check `git status` and `git log` before repeating anything. A commit cannot
 contain its own SHA, so the third portion's commit is the newest one on the branch (`git log -3`); the report given to

@@ -45,6 +45,47 @@ def has_full_year(dates: Any) -> bool:
     return pd.DatetimeIndex(dates).month.nunique() == 12
 
 
+_ITEM_COLUMNS = {
+    f"{name}{suffix}"
+    for name in ("product", "sku", "item", "part", "material", "asset", "machine", "equipment", "line", "station", "site", "plant", "warehouse", "store", "metric", "series")
+    for suffix in ("", " id", " name", " code", " number")
+}
+
+
+def _side_by_side(dates: pd.Series, items: pd.Series) -> bool:
+    """True when two items, each with at least three rows, cover the same time.
+
+    A change of item midway is one series. So is one row in each period with a changing quantity or production line;
+    with products or sites, evenly spaced dates may still be two series that take turns.
+    """
+    described = pd.api.types.is_numeric_dtype(items) or str(items.name).casefold().startswith("line")
+    gaps = dates.sort_values().diff().dropna()
+    if described and not gaps.empty and gaps.min() > pd.Timedelta(0) and gaps.max() <= 1.5 * gaps.min():
+        return False
+    spans = dates.groupby(items).agg(["min", "max", "count"])
+    spans = spans[spans["count"] >= 3].sort_values("min")
+    return bool((spans["min"] <= spans["max"].cummax().shift()).any())
+
+
+def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = ()) -> None:
+    """Refuse a table that holds several products, sites or assets: one trend through all of them describes none."""
+    for column in table.columns:
+        name = " ".join(str(column).replace("_", " ").split()).casefold()
+        if column != date_col and column not in used and name in _ITEM_COLUMNS and _side_by_side(table[date_col], table[column]):
+            raise ValueError(
+                f"The column '{column}' holds {table[column].nunique()} different values over the same dates. A forecast "
+                "describes one series: keep the rows of one of them, or add up the rows of each period and remove that column."
+            )
+    dates = table[date_col]
+    repeated = dates[dates.duplicated()]
+    if len(repeated):
+        raise ValueError(
+            f"{repeated.nunique()} date(s) in '{dates.name}' have more than one row, for example "
+            f"{repeated.iloc[0]:%Y-%m-%d %H:%M}. A forecast needs one row per period: keep one product, site or asset, "
+            "or add up the rows of each period first."
+        )
+
+
 def next_dates(dates: Any, horizon: int) -> pd.DatetimeIndex:
     """Continue the date column. Uneven dates continue at their usual (median) spacing."""
     dates = pd.DatetimeIndex(dates)
@@ -165,6 +206,7 @@ def engineering_forecast(
     d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
     d[target_col] = pd.to_numeric(d[target_col], errors="coerce")
     d = d.dropna(subset=[date_col, target_col]).sort_values(date_col).reset_index(drop=True)
+    require_one_series(d, date_col, [target_col, *external_cols])
     if len(d) < 8:
         raise ValueError("At least 8 historical observations are required.")
     if int(horizon) < 1:

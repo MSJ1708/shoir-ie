@@ -24,6 +24,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_enterprise_ops import ANOMALY_MIN_READINGS, robust_z_scores, series_label
 from shoir_table_checks import duplicated_rows
 from shoir_records import connect_records
 
@@ -298,49 +299,65 @@ def replay_twin_frame() -> pd.DataFrame:
         frame = _safe_frame(st.session_state.get(key))
         if not frame.empty:
             f = frame.copy()
-            metric = next((c for c in f.columns if str(c).lower() in {"metric", "measure"}), None)
-            value = next((c for c in f.columns if str(c).lower() in {"value", "measurement", "reading"}), None)
-            ts = next((c for c in f.columns if any(x in str(c).lower() for x in ("time", "timestamp", "date", "ts"))), None)
-            asset = next((c for c in f.columns if any(x in str(c).lower() for x in ("asset", "sensor", "node", "workstation"))), None)
+            columns = sorted(f.columns, key=lambda c: str(c).strip().lower() not in {"asset", "timestamp", "value", "metric"})  # Exact names first.
+            metric = next((c for c in columns if str(c).lower() in {"metric", "measure"}), None)
+            value = next((c for c in columns if str(c).lower() in {"value", "measurement", "reading"}), None)
+            ts = next((c for c in columns if str(c).lower() == "ts" or any(x in str(c).lower() for x in ("time", "date"))), None)
+            asset = next((c for c in columns if any(x in str(c).lower() for x in ("asset", "sensor", "machine", "equipment", "device", "node", "workstation"))), None)
             if value:
                 cols = {value: "Value"}
                 if metric: cols[metric] = "Metric"
                 if ts: cols[ts] = "Timestamp"
                 if asset: cols[asset] = "Asset"
-                out = f[list(cols)].rename(columns=cols)
+                # Keep every other column: a unit, line or site also says which readings belong together. A row
+                # without a reading stays, so that the check can name it.
+                others = [c for c in f.columns if c not in cols and str(c) not in cols.values()]
+                out = f[[*cols, *others]].rename(columns=cols)
                 out["Value"] = pd.to_numeric(out["Value"], errors="coerce")
-                out = out.dropna(subset=["Value"])
                 frames.append(out)
     if not frames:
         try:
             with connect_records("enterprise_full_workspace.db") as conn:
                 stored = pd.read_sql("SELECT asset_id AS Asset, ts AS Timestamp, metric AS Metric, value AS Value, source AS Source FROM telemetry_events ORDER BY id DESC LIMIT 500", conn)
             stored["Value"] = pd.to_numeric(stored["Value"], errors="coerce")
-            return stored.dropna(subset=["Value"])
+            return stored
         except Exception:
             return pd.DataFrame()
     return pd.concat(frames, ignore_index=True)
 
 
 def detect_twin_anomalies(df: pd.DataFrame, z_threshold: float = 3.0) -> pd.DataFrame:
-    """Flag statistical anomalies without claiming machine-failure diagnosis."""
+    """Flag statistical anomalies without claiming machine-failure diagnosis.
+
+    Each asset is compared only with its own readings of the same metric. A reading is flagged when its ordinary or its
+    robust z-score reaches the threshold. A missing reading, or a series with fewer than ``ANOMALY_MIN_READINGS``
+    readings, is named as such and never called normal.
+    """
     if not isinstance(df, pd.DataFrame) or df.empty or "Value" not in df.columns:
         return pd.DataFrame()
+    threshold = float(z_threshold)
+    if not np.isfinite(threshold) or threshold <= 0:
+        raise ValueError("The z-score threshold must be a positive number.")
     out = df.copy()
-    out["Value"] = pd.to_numeric(out["Value"], errors="coerce")
+    out["Value"] = pd.to_numeric(out["Value"], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
     if "Metric" not in out.columns:
         out["Metric"] = "Value"
-    out["Mean"] = out.groupby("Metric")["Value"].transform("mean")
-    out["Std Dev"] = out.groupby("Metric")["Value"].transform("std").fillna(0.0)
+    label = series_label(out, exclude=["Value"])
+    series = out["Value"].groupby(label if label is not None else np.zeros(len(out)))
+    out["Readings"] = series.transform("count").astype(int)
+    out["Mean"] = series.transform("mean")
+    out["Std Dev"] = series.transform("std").fillna(0.0)
     out["Z-Score"] = (out["Value"] - out["Mean"]) / out["Std Dev"].replace(0, np.nan)
-    out["Median"] = out.groupby("Metric")["Value"].transform("median")
-    out["MAD"] = (out["Value"] - out["Median"]).abs().groupby(out["Metric"]).transform("median")
-    out["Robust Z-Score"] = 0.6745 * (out["Value"] - out["Median"]) / out["MAD"].replace(0, np.nan)
-    threshold = float(z_threshold)
-    out["Alert"] = np.where(
-        (out["Z-Score"].abs() >= threshold) | (out["Robust Z-Score"].abs() >= threshold),
-        "Investigate",
-        "Normal",
+    out["Median"] = series.transform("median")
+    out["Robust Z-Score"] = series.transform(robust_z_scores)
+    out["Alert"] = np.select(
+        [
+            out["Value"].isna(),
+            out["Readings"] < ANOMALY_MIN_READINGS,
+            (out["Z-Score"].abs() >= threshold) | (out["Robust Z-Score"].abs() >= threshold),
+        ],
+        ["No reading", "Not enough readings", "Investigate"],
+        default="Normal",
     )
     return out
 
@@ -555,13 +572,21 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                         st.metric("Telemetry observations flagged", f"{len(flagged):,}")
                         if not flagged.empty:
                             st.dataframe(flagged.head(100), use_container_width=True, hide_index=True)
+                        not_judged = int(anomalies["Alert"].isin(["No reading", "Not enough readings"]).sum())
+                        if not_judged:
+                            st.warning(
+                                f"{not_judged:,} observation(s) could not be judged: the reading is missing, or the "
+                                f"signal has fewer than {ANOMALY_MIN_READINGS} readings. They are not counted as normal."
+                            )
+                        if "Asset" not in anomalies.columns:
+                            st.caption("The table has no asset column, so all readings of a metric are compared together.")
                     metrics = sorted(twin["Metric"].dropna().astype(str).unique()) if "Metric" in twin.columns else []
                     if metrics:
                         metric = st.selectbox("Replay metric", metrics, key=f"twin_replay_metric_{hash(module)&0xffff:04x}")
                         metric_df = twin[twin["Metric"].astype(str) == metric].copy()
                         if "Timestamp" in metric_df.columns:
                             x = pd.to_datetime(metric_df["Timestamp"], errors="coerce")
-                            fig = px.line(metric_df.assign(_time=x), x="_time", y="Value", markers=True, title=f"{metric} · Scenario Replay")
+                            fig = px.line(metric_df.assign(_time=x).sort_values("_time"), x="_time", y="Value", color=series_label(metric_df.assign(_time=x).sort_values("_time"), exclude=["Value"]), markers=True, title=f"{metric} · Scenario Replay")
                             st.plotly_chart(fig, use_container_width=True)
                         delta = st.slider("What-if delta (%)", -50.0, 50.0, 0.0, 0.5, key=f"twin_whatif_delta_{hash(module)&0xffff:04x}")
                         if st.button("🔄 Replay what-if scenario", use_container_width=True, key=f"twin_whatif_{hash(module)&0xffff:04x}"):

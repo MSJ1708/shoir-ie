@@ -106,7 +106,7 @@ SHOIR_CSS = r"""
     font-weight: 800;
     letter-spacing: .08em;
     text-transform: uppercase;
-    color: #94a3b8;
+    color: #475569;
 }
 .shoir-system-ribbon .system-value {
     margin-top: 2px;
