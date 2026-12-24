@@ -7,6 +7,7 @@ archive and an auditable record of every automatic transformation.
 
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import math
 import io
@@ -681,7 +682,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
                     "Your original data is preserved in hidden RAW archive sheets."
                 )
             except Exception as exc:
-                st.error(f"Excel could not be transformed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Excel could not be transformed: {plain_reason(exc)}")
 
     result = st.session_state.get("excel_studio_result")
     if not isinstance(result, dict):
@@ -1915,7 +1916,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
                     f"flagged {len(result['review_register']):,} review item(s), and preserved the source hash."
                 )
             except Exception as exc:
-                st.error(f"Excel could not be transformed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Excel could not be transformed: {plain_reason(exc)}")
 
     result = st.session_state.get("excel_studio_result")
     if not isinstance(result, dict):
@@ -4207,7 +4208,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 _excel_persist_result(username, result)
                 st.success(f"Processed {len(result['cleaned_sheets']):,} source sheet(s) and discovered {len(result.get('table_catalog', [])):,} analytical table(s).")
             except Exception as exc:
-                st.error(f"Excel could not be transformed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Excel could not be transformed: {plain_reason(exc)}")
     result = st.session_state.get("excel_studio_result")
     if not isinstance(result, dict):
         st.info("Upload a file to activate the guided industrial data workflow.")
@@ -4654,7 +4655,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                             st.success("Contract exception approved and recorded.")
                             st.rerun()
                         except Exception as exc:
-                            st.error(f"Contract exception could not be recorded: {type(exc).__name__}: {exc}")
+                            st.error(f"Contract exception could not be recorded: {plain_reason(exc)}")
 
         with st.expander("Security and formula review"):
             st.dataframe(pd.DataFrame(result.get("security_scan", [])), use_container_width=True, hide_index=True)

@@ -9,6 +9,7 @@ decision -> implementation -> outcome.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import ast
 import hashlib
 import io
@@ -919,7 +920,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
                 st.session_state["adoption_script_outputs"] = result["outputs"]
                 st.success(f"Automation completed · {len(result['outputs']):,} command(s).")
             except Exception as exc:
-                st.error(f"Automation stopped safely: {type(exc).__name__}: {exc}")
+                st.error(f"Automation stopped: {plain_reason(exc)}")
         if st.session_state.get("adoption_script_outputs"):
             st.dataframe(pd.json_normalize(st.session_state["adoption_script_outputs"]), use_container_width=True, hide_index=True)
 
@@ -940,7 +941,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
                 explanation = explain_number(workbook, formulas, sheet, cell, semantic)
                 st.json(explanation)
             except Exception as exc:
-                st.warning(f"Number explanation unavailable: {type(exc).__name__}: {exc}")
+                st.warning(f"Number explanation unavailable: {plain_reason(exc)}")
         st.markdown("#### Action center")
         actions = action_center_snapshot(username, st.session_state)
         if actions.empty:

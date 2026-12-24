@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import io
 import json
 from typing import Any
@@ -139,7 +140,7 @@ def render_research_ai(tier: str, username: str) -> None:
                 st.session_state["research_ai_dataset"] = _read_dataset(uploaded)
                 st.session_state["research_ai_dataset_signature"] = signature
             except Exception as exc:
-                st.error(f"Research dataset could not be loaded safely: {exc}")
+                st.error(f"Research dataset could not be loaded: {plain_reason(exc)}")
 
     df = st.session_state.get("research_ai_dataset", pd.DataFrame())
     if not isinstance(df, pd.DataFrame):

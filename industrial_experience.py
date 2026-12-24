@@ -5,6 +5,7 @@ surfaces for engineering modules without replacing their specialist logic.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import gzip
 import hashlib
 import html
@@ -923,7 +924,7 @@ def build_profiled_module_figure(
             "Showing a compatible Bar chart instead."
         )
     except Exception as exc:
-        return None, requested, f"A chart could not be generated safely: {type(exc).__name__}: {exc}"
+        return None, requested, f"A chart could not be generated: {plain_reason(exc)}"
 
 
 def save_module_analysis_run(
@@ -2297,7 +2298,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             )
             init_platform_db()
         except Exception as exc:
-            st.error(f"Scenario Lab services could not initialize safely: {type(exc).__name__}: {exc}")
+            st.error(f"Scenario Lab services could not initialize: {plain_reason(exc)}")
             return
 
         scenario_defaults = pd.DataFrame({
@@ -2396,7 +2397,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 st.session_state["research_scenario_lab_saved_results"] = saved_analysis.copy(deep=True)
                 st.success(f"Scenario experiment saved: {experiment_id}")
             except Exception as exc:
-                st.error(f"Scenario analysis could not be saved safely: {type(exc).__name__}: {exc}")
+                st.error(f"Scenario analysis could not be saved: {plain_reason(exc)}")
 
         saved_results = st.session_state.get("research_scenario_lab_saved_results", pd.DataFrame())
         saved_results_is_current = (
@@ -2546,9 +2547,9 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                                 else:
                                     st.info("This saved result does not contain both Cost and Service for a trade-off chart.")
                     except Exception as exc:
-                        st.warning(f"Saved experiment could not be decoded safely: {type(exc).__name__}: {exc}")
+                        st.warning(f"Saved experiment could not be decoded: {plain_reason(exc)}")
         except Exception as exc:
-            st.warning(f"Saved scenario history is temporarily unavailable: {type(exc).__name__}: {exc}")
+            st.warning(f"Saved scenario history is temporarily unavailable: {plain_reason(exc)}")
 
 def _safe_key(value: str) -> str:
     return hashlib.sha1(str(value).encode("utf-8")).hexdigest()[:10]
@@ -3559,7 +3560,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                 st.warning(f"The current table is not ready for this method: {exc}")
             except Exception as exc:
                 st.session_state.pop(domain_result_key, None)
-                st.error(f"Module analysis stopped safely: {type(exc).__name__}: {exc}")
+                st.error(f"Module analysis stopped: {plain_reason(exc)}")
 
         saved_domain_result = st.session_state.get(domain_result_key)
         if isinstance(saved_domain_result, dict):

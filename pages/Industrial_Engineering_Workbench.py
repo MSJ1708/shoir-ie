@@ -7,6 +7,7 @@ execution, scenarios, health, governance and downloads.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import io
 import json
 import re
@@ -2434,7 +2435,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 selected_tool["tool_id"], result, current_tool_inputs
                             )
                         except Exception as exc:
-                            st.error(f"Tool run could not be completed safely: {exc}")
+                            st.error(f"Tool run could not be completed: {plain_reason(exc)}")
 
                     if selected_tool["tool_id"] in {"T007", "T009", "T010", "T017", "T018", "T019", "T024", "T025", "T027", "T034", "T038", "T041", "T043", "T044", "T045", "T046", "T047", "T048", "T050", "T054", "T059", "T062", "T063", "T069", "T070", "T071", "T076", "T077", "T079", "T082", "T083", "T084", "T100"}:
                         result = st.session_state.get("shoir_tool_result_" + selected_tool["tool_id"])
@@ -3153,7 +3154,7 @@ elif selected == "Advanced Planning & Scheduling":
                 st.session_state["wb_schedule"]=schedule
                 st.session_state["wb_schedule_diag"]=diag
             except Exception as exc:
-                st.error(f"Schedule could not be completed safely: {exc}")
+                st.error(f"Schedule could not be completed: {plain_reason(exc)}")
         sch=st.session_state.get("wb_schedule")
         if sch is not None:
             st.dataframe(sch,use_container_width=True,hide_index=True)
@@ -3389,7 +3390,7 @@ elif selected == "Engineering Decision Center":
             st.success(f"Decision saved: {did}")
             st.session_state["last_decision_id"]=did
         except Exception as exc:
-            st.error(f"Decision could not be saved safely: {exc}")
+            st.error(f"Decision could not be saved: {plain_reason(exc)}")
     decision_id=st.session_state.get("last_decision_id")
     if decision_id:
         note=st.text_input("Approval note","")

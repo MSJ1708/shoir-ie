@@ -10,6 +10,7 @@ module provides a consistent cross-module data/evidence contract around them.
 
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import html
 import io
@@ -822,7 +823,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                 except Exception as exc:
                     st.session_state.pop(result_key, None)
                     cached_playbook = None
-                    st.error(f"Module-specific review stopped safely: {type(exc).__name__}: {exc}")
+                    st.error(f"Module-specific review stopped: {plain_reason(exc)}")
 
             if isinstance(cached_playbook, dict) and cached_playbook.get("signature") == result_signature:
                 analysis = cached_playbook.get("analysis", {})
@@ -1024,7 +1025,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
             if saved_run["snapshot_status"] != "Complete":
                 st.info(saved_run["snapshot_status"] + ". Run metadata and hash were retained.")
         except Exception as exc:
-            st.error(f"Result snapshot could not be saved: {type(exc).__name__}: {exc}")
+            st.error(f"Result snapshot could not be saved: {plain_reason(exc)}")
 
     render_module_run_history(module, username, key_suffix=token)
 

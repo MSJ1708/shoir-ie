@@ -6,6 +6,7 @@ All scenarios are limited to industrial/civilian decision support and do not con
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import json
 import math
@@ -1399,7 +1400,7 @@ def _render_snapshot_actions(st: Any, module: str, username: str, inputs: Mappin
                 st.session_state[_state_key(module, "last_saved_run")] = record
                 st.success(f"Saved run {record['run_id'][:12]} · SHA-256 {record['input_sha256'][:16]}…")
             except Exception as exc:
-                st.error(f"Snapshot was not saved: {type(exc).__name__}: {exc}")
+                st.error(f"Snapshot was not saved: {plain_reason(exc)}")
         last = st.session_state.get(_state_key(module, "last_saved_run"))
         if isinstance(last, dict):
             st.code(f"Run ID: {last['run_id']}\nInput SHA-256: {last['input_sha256']}\nCreated: {last['created_at']}")
@@ -1433,7 +1434,7 @@ def _render_snapshot_actions(st: Any, module: str, username: str, inputs: Mappin
                             st.json(snapshot["results"])
                         st.download_button("Download selected snapshot JSON", json.dumps(snapshot, indent=2, default=str).encode("utf-8"), file_name=f"resilience_snapshot_{snapshot['run_id'][:12]}.json", mime="application/json", key=_state_key(module, "inspect_snapshot_json"))
         except Exception as exc:
-            st.warning(f"Run history unavailable: {type(exc).__name__}: {exc}")
+            st.warning(f"Run history unavailable: {plain_reason(exc)}")
 
 
 def render_resilience_module(module: str, tier: str, username: str) -> None:

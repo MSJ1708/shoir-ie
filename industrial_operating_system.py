@@ -5,6 +5,7 @@ Shoir-IE industrial data/model layer. No duplicate business state is created.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import ast
 import hashlib
 import json
@@ -386,7 +387,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
                     st.metric(kpi,f"{val:,.4g}",row["Unit"])
                     st.caption("Calculated with the restricted Shoir-IE formula evaluator.")
                 except Exception as exc:
-                    st.error(f"KPI could not be calculated safely: {exc}")
+                    st.error(f"KPI could not be calculated: {plain_reason(exc)}")
         st.dataframe(lib,use_container_width=True,hide_index=True)
 
     with tabs[1]:
@@ -430,7 +431,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
             kpis=st.text_area("KPIs JSON",'{"Cost":100000,"Service":96,"Carbon":120}',key="os_sc_kpis")
         if st.button("Save Scenario Version",type="primary",use_container_width=True,key="os_scenario_save"):
             try: st.success(f"Saved {scenario_save(name,json.loads(params),json.loads(kpis),username,parent or None,desc)}")
-            except Exception as exc: st.error(f"Scenario could not be saved safely: {exc}")
+            except Exception as exc: st.error(f"Scenario could not be saved: {plain_reason(exc)}")
         st.dataframe(scenario_list(),use_container_width=True,hide_index=True)
         scs=scenario_list()
         if len(scs)>=2:
@@ -517,7 +518,7 @@ def render_industrial_operating_system(tier="Enterprise",username="unknown"):
             target=st.text_area("Target JSON",'{"CycleTime":17.0,"OEE":85.0}',key="os_imp_target")
         if st.button("Create Improvement Project",type="primary",use_container_width=True,key="os_imp_create"):
             try: st.success(f"Created {improvement_create(title,framework,owner,json.loads(baseline),json.loads(target),phase)}")
-            except Exception as exc: st.error(f"Improvement project could not be created safely: {exc}")
+            except Exception as exc: st.error(f"Improvement project could not be created: {plain_reason(exc)}")
         projects=improvement_list()
         st.dataframe(projects,use_container_width=True,hide_index=True)
         if not projects.empty:

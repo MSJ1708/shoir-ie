@@ -8,6 +8,7 @@ provenance around the existing application state.
 
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import io
 import json
@@ -731,7 +732,7 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                     except PermissionError as exc:
                         st.info(f"Workspace membership list is restricted: {exc}")
                     except Exception as exc:
-                        st.warning(f"Workspace membership list could not be verified: {type(exc).__name__}: {exc}")
+                        st.warning(f"Workspace membership list could not be verified: {plain_reason(exc)}")
                     else:
                         st.dataframe(members, use_container_width=True, hide_index=True)
                 else:

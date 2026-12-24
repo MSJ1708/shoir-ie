@@ -11,6 +11,7 @@ claims.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import io
 import json
@@ -332,7 +333,7 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                         fig.update_layout(height=360,margin=dict(l=10,r=10,t=50,b=10))
                         st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
                     except Exception as exc:
-                        st.error(f"Chart could not be rendered safely: {exc}")
+                        st.error(f"Chart could not be rendered: {plain_reason(exc)}")
         with tabs[4]:
             study_key="ce_study_"+slug
             c1,c2,c3=st.columns(3)

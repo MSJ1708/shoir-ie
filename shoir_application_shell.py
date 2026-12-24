@@ -7,6 +7,7 @@ It deliberately reuses existing specialist modules instead of replacing them.
 
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import html
 import json
@@ -1589,7 +1590,7 @@ def render_decision_center(username: str, tier: str) -> None:
                     st.success(f"Outcome {oid} recorded.")
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"Outcome could not be recorded safely: {exc}")
+                    st.error(f"Outcome could not be recorded: {plain_reason(exc)}")
 
     with right:
         st.markdown("### Expected vs actual")
@@ -1699,7 +1700,7 @@ def render_trust_center(username: str, tier: str) -> None:
             from shoir_enterprise_services import render_knowledge_layer
             render_knowledge_layer(username)
         except Exception as exc:
-            st.error(f"Knowledge library could not load safely: {type(exc).__name__}: {exc}")
+            st.error(f"Knowledge library could not load: {plain_reason(exc)}")
 
     with tabs[2]:
         st.markdown("### Evidence and lineage")
@@ -1836,7 +1837,7 @@ def render_new_study(username: str, tier: str, current_module: str) -> None:
             st.session_state["shoir_project_name"] = title
             st.success(f"Study {sid} created.")
         except Exception as exc:
-            st.error(f"Study could not be created safely: {exc}")
+            st.error(f"Study could not be created: {plain_reason(exc)}")
     st.info("Existing module data is preserved; this action creates a governed study container rather than replacing your current workspace.")
 
 
@@ -1886,7 +1887,7 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
             from shoir_adoption_engine import render_adoption_center
             render_adoption_center(username, tier, initial_tab="Home")
         except Exception as exc:
-            st.error(f"Guided Workbench could not render safely: {exc}")
+            st.error(f"Guided Workbench could not render: {plain_reason(exc)}")
     elif surface == "copilot":
         try:
             from shoir_copilot_orchestrator import build_workflow_plan
@@ -1910,13 +1911,13 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
             from shoir_160 import render_160_command_center
             render_160_command_center(username, tier)
         except Exception as exc:
-            st.error(f"Industrial Operating System could not render safely: {exc}")
+            st.error(f"Industrial Operating System could not render: {plain_reason(exc)}")
     elif surface == "excellence":
         try:
             from industrial_excellence_hub import render_platform_excellence_hub
             render_platform_excellence_hub(username, tier)
         except Exception as exc:
-            st.error(f"Excellence Hub could not render safely: {exc}")
+            st.error(f"Excellence Hub could not render: {plain_reason(exc)}")
     elif surface == "admin" and is_admin:
         st.info("Administrative capabilities remain in the existing Admin Panel. The application shell keeps them visually separate from engineering workflows.")
 

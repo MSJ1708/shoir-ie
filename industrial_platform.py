@@ -10,6 +10,7 @@ The module functions are deterministic where possible, persist important metadat
 and return explicit diagnostics rather than inventing data.
 """
 from __future__ import annotations
+from shoir_plain_errors import plain_reason
 import io, json, math, os, re, sqlite3, hashlib, heapq, time, html
 from datetime import datetime, timedelta, timezone
 from itertools import product
@@ -1353,7 +1354,7 @@ def render_module(module: str, tier: str, username: str):
                     n=upsert_relationships(rel)
                     st.success(f"{n:,} relationship(s) persisted.")
                     st.rerun()
-                except Exception as exc: st.error(f"Relationship save blocked safely: {exc}")
+                except Exception as exc: st.error(f"Relationship save blocked: {plain_reason(exc)}")
             st.dataframe(persisted_rel.head(500),use_container_width=True,hide_index=True)
         with tabs[2]:
             rels=load_entity_relationships()
@@ -1858,7 +1859,7 @@ def render_module(module: str, tier: str, username: str):
                         transition_decision(did,username,next_status,comment)
                         st.success(f"Decision moved to {next_status}."); st.rerun()
                     except Exception as exc:
-                        st.error(f"Decision transition blocked safely: {exc}")
+                        st.error(f"Decision transition blocked: {plain_reason(exc)}")
                 hist=decision_approval_history(did)
                 if not hist.empty:
                     st.markdown("#### Approval history"); st.dataframe(hist,use_container_width=True,hide_index=True)
@@ -2121,7 +2122,7 @@ def render_module(module: str, tier: str, username: str):
         try:
             saved=list_workspace_members(ws,username)
         except Exception as exc:
-            st.error(f"Workspace access was denied or could not be loaded: {type(exc).__name__}: {exc}")
+            st.error(f"Workspace access was denied or could not be loaded: {plain_reason(exc)}")
             st.info("Check the workspace name or ask its Owner to add your account before continuing.")
             return
         members_key="workspace_members_df_"+hashlib.sha256(ws.strip().casefold().encode("utf-8")).hexdigest()[:12]
@@ -2144,7 +2145,7 @@ def render_module(module: str, tier: str, username: str):
                 st.session_state[members_key]=saved.copy(deep=True)
                 st.success("Workspace membership saved after server-side identity and role validation.")
             except Exception as exc:
-                st.error(f"Workspace membership was not changed: {type(exc).__name__}: {exc}")
+                st.error(f"Workspace membership was not changed: {plain_reason(exc)}")
         st.markdown("### Members available to this workspace")
         st.dataframe(saved,use_container_width=True,hide_index=True)
         render_export_bar(module,[("Workspace Members",saved)],tier,username)
@@ -2196,7 +2197,7 @@ def render_module(module: str, tier: str, username: str):
                 from shoir_enterprise_layer import enforce_action_gate
                 enforce_action_gate(username,"view_audit_log",audit_workspace)
             except Exception as exc:
-                st.error(f"Security audit access denied: {type(exc).__name__}: {exc}")
+                st.error(f"Security audit access denied: {plain_reason(exc)}")
                 st.info("The security event log is restricted to authenticated administrators. This denial is independent of subscription tier.")
             else:
                 with connect_shared() as c:

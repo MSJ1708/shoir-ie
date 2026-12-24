@@ -7,6 +7,7 @@ the universal visualization contract into one engineering workflow.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
@@ -449,7 +450,7 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
                     record_action("problem_solver_plan", {"module": module, "intent": plan["intent"], "methods": plan["methods"], "profile": profile, "persona": persona}, username)
                     st.success("Plan recorded in the Industrial Black Box.")
                 except Exception as exc:
-                    st.warning(f"Plan record unavailable: {type(exc).__name__}: {exc}")
+                    st.warning(f"Plan record unavailable: {plain_reason(exc)}")
 
     with tabs[1]:
         st.markdown("#### People + machines + materials + time + space + energy + cost + carbon")
@@ -489,7 +490,7 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
                     for title, fig in suite:
                         st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
                 except Exception as exc:
-                    st.warning(f"Scenario comparison unavailable: {type(exc).__name__}: {exc}")
+                    st.warning(f"Scenario comparison unavailable: {plain_reason(exc)}")
         st.markdown("#### Expected vs actual verification")
         expected_text = st.text_area("Expected KPIs (one per line: KPI=value)", key="ieos_expected")
         actual_text = st.text_area("Actual KPIs (one per line: KPI=value)", key="ieos_actual")

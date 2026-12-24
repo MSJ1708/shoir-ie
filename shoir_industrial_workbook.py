@@ -13,6 +13,7 @@ optimization, forecasting and reporting layers.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import ast
 import base64
 import hashlib
@@ -1522,7 +1523,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 _cell_parts(formula_cell); formulas.setdefault(current_sheet,{})[formula_cell.upper()]=formula_value
                 recalculated,audit=evaluate_workbook_formulas(wb,formulas,variables=variables); st.session_state[WORKBOOK_STATE_KEY]=recalculated; wb=recalculated
                 st.session_state["industrial_workbook_formula_audit_df"]=audit; st.success(f"Formula applied to {current_sheet}!{formula_cell.upper()}.")
-            except Exception as exc: st.error(f"Formula error safely contained: {type(exc).__name__}: {exc}")
+            except Exception as exc: st.error(f"Formula error: {plain_reason(exc)}")
         if formulas.get(current_sheet):
             with st.expander("Formula register"):
                 st.dataframe(pd.DataFrame([{"Cell":c,"Formula":v} for c,v in formulas[current_sheet].items()]),use_container_width=True,hide_index=True)
@@ -1582,7 +1583,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                         st.success(f"Scenario branch created: {branch_id}")
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"Scenario branch could not be created: {type(exc).__name__}: {exc}")
+                        st.error(f"Scenario branch could not be created: {plain_reason(exc)}")
         u1,u2,u3,u4=st.columns(4); value=u1.number_input("Convert value",value=1.0,key="iw_unit_value"); fr=u2.text_input("From unit",value="min",key="iw_unit_from"); to=u3.text_input("To unit",value="h",key="iw_unit_to")
         if u4.button("Convert",key="iw_convert_unit"):
             try: st.metric("Converted",f"{convert_units(value,fr,to):,.6g} {to}")
@@ -1645,7 +1646,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                     st.dataframe(conditional_format_dataframe(current,cf_col,low,high),use_container_width=True,hide_index=True)
                     st.caption("Formatting is a presentation layer; source values remain unchanged.")
                 except Exception as exc:
-                    st.warning(f"Conditional formatting preview unavailable: {type(exc).__name__}: {exc}")
+                    st.warning(f"Conditional formatting preview unavailable: {plain_reason(exc)}")
         st.session_state["industrial_workbook_analysis_df"]=profile["profile"]
 
     with tabs[2]:

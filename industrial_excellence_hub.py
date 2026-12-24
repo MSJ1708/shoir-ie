@@ -6,6 +6,7 @@ experiments, verification, decisions, Copilot controls, exports and platform hea
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import io
 import json
 import hashlib
@@ -452,7 +453,7 @@ def _governance(username: str, tier: str) -> None:
                     st.success(f"Decision moved to {next_state}.")
                     st.rerun()
                 except Exception as exc:
-                    st.error(f"Transition blocked safely: {exc}")
+                    st.error(f"Transition blocked: {plain_reason(exc)}")
             st.caption(f"Current state: {status}")
 
         a,b = st.columns(2)

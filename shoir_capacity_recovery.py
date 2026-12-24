@@ -6,6 +6,7 @@ to zero or clipped.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import json
 import math
@@ -371,7 +372,7 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
                 st.session_state["capacity_recovery_line_metrics"] = pd.DataFrame()
                 st.session_state["capacity_recovery_scenario"] = pd.DataFrame()
         except Exception as exc:
-            st.error(f"CSV import failed. The existing study data was not replaced. Details: {type(exc).__name__}: {exc}")
+            st.error(f"CSV import failed. The existing study data was not replaced. Details: {plain_reason(exc)}")
     if "capacity_recovery_events" not in st.session_state:
         st.session_state["capacity_recovery_events"] = demo.copy(deep=True)
         st.session_state["capacity_recovery_source_name"] = "synthetic-demo.csv"
@@ -527,4 +528,4 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
             key="capacity_recovery_download",
         )
     except Exception as exc:
-        st.error(f"Excel export could not be generated. Results remain visible. Details: {type(exc).__name__}: {exc}")
+        st.error(f"Excel export could not be generated. Results remain visible. Details: {plain_reason(exc)}")

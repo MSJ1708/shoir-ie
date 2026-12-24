@@ -1,3 +1,4 @@
+from shoir_plain_errors import plain_reason
 import streamlit as st
 
 # Session keys owned by widgets must be cleared only before those widgets are
@@ -1255,7 +1256,7 @@ def _built_in_copilot_reply(prompt, capabilities):
                             "Open Advanced ML Demand Forecasting for the full forecast, uncertainty band and exports.")
                 return "I found the workbook, but could not safely identify both a date column and demand/sales quantity column. Map them explicitly in Advanced ML Demand Forecasting."
             except Exception as e:
-                return f"I found the workbook but the forecast could not be completed safely: {e}."
+                return f"I found the workbook but the forecast could not be completed: {plain_reason(e)}."
         return "Upload the demand workbook first. Then I can run the grounded forecasting workflow."
     
     if "safety stock" in p or ("inventory" in p and "stock" in p):
@@ -5267,7 +5268,7 @@ if selected_module == "Statistical Hypothesis Testing":
                 )
 
             except Exception as exc:
-                st.error(f"Analysis could not be completed safely: {exc}")
+                st.error(f"Analysis could not be completed: {plain_reason(exc)}")
 
         st.markdown("---")
         with st.expander("🧭 Exploratory Factor Scan", expanded=False):
@@ -8366,7 +8367,7 @@ else:
                 source_df = imported_books[selected_import_sheet].copy(deep=True)
                 source_name = f"{upload_override.name} · {selected_import_sheet}"
             except Exception as exc:
-                st.error(f"Copilot could not read the uploaded dataset safely: {exc}")
+                st.error(f"Copilot could not read the uploaded dataset: {plain_reason(exc)}")
         elif source_tables:
             source_labels = [label for label, _, _ in source_tables]
             selected_source = st.selectbox("📚 Workspace data source", source_labels, key="copilot_orchestrator_source")
@@ -8477,7 +8478,7 @@ else:
                     benchmark_duration(run["module"], started_ns, st.session_state.get("current_user", "unknown"), len(source_df), event="copilot_orchestration")
                     st.success(f"Workflow completed · **{run_id}**")
                 except Exception as exc:
-                    st.error(f"Copilot workflow stopped safely before completion: {type(exc).__name__}: {exc}")
+                    st.error(f"Copilot workflow stopped before it was finished: {plain_reason(exc)}")
 
         saved_run = st.session_state.get("copilot_orchestrator_run")
         if isinstance(saved_run, dict):
@@ -8570,7 +8571,7 @@ else:
                     st.success(f"Decision Card staged · **{decision_id}**")
                 except Exception as exc:
                     st.session_state["current_action_approved"] = False
-                    st.error(f"Decision Card staging was blocked safely: {type(exc).__name__}: {exc}")
+                    st.error(f"Decision Card staging was blocked: {plain_reason(exc)}")
             if st.session_state.get("copilot_staged_decision_id"):
                 st.info("Proposed decision: " + str(st.session_state["copilot_staged_decision_id"]) + " · approval/implementation remains governed by the Decision Center.")
 
