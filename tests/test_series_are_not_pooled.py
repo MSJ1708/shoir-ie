@@ -78,10 +78,10 @@ def test_a_quantity_column_named_units_is_still_a_reading():
 @pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
 def test_a_forecast_of_two_products_in_one_table_is_refused(forecast):
     months = pd.date_range("2025-01-01", periods=12, freq="MS")
-    # "Colourway" is not an item heading the check knows ("Variant" now is, on purpose): the repeated dates are what refuse it.
+    # "Colourway" is not an item heading the check knows ("Variant" now is, on purpose): its values sharing dates is what refuses it.
     a = pd.DataFrame({"Date": months, "Colourway": "A", "Demand": 100.0})
     b = pd.DataFrame({"Date": months, "Colourway": "B", "Demand": 1000.0})
-    with pytest.raises(ValueError, match="one row per period"):
+    with pytest.raises(ValueError, match="take turns in time"):
         forecast(pd.concat([a, b]), "Date", "Demand")
     result, _ = forecast(a, "Date", "Demand", horizon=2)
     future = result[result["Forecast"].notna() & (pd.to_datetime(result["Date"]) > months[-1])]
@@ -529,7 +529,7 @@ def _two_rigs():
 @pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
 def test_an_unlisted_heading_is_still_refused_without_a_choice_and_forecast_per_series_with_one(forecast):
     table = _two_rigs()
-    with pytest.raises(ValueError, match="one row per period"):
+    with pytest.raises(ValueError, match="'Rig' holds 2 different values that take turns in time"):
         forecast(table, "Date", "Demand")
     result, _ = forecast(table, "Date", "Demand", horizon=2, series_col="Rig", series_value="B")
     future = result[result["Forecast"].notna() & (pd.to_datetime(result["Date"]) > _months(12)[-1])]
@@ -590,3 +590,97 @@ def test_candidates_for_a_choice_are_names_and_whole_codes_not_readings_dates_or
 
 def test_the_names_offered_for_a_choice_are_as_written_and_one_per_series():
     assert series_names(pd.Series(["Rig 2", "rig  2", "A ", "a", None, 101.0, 101])) == ["(blank)", "101", "A", "Rig 2"]
+
+
+# --- After the independent review of the chooser (finding numbers are the reviewer's) ---------------------------------
+
+
+def _days_with(column: str, names, demand):
+    return pd.DataFrame({"Date": pd.date_range("2026-01-01", periods=len(demand), freq="D"), column: names, "Demand": demand})
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_an_unlisted_heading_whose_values_take_turns_is_refused_even_when_no_date_repeats(forecast):
+    # Finding 3a. Rig alternates A/B on 24 different days: 100 and 5000 pooled would be forecast near their mean (about 2,600).
+    table = _days_with("Rig", ["A", "B"] * 12, [100.0, 5000.0] * 12)
+    with pytest.raises(ValueError, match="'Rig' holds 2 different values that take turns in time"):
+        forecast(table, "Date", "Demand")
+    result, _ = forecast(table, "Date", "Demand", horizon=2, series_col="Rig", series_value="A")
+    assert np.allclose(result["Forecast"].dropna(), 100.0)
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_a_second_unlisted_column_that_takes_turns_is_still_refused_after_a_choice(forecast):
+    # Finding 3b. Rig = A is chosen, but Colour alternates 100/5000 inside it.
+    table = _days_with("Rig", ["A"] * 24, [100.0, 5000.0] * 12).assign(Colour=["red", "blue"] * 12)
+    with pytest.raises(ValueError, match="'Colour' holds 2 different values"):
+        forecast(table, "Date", "Demand", series_col="Rig", series_value="A")
+    result, _ = forecast(table, "Date", "Demand", horizon=2, series_col="Rig", series_value="A", ignore_columns=["Colour"])
+    assert result["Forecast"].notna().sum() >= 2  # Set aside by the user, so it no longer decides.
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_text_that_follows_from_the_date_or_is_free_is_not_taken_for_a_series(forecast):
+    months = pd.date_range("2024-01-01", periods=36, freq="MS")
+    season = pd.Series(months.quarter).map({1: "Winter", 2: "Spring", 3: "Summer", 4: "Autumn"})
+    table = pd.DataFrame({"Date": months, "Season": season, "Note": [f"entry {i}" for i in range(36)], "Demand": np.linspace(100.0, 135.0, 36)})
+    result, _ = forecast(table, "Date", "Demand", horizon=2)  # Neither is refused.
+    assert result["Forecast"].notna().sum() >= 2
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_plain_repeated_dates_are_still_refused_with_no_text_column_to_blame(forecast):
+    table = pd.DataFrame({"Date": list(pd.date_range("2026-01-01", periods=12, freq="D")) * 2, "Demand": np.arange(24.0)})
+    with pytest.raises(ValueError, match="one row per period"):
+        forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_the_refusals_after_a_choice_name_the_series_and_its_rows(forecast):
+    # Finding 8. Rig B has 7 usable rows of 12; rig C has rows but no number; the duplicate-date message no longer tells the user to choose.
+    months = _months(12)
+    table = pd.DataFrame({"Date": list(months) * 2 + list(months[:3]), "Rig": ["A"] * 12 + ["B"] * 12 + ["C"] * 3,
+                          "Demand": list(np.arange(12.0)) + [1000.0] * 7 + [None] * 5 + [None] * 3})
+    with pytest.raises(ValueError, match=r"for Rig = B.*7 usable row"):
+        forecast(table, "Date", "Demand", series_col="Rig", series_value="B")
+    with pytest.raises(ValueError, match=r"Rig = C has 3 row\(s\), but none with both a date"):
+        forecast(table, "Date", "Demand", series_col="Rig", series_value="C")
+    with pytest.raises(ValueError, match="No row has Rig = Z"):
+        forecast(table, "Date", "Demand", series_col="Rig", series_value="Z")
+    doubled = pd.concat([table[table["Rig"] == "A"]] * 2)
+    with pytest.raises(ValueError, match="Even after choosing one value of 'Rig'"):
+        forecast(doubled, "Date", "Demand", series_col="Rig", series_value="A")
+
+
+def test_a_chosen_column_that_is_not_in_the_table_is_refused_and_not_pooled():
+    # Finding 6. A heading that is not text ("7") is offered as it is, and a column that cannot be found is an error, not "one series".
+    table = pd.DataFrame({7: ["P"] * 10 + ["Q"] * 10, "Metric": "Temp", "Value": STEADY + [40.0] + [v + 60 for v in STEADY] + [80.0]})
+    assert series_candidates(table) == [7]
+    assert series_label(table, exclude=["Value"], by=[7]).nunique() == 2
+    # P's 40 stands out from P's readings near 20; Q's last 80.0 is ordinary among Q's readings near 80.
+    assert build_realtime_monitoring(table, series_by=[7])["Anomaly"].tolist() == [False] * 9 + [True] + [False] * 10
+    assert build_realtime_monitoring(table, series_by=[])["Anomaly"].sum() == 0  # Pooled, the 40 hides between the two levels.
+    with pytest.raises(ValueError, match="'8' is not in the table"):
+        series_label(table, by=[8])
+
+
+def test_a_heading_that_appears_twice_names_the_series_by_both_columns():
+    table = pd.DataFrame([["P", "x", 1.0], ["Q", "y", 2.0]] * 6, columns=["Machine", "Machine", "Value"])
+    assert sorted(series_label(table, exclude=["Value"], by=["Machine"]).unique()) == ["P · x", "Q · y"]
+
+
+def test_many_names_are_not_offered_as_series_but_a_few_are():
+    # The limit is part of the rule shown to the user: up to 500 different names can be chosen from, 501 are an identifier.
+    few = pd.DataFrame({"Rig": [f"R{i}" for i in range(500)] * 2})
+    many = pd.DataFrame({"Rig": [f"R{i}" for i in range(501)] * 2})
+    assert series_candidates(few) == ["Rig"] and series_candidates(many) == []
+
+
+def test_machines_with_one_reading_each_are_not_judged_against_one_another():
+    # Review finding 7. Twelve machines, one reading each: every one has too few readings to be judged, and none is called an anomaly.
+    table = pd.DataFrame({"Machine": [f"M{i}" for i in range(12)], "Metric": "Temp", "Value": STEADY + [20.0, 20.1, 90.0]})
+    result = build_realtime_monitoring(table)
+    assert set(result["Anomaly Status"].str.slice(0, 17)) == {"Insufficient data"} and not result["Anomaly"].any()
+    # A "Batch" with a different code on every row is a sample label of one process, and stays one series.
+    batches = pd.DataFrame({"Batch": [f"B{i}" for i in range(12)], "Metric": "Temp", "Value": STEADY + [20.0, 20.1, 90.0]})
+    assert build_realtime_monitoring(batches)["Anomaly"].tolist() == [False] * 11 + [True]

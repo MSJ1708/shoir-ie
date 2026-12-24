@@ -21,7 +21,7 @@ from scipy import stats
 from scipy.optimize import linprog
 import pulp
 
-from shoir_forecasting import BAND_NOTE, apply_series_choice, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series
+from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series, series_rows_message, usable_rows_of_series
 from shoir_optimization import pareto_mask, solve_quadratic_program
 from shoir_safe_export import safe_csv
 
@@ -410,14 +410,10 @@ def forecast_series(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     if date_col not in df.columns or target_col not in df.columns:
         raise ValueError("Forecast requires a date column and target column.")
-    d = df.copy()
-    d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
-    d[target_col] = pd.to_numeric(d[target_col], errors="coerce")
-    d = d.dropna(subset=[date_col, target_col]).sort_values(date_col).reset_index(drop=True)
-    d = apply_series_choice(d, series_col, series_value)  # The user's own choice of one series, before anything is judged.
-    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns])
+    d = usable_rows_of_series(df, date_col, target_col, series_col, series_value)  # The user's own choice of one series, before anything is judged.
+    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
     if len(d) < 10:
-        raise ValueError("At least 10 observations are required for time-aware validation.")
+        raise ValueError(series_rows_message(10, len(d), series_col, series_value, purpose=" for time-aware validation"))
     ext = []
     for c in external_cols:
         if c in d.columns and pd.to_numeric(d[c], errors="coerce").notna().sum() >= max(5, len(d) // 2):
@@ -449,7 +445,11 @@ def forecast_series(
     })
     history = d[[date_col, target_col]].rename(columns={date_col: "Date", target_col: "Actual"}).copy()
     combined = pd.concat([history, result], ignore_index=True, sort=False)
+    chosen = f"{series_col} = {series_value}" if series_col is not None else None
+    if chosen:
+        combined["Series name"] = chosen  # The table and its download say which series they describe.
     metrics = {
+        "Series": chosen or "The whole table, as one series",
         "Holdout Observations": int(len(test)),
         "Validation R2": float(r2_score(y_test, test_pred)) if len(np.unique(y_test)) > 1 else 0.0,
         "Validation MAE": float(mean_absolute_error(y_test, test_pred)),
@@ -948,23 +948,38 @@ def render_forecasting_studio(tier: str, username: str) -> None:
 
     series = choose_forecast_series(df, [date_col, target_col, *drivers], "forecast_universal_series")
     horizon = st.number_input("Forecast horizon", 1, 104, 12, key="forecast_universal_horizon")
+    inputs = _forecast_inputs_mark(df, date_col, target_col, drivers, horizon, series)
     if st.button("🔮 Generate forecast", type="primary", use_container_width=True, key="forecast_universal_run"):
         try:
             result, metrics = forecast_series(df, date_col, target_col, drivers, int(horizon), series_col=series.column, series_value=series.value, ignore_columns=series.ignore)
             st.session_state["forecast_universal_result"] = result
             st.session_state["forecast_universal_metrics"] = metrics
+            st.session_state["forecast_universal_inputs"] = inputs
             st.success(f"Forecast generated for {target_col}" + (f" ({series.describe()})." if series.column else "."))
         except Exception as exc:
             st.session_state.pop("forecast_universal_result", None)
             st.error(f"Forecast failed safely: {exc}")
+    if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame) and st.session_state.get("forecast_universal_inputs") != inputs:
+        # The table, a column, the horizon or the series changed since this forecast: it describes something else now.
+        st.session_state.pop("forecast_universal_result", None)
+        st.info("The inputs have changed, so the earlier forecast was removed. Generate it again.")
     if isinstance(st.session_state.get("forecast_universal_result"), pd.DataFrame):
         forecast_metrics = st.session_state.get("forecast_universal_metrics", {})
+        st.caption(f"Forecast of {target_col}: {forecast_metrics.get('Series', 'the whole table, as one series')}.")
         if forecast_metrics.get("Band"):
             measured = forecast_metrics.get("Held-back Points Inside Band")
             st.caption(forecast_metrics["Band"] + (f" On this series, {measured} held-back points fell inside it." if measured else ""))
         st.dataframe(st.session_state["forecast_universal_result"], use_container_width=True, hide_index=True)
         st.json(forecast_metrics)
         _df_download(st.session_state["forecast_universal_result"], "shoir_ie_forecast_evidence.csv")
+
+
+def _forecast_inputs_mark(df: pd.DataFrame, *choices: Any) -> str:
+    """A mark of what a forecast was made from, so that a result is shown only beside the inputs that made it."""
+    import hashlib
+
+    text = [df.to_csv(index=True), *(repr(c) for c in choices)]
+    return hashlib.sha256("\x1f".join(text).encode("utf-8", "replace")).hexdigest()
 
 
 def render_optimization_studio(tier: str, username: str) -> None:

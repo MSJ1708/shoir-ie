@@ -665,6 +665,93 @@ def test_forecast_screen_lets_the_user_name_the_series_and_forecasts_only_that_o
     assert at.session_state["forecast_universal_result"]["Actual"].dropna().min() == 5000.0
 
 
+def _two_rig_table(extra=None):
+    months = pd.date_range("2026-01-01", periods=12, freq="MS")
+    table = pd.DataFrame({"Date": list(months) * 2, "Rig": ["A"] * 12 + ["B"] * 12, "Demand": list(np.arange(100.0, 112.0)) + list(np.arange(5000.0, 5012.0))})
+    return table if extra is None else table.assign(**extra)
+
+
+def _studio(table):
+    at = AppTest.from_string("import shoir_engine_studio as s\ns.render_forecasting_studio('Enterprise Plus Tier', 'synthetic-user')", default_timeout=60)
+    at.session_state["forecast_universal_df"] = table
+    return at.run()
+
+
+def _box(at, label):
+    return next(s for s in at.selectbox if s.label == label)
+
+
+def test_studio_never_shows_one_series_forecast_under_another_selection():
+    # Review finding 5. Run rig A, then pick rig B without pressing the button: A's forecast must not stay on screen.
+    at = _studio(_two_rig_table())
+    _box(at, "Column that names the series").select("Rig").run()
+    _box(at, "Forecast which Rig").select("A").run()
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_result"]["Series name"].eq("Rig = A").all()
+    assert at.session_state["forecast_universal_metrics"]["Series"] == "Rig = A"
+    assert any("Forecast of Demand: Rig = A" in c.value for c in at.caption)
+    _box(at, "Forecast which Rig").select("B").run()
+    assert "forecast_universal_result" not in at.session_state and not any("Forecast of Demand" in c.value for c in at.caption)
+    assert any("earlier forecast was removed" in i.value for i in at.info)
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_result"]["Series name"].eq("Rig = B").all()
+    assert at.session_state["forecast_universal_result"]["Actual"].dropna().min() == 5000.0
+
+
+def test_studio_does_not_pick_a_series_for_the_user():
+    # Review finding 5: the first name used to be preselected, so naming only the column chose a rig.
+    at = _studio(_two_rig_table())
+    _box(at, "Column that names the series").select("Rig").run()
+    assert _box(at, "Forecast which Rig").value is None
+    press(at, "forecast_universal_run")
+    assert "forecast_universal_result" not in at.session_state and any("Choose which value of 'Rig'" in e.value for e in at.error)
+
+
+def test_studio_sets_aside_the_columns_the_user_says_only_describe_the_rows():
+    # Rig A has the first 12 months and rig B the next 12, so rig A alone is clean except for a Colour that alternates.
+    months = pd.date_range("2026-01-01", periods=24, freq="MS")
+    table = pd.DataFrame({"Date": months, "Rig": ["A"] * 12 + ["B"] * 12, "Colour": ["red", "blue"] * 12, "Demand": list(np.arange(100.0, 112.0)) + list(np.arange(5000.0, 5012.0))})
+    at = _studio(table)
+    _box(at, "Column that names the series").select("Rig").run()
+    _box(at, "Forecast which Rig").select("A").run()
+    press(at, "forecast_universal_run")
+    assert any("'Colour' holds 2 different values" in e.value for e in at.error)
+    next(m for m in at.multiselect if m.label.startswith("Columns that only describe")).select("Colour").run()
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_result"]["Forecast"].notna().sum() == 12
+
+
+def test_studio_forgets_a_choice_made_for_a_table_with_other_headings():
+    # A choice of 'Rig' must not carry over to a table that has a different set of columns.
+    at = _studio(_two_rig_table())
+    _box(at, "Column that names the series").select("Rig").run()
+    other = _two_rig_table().rename(columns={"Rig": "Plant"})
+    at.session_state["forecast_universal_df"] = other
+    at.run()
+    assert _box(at, "Column that names the series").value == "(none: the table is one series)"
+    press(at, "forecast_universal_run")  # With no choice the unlisted heading is refused, not pooled.
+    assert "forecast_universal_result" not in at.session_state and at.error
+
+
+def test_the_forecast_screen_a_customer_reaches_offers_the_chooser_and_takes_an_imported_table(open_app):
+    # Review finding 1. "Advanced ML Demand Forecasting" opens the studio, and an imported table is applied to the studio's own table.
+    import industrial_platform as platform
+
+    at = open_app("Advanced ML Demand Forecasting")
+    assert not at.exception and "forecast_universal_df" in at.session_state
+    slug = platform._module_slug("Advanced ML Demand Forecasting")
+    at.session_state[f"{slug}_import_df"] = _two_rig_table()
+    at.session_state[f"{slug}_import_source"] = "rigs.csv"
+    at.run()
+    at.button(key=f"{slug}_apply_import").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert {"Date", "Rig", "Demand"} <= set(at.session_state["forecast_universal_df"].columns)
+    _box(at, "Column that names the series").select("Rig").run()
+    _box(at, "Forecast which Rig").select("A").run()
+    press(at, "forecast_universal_run")
+    assert at.session_state["forecast_universal_result"]["Actual"].dropna().max() == 111.0
+
+
 def test_experiment_screen_opens_and_names_the_levels_behind_each_effect():
     # The screen used to crash on opening, because its data lookup used a name that did not exist.
     at = AppTest.from_string("import shoir_experiment_engine as e\ne.render_experiment_engine('Experiment Lab', 'synthetic-user')", default_timeout=60).run()

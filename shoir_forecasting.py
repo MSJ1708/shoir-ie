@@ -98,6 +98,31 @@ def series_key(value: Any) -> str:
     return text or "(blank)"
 
 
+def usable_rows_of_series(
+    table: pd.DataFrame, date_col: str, target_col: str, series_col: str | None = None, series_value: Any = None,
+) -> pd.DataFrame:
+    """The rows with a date and a number, after the user's choice of series, with messages that name the series.
+
+    The choice is applied first, so that "no row has this name" is only said when that is true.
+    """
+    chosen = apply_series_choice(table, series_col, series_value)
+    d = chosen.copy()
+    d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
+    d[target_col] = pd.to_numeric(d[target_col], errors="coerce")
+    usable = d.dropna(subset=[date_col, target_col]).sort_values(date_col).reset_index(drop=True)
+    if series_col is not None and usable.empty:
+        raise ValueError(
+            f"{series_col} = {series_value} has {len(chosen)} row(s), but none with both a date in '{date_col}' and a number in '{target_col}'."
+        )
+    return usable
+
+
+def series_rows_message(minimum: int, have: int, series_col: str | None = None, series_value: Any = None, *, what: str = "observations", purpose: str = "") -> str:
+    """The refusal for too few rows. It names the series that was chosen and how many rows it has."""
+    which = f" for {series_col} = {series_value}" if series_col is not None else ""
+    return f"At least {minimum} {what} are required{which}{purpose}; {have} usable row(s) found."
+
+
 def apply_series_choice(table: pd.DataFrame, series_col: str | None, series_value: Any = None) -> pd.DataFrame:
     """Keep only the rows of the one series that the user chose, or the whole table when no column was chosen.
 
@@ -116,7 +141,30 @@ def apply_series_choice(table: pd.DataFrame, series_col: str | None, series_valu
     return table[keep].reset_index(drop=True)
 
 
-def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = ()) -> None:
+def _unlisted_names_taking_turns(table: pd.DataFrame, position: int, date_col: str) -> int:
+    """How many different values an unrecognised text column holds when they take turns in time, else 0.
+
+    The heading is not one the forecast knows, so only the arrangement is judged: a text column whose values share dates
+    or alternate describes several things at once, and one trend through them describes none. Labels that follow from the
+    date (a season, a quarter, a weekday) are not series, and neither is free text where each value appears about twice.
+    """
+    values = table.iloc[:, position].reset_index(drop=True)
+    if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
+        return 0
+    text = values.astype(object).where(values.notna(), "").map(lambda v: " ".join(str(v).split()).casefold())
+    keyed = text[text != ""]
+    names = keyed.nunique()
+    if names < 2 or names * 3 > len(keyed):
+        return 0
+    dates = pd.DatetimeIndex(table[date_col].reset_index(drop=True).loc[keyed.index])
+    if names >= 3:
+        for part in (dates.month, dates.quarter, dates.dayofweek, dates.year):
+            if keyed.groupby(np.asarray(part)).nunique().max() == 1:
+                return 0  # The label follows from the date.
+    return names if _arrangement(pd.Series(dates, index=keyed.index), keyed) == "overlap" else 0
+
+
+def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = (), series_col: str | None = None) -> None:
     """Refuse a table that holds several products, sites or assets: one trend through all of them describes none.
 
     Which columns name an item is decided by their heading. A number under a heading such as "Material" is taken as a
@@ -124,7 +172,16 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
     """
     for position, column in enumerate(table.columns):
         heading = _heading_base(column)
-        if column == date_col or column in used or heading is None:
+        if column == date_col or column in used:
+            continue
+        if heading is None:
+            names = _unlisted_names_taking_turns(table, position, date_col)
+            if names:
+                raise ValueError(
+                    f"The column '{column}' holds {names} different values that take turns in time. A forecast describes one "
+                    "series. If they are separate products, sites or machines, choose this column as the series column and one "
+                    "of its values to forecast. If it only describes the rows, set it aside or remove it."
+                )
             continue
         base, rest = heading
         values = table.iloc[:, position].reset_index(drop=True)  # Positions, in case the table repeats an index label.
@@ -157,6 +214,12 @@ def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] =
             )
     dates = table[date_col]
     repeated = dates[dates.duplicated()]
+    if len(repeated) and series_col is not None:
+        raise ValueError(
+            f"Even after choosing one value of '{series_col}', {repeated.nunique()} date(s) in '{dates.name}' have more than one row, "
+            f"for example {repeated.iloc[0]:%Y-%m-%d %H:%M}. Check '{series_col}' for a second spelling of the same name, "
+            "choose a column that is more specific, or add up the rows of each period first."
+        )
     if len(repeated):
         raise ValueError(
             f"{repeated.nunique()} date(s) in '{dates.name}' have more than one row, for example "
@@ -284,14 +347,10 @@ def engineering_forecast(
     """
     if date_col not in df.columns or target_col not in df.columns:
         raise ValueError("Forecast requires date and target columns.")
-    d = df.copy()
-    d[date_col] = pd.to_datetime(d[date_col], errors="coerce")
-    d[target_col] = pd.to_numeric(d[target_col], errors="coerce")
-    d = d.dropna(subset=[date_col, target_col]).sort_values(date_col).reset_index(drop=True)
-    d = apply_series_choice(d, series_col, series_value)  # The user's own choice of one series, before anything is judged.
-    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns])
+    d = usable_rows_of_series(df, date_col, target_col, series_col, series_value)  # The user's own choice of one series, before anything is judged.
+    require_one_series(d, date_col, [target_col, *external_cols, *([series_col] if series_col else []), *ignore_columns], series_col)
     if len(d) < 8:
-        raise ValueError("At least 8 historical observations are required.")
+        raise ValueError(series_rows_message(8, len(d), series_col, series_value, what="historical observations"))
     if int(horizon) < 1:
         raise ValueError("Forecast horizon must be positive.")
 

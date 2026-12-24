@@ -1460,6 +1460,10 @@ def _plural(word: str) -> str:
 
 
 _PLURAL_NAMES = frozenset(_compact(_plural(word)) for word in _ITEM_WORDS)  # "Parts", "Customers": counts when they hold numbers.
+_EQUIPMENT_WORDS = tuple(_compact(w) for w in (
+    "machine", "asset", "equipment", "sensor", "device", "pump", "motor", "tank", "valve", "fan", "compressor", "conveyor", "robot",
+    "press", "furnace", "vehicle", "truck", "station", "workstation", "site", "plant",
+))
 _SERIES_COLUMNS = (
     _names(_ITEM_WORDS, (*_NAME_ENDINGS, " names", " type", " description", " family", " group"), plurals=tuple(_plural(word) for word in _ITEM_WORDS)),
     _names(("metric", "type", "measure", "parameter", "signal", "tag"), (" name", " id", " code")) | _names(("metric", "type", "measure", "parameter", "signal", "tag"), ("",)),
@@ -1553,8 +1557,12 @@ def _detected_series(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[tupl
             text = _names_as_text(values)
             if text.nunique() < 2:
                 continue
-            # A heading whose values are mostly different on every row names the row (a serial number), not a series.
-            if text.nunique() * 10 >= len(text) * 9 and text.value_counts().max() <= 2:
+            # A heading whose values are mostly different on every row names the row (a serial number, a batch or sample
+            # label), not a series. Equipment named by its own plain heading ("Machine", "Asset") is the exception: a table of
+            # machines with one reading each leaves every machine with too few readings to judge, which is said, instead of
+            # judging the machines against one another.
+            names_equipment = _compact(column).startswith(_EQUIPMENT_WORDS) and not _compact(column).endswith(_ID_ENDINGS)
+            if not names_equipment and text.nunique() * 10 >= len(text) * 9 and text.value_counts().max() <= 2:
                 continue  # Nearly every name is used once or twice: a row identifier, not a machine.
             # Many different "units" with one or two readings each are serial numbers, not units of measure.
             if "uom" in names and text.nunique() > 4 and text.nunique() * 3 > len(text):
@@ -1572,17 +1580,24 @@ def series_label(df: pd.DataFrame, exclude: Sequence[Any] = (), by: Sequence[Any
     """Name the series (asset, metric, place, unit) of every row, or None when the table holds a single series.
 
     ``by`` is the user's own choice of the columns that name the series: it replaces the guess from the headings. An empty
-    choice says that the whole table is one series. A blank name is a series of its own, "(blank)".
+    choice says that the whole table is one series. A blank name is a series of its own, "(blank)". A chosen column that is
+    not in the table is refused: a choice that cannot be applied must not turn into one pooled series.
     """
     if by is None:
         parts = [text for _, text in _detected_series(df, exclude)]
     else:
         parts = []
         for column in dict.fromkeys(by):
-            if column not in df.columns or column in exclude:
-                continue
+            if column not in df.columns:
+                raise ValueError(f"The series column '{column}' is not in the table, so nothing was compared by it.")
+            if column in exclude:
+                continue  # The column that holds the readings cannot also name the series.
             values = df.loc[:, column]
-            parts.append(_names_as_text(values.iloc[:, 0] if isinstance(values, pd.DataFrame) else values))
+            # A heading that appears twice names the series by both columns.
+            if isinstance(values, pd.DataFrame):
+                parts.extend(_names_as_text(values.iloc[:, i]) for i in range(values.shape[1]))
+            else:
+                parts.append(_names_as_text(values))
     if not parts:
         return None
     label = parts[0]

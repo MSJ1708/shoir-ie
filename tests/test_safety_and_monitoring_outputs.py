@@ -626,6 +626,75 @@ def test_monitoring_screen_follows_the_users_choice_of_series_column(monkeypatch
     assert metrics(at)["Anomalies"] == "0"
 
 
+def _table_page():
+    import streamlit as st
+    import shoir_enterprise_ops as ops
+
+    ops.render_realtime_monitoring_extension(st.session_state["page_table"], "Test Page")
+
+
+def _picker(at):
+    return next(m for m in at.multiselect if m.label.startswith("Columns that name the machine"))
+
+
+def _steady(offset, n=12):
+    return [offset + d for d in (0, 1, -1, 0, 2, -2, 0, 1, -1, 0, 1, 0)][:n]
+
+
+def _page(table, tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.chdir(tmp_path)
+    at = AppTest.from_function(_table_page, default_timeout=60)
+    at.session_state["page_table"] = table
+    return at.run()
+
+
+def test_monitoring_starts_from_every_column_the_headings_name_even_a_flag_or_hundreds_of_names(monkeypatch, tmp_path):
+    # Review finding 2. A True/False "Line" and 501 machine names are not usual series columns, but the headings name them.
+    # Line True holds near 20; Line False holds near 520 and its last reading (900) is the one fault. Pooled, the fault hides.
+    flag = pd.DataFrame({"Line": [True] * 12 + [False] * 12, "Value": _steady(20) + _steady(520)[:11] + [900.0]})
+    at = _page(flag, tmp_path, monkeypatch)
+    assert not at.exception and _picker(at).value == ["Line"] and metrics(at)["Anomalies"] == "1"
+    many = pd.DataFrame({"Machine": [f"M{i}" for i in range(501) for _ in range(10)], "Value": (_steady(20)[:9] + [20.0]) * 500 + _steady(20)[:9] + [90.0]})
+    at = _page(many, tmp_path, monkeypatch)
+    assert not at.exception and _picker(at).value == ["Machine"] and metrics(at)["Anomalies"] == "1"  # Only M500's last 90.
+
+
+def _two_measures():
+    return pd.DataFrame({
+        "Rig": ["A"] * 12 + ["B"] * 12,
+        "Temperature": _steady(20) + _steady(520)[:11] + [900],
+        "Pressure": _steady(100) + _steady(600)[:11] + [1000],
+    })
+
+
+def test_monitoring_choice_survives_a_change_of_measure_and_a_dropped_choice_is_reported(monkeypatch, tmp_path):
+    # Review finding 4. The columns on offer change with the measure (the other whole-number column is on offer only for one of them).
+    at = _page(_two_measures(), tmp_path, monkeypatch)
+    _picker(at).select("Rig").run()
+    assert metrics(at)["Anomalies"] == "1"
+    by_key(at.selectbox, "rt_metric_Test Page").select("Pressure").run()
+    assert _picker(at).value == ["Rig"] and metrics(at)["Anomalies"] == "1" and not at.warning
+    # The table changes so that Rig can no longer be offered (one value only): the choice is removed and the user is told.
+    at.session_state["page_table"] = _two_measures().assign(Rig="A")
+    at.run()
+    assert _picker(at).value == [] and any("'Rig'" in w.value or "Rig" in w.value for w in at.warning)
+    assert any("earlier choice of Rig" in w.value for w in at.warning)
+    assert metrics(at)["Anomalies"] == "0"  # One series of 24 readings: 520s and 900 are no longer judged against A's 20s.
+
+
+def test_monitoring_chart_draws_the_chosen_series_not_the_guessed_ones(monkeypatch, tmp_path):
+    import json
+
+    at = _page(_two_measures(), tmp_path, monkeypatch)
+    def traces(app):
+        return len(json.loads(app.get("plotly_chart")[0].proto.spec)["data"])
+    assert traces(at) == 1  # Rig is not a heading it knows, so one line.
+    _picker(at).select("Rig").run()
+    assert traces(at) == 2  # A line for each rig.
+
+
 def test_operations_panels_show_the_corrected_results(monkeypatch, tmp_path):
     from streamlit.testing.v1 import AppTest
 

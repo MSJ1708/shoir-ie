@@ -925,6 +925,7 @@ MODULE_TABLE_KEYS = {
     "Multi-Objective Optimization":["multiobj_df","multiobj_result","pareto","optimization_pareto_df","optimization_result_df"],
     "Robust & Resilient Optimization":["robust_df","robust_result_df"],
     "Engineering Model Registry":["model_registry_df"],
+    "Advanced ML Demand Forecasting":["forecast_universal_df"],
     "Experiment Lab":["research_scenario_lab_matrix","experiment_df","experiment_doe_design","experiment_factorial_effects","experiment_factorial_summary","experiment_mc_results","experiment_mc_result_summary","experiment_bootstrap_results","experiment_bootstrap_summary","experiment_replication_summary","experiment_sensitivity_results"],
     "Industrial Data Platform":[],
     "Capital Investment & Engineering Economics":["capex_df"],
@@ -2084,15 +2085,13 @@ def render_module(module: str, tier: str, username: str):
         with c2: target_col=st.selectbox("Target KPI",cols,index=default_target,key="forecast_target")
         with c3: horizon=st.number_input("Forecast periods",1,104,12,key="forecast_horizon")
         ext=st.multiselect("Optional external drivers",[x for x in cols if x not in {date_col,target_col}],key="forecast_ext")
-        from shoir_series_choice import choose_forecast_series
-        series=choose_forecast_series(df,[date_col,target_col,*ext],"forecast_series")
         holdout=st.number_input("Holdout periods",0,24,6,key="forecast_holdout")
         if st.button("🧠 Train, Validate & Forecast",type="primary",use_container_width=True,key="forecast_run"):
             def _forecast():
-                result,st.session_state["forecast_metrics"]=engineering_forecast(df,date_col,target_col,ext,int(horizon),holdout=int(holdout),series_col=series.column,series_value=series.value,ignore_columns=series.ignore)
+                result,st.session_state["forecast_metrics"]=engineering_forecast(df,date_col,target_col,ext,int(horizon),holdout=int(holdout))
                 return result
-            _run_result("forecast_result","The forecast was not made.",_forecast,df,date_col,target_col,ext,horizon,holdout,series)
-        if _is_current("forecast_result",df,date_col,target_col,ext,horizon,holdout,series):
+            _run_result("forecast_result","The forecast was not made.",_forecast,df,date_col,target_col,ext,horizon,holdout)
+        if _is_current("forecast_result",df,date_col,target_col,ext,horizon,holdout):
             fr=st.session_state["forecast_result"]; met=st.session_state.get("forecast_metrics",{})
             future=fr[fr["Series"].astype(str).eq("Forecast")].copy() if "Series" in fr.columns else fr
             k1,k2,k3,k4=st.columns(4)
