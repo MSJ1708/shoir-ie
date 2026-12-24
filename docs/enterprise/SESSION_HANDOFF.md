@@ -1,5 +1,47 @@
 # Session handoff
 
+## Execution state: V11.4, unattended portion (2026-12-24). Read this first
+
+- **Branch:** `claude/friendly-ritchie-2x5tdv`. Last code commit `e5737101` (fixes after the second review of the series
+  chooser), pushed. Not merged, no pull request, no deployment, no production migration, no change to customer data.
+- **Evidence for e5737101:** full suite 2,742 passed, 5 skipped, 0 failed (two parallel halves); PostgreSQL files 3, 1 and 1
+  passed on a fresh disposable `shoir_test`; ruff clean; 17 of 17 breaks of the new code caught by a test; of 36 new tests 25
+  fail on `fa4cfcf2` and 11 are guards that already passed. No real-browser check of these changes.
+- **Independent review of e5737101** (Opus, read-only; its rules did not let it run code): changes required, 11 findings. **All
+  11 were then reproduced by running the committed code:**
+  - N1 products that change with the calendar (rig A in January, B in February; one rig per year) are forecast as one series.
+  - N2 five interleaved rigs over 12 rows are forecast as one, with an untrue note ("nearly every value is different").
+  - N3 "Lead Time" and "Downtime" are offered as the time column, and the first becomes the default.
+  - N4 the monitoring choice stays empty when a table with several machines arrives: the machines are pooled, no warning.
+  - N5 a column set aside for one table stays set aside for the next table, without a word.
+  - N6 an older forecast is relabelled with whatever KPI is selected now.
+  - N7 numeric codes that alternate, a name that alternates with blanks, and two blocks: forecast with no note.
+  - N8 whole-number readings under "Fan" (10 different in 12 rows) are taken as fan names, so the fault is not assessed.
+  - N9 "Machine ID", "Site" and "Plant" with one reading each are compared with one another.
+  - N10 the Excel note on series too short to check counts rows, not readings.
+  - N11 "Pump A" and "pump a" are two series.
+- **In progress:** an Opus builder agent is fixing N1 to N11, with tests that fail before the fix, in the working tree. The work
+  is **not committed until it has been checked**. If this container is lost, start again from the list above.
+- **Exact next actions:** (1) check the builder's work (both halves of the suite, PostgreSQL files, ruff, breaks of the new code,
+  new tests failing on `e5737101`), commit, push. (2) Independent review of that commit by an agent that can run code
+  (`shoir-13-independent-qa`; AutoMode's reviewer may only run `git diff` and `git status`). (3) V11-15 for the Excel studio: the
+  user's own choice of the series column and a preview of the groups, for the outlier review, profile, quality register and field
+  table (`shoir_excel_studio.py`: `_quality_review_register`, `_enhanced_profile_dataframe`, `_field_intelligence_rows`,
+  `_excel_extended_outlier_findings`, refreshed by `_excel_refresh_governance`; the screen in use is `_excel_render_v2`), then the
+  control chart (`shoir_live_visuals.py`, about line 971) and the twin alerts (`shoir_enterprise_services.py`, about line 345).
+  (4) V11-16: the import failure still shows an exception name ("Import failed safely: ValueError: ..."). (5) Go through every
+  open row of `PROMPT_REQUIREMENTS_TRACEABILITY.csv`. (6) Final acceptance on the final commit.
+- **Controlling text not at hand:** the V11.4 master prompt and annex are not in the repository and were lost from this session
+  when its context was compacted. Until they are attached again, requirements are worked from the traceability register.
+- **AutoMode, checked without extra model calls:** routing is on and its records agree with the session record. The main session is
+  configured for Opus 5.6 but served by **Sonnet 5.5** (367 requests at high effort, 2 at medium, 17 at max); worker agents ran on
+  Opus 5.6 (62 requests). Cause: AutoMode 0.12.0 has the ids `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5` written
+  into its ladder (`hooks/lib/authority.ts`, line 16), and no setting or environment switch changes them. A lasting fix is a change to
+  the plugin's source in the owner's AutoMode marketplace; the synced copy in this container was not edited. The plugin reports that
+  the effort actually applied cannot be observed.
+- **Needs the owner's authorisation:** merging, deployment, production migrations, admin credentials, and a change to the AutoMode
+  plugin in the marketplace.
+
 ## Latest: V11.4, second portion (2026-12-24)
 
 - **Branch and commit:** `claude/friendly-ritchie-2x5tdv`, code commits `618d4c78`, `4b9f62dc`, `871e8e9a` (series chooser), `e1f0fc69` (fixes after the fourth review) and `0aebfdfe` (monitoring screen placed) on top of `a674e5d7`; records commits follow them.
