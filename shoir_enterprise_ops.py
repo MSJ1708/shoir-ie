@@ -1444,12 +1444,24 @@ def _names(bases: Sequence[str], endings: Sequence[str] = _NAME_ENDINGS, plurals
     return frozenset({_compact(base + ending) for base in bases for ending in endings} | {_compact(p) for p in plurals})
 
 
+_ITEM_WORDS = (
+    "asset", "machine", "equipment", "sensor", "device", "product", "sku", "item", "part", "material", "supplier", "vendor", "category", "model",
+    "warehouse", "operator", "department", "shift", "batch", "pump", "tool", "robot", "resource", "crew", "team", "zone", "area", "location",
+    "region", "store", "customer", "group", "division", "branch", "market", "worker", "employee", "vehicle", "truck", "tank", "valve", "motor",
+    "fan", "conveyor", "product type", "item category", "material group", "customer segment", "product segment", "article", "client", "project",
+    "process", "factory", "facility", "variant", "brand", "channel", "family", "product family", "segment", "press", "furnace", "compressor",
+)
+
+
+def _plural(word: str) -> str:
+    if word.endswith("y"):
+        return word[:-1] + "ies"
+    return word + ("es" if word.endswith(("s", "x", "ch", "sh")) else "s")
+
+
+_PLURAL_NAMES = frozenset(_compact(_plural(word)) for word in _ITEM_WORDS)  # "Parts", "Customers": counts when they hold numbers.
 _SERIES_COLUMNS = (
-    _names(("asset", "machine", "equipment", "sensor", "device", "product", "sku", "item", "part", "material", "supplier", "vendor", "category", "model",
-            "warehouse", "operator", "department", "shift", "batch", "pump", "tool", "robot", "resource", "crew", "team", "zone", "area", "location",
-            "region", "store", "customer", "group", "division", "branch", "market", "worker", "employee", "vehicle", "truck", "tank", "valve", "motor",
-            "fan", "conveyor", "product type", "item category", "material group", "customer segment", "product segment"),
-           plurals=("assets", "machines", "devices", "sensors", "products", "skus", "items", "parts", "materials", "suppliers", "vendors", "categories", "models")),
+    _names(_ITEM_WORDS, (*_NAME_ENDINGS, " names", " type", " description", " family", " group"), plurals=tuple(_plural(word) for word in _ITEM_WORDS)),
     _names(("metric", "type", "measure", "parameter", "signal", "tag"), (" name", " id", " code")) | _names(("metric", "type", "measure", "parameter", "signal", "tag"), ("",)),
     _names(("station", "workstation", "work center", "work centre", "workcell", "cell", "node", "line", "production line", "product line", "product group"),
            plurals=("stations", "lines")),
@@ -1478,13 +1490,28 @@ _NUMERIC_NAME_HEADINGS = _names(("asset", "machine", "equipment", "device", "pro
 
 
 def _is_name(column: Any, values: pd.Series) -> bool:
-    """Whether the values under a series-like heading name the series, as opposed to being measured or counted."""
-    if not _code_like(values):
+    """Whether the values under a series-like heading name the series, as opposed to being measured or counted.
+
+    Text names. Fractional numbers are readings. Whole numbers under a plural heading ("Parts") are counts. Under a heading
+    that names a machine or product, or ends in id, code, number, no or tag, they are codes however often they repeat. Under
+    any other heading ("Sensor", "Shift") repeating whole numbers are taken as codes too: the choice that never mixes series.
+    """
+    if not pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
+        return True
+    if not _is_whole_numbers(values):
         return False
-    if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
-        name = _compact(column)
-        return name.endswith(_ID_ENDINGS) or name in _NUMERIC_NAME_HEADINGS
-    return True
+    name = _compact(column)
+    if name in _PLURAL_NAMES:
+        return False
+    if name.endswith(_ID_ENDINGS) or name in _NUMERIC_NAME_HEADINGS:
+        return True
+    return _code_like(values)
+
+
+def is_unclear_name(column: Any) -> bool:
+    """A heading under which whole numbers might be codes or readings ("Sensor", "Shift"), so a note is due when they were used as names."""
+    name = _compact(column)
+    return not (name.endswith(_ID_ENDINGS) or name in _NUMERIC_NAME_HEADINGS or name in _PLURAL_NAMES)
 
 
 def is_series_column(column: Any, values: pd.Series | None = None) -> bool:
@@ -1526,8 +1553,8 @@ def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | N
             if text.nunique() < 2:
                 continue
             # A heading whose values are mostly different on every row names the row (a serial number), not a series.
-            if text.nunique() * 2 > len(text) and text.value_counts().max() < 8:
-                continue  # No series has enough readings to judge, and the names are mostly one per row.
+            if text.nunique() * 10 >= len(text) * 9 and text.value_counts().max() <= 2:
+                continue  # Nearly every name is used once or twice: a row identifier, not a machine.
             # Many different "units" with one or two readings each are serial numbers, not units of measure.
             if "uom" in names and text.nunique() > 4 and text.nunique() * 3 > len(text):
                 continue

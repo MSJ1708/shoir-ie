@@ -21,7 +21,7 @@ import pandas as pd
 import plotly.express as px
 from itertools import islice
 
-from shoir_enterprise_ops import is_identifier_heading, is_series_column, series_label
+from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name, series_label
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -3193,17 +3193,15 @@ def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str) -> list[dict[
     findings: list[dict[str, Any]] = []
     label = series_label(df)
     unassessed: list[str] = []  # Columns that were not tested, because they look like machine or product codes.
-    reviewed_any = False  # Whether any column was tested: a code column beside readings is only the series name.
     too_short = 0  # The most series that a field had to leave out for lack of readings.
     for position, col in enumerate(df.columns):
         series = df.iloc[:, position]
         if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
             continue
         if is_identifier_heading(col) or is_series_column(col, series):
-            if not is_identifier_heading(col):
+            if not is_identifier_heading(col) and is_unclear_name(col):
                 unassessed.append(str(col))
             continue
-        reviewed_any = True
         total = 1 if label is None else int(label.nunique())
         left_out = 0
         parts = [("", series)] if label is None else islice(series.groupby(label.to_numpy(), sort=False), EXTENDED_REVIEW_MAX_SERIES)
@@ -3260,11 +3258,11 @@ def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str) -> list[dict[
             "Evidence": f"Up to {too_short:,} of {int(label.nunique()):,} series have fewer than 8 readings, or one repeated value, in a field and were not assessed.",
             "Recommended action": "Add readings for those machines, or review them by eye.",
         })
-    if unassessed and not reviewed_any:
+    if unassessed:
         findings.append({
             "Severity": "Low", "Sheet": sheet, "Field": ", ".join(unassessed), "Series": "",
             "Issue": "Column not tested for outliers",
-            "Evidence": "The heading and the whole, repeating numbers read as machine, product or unit codes, so they were not tested as readings.",
+            "Evidence": "The heading and the whole, repeating numbers read as machine, product or unit codes, so they separate the series and were not tested as readings.",
             "Recommended action": "If the column holds readings, rename it (for example 'Sensor reading') and review again.",
         })
     return findings

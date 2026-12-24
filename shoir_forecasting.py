@@ -54,6 +54,8 @@ _ITEM_NAMES = (
     "supplier", "vendor", "sensor", "device", "type", "unit", "model", "product line", "product group", "production line",
     "work center", "work centre", "workstation", "cell", "node", "operator", "shift", "group", "division", "branch", "market",
     "product type", "item category", "material group", "customer segment", "product segment", "batch", "pump", "tool", "robot", "resource",
+    "team", "crew", "zone", "area", "vehicle", "truck", "employee", "tank", "motor", "valve", "fan", "conveyor", "article", "client", "project",
+    "process", "factory", "facility", "variant", "press", "furnace", "compressor", "worker", "warehouse",
 )
 # A number under these headings is more often a quantity (a "Unit" count, a "Material" amount) than a code.
 _QUANTITY_HEADINGS = {"material", "part", "item", "unit", "type", "model"}
@@ -74,7 +76,7 @@ def _heading_base(column: Any) -> tuple[str, str] | None:
     name = _plain(column)
     for base in sorted(map(_plain, _ITEM_NAMES), key=len, reverse=True):
         rest = name[len(base):] if name.startswith(base) else None
-        if rest in ("", "s", "es", "name", "names", "tag", *_ID_ENDINGS):
+        if rest in ("", "s", "es", "name", "names", "tag", "type", "description", "family", "group", *_ID_ENDINGS):
             return base, rest
     return ("category", "") if name == "categories" else None
 

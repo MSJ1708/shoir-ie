@@ -122,13 +122,18 @@ def test_a_reading_column_called_sensor_is_still_tested():
 
 
 def test_a_sheet_whose_only_numbers_look_like_codes_says_that_nothing_was_tested():
-    found = review(pd.DataFrame({"Machine": [1, 1, 1, 1, 2, 2, 2, 2, 3, 3]}), "S")
+    found = review(pd.DataFrame({"Sensor": [1, 1, 1, 1, 2, 2, 2, 2, 3, 3]}), "S")
     assert [f["Issue"] for f in found] == ["Column not tested for outliers"]
 
 
-def test_whole_number_sensor_readings_are_tested_when_they_are_the_only_column():
+def test_a_machine_column_of_numbers_is_a_name_and_needs_no_note():
+    assert review(pd.DataFrame({"Machine": [1] * 8 + [2] * 8 + [3] * 8, "Weight": STEADY + STEADY}), "S") == []
+
+
+def test_whole_number_sensor_readings_that_repeat_are_taken_as_codes_and_say_so():
+    """Never pooled: a Sensor of 1 and 2 beside readings splits them; a Sensor of 10 and 500 alone is named in a note, not tested."""
     found = review(pd.DataFrame({"Sensor": [10, 10, 10, 10, 10, 10, 10, 10, 10, 500]}), "S")
-    assert [f["Field"] for f in found] == ["Sensor"]
+    assert [(f["Issue"], f["Field"]) for f in found] == [("Column not tested for outliers", "Sensor")]
 
 
 def test_a_unique_number_on_every_row_is_not_taken_for_a_series_name():
@@ -150,7 +155,7 @@ def test_more_machine_like_headings(heading):
     assert fields(frame) == []
 
 
-@pytest.mark.parametrize("heading", ["Parts", "Sensor", "Signal", "Units"])
+@pytest.mark.parametrize("heading", ["Parts", "Items", "Customers", "Units"])
 def test_whole_number_readings_under_a_count_or_sensor_heading_are_still_tested(heading):
     frame = pd.DataFrame({"Machine": ["A"] * 12 + ["B"] * 12, heading: [98, 99, 100, 101, 102, 100, 99, 101, 100, 100, 99, 900] * 2})
     assert sorted(f["Field"] for f in review(frame, "S")) == [heading]
@@ -160,3 +165,36 @@ def test_whole_number_readings_under_a_count_or_sensor_heading_are_still_tested(
 def test_whole_number_readings_do_not_split_another_column_into_false_series():
     frame = pd.DataFrame({"Parts": [99, 100, 101] * 8, "Weight": STEADY * 2})
     assert series_label(frame) is None
+
+
+# --- The monitoring screen never pools machines either (found by the second confirmation review) ---
+
+from shoir_enterprise_ops import build_realtime_monitoring
+
+
+def _alarms(frame):
+    return int(build_realtime_monitoring(frame)["Anomaly"].sum())
+
+
+def test_a_machine_with_few_readings_beside_many_one_reading_machines_raises_no_alarm():
+    frame = pd.DataFrame({"Machine": ["M1"] * 7 + [f"X{i}" for i in range(13)], "Metric": "Temp", "Value": STEADY[:7] + [1000.0 + i for i in range(13)]})
+    assert _alarms(frame) == 0
+
+
+@pytest.mark.parametrize("heading", ["Machine", "Machine ID"])
+def test_numeric_machine_codes_with_many_machines_raise_no_alarm(heading):
+    frame = pd.DataFrame({heading: [1] * 12 + list(range(2, 15)), "Metric": "Temp", "Value": STEADY + [1000.0 + i for i in range(13)]})
+    assert _alarms(frame) == 0
+
+
+def test_numeric_sensor_codes_raise_no_alarm():
+    frame = pd.DataFrame({"Sensor": [1] * 40 + [2] * 12, "Metric": "Temp", "Value": [10.0 + 0.1 * (i % 3) for i in range(40)] + [1000.0 + i for i in range(12)]})
+    assert _alarms(frame) == 0
+
+
+@pytest.mark.parametrize("heading", ["Sensor", "Shift", "Operator", "Batch", "Part", "Item", "Department", "Region", "Customer"])
+def test_numeric_codes_under_an_unclear_heading_keep_machines_apart_in_the_excel_review(heading):
+    frame = pd.DataFrame({heading: [1] * 40 + [2] * 8, "Weight": [10.0 + 0.1 * (i % 3) for i in range(40)] + [1000.0 + i for i in range(8)]})
+    found = review(frame, "S")
+    assert [f["Field"] for f in found if f["Issue"] != "Column not tested for outliers"] == []  # Weight: each machine is steady alone.
+    assert [f["Field"] for f in found if f["Issue"] == "Column not tested for outliers"] == [heading]  # And the column is named, not skipped in silence.

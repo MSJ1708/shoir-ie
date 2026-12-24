@@ -78,8 +78,9 @@ def test_a_quantity_column_named_units_is_still_a_reading():
 @pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
 def test_a_forecast_of_two_products_in_one_table_is_refused(forecast):
     months = pd.date_range("2025-01-01", periods=12, freq="MS")
-    a = pd.DataFrame({"Date": months, "Variant": "A", "Demand": 100.0})
-    b = pd.DataFrame({"Date": months, "Variant": "B", "Demand": 1000.0})
+    # "Colourway" is not an item heading the check knows ("Variant" now is, on purpose): the repeated dates are what refuse it.
+    a = pd.DataFrame({"Date": months, "Colourway": "A", "Demand": 100.0})
+    b = pd.DataFrame({"Date": months, "Colourway": "B", "Demand": 1000.0})
     with pytest.raises(ValueError, match="one row per period"):
         forecast(pd.concat([a, b]), "Date", "Demand")
     result, _ = forecast(a, "Date", "Demand", horizon=2)
