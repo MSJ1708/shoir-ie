@@ -22,8 +22,7 @@ import plotly.express as px
 from itertools import islice
 
 from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
-from shoir_series_choice import series_candidates
-from shoir_series_identity import SheetSeries, choice_notes, identify, preview as series_preview, unsure_readings
+from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, preview as series_preview, unsure_readings
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -3768,8 +3767,11 @@ def _excel_set_series(result: dict[str, Any], sheet: str, columns: Sequence[Any]
     _rebuild_excel_result(result)
 
 
-def _excel_series_panel(result: dict[str, Any], username: str) -> None:
-    """Which column names the machines, products or units of a sheet, the groups that makes, and what is not checked until it is known."""
+def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any]], None]) -> None:
+    """Which column names the machines, products or units of a sheet, the groups that makes, and what is not checked until it is known.
+
+    ``apply(sheet, columns)`` checks the sheet again by the choice and keeps the result.
+    """
     import streamlit as st
 
     sheets = {name: frame for name, frame in result.get("cleaned_sheets", {}).items() if isinstance(frame, pd.DataFrame) and len(frame)}
@@ -3793,7 +3795,7 @@ def _excel_series_panel(result: dict[str, Any], username: str) -> None:
             st.warning(f"{reading}: the readings differ by {'; '.join(reasons)}. Its outliers are not checked until you say what that column is.")
         if len(split["unsure"]) > 5:
             st.warning(f"{len(split['unsure']) - 5:,} more columns of readings are not checked for the same reason.")
-        options = [c for c in dict.fromkeys([*split["columns"], *series_candidates(frame)]) if c in frame.columns]
+        options = [c for c in dict.fromkeys([*split["columns"], *name_columns(frame)]) if c in frame.columns]
         mark = hashlib.sha1("\x1f".join([sheet, *map(str, options)]).encode("utf-8", "replace")).hexdigest()[:10]
         picked = st.multiselect(
             "Columns that name the machine, product or unit", options, default=[c for c in split["columns"] if c in options],
@@ -3814,9 +3816,7 @@ def _excel_series_panel(result: dict[str, Any], username: str) -> None:
             key=f"excel_series_apply_{tag}_{mark}", type="primary",
         ):
             with st.spinner("Checking the sheet again…"):
-                _excel_set_series(result, sheet, picked)
-            st.session_state["excel_studio_result"] = result
-            _excel_persist_result(username, result)
+                apply(sheet, list(picked))
             st.rerun()
 
 
@@ -4466,7 +4466,13 @@ def _excel_render_v2(tier: str, username: str) -> None:
     cards[3].metric("Review", len(review))
     cards[4].metric("High priority", high)
     cards[5].metric("Validation fails", len(failures))
-    _excel_series_panel(result, username)
+
+    def _apply_series(sheet: str, columns: list[Any]) -> None:
+        _excel_set_series(result, sheet, columns)
+        st.session_state["excel_studio_result"] = result
+        _excel_persist_result(username, result)
+
+    _excel_series_panel(result, _apply_series)
 
     # Always expose verified downloads above the tabbed workflow. This keeps
     # export reachable even when a user never opens the Version & Export tab.

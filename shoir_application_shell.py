@@ -930,8 +930,7 @@ def render_data_hub(username: str, tier: str) -> None:
                 # A bad/unsupported/large workbook must never terminate the
                 # entire Streamlit process. Keep the workspace usable.
                 st.error(
-                    f"Excel upload could not be loaded safely: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"The file was not imported. {exc}"
                 )
                 st.caption(
                     "Your workspace is still running. Try saving a legacy workbook as "

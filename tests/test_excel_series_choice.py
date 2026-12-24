@@ -106,11 +106,11 @@ def test_the_preview_counts_rows_and_readings_and_the_notes_name_the_problems():
 def _screen():
     import streamlit as st
     import shoir_excel_studio as studio
-    studio._excel_series_panel(st.session_state["excel_studio_result"], "someone")
+    result = st.session_state["excel_studio_result"]
+    studio._excel_series_panel(result, lambda sheet, columns: studio._excel_set_series(result, sheet, columns))
 
 
-def test_on_the_screen_the_groups_are_shown_before_the_choice_is_applied(monkeypatch):
-    monkeypatch.setattr(studio, "_excel_persist_result", lambda *a: True)
+def test_on_the_screen_the_groups_are_shown_before_the_choice_is_applied():
     at = AppTest.from_function(_screen, default_timeout=60)
     at.session_state["excel_studio_result"] = studio.process_uploaded_workbook(_book(Log=_two()), "log.xlsx")
     at.run()
@@ -121,3 +121,41 @@ def test_on_the_screen_the_groups_are_shown_before_the_choice_is_applied(monkeyp
     at.button[0].click().run()
     assert not at.exception and not at.warning and at.success[0].value == "This choice is in use."
     assert at.session_state["excel_studio_result"]["series_choice"] == {"Log": ["Rig"]}
+
+
+def _live_page():
+    import streamlit as st
+    import shoir_excel_runtime as runtime
+    st.file_uploader = lambda *a, **k: None  # The file was imported on an earlier run.
+    runtime.render_excel_intelligence_safe("Enterprise Plus", "someone")
+
+
+def test_the_screen_that_the_app_opens_asks_and_uses_the_answer():
+    import shoir_excel_runtime as runtime
+    frame = _two()
+    frame.loc[4, "Temp"] = 50.0
+    result = runtime.process_fast(_book(Log=frame), "log.xlsx")
+    runtime.prepare_exports(result)
+    at = AppTest.from_function(_live_page, default_timeout=60)
+    at.session_state["excel_studio_safe_result"] = result
+    at.run()
+    assert not at.exception and any("not checked" in w.value for w in at.warning)
+    next(m for m in at.multiselect if m.label.startswith("Columns that name")).set_value(["Rig"]).run()
+    next(b for b in at.button if b.label == "Compare each Rig on its own").click().run()
+    after = at.session_state["excel_studio_safe_result"]
+    assert not at.exception and not _issues(after, studio.SERIES_NOT_IDENTIFIED)
+    assert _issues(after, "Potential statistical outliers")[0]["Evidence"].startswith("1 value")
+    assert after["xlsx"] is None and after["bundle"] is None  # The download was made before the choice.
+
+
+def test_a_damaged_workbook_is_explained_on_the_live_path():
+    from shoir_excel_runtime import process_fast
+    with pytest.raises(ValueError, match="damaged.*save a copy as .xlsx"):
+        process_fast(b"not a workbook", "log.xlsx")
+
+
+def test_dates_written_as_text_place_readings_in_time_and_name_nothing():
+    days = np.repeat([f"2026-01-{d:02d}" for d in range(1, 9)], 4)
+    frame = pd.DataFrame({"Taken": days, "Line X": ["A-12", "A-13"] * 16, "Temp": np.repeat(np.arange(8) * 10.0 + 0.5, 4)})
+    from shoir_series_identity import name_columns
+    assert name_columns(frame) == ["Line X"] and not identify(frame).unsure

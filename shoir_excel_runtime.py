@@ -15,6 +15,7 @@ import hashlib
 import io
 import math
 import re
+import zipfile
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -23,6 +24,7 @@ import pandas as pd
 import streamlit as st
 
 from shoir_lineage import activate_dataset, release
+from shoir_series_identity import identify
 
 MAX_UPLOAD_BYTES = 75 * 1024 * 1024
 
@@ -38,6 +40,7 @@ def _load_primitives():
         _quality_review_register,
         _cross_sheet_map,
         _table_block_count,
+        _excel_series_panel,
         build_ultimate_workbook,
         build_ultimate_bundle,
     )
@@ -51,6 +54,7 @@ def _load_primitives():
         "review": _quality_review_register,
         "cross_sheet_map": _cross_sheet_map,
         "count_blocks": _table_block_count,
+        "series_panel": _excel_series_panel,
         "build_workbook": build_ultimate_workbook,
         "build_bundle": build_ultimate_bundle,
     }
@@ -83,14 +87,20 @@ def _read_raw_sheets(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
                 "Save the workbook as .xlsx and retry."
             ) from exc
         except Exception as exc:
-            raise ValueError(f"Legacy .xls workbook could not be opened: {exc}") from exc
+            raise ValueError("This .xls workbook could not be opened. It may be damaged or protected by a password. Open it in Excel, save a copy as .xlsx and import that copy.") from exc
         return {
             str(sheet): pd.read_excel(book, sheet_name=sheet, header=None, dtype=object, keep_default_na=False, na_values=[""])
             for sheet in book.sheet_names
         }
 
     if lower.endswith((".xlsx", ".xlsm", ".csv", ".tsv", ".txt")):
-        return p["read"](raw, name)
+        try:
+            return p["read"](raw, name)
+        except (zipfile.BadZipFile, KeyError) as exc:  # Not a workbook inside, whatever the file is called.
+            raise ValueError(
+                "This file could not be opened as an Excel workbook. It may be damaged, protected by a password, or another kind of file "
+                "with a changed ending. Open it in Excel, save a copy as .xlsx and import that copy."
+            ) from exc
 
     raise ValueError("Supported imports are .xlsx, .xlsm, .xls, .csv, .tsv and .txt.")
 
@@ -137,8 +147,11 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
     fields: list[dict[str, Any]] = []
     reviews: list[dict[str, Any]] = []
     audits: dict[str, list[dict[str, str]]] = {}
+    splits: dict[str, dict[str, Any]] = {}
 
     for sheet, frame in cleaned.items():
+        split = identify(frame)
+        splits[sheet] = split.summary()
         raw_frame = raw_sheets[sheet]
         audit = [
             {
@@ -147,9 +160,9 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
             },
             *steps[sheet],
         ]
-        profiles[sheet] = p["profile"](frame)
-        fields.extend(p["field_intelligence"](frame, sheet))
-        reviews.extend(p["review"](frame, sheet))
+        profiles[sheet] = p["profile"](frame, split)
+        fields.extend(p["field_intelligence"](frame, sheet, split))
+        reviews.extend(p["review"](frame, sheet, split))
         audits[sheet] = audit
         # Keep a reference to source structure without copying it into a second
         # workbook package during import.
@@ -165,6 +178,7 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
         "profiles": profiles,
         "field_intelligence": fields,
         "review_register": reviews,
+        "series_split": splits,
         "audits": audits,
         "header_rows": header_rows,
         "before_after": [
@@ -194,6 +208,19 @@ def process_fast(raw: bytes, filename: str) -> dict[str, Any]:
         "xlsx": None,
         "bundle": None,
     }
+
+
+def set_series(result: dict[str, Any], sheet: str, columns: list[Any]) -> None:
+    """Check one sheet again by the user's choice of the columns that name its series. A prepared download no longer fits and is dropped."""
+    p = _load_primitives()
+    frame = result["cleaned_sheets"][sheet]
+    split = identify(frame, columns)
+    result.setdefault("series_choice", {})[sheet] = list(columns)
+    result.setdefault("series_split", {})[sheet] = split.summary()
+    result.setdefault("profiles", {})[sheet] = p["profile"](frame, split)
+    for key, rows in (("field_intelligence", p["field_intelligence"](frame, sheet, split)), ("review_register", p["review"](frame, sheet, split))):
+        result[key] = [row for row in result.get(key) or [] if row.get("Sheet") != sheet] + rows
+    result["xlsx"] = result["bundle"] = None
 
 
 def _source_metadata(result: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -234,7 +261,7 @@ def _record_upload_failure(session_state: Any, signature: str, error: Exception)
     """Hide stale exports and cache a clear error for the currently selected file."""
     session_state["excel_studio_safe_result"] = None
     session_state.pop("excel_studio_safe_signature", None)
-    message = f"{type(error).__name__}: {error}"
+    message = str(error) if isinstance(error, ValueError) else f"The file could not be processed ({type(error).__name__}). Save a copy as .xlsx or CSV and import that."
     session_state["excel_studio_safe_error_signature"] = str(signature)
     session_state["excel_studio_safe_error"] = message
     return message
@@ -342,10 +369,10 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
                 )
             except Exception as exc:
                 message = _record_upload_failure(st.session_state, signature, exc)
-                st.error(f"Excel upload could not be loaded safely: {message}")
+                st.error(f"The file was not imported. {message}")
         elif cached_error_signature == signature and current_signature != signature:
             cached_message = str(st.session_state.get("excel_studio_safe_error") or "This upload previously failed validation.")
-            st.error(f"Excel upload could not be loaded safely: {cached_message}")
+            st.error(f"The file was not imported. {cached_message}")
 
     result = st.session_state.get("excel_studio_safe_result")
     if not isinstance(result, dict):
@@ -377,6 +404,12 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
     m3.metric("Avg quality", f"{float(np.mean(scores)):.1f}%" if scores else "—")
     m4.metric("Review items", f"{len(result.get('review_register', [])):,}")
     m5.metric("High priority", high_reviews)
+
+    def _apply_series(sheet: str, columns: list[Any]) -> None:
+        set_series(result, sheet, columns)
+        st.session_state["excel_studio_safe_result"] = result
+
+    _load_primitives()["series_panel"](result, _apply_series)
 
     tabs = st.tabs(["Overview", "Clean Data", "Quality Center", "Field Intelligence", "Export"])
 
@@ -451,8 +484,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
                     st.success("Download package prepared.")
                 except Exception as exc:
                     st.error(
-                        f"The source workbook is loaded, but export preparation failed: "
-                        f"{type(exc).__name__}: {exc}"
+                        f"The source workbook is loaded, but the download could not be prepared: {exc}"
                     )
         if result.get("xlsx") is not None:
             safe_name = re.sub(r"[^A-Za-z0-9]+", "_", str(result["filename"])).strip("_").lower()

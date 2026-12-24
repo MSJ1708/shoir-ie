@@ -92,10 +92,25 @@ def _holds_apart(readings: pd.DataFrame, names: pd.Series, limit: float) -> list
     return found
 
 
+def holds_dates(values: pd.Series) -> bool:
+    """Whether a column of text holds dates or times: they place a reading in time and never name a machine."""
+    if pd.api.types.is_numeric_dtype(values):
+        return False
+    text = pd.Series(values.dropna().astype(str).unique()[:200], dtype=object).str.strip()
+    # Digits with a separator, as in 2026-01-31, 31/01/2026 or 08:30: a code such as "A-12" or "May" is not a date.
+    shaped = text.str.match(r"\d{1,4}[-/.:]\d{1,2}([-/.:T ]|$)")
+    return len(text) > 0 and shaped.mean() >= 0.9 and pd.to_datetime(text[shaped], errors="coerce", format="mixed", utc=True).notna().mean() >= 0.9
+
+
+def name_columns(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> list[Any]:
+    """The columns that are offered as names of a machine, product or unit."""
+    return [c for c in series_candidates(df, exclude) if not holds_dates(df[c])]
+
+
 def _could_name(df: pd.DataFrame, used: Sequence[Any]) -> list[tuple[Any, pd.Series, float]]:
     """Columns that nobody has decided about and that could name a series, with their names and the effect that is asked of them."""
     out = []
-    for column in series_candidates(df, list(used))[: MAX_CANDIDATES * 3]:
+    for column in name_columns(df, list(used))[: MAX_CANDIDATES * 3]:
         values = df[column]
         names = values.map(series_key)
         count = names.nunique()
@@ -267,7 +282,7 @@ def choose_split(df: pd.DataFrame, key: str, reading: Any = None, skip: Sequence
 
     found = identify(df, None, reading, skip)
     left_out = [*skip, *([reading] if reading is not None else [])]
-    options = [c for c in dict.fromkeys([*found.columns, *series_candidates(df, left_out)]) if c not in left_out]
+    options = [c for c in dict.fromkeys([*found.columns, *name_columns(df, left_out)]) if c not in left_out]
     if not options:
         return found
     mark = hashlib.sha1("\x1f".join(map(str, options)).encode("utf-8", "replace")).hexdigest()[:10]  # Another table asks anew.
