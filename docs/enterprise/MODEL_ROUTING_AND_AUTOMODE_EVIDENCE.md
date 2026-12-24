@@ -73,8 +73,11 @@ To remove AutoMode: `claude plugin disable automode@automode`.
 
 ## Session of 2026-12-24 (V11.4): what was found
 
-- AutoMode is not installed or loaded in this session (`claude plugin list`). The permission mode "auto" is a built-in
-  setting of Claude Code and has nothing to do with it. AutoMode is the third-party plugin `mralexivy/AutoMode`.
+- AutoMode 0.12.0 (third party, `mralexivy/AutoMode`) was absent at the start. The account's plugin sync copied it into the
+  container at 16:36 UTC, and `claude plugin list` then reports it as "loaded". Its seven agents and two commands were never
+  offered to this session, and all 235 recorded answers of the main session came from Opus 5.6 at the set effort, so there is no
+  sign that it routed anything. Whether its hook module runs in this session could not be shown. The permission mode "auto" is
+  a built-in setting of Claude Code and has nothing to do with it.
 - Main session: Opus 5.6 at medium effort. Named subagent models work: transcripts show answers from Haiku 5.5, Sonnet 5.6
   and Opus 5.6. Each subagent loads about 58,000 tokens before it starts.
 - ECC 2.2.3 adds about 50,000 tokens to a session by `claude plugin details`, 72 agents, 329 skills and hooks on 8 events.
