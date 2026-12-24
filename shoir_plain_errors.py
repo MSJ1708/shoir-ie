@@ -36,8 +36,10 @@ def plain_reason(error: BaseException) -> str:
     text = str(error.args[0] if isinstance(error, KeyError) and error.args else error).strip()
     if _raised_by_the_app(error) and text:
         cause = error.__cause__ or error.__context__
-        if cause is not None and len(str(cause)) >= 8 and str(cause) in text and not _raised_by_the_app(cause):
-            text = text.replace(str(cause), plain_reason(cause))  # Our sentence around the words of a library.
+        while cause is not None:  # Our sentence around the words of a library, perhaps through several of our own errors.
+            if len(str(cause)) >= 8 and str(cause) in text and not _raised_by_the_app(cause):
+                text = text.replace(str(cause), plain_reason(cause))
+            cause = cause.__cause__ or cause.__context__
         return text if " " in text or not isinstance(error, KeyError) else f"{text} is missing."
     if isinstance(error, KeyError) and text and len(text) <= 60 and not text.startswith("_") and not any(sign in text for sign in "[](){}:"):
         return f"{text} is missing."  # A column or an entry that the table does not have.

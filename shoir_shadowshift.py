@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -35,6 +36,7 @@ EVIDENCE_SOURCES = [
     "Direct observation", "Machine / system log", "Operator report",
     "Supervisor / planner estimate", "Synthetic demo",
 ]
+NOT_STATED = "Not stated"  # The log does not say where an event comes from.
 EVENT_COLUMNS = [
     "Event ID", "Observed at", "Event type", "Station", "Interruption min",
     "Recovery min", "People affected", "Suspected cause", "Evidence strength (1-5)",
@@ -173,7 +175,7 @@ def create_study(owner: str, name: str = "New ShadowShift Study", db_path: str =
              loaded_hourly_rate_sar,downstream_stress_factor,notes,created_at,updated_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
             (sid, _text(owner, 120) or "unknown", _text(name, 180) or "New ShadowShift Study",
-             "", 60.0, 480.0, 250.0, 0.0, 1.0, "", now, now),
+             "", 0.0, 480.0, 250.0, 0.0, 1.0, "", now, now),  # Observed window 0: not entered yet.
         )
         conn.commit()
     return sid
@@ -201,7 +203,7 @@ def update_study(study_id: str, owner: str, settings: dict[str, Any], db_path: s
             WHERE study_id=? AND owner=?""",
             (
                 _text(settings.get("name"), 180) or "Untitled study", _text(settings.get("process_name"), 180),
-                max(1.0, _num(settings.get("observation_window_min"), 60)),
+                max(0.0, _num(settings.get("observation_window_min"), 0)),  # 0: not entered.
                 max(1.0, _num(settings.get("shift_window_min"), 480)),
                 max(0.0, _num(settings.get("shifts_per_year"), 250)),
                 max(0.0, _num(settings.get("loaded_hourly_rate_sar"), 0)),
@@ -224,27 +226,72 @@ _EVENT_ALIASES = {
 }
 
 
+_DAY_OR_MONTH = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.]\d{2,4}\b")
+_WITH_A_YEAR = re.compile(r"(?<!\d)\d{4}(?!\d)\D")  # "14:30" would be read as today, and "46115" as nanoseconds since 1970.
+
+
 def require_event_numbers(frame: pd.DataFrame) -> None:
-    """Refuse an event log whose minutes or people are missing or unreadable, and name the rows.
+    """Refuse an event log whose minutes or people are missing or unreadable, or whose times or evidence cannot be read, and
+    name the rows.
 
     Such a cell must not become 0 minutes or 1 person: the loss would look smaller than it is, and nobody would know.
     """
-    known = {_EVENT_ALIASES.get(str(c).strip().casefold().replace("_", " "), str(c)): i for i, c in enumerate(frame.columns)}
+    known: dict[str, int] = {}
+    for i, heading in enumerate(frame.columns):
+        name = _EVENT_ALIASES.get(str(heading).strip().casefold().replace("_", " "), str(heading))
+        if name in known and name in EVENT_COLUMNS:
+            raise ValueError(f"The columns '{frame.columns[known[name]]}' and '{heading}' both hold '{name}'. Keep one of them.")
+        known[name] = i
     rows = frame.reset_index(drop=True)
     rows = rows[rows.notna().any(axis=1)]  # An empty line at the end of a file is not an event.
     if rows.empty:
         raise ValueError("The log has no events.")
-    for column, least, help_text in (
-        ("Interruption min", 0, "minutes, zero or more"), ("Recovery min", 0, "minutes; write 0 if there was no recovery time"),
-        ("People affected", 1, "a whole number from 1"),
+
+    def refuse(column: str, bad: pd.Series, help_text: str) -> None:
+        if bad.any():
+            lines = ", ".join(str(i + 1) for i in rows.index[bad][:5]) + (" and others" if int(bad.sum()) > 5 else "")
+            raise ValueError(f"'{column}' is missing or not usable in event row {lines}. It needs {help_text}.")
+
+    for column, least, most, help_text in (
+        ("Interruption min", 0, 100_000, "minutes, from 0 to 100,000"),
+        ("Recovery min", 0, 100_000, "minutes, up to 100,000; write 0 if there was no recovery time"),
+        ("People affected", 1, 10_000, "a whole number from 1 to 10,000"),
     ):
         if column not in known:
             raise ValueError(f"The log needs a column '{column}' ({help_text}).")
         numbers = pd.to_numeric(rows.iloc[:, known[column]], errors="coerce")
-        bad = ~(numbers.between(least, 1e9)) | ((numbers % 1 != 0) if column == "People affected" else False)
-        if bad.any():
-            lines = ", ".join(str(i + 1) for i in rows.index[bad][:5]) + (" and others" if int(bad.sum()) > 5 else "")
-            raise ValueError(f"'{column}' is missing or not usable in event row {lines}. It needs {help_text}.")
+        refuse(column, ~(numbers.between(least, most)) | ((numbers % 1 != 0) if column == "People affected" else False), help_text)
+    # These may be missing, and are then shown as not stated. What is written must be readable.
+    if "Evidence strength (1-5)" in known:
+        written = rows.iloc[:, known["Evidence strength (1-5)"]]
+        numbers = pd.to_numeric(written, errors="coerce")
+        refuse("Evidence strength (1-5)", written.notna() & ~(numbers.between(1, 5) & (numbers % 1 == 0)), "a whole number from 1 to 5, or nothing")
+    if "Observed at" in known:
+        written = rows.iloc[:, known["Observed at"]]
+        refuse("Observed at", written.map(lambda v: bool(_text_or_blank(v)) and not _time_stamp(v)), "a date such as 2026-04-03 14:30, with the year first, or nothing")
+
+
+def _text_or_blank(value: Any) -> str:
+    return "" if value is None or value is pd.NaT or value is pd.NA or value != value else str(value).strip()
+
+
+def _time_stamp(value: Any) -> str:
+    """The time of an event in one spelling, or "" when it is missing or cannot be read. 03/04/2026 can be two dates, so it is not read."""
+    text = _text_or_blank(value)
+    if not _WITH_A_YEAR.search(text + " ") or text.isdecimal() or ((day := _DAY_OR_MONTH.match(text)) and max(int(day[1]), int(day[2])) <= 12 and day[1] != day[2]):
+        return ""
+    parsed = pd.to_datetime(text, utc=True, errors="coerce")
+    return parsed.isoformat(timespec="seconds") if pd.notna(parsed) else ""
+
+
+def _source_name(value: Any) -> str:
+    return next((s for s in EVIDENCE_SOURCES if s.casefold() == _text_or_blank(value).casefold()), NOT_STATED)
+
+
+def _strength(value: Any) -> int | None:
+    """1 to 5, or None when nobody stated it (stored as 0)."""
+    number = _num(value, 0)
+    return min(5, int(number)) if number >= 1 else None
 
 
 def clean_event_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
@@ -255,10 +302,10 @@ def clean_event_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
               if str(col).strip().casefold().replace("_", " ") in _EVENT_ALIASES}
     d = frame.rename(columns=rename).copy()
     defaults = {
-        "Event ID": "", "Observed at": _now(), "Event type": "Other / unclassified",
+        "Event ID": "", "Observed at": "", "Event type": "Other / unclassified",
         "Station": "Unspecified station", "Interruption min": 0, "Recovery min": 0,
         "People affected": 1, "Suspected cause": "Unknown / not yet tested",
-        "Evidence strength (1-5)": 3, "Evidence source": "Direct observation", "Notes": "",
+        "Evidence strength (1-5)": None, "Evidence source": NOT_STATED, "Notes": "",
     }
     for col, default in defaults.items():
         if col not in d:
@@ -281,18 +328,14 @@ def clean_event_frame(frame: pd.DataFrame | None) -> pd.DataFrame:
         .replace([float("inf"), float("-inf")], 1)
         .fillna(1).clip(lower=1, upper=10000).astype(int)
     )
-    d["Evidence strength (1-5)"] = (
-        pd.to_numeric(d["Evidence strength (1-5)"], errors="coerce")
-        .replace([float("inf"), float("-inf")], 3)
-        .fillna(3).clip(1, 5).astype(int)
-    )
+    d["Evidence strength (1-5)"] = pd.array([_strength(v) for v in d["Evidence strength (1-5)"]], dtype="Int64")
     blank = d["Event ID"].fillna("").astype(str).str.strip().eq("")
     d["Event ID"] = d["Event ID"].fillna("").astype(str)
     d.loc[blank, "Event ID"] = ["SSE-" + uuid.uuid4().hex[:12].upper() for _ in range(int(blank.sum()))]
-    d["Observed at"] = d["Observed at"].fillna("").astype(str).replace("", _now())
+    d["Observed at"] = d["Observed at"].map(_time_stamp).astype(object)
     d["Event type"] = d["Event type"].astype(str).where(d["Event type"].astype(str).isin(EVENT_TYPES), "Other / unclassified")
     d["Suspected cause"] = d["Suspected cause"].astype(str).where(d["Suspected cause"].astype(str).isin(CAUSES), "Unknown / not yet tested")
-    d["Evidence source"] = d["Evidence source"].astype(str).where(d["Evidence source"].astype(str).isin(EVIDENCE_SOURCES), "Operator report")
+    d["Evidence source"] = d["Evidence source"].map(_source_name).astype(object)
     for col in ("Station", "Notes"):
         d[col] = d[col].fillna("").astype(str).str.slice(0, 2000)
     return d.reset_index(drop=True)
@@ -302,26 +345,19 @@ def _event_record(record: dict[str, Any], study_id: str, owner: str) -> dict[str
     row = {str(k).strip().casefold().replace("_", " "): v for k, v in record.items()}
     def get(name: str, default: Any = "") -> Any:
         return row.get(name.casefold().replace("_", " "), default)
-    stamp = _text(get("Observed at"), 80) or _now()
-    try:
-        parsed = pd.to_datetime(stamp, utc=True, errors="coerce")
-        stamp = parsed.isoformat(timespec="seconds") if pd.notna(parsed) else _now()
-    except Exception:
-        stamp = _now()
     event_type = _text(get("Event type"), 100)
     cause = _text(get("Suspected cause"), 120)
-    source = _text(get("Evidence source"), 80)
     return {
         "event_id": _text(get("Event ID"), 64) or "SSE-" + uuid.uuid4().hex[:12].upper(),
-        "study_id": str(study_id), "owner": _text(owner, 120) or "unknown", "observed_at": stamp,
+        "study_id": str(study_id), "owner": _text(owner, 120) or "unknown", "observed_at": _time_stamp(get("Observed at")),
         "event_type": event_type if event_type in EVENT_TYPES else "Other / unclassified",
         "station": _text(get("Station"), 120) or "Unspecified station",
         "interruption_min": max(0.0, _num(get("Interruption min"), 0)),
         "recovery_min": max(0.0, _num(get("Recovery min"), 0)),
         "people_affected": max(1, min(10000, int(_num(get("People affected"), 1)))),
         "suspected_cause": cause if cause in CAUSES else "Unknown / not yet tested",
-        "evidence_strength": max(1, min(5, int(_num(get("Evidence strength (1-5)"), 3)))),
-        "evidence_source": source if source in EVIDENCE_SOURCES else "Operator report",
+        "evidence_strength": _strength(get("Evidence strength (1-5)")) or 0,
+        "evidence_source": _source_name(get("Evidence source")),
         "notes": _text(get("Notes"), 2000), "created_at": _now(),
     }
 
@@ -358,14 +394,21 @@ def load_events(study_id: str, owner: str, db_path: str = DB_PATH) -> pd.DataFra
 
 
 def replace_events(study_id: str, owner: str, frame: pd.DataFrame, db_path: str = DB_PATH) -> int:
-    """Replace the selected study's edited rows atomically, with an owner check."""
+    """Replace the selected study's edited rows atomically, with an owner check. An empty row is not an event."""
     ensure_shadowshift_schema(db_path)
-    d = clean_event_frame(frame)
+    if frame.notna().any(axis=None):
+        require_event_numbers(frame)
+    d = clean_event_frame(frame.dropna(how="all"))
+    if (again := d["Event ID"].str.strip().duplicated()).any():
+        raise ValueError(f"The event ID '{d.loc[again, 'Event ID'].iloc[0]}' is there more than once, so the log may hold the same event twice. Each event needs its own ID.")
     keys = ("event_id", "study_id", "owner", "observed_at", "event_type", "station", "interruption_min",
             "recovery_min", "people_affected", "suspected_cause", "evidence_strength", "evidence_source", "notes", "created_at")
     with connect_records(db_path, timeout=30) as conn:
         if not conn.execute("SELECT 1 FROM shadowshift_studies WHERE study_id=? AND owner=?", (study_id, owner)).fetchone():
             raise ValueError("Study not found for the current owner.")
+        elsewhere = {str(r[0]) for r in conn.execute("SELECT event_id FROM shadowshift_events WHERE NOT (study_id=? AND owner=?)", (study_id, owner))}
+        if taken := [i for i in d["Event ID"] if _text(i, 64) in elsewhere]:
+            raise ValueError(f"The event ID '{taken[0]}' is already used in another study. Remove the Event ID column to import a copy.")
         conn.execute("DELETE FROM shadowshift_events WHERE study_id=? AND owner=?", (study_id, owner))
         for record in d.to_dict("records"):
             item = _event_record(record, study_id, owner)
@@ -382,9 +425,13 @@ def calculate_loss_metrics(
     events: pd.DataFrame, observation_window_min: float, shift_window_min: float = 480,
     shifts_per_year: float = 250, loaded_hourly_rate_sar: float = 0, downstream_stress_factor: float = 1,
 ) -> dict[str, float | int | bool | None]:
-    """Calculate observed data and separately labelled projections."""
+    """Calculate observed data and separately labelled projections.
+
+    A projection scales the observed minutes by the observed window, so without a window (None, 0) there is none.
+    """
     d = clean_event_frame(events)
-    window = max(1.0, _num(observation_window_min, 60))
+    window = _num(observation_window_min, 0)
+    entered = window > 0
     shift = max(1.0, _num(shift_window_min, 480))
     shifts = max(0.0, _num(shifts_per_year, 250))
     rate = max(0.0, _num(loaded_hourly_rate_sar, 0))
@@ -394,10 +441,11 @@ def calculate_loss_metrics(
     elapsed = interruption + recovery
     labor_min = float(((d["Interruption min"] + d["Recovery min"]) * d["People affected"]).sum()) if not d.empty else 0.0
     n = int(len(d))
-    window_factor = min(shift / window, 1.0e6) if n else 0.0
-    per_shift = elapsed * window_factor
-    labor_hours_shift = (labor_min / window) * shift / 60.0 if n else 0.0
-    annual_hours = labor_hours_shift * shifts
+    window_factor = (min(shift / window, 1.0e6) if n else 0.0) if entered else None
+    per_shift = elapsed * window_factor if entered else None
+    labor_hours_shift = ((labor_min / window) * shift / 60.0 if n else 0.0) if entered else None
+    annual_hours = labor_hours_shift * shifts if entered else None
+    stated = d["Evidence strength (1-5)"].dropna()
     return {
         "event_count": n,
         "interruption_minutes_observed": interruption,
@@ -405,16 +453,16 @@ def calculate_loss_metrics(
         "observed_elapsed_burden_minutes": elapsed,
         "people_weighted_labor_minutes_observed": labor_min,
         "recovery_share_percent": recovery / elapsed * 100.0 if elapsed else 0.0,
-        "high_evidence_events": int((d["Evidence strength (1-5)"] >= 4).sum()) if n else 0,
-        "mean_evidence_strength": float(d["Evidence strength (1-5)"].mean()) if n else 0.0,
-        "observation_window_minutes": window, "shift_window_minutes": shift,
+        "high_evidence_events": int((stated >= 4).sum()),
+        "mean_evidence_strength": float(stated.mean()) if len(stated) else None,
+        "observation_window_minutes": window if entered else None, "shift_window_minutes": shift,
         "projection_factor": window_factor, "projected_elapsed_burden_minutes_per_shift": per_shift,
         "projected_labor_hours_per_shift": labor_hours_shift, "shifts_per_year": shifts,
         "annual_projected_labor_hours": annual_hours, "loaded_hourly_rate_sar": rate,
-        "annual_gross_labor_exposure_sar": annual_hours * rate if rate > 0 else None,  # No rate was entered: no money figure.
+        "annual_gross_labor_exposure_sar": annual_hours * rate if entered and rate > 0 else None,  # No window or no rate was entered: no money figure.
         "downstream_stress_factor": stress,
-        "modeled_downstream_extra_minutes_per_shift": max(0.0, stress - 1.0) * per_shift,
-        "is_extrapolation": bool(n and window < shift),
+        "modeled_downstream_extra_minutes_per_shift": max(0.0, stress - 1.0) * per_shift if entered else None,
+        "is_extrapolation": bool(entered and n and window < shift),
     }
 
 
@@ -431,8 +479,9 @@ def rank_next_experiments(events: pd.DataFrame) -> pd.DataFrame:
         play = CAUSE_PLAYBOOK[key]
         count = int(len(group))
         burden = float(((group["Interruption min"] + group["Recovery min"]) * group["People affected"]).sum()) if count else 0.0
-        strength = float(group["Evidence strength (1-5)"].mean()) if count else 0.0
-        gap = max(0.05, 1.0 - strength / 5.0) if count else 1.0
+        stated = group["Evidence strength (1-5)"].dropna() if count else []
+        strength = float(stated.mean()) if len(stated) else None
+        gap = max(0.05, 1.0 - float(stated.sum()) / (5.0 * count)) if len(stated) else 1.0  # An event without a stated strength has no evidence.
         raw = max(0.1, burden) * gap * math.sqrt(max(1, count)) / max(1.0, float(play["effort_min"]))
         rows.append({
             "Cause": key, "Observed events": count, "Observed burden min": burden,
@@ -478,10 +527,16 @@ def list_experiments(study_id: str, owner: str, db_path: str = DB_PATH) -> pd.Da
 
 
 def record_experiment_result(experiment_id: str, study_id: str, owner: str, result: dict[str, Any], db_path: str = DB_PATH) -> bool:
+    """Store what was measured. A value that nobody entered is refused: it would be read as a measured zero."""
+    values = {key: _num(result.get(key), math.nan) for key in ("control_value", "test_value")}
+    if any(math.isnan(v) for v in values.values()):
+        raise ValueError("Enter the measured value of the control and of the test condition.")
+    if _num(result.get("observations_completed")) < 1:
+        raise ValueError("Enter how many observations were completed. Without one there is no measured result.")
     payload = {
-        "control_value": _num(result.get("control_value")), "test_value": _num(result.get("test_value")),
+        **values,
         "unit": _text(result.get("unit"), 60), "conclusion": _text(result.get("conclusion"), 80),
-        "observations_completed": max(0, int(_num(result.get("observations_completed")))),
+        "observations_completed": int(_num(result.get("observations_completed"))),
         "notes": _text(result.get("notes"), 2000), "recorded_at": _now(),
     }
     with connect_records(db_path, timeout=30) as conn:
@@ -515,6 +570,15 @@ def load_snapshots(study_id: str, owner: str, db_path: str = DB_PATH) -> pd.Data
             conn, params=(study_id, owner))
 
 
+def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """Rows for a JSON report, with null for what is not stated."""
+    return frame.astype(object).where(frame.notna(), None).to_dict("records")
+
+
+def _shown(value: float | None, form: str) -> str:
+    return "n/a" if value is None else format(value, form)
+
+
 def _synthetic_events() -> pd.DataFrame:
     now = pd.Timestamp.now(tz="UTC")
     source = [
@@ -537,6 +601,9 @@ def _synthetic_events() -> pd.DataFrame:
             "Evidence source": "Synthetic demo", "Notes": "SYNTHETIC DEMO ONLY — fictional example record.",
         })
     return clean_event_frame(pd.DataFrame(rows))
+
+
+_NO_WINDOW = "The observed window was not entered, so nothing is projected to a shift or a year. Enter under Study Setup how many minutes you watched."
 
 
 def render_shadowshift(tier: str, username: str) -> None:
@@ -589,7 +656,7 @@ def render_shadowshift(tier: str, username: str) -> None:
             {"Metric": "Observed total burden", "Value": metrics["observed_elapsed_burden_minutes"], "Status": "Observed"},
             {"Metric": "Projected labor hours / shift", "Value": metrics["projected_labor_hours_per_shift"], "Status": "Modelled"},
             {"Metric": "Annual gross labor exposure SAR", "Value": metrics["annual_gross_labor_exposure_sar"], "Status": "Modelled"},
-        ])
+        ]).dropna(subset=["Value"])
         st.session_state["shadowshift_next_experiments_df"] = rank_next_experiments(events)
         st.session_state["shadowshift_experiments_df"] = list_experiments(study_id, owner).drop(columns=["Result"], errors="ignore")
         cols = st.columns(5)
@@ -663,8 +730,6 @@ def render_shadowshift(tier: str, username: str) -> None:
                 save_col, delete_col = st.columns([1, 2])
                 if save_col.button("💾 Save log edits", type="primary", use_container_width=True, key=f"shadowshift_save_{study_id}"):
                     try:
-                        if len(edited):
-                            require_event_numbers(edited)
                         count = replace_events(study_id, owner, edited)
                         st.success(f"Saved {count} event rows to this account's study.")
                         st.rerun()
@@ -726,7 +791,11 @@ def render_shadowshift(tier: str, username: str) -> None:
                     {"Quantity": "Per-shift burden", "Value": metrics["projected_elapsed_burden_minutes_per_shift"], "Status": "Modelled extrapolation" if metrics["is_extrapolation"] else "Observed-window equivalent"},
                     {"Quantity": "Downstream stress increment", "Value": metrics["modeled_downstream_extra_minutes_per_shift"], "Status": "Scenario only"},
                 ])
-                st.dataframe(compare, use_container_width=True, hide_index=True)
+                st.dataframe(compare.dropna(subset=["Value"]), use_container_width=True, hide_index=True)
+                if metrics["observation_window_minutes"] is None:
+                    st.info(_NO_WINDOW)
+                elif metrics["observed_elapsed_burden_minutes"] > metrics["observation_window_minutes"]:
+                    st.warning(f"The recorded minutes add up to more than the observed window of {metrics['observation_window_minutes']:,.0f} minutes. That can only be right if several stations were observed at the same time. Check the window under Study Setup.")
                 if metrics["is_extrapolation"]:
                     st.warning(f"Per-shift values scale a {metrics['observation_window_minutes']:.0f}-minute observation window by {metrics['projection_factor']:.2f}. Validate with representative shifts.")
                 if events["Evidence source"].eq("Synthetic demo").any():
@@ -778,8 +847,8 @@ def render_shadowshift(tier: str, username: str) -> None:
                     pass
                 with st.form(f"shadowshift_result_{chosen}"):
                     x, y = st.columns(2)
-                    control_value = x.number_input("Control / baseline value", value=float(current_result.get("control_value", 0)), key=f"ss_control_{chosen}")
-                    test_value = y.number_input("Test condition value", value=float(current_result.get("test_value", 0)), key=f"ss_test_{chosen}")
+                    control_value = x.number_input("Control / baseline value", value=current_result.get("control_value"), key=f"ss_control_{chosen}")
+                    test_value = y.number_input("Test condition value", value=current_result.get("test_value"), key=f"ss_test_{chosen}")
                     unit_result = st.text_input("Recorded unit", value=str(current_result.get("unit", "")), key=f"ss_unit_{chosen}")
                     n_done = st.number_input("Observations completed", min_value=0, max_value=100000, value=int(current_result.get("observations_completed", 0)), key=f"ss_n_{chosen}")
                     conclusions = ["Inconclusive", "Supports hypothesis", "Does not support hypothesis", "Mixed / needs replication"]
@@ -787,13 +856,17 @@ def render_shadowshift(tier: str, username: str) -> None:
                     conclusion = st.selectbox("Evidence conclusion", conclusions, index=conclusions.index(old_conclusion) if old_conclusion in conclusions else 0, key=f"ss_conclusion_{chosen}")
                     result_notes = st.text_area("Result notes / limitations", value=str(current_result.get("notes", "")), key=f"ss_notes_{chosen}")
                     if st.form_submit_button("Save measured result"):
-                        if record_experiment_result(chosen, study_id, owner, {
-                            "control_value": control_value, "test_value": test_value, "unit": unit_result,
-                            "observations_completed": n_done, "conclusion": conclusion, "notes": result_notes,
-                        }):
-                            st.success("Result saved. It is evidence for review, not by itself causal proof.")
-                            st.rerun()
+                        try:
+                            saved = record_experiment_result(chosen, study_id, owner, {
+                                "control_value": control_value, "test_value": test_value, "unit": unit_result,
+                                "observations_completed": n_done, "conclusion": conclusion, "notes": result_notes,
+                            })
+                        except ValueError as exc:
+                            st.error(f"The result was not saved. {plain_reason(exc)}")
                         else:
+                            if saved:
+                                st.success("Result saved. It is evidence for review, not by itself causal proof.")
+                                st.rerun()
                             st.error("Experiment not found in this study.")
 
         with tabs[3]:
@@ -803,18 +876,20 @@ def render_shadowshift(tier: str, username: str) -> None:
             metrics = calculate_loss_metrics(events, study["observation_window_min"], study["shift_window_min"],
                 study["shifts_per_year"], study["loaded_hourly_rate_sar"], study["downstream_stress_factor"])
             a, b, c = st.columns(3)
-            a.metric("Projected labor hours / shift", f'{metrics["projected_labor_hours_per_shift"]:,.2f}')
+            a.metric("Projected labor hours / shift", _shown(metrics["projected_labor_hours_per_shift"], ",.2f"))
             b.metric("Annual gross labor exposure", "n/a" if metrics["annual_gross_labor_exposure_sar"] is None else f'SAR {metrics["annual_gross_labor_exposure_sar"]:,.0f}')
-            if metrics["annual_gross_labor_exposure_sar"] is None:
+            if metrics["observation_window_minutes"] is None:
+                st.info(_NO_WINDOW)
+            if metrics["loaded_hourly_rate_sar"] <= 0:
                 st.info("No labor cost was entered, so no money figure is shown. Enter it under Study Setup.")
-            c.metric("Scenario stress increment", f'{metrics["modeled_downstream_extra_minutes_per_shift"]:,.1f} min/shift')
+            c.metric("Scenario stress increment", "n/a" if metrics["modeled_downstream_extra_minutes_per_shift"] is None else f'{metrics["modeled_downstream_extra_minutes_per_shift"]:,.1f} min/shift')
             st.caption("Annual exposure extrapolates sample burden and applies the supplied loaded hourly rate. It excludes throughput, customer, overtime and margin effects; it is gross exposure, not recoverable value.")
             report = {
                 "module": MODULE_NAME, "generated_at": _now(),
                 "study": {k: study.get(k) for k in ("study_id", "name", "process_name", "observation_window_min",
                     "shift_window_min", "shifts_per_year", "loaded_hourly_rate_sar", "downstream_stress_factor", "notes")},
-                "analysis": metrics, "evidence": events.to_dict("records"),
-                "next_experiment_ranking": rank_next_experiments(events).to_dict("records"),
+                "analysis": metrics, "evidence": _records(events),
+                "next_experiment_ranking": _records(rank_next_experiments(events)),
                 "experiments": list_experiments(study_id, owner).to_dict("records"),
                 "claims_policy": {"annual_exposure": "Modelled extrapolation, not measured savings.",
                     "downstream_stress": "Scenario-only, not an observed loss or causal estimate.",
@@ -840,7 +915,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                 name = st.text_input("Study name", value=str(study["name"]), max_chars=180)
                 process = st.text_input("Process / area", value=str(study["process_name"] or ""))
                 x, y, z = st.columns(3)
-                window = x.number_input("Observed window (minutes)", min_value=1.0, max_value=1000000.0, value=float(study["observation_window_min"]), step=5.0)
+                window = x.number_input("Observed window (minutes)", min_value=1.0, max_value=1000000.0, value=float(study["observation_window_min"]) or None, step=5.0, help="How long you watched the process. Per-shift and yearly figures need it.")
                 shift = y.number_input("Nominal shift window (minutes)", min_value=1.0, max_value=1000000.0, value=float(study["shift_window_min"]), step=30.0)
                 shifts = z.number_input("Shifts per year", min_value=0.0, max_value=10000.0, value=float(study["shifts_per_year"]), step=10.0)
                 r, s = st.columns(2)
@@ -864,6 +939,4 @@ def render_shadowshift(tier: str, username: str) -> None:
                 "These calculations support decisions; they do not establish causation. Use representative samples, matched comparisons and replication before changing standard work."
             )
     except Exception as exc:
-        st.error("ShadowShift encountered a recoverable rendering issue. Other Shoir-IE modules remain available.")
-        with st.expander("ShadowShift diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+        st.error(f"ShadowShift could not be shown: {plain_reason(exc)}")

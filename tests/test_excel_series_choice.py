@@ -428,7 +428,8 @@ def test_text_in_an_otherwise_blank_column_is_a_remark_only_when_nothing_can_be_
 
 @pytest.mark.parametrize("heading, codes", [
     ("Day line", ["T1", "T2"]), ("Real time station", ["M1", "M2"]), ("Date code", ["10-1", "10-2"]), ("Date code", ["01-02-03", "01-02-04"]),
-    ("Day shift", ["M1", "M2"]), ("Time group", ["1/2", "1/3"]),
+    ("Day shift", ["M1", "M2"]), ("Time group", ["1/2", "1/3"]), ("Day press", ["01-02-03", "01-02-04"]), ("Day furnace", ["1.2.1", "1.2.2"]),
+    ("Month plant", ["2001-1", "2001-2"]), ("Date mold", ["10:01", "10:02"]), ("Order date ref", ["Mar 10", "Mar 20"]), ("\u062e\u0637 Day", ["01-02-03", "01-02-04"]),
 ])
 def test_codes_that_a_library_reads_as_dates_are_asked_about(heading, codes):
     frame = _levels(codes * 60, {codes[0]: 20, codes[1]: 80}).rename(columns={"Rig": heading})
@@ -459,3 +460,17 @@ def test_a_machine_three_deviations_away_is_nearly_always_seen():
         frame = _levels(["A"] * 30 + ["B"] * 6, {"A": 20, "B": 23}, seed)
         found += "Temp" in identify(pd.concat([frame, pd.DataFrame(rng.normal(0, 1, (36, 30))).add_prefix("Other ")], axis=1)).unsure
     assert found >= 30
+
+
+@pytest.mark.parametrize("heading", ["\u062e\u0637", "\u062e\u0637 \u0627\u0644\u0625\u0646\u062a\u0627\u062c", "\u7ebf", "#", "2", "\u062e\u0637 Test"])
+def test_a_verdict_under_a_heading_that_is_not_understood_is_asked_about(heading):
+    second = np.arange(300) % 12 == 5
+    frame = _levels(np.where(second, "B", "A"), {"A": 60, "B": 80}).rename(columns={"Rig": heading})
+    frame[heading] = np.where(second, "Reject", "Good")
+    assert list(identify(frame).unsure) == ["Temp"]
+
+
+def test_the_date_of_an_inspection_is_not_asked_about():
+    days = pd.Series(pd.date_range("2026-01-01", periods=12).strftime("%d/%m/%Y"))
+    frame = _levels([d for d in days for _ in range(10)], {d: 20 + 5 * i for i, d in enumerate(days)}).rename(columns={"Rig": "Inspection date"})
+    assert not identify(frame).unsure

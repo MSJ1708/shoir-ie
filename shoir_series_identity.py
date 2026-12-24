@@ -31,8 +31,9 @@ _TIME_WORDS = frozenset("date time timestamp datetime day days weekday week mont
 _YES_NO = frozenset("(blank) true false yes no y n 0 1".split())
 _VERDICTS = _YES_NO | frozenset("pass passed fail failed ok nok not_ok good bad alarm normal fault none reject rejected accept accepted".split())
 _FAULT_WORDS = frozenset("alarm alarms fault faults faulty failure failed fail pass passed defect defects defective reject rejected error errors anomaly warning trip tripped ok nok".split())
-_PLAIN_WORDS = frozenset("status flag flags result results outcome verdict check inspection test quality state is has was any of the in".split())  # Beside a fault word they name nothing.
-_NOT_A_TIME = frozenset("code codes line lane station cell unit machine rig pump id tag no number slot location lot batch name type".split())
+_CHECK_WORDS = frozenset("status flag flags result results outcome verdict check inspection test quality state".split())
+_PLAIN_WORDS = _CHECK_WORDS | frozenset("is has was any of the in".split())  # Beside a fault word they name nothing.
+_BESIDE_A_TIME = frozenset("of the start end order inspection production sample sampling test reading measurement measured recorded entry local utc".split())  # "Inspection date", but not "Date code" or "Day press".
 _LOOKS_LIKE_A_TIME = re.compile(
     r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}([T ].*)?|\d{4}[-/.]\d{1,2}|\d{1,2}[-/.]\d{4}|\d{1,2}:\d{2}(:\d{2})?( ?[ap]m)?|"
     r"(\d{1,2}[ -])?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[ ,.-]+(\d{1,2},? )?\d{2,4}", re.IGNORECASE)
@@ -174,9 +175,11 @@ def _only_the_calendar(column: Any, values: pd.Series, names: pd.Series, df: pd.
     """Whether the values place a reading in time: by a heading that says nothing else ("Month", "Week number"), by the words
     of the calendar, or because they are the year of a date. Such a column is not asked about; the user can still choose it."""
     words = _words(column) - {""}
+    if not str(column).isascii():
+        words = set()  # Part of the heading is in letters that are not read here ("خط Date"), and it could name a machine.
     if words & _TIME_WORDS and words <= _TIME_WORDS | {"of", "the", "no", "number", "num", "start", "end"}:
         return True
-    if words & {"date", "time", "timestamp", "day", "week", "month"} and not words & _NOT_A_TIME and not pd.api.types.is_numeric_dtype(values):
+    if words & {"date", "time", "timestamp", "day", "week", "month"} and words <= _TIME_WORDS | _BESIDE_A_TIME and not pd.api.types.is_numeric_dtype(values):
         text = values.dropna().astype(str).str.strip()
         # pandas also reads "M1", "T2" and "10-1" as dates.
         if len(text) and text.map(lambda t: bool(_LOOKS_LIKE_A_TIME.fullmatch(t))).mean() >= 0.9 and pd.to_datetime(text, errors="coerce", format="mixed", dayfirst=True).notna().mean() >= 0.9:
@@ -201,8 +204,10 @@ def _is_a_mark(column: Any, names: np.ndarray, reading: pd.Series, block: np.nda
     shares = pd.Series(names).value_counts(normalize=True)
     if len(shares) < 2 or shares.iloc[0] < 0.9:
         return False
-    words, kinds = _words(column), set(shares.index)
-    if kinds <= _VERDICTS and words - {""} <= _FAULT_WORDS | _PLAIN_WORDS and (words & _FAULT_WORDS or not kinds <= _YES_NO):
+    words, kinds = _words(column) - {""}, set(shares.index)
+    # A heading without a word that is known here, or partly in other letters, may name a machine.
+    speaks = str(column).isascii() and bool(words & (_FAULT_WORDS | _CHECK_WORDS))
+    if speaks and kinds <= _VERDICTS and words <= _FAULT_WORDS | _PLAIN_WORDS and (words & _FAULT_WORDS or not kinds <= _YES_NO):
         return True
     marked = (names != shares.index[0]) & reading.notna().to_numpy()
     return bool(words & _REMARK_WORDS) and shares.index[0] == "(blank)" and 0 < marked.sum() * rows < MIN_READINGS and bool(_outside(reading, block)[marked].all())

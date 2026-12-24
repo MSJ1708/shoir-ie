@@ -54,6 +54,20 @@ def test_our_sentence_around_the_words_of_a_library_keeps_only_ours():
     # A failed check of the program itself, as if it stood in one of the app's files.
     check = compile("assert False, 'x > 0'", str(Path(__file__).resolve().parents[1] / "shoir_example.py"), "exec")
     assert "x > 0" not in plain_reason(_caught(lambda: exec(check, {})))
+
+    # Through two sentences of our own, as if they stood in one of the app's files.
+    nested = """
+try:
+    try:
+        float("abc")
+    except ValueError as error:
+        raise ValueError(f"Step A: {error}")
+except ValueError as error:
+    raise ValueError(f"Step B: {error}")
+"""
+    code = compile(nested, str(Path(__file__).resolve().parents[1] / "shoir_example.py"), "exec")
+    shown = plain_reason(_caught(lambda: exec(code, {})))
+    assert shown.startswith("Step B: Step A: ") and "could not convert" not in shown
     assert "_state" not in plain_reason(_caught(lambda: {}["_state"]))
 
 
