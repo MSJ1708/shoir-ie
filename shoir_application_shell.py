@@ -698,7 +698,7 @@ def render_shell_css() -> None:
 .shoir-shell-divider {color:#cbd5e1;font-weight:900;}
 .shoir-shell-section {margin-top:8px;margin-bottom:7px;color:#0f172a;font-size:18px;font-weight:900;letter-spacing:-.02em;}
 .shoir-shell-card {border:1px solid #dbe4ef;border-radius:16px;padding:13px 15px;background:#fff;box-shadow:0 7px 24px rgba(15,23,42,.04);}
-.shoir-shell-muted {color:#64748b;font-size:12px;line-height:1.5;}
+.shoir-shell-muted {color:#475569;font-size:12px;line-height:1.5;}
 .shoir-presentation [data-testid="stSidebar"] {display:none !important;}
 .shoir-home-hero {padding:28px 30px;border-radius:22px;background:linear-gradient(135deg,#071524,#173b77 55%,#0f766e);color:#fff;box-shadow:0 18px 48px rgba(15,23,42,.14);margin:0 0 16px;}
 .shoir-home-eyebrow {font-size:11px;font-weight:900;letter-spacing:.14em;color:#7dd3fc;text-transform:uppercase;}

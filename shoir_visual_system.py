@@ -200,6 +200,12 @@ div[data-baseweb="textarea"] > div:focus-within {
     box-shadow: 0 0 0 3px rgba(37,99,235,.09) !important;
 }
 
+/* Keyboard focus is always visible, also on the data-table toolbar and other controls that draw no ring of their own. */
+button:focus-visible, a:focus-visible, [role="button"]:focus-visible, [role="tab"]:focus-visible, summary:focus-visible {
+    outline: 3px solid #1d4ed8 !important;
+    outline-offset: 2px !important;
+}
+
 /* ---- metrics/cards ---- */
 div[data-testid="stMetric"] {
     border: 1px solid #dbe4ef !important;

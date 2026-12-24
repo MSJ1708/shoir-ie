@@ -1,6 +1,8 @@
 """General engineering forecasting engine for Shoir-IE."""
 from __future__ import annotations
 
+import re
+
 import math
 from typing import Any, Sequence
 
@@ -45,36 +47,85 @@ def has_full_year(dates: Any) -> bool:
     return pd.DatetimeIndex(dates).month.nunique() == 12
 
 
-_ITEM_COLUMNS = {
-    f"{name}{suffix}"
-    for name in ("product", "sku", "item", "part", "material", "asset", "machine", "equipment", "line", "station", "site", "plant", "warehouse", "store", "metric", "series")
-    for suffix in ("", " id", " name", " code", " number")
-}
+_ITEM_NAMES = (
+    "product", "sku", "item", "part", "material", "asset", "machine", "equipment", "line", "station", "site", "plant",
+    "warehouse", "store", "metric", "series", "category", "product category", "segment", "family", "product family",
+    "brand", "channel", "sales channel", "department", "customer", "region", "location", "country", "city",
+    "supplier", "vendor", "sensor", "device", "type", "unit", "model", "product line", "product group", "production line",
+    "work center", "work centre", "workstation", "cell", "node", "operator", "shift", "group", "division", "branch", "market",
+    "product type", "item category", "material group", "customer segment", "product segment", "batch", "pump", "tool", "robot", "resource",
+)
+# A number under these headings is more often a quantity (a "Unit" count, a "Material" amount) than a code.
+_QUANTITY_HEADINGS = {"material", "part", "item", "unit", "type", "model"}
+_ID_ENDINGS = ("id", "code", "number", "no", "tag")  # Compact form.
 
 
-def _side_by_side(dates: pd.Series, items: pd.Series) -> bool:
-    """True when two items, each with at least three rows, cover the same time.
+def _plain(column: Any) -> str:
+    """A heading without case, spaces or punctuation: "Product No.", "Product-ID", "PRODUCTID" and "product_id" agree."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column).replace("#", " number "))  # "ProductID" is "Product ID".
+    return re.sub(r"[^a-z0-9]", "", spaced.casefold())
 
-    A change of item midway is one series. So is one row in each period with a changing quantity or production line;
-    with products or sites, evenly spaced dates may still be two series that take turns.
+
+def _heading_base(column: Any) -> tuple[str, str] | None:
+    """The item word that the heading is built on and what follows it, or None for any other heading.
+
+    "Product No." gives ("product", "no"); "Customers" gives ("customer", "s"), a count and not a name.
     """
-    described = pd.api.types.is_numeric_dtype(items) or str(items.name).casefold().startswith("line")
-    gaps = dates.sort_values().diff().dropna()
-    if described and not gaps.empty and gaps.min() > pd.Timedelta(0) and gaps.max() <= 1.5 * gaps.min():
-        return False
-    spans = dates.groupby(items).agg(["min", "max", "count"])
-    spans = spans[spans["count"] >= 3].sort_values("min")
-    return bool((spans["min"] <= spans["max"].cummax().shift()).any())
+    name = _plain(column)
+    for base in sorted(map(_plain, _ITEM_NAMES), key=len, reverse=True):
+        rest = name[len(base):] if name.startswith(base) else None
+        if rest in ("", "s", "es", "name", "names", "tag", *_ID_ENDINGS):
+            return base, rest
+    return ("category", "") if name == "categories" else None
+
+
+def _arrangement(dates: pd.Series, items: pd.Series) -> str | None:
+    """How the items sit in time: "overlap" when two take turns or share dates, however few rows each has,
+    "sequence" when three or more follow one another, None for one item or a single change from one item to the next."""
+    spans = dates.groupby(items).agg(["min", "max"]).sort_values("min")
+    if bool((spans["min"] <= spans["max"].cummax().shift()).any()):
+        return "overlap"
+    return "sequence" if len(spans) > 2 else None
 
 
 def require_one_series(table: pd.DataFrame, date_col: str, used: Sequence[str] = ()) -> None:
-    """Refuse a table that holds several products, sites or assets: one trend through all of them describes none."""
-    for column in table.columns:
-        name = " ".join(str(column).replace("_", " ").split()).casefold()
-        if column != date_col and column not in used and name in _ITEM_COLUMNS and _side_by_side(table[date_col], table[column]):
+    """Refuse a table that holds several products, sites or assets: one trend through all of them describes none.
+
+    Which columns name an item is decided by their heading. A number under a heading such as "Material" is taken as a
+    quantity unless the heading ends in id, code, number or no.
+    """
+    for position, column in enumerate(table.columns):
+        heading = _heading_base(column)
+        if column == date_col or column in used or heading is None:
+            continue
+        base, rest = heading
+        values = table.iloc[:, position].reset_index(drop=True)  # Positions, in case the table repeats an index label.
+        if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+            numbers = values.dropna()
+            repeating = len(numbers) > 0 and bool((numbers % 1 == 0).all()) and numbers.nunique() * 2 <= len(numbers)
+            names_items = rest in _ID_ENDINGS or (rest in ("", "name") and base not in _QUANTITY_HEADINGS and repeating)
+            if not names_items:
+                continue  # A count ("Customers") or a quantity ("Material") is a measurement, not the name of an item.
+            keyed = values
+        else:
+            text = values.astype(object).where(values.notna(), "").map(lambda v: " ".join(str(v).split()).casefold())  # "A", "a " and "A" agree.
+            blank = text == ""
+            # A few blank cells are missing labels; blanks that make up a fifth of the rows are a series of their own.
+            keyed = text.where(~blank, "(blank)")[~blank | (blank.mean() >= 0.2)]
+        if keyed.nunique() < 2:
+            continue
+        arrangement = _arrangement(table[date_col].reset_index(drop=True).loc[keyed.index], keyed)
+        if arrangement == "overlap":
             raise ValueError(
-                f"The column '{column}' holds {table[column].nunique()} different values over the same dates. A forecast "
-                "describes one series: keep the rows of one of them, or add up the rows of each period and remove that column."
+                f"The column '{column}' holds {keyed.nunique()} different values that run side by side in time. A forecast "
+                "describes one series. If they are separate products, sites or assets, keep the rows of one of them or add up "
+                "each period and remove the column. If it only describes the rows, remove the column."
+            )
+        if arrangement == "sequence":
+            raise ValueError(
+                f"The column '{column}' holds {keyed.nunique()} different values, one after another in time. A forecast describes one "
+                "series. If they are separate products, sites or assets, keep the rows of one of them. If they are versions or "
+                "names of the same thing, remove the column."
             )
     dates = table[date_col]
     repeated = dates[dates.duplicated()]

@@ -19,6 +19,9 @@ from typing import Any, Callable, Iterable
 import numpy as np
 import pandas as pd
 import plotly.express as px
+from itertools import islice
+
+from shoir_enterprise_ops import is_identifier_heading, is_series_column, series_label
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -961,26 +964,33 @@ def _type_confidence(series: pd.Series, role: str) -> str:
     return "Medium"
 
 
-def _potential_outlier_count(series: pd.Series) -> int:
+def _potential_outlier_count(series: pd.Series, groups: pd.Series | None = None) -> int:
+    """Readings far from the others of their own series.
+
+    ``groups`` names the series (machine, product, unit) of each row, by position. Without it the column is one series.
+    The rows of different series are never compared: a series needs 8 readings and two different values. The fence is
+    1.5 times the interquartile range; with no spread there, 3.5 robust standard deviations from the median; with no
+    spread there either, any reading that differs from the median.
+    """
     if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
         return 0
-    values = pd.to_numeric(series, errors="coerce").dropna()
-    if len(values) < 8 or values.nunique() < 2:
+    key = np.zeros(len(series), dtype=int) if groups is None else groups.astype(str).to_numpy()
+    frame = pd.DataFrame({"v": pd.to_numeric(series, errors="coerce").to_numpy(dtype=float), "g": key}).dropna(subset=["v"])
+    grouped = frame.groupby("g", sort=False)["v"]
+    frame = frame[((grouped.transform("size") >= 8) & (grouped.transform("nunique") >= 2)).to_numpy()]
+    if frame.empty:
         return 0
-    q1, q3 = values.quantile([0.25, 0.75])
-    iqr = float(q3 - q1)
-    if iqr > 0:
-        low, high = float(q1 - 1.5 * iqr), float(q3 + 1.5 * iqr)
-        return int(((values < low) | (values > high)).sum())
-    median = float(values.median())
-    mad = float((values - median).abs().median())
-    if mad > 0:
-        robust_z = 0.6745 * (values - median) / mad
-        return int(robust_z.abs().gt(3.5).sum())
-    spread = float(values.max() - values.min())
-    if spread <= 0:
-        return 0
-    return int((values != median).sum())
+    grouped = frame.groupby("g", sort=False)["v"]
+    q1, q3 = frame["g"].map(grouped.quantile(0.25)), frame["g"].map(grouped.quantile(0.75))
+    median = frame["g"].map(grouped.median())
+    mad = frame["g"].map((frame["v"] - median).abs().groupby(frame["g"], sort=False).median())
+    spread = frame["g"].map(grouped.max() - grouped.min())
+    iqr, v = q3 - q1, frame["v"]
+    outside = np.where(
+        iqr > 0, (v < q1 - 1.5 * iqr) | (v > q3 + 1.5 * iqr),
+        np.where(mad > 0, (0.6745 * (v - median) / mad).abs() > 3.5, np.where(spread > 0, v != median, False)),
+    )
+    return int(outside.sum())
 
 
 def _date_sanity_count(series: pd.Series) -> int:
@@ -1039,12 +1049,13 @@ def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
             "Evidence": f"{duplicates:,} exact duplicate row(s).",
             "Recommended action": "Confirm whether repeats are genuine events or accidental duplicates.",
         })
+    machines = series_label(df)
     for col in df.columns:
         series = df[col]
         missing = int(series.isna().sum())
         missing_pct = float(series.isna().mean() * 100) if rows else 100.0
         role = _column_role(str(col), series)
-        outliers = _potential_outlier_count(series)
+        outliers = _potential_outlier_count(series, machines)
         duplicate_ids = 0
         if role == "Identifier":
             duplicate_ids = int(series.dropna().astype("string").duplicated().sum())
@@ -1112,11 +1123,12 @@ def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     duplicate_ids = 0
     outliers = 0
     constants = 0
+    machines = series_label(df)
     for col in df.columns:
         role = _column_role(str(col), df[col])
         if role == "Identifier":
             duplicate_ids += int(df[col].dropna().astype("string").duplicated().sum())
-        outliers += _potential_outlier_count(df[col])
+        outliers += _potential_outlier_count(df[col], machines)
         if len(df) >= 3 and int(df[col].nunique(dropna=True)) <= 1:
             constants += 1
     review_count = len(_quality_review_register(df, "_profile"))
@@ -1150,6 +1162,7 @@ def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
 
 def _field_intelligence_rows(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    machines = series_label(df)
     for col in df.columns:
         series = df[col]
         role = _column_role(str(col), series)
@@ -1157,7 +1170,7 @@ def _field_intelligence_rows(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
         missing = int(series.isna().sum())
         examples = " | ".join(str(x) for x in series.dropna().head(3).tolist())[:180]
         unique = int(series.nunique(dropna=True))
-        outliers = _potential_outlier_count(series)
+        outliers = _potential_outlier_count(series, machines)
         action = "Use as analysis field"
         if role == "Identifier":
             action = "Protect as key / join candidate"
@@ -3166,43 +3179,94 @@ def _excel_duplicate_intelligence(df: pd.DataFrame, sheet: str) -> list[dict[str
                 break
     return findings
 
+EXTENDED_REVIEW_MAX_SERIES = 200
+
+
 def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
+    """Outlier review of each numeric column, one series at a time.
+
+    The rows of different machines, products or units are never compared with each other: a value that is ordinary for
+    one machine can be far from another. A series with fewer than 8 numeric readings is not assessed. One finding per
+    field names the series concerned, and a sheet with more than ``EXTENDED_REVIEW_MAX_SERIES`` series says that it
+    reviewed only the first of them.
+    """
     findings: list[dict[str, Any]] = []
-    for col in df.columns:
-        series = df[col]
+    label = series_label(df)
+    unassessed: list[str] = []  # Columns that were not tested, because they look like machine or product codes.
+    reviewed_any = False  # Whether any column was tested: a code column beside readings is only the series name.
+    too_short = 0  # The most series that a field had to leave out for lack of readings.
+    for position, col in enumerate(df.columns):
+        series = df.iloc[:, position]
         if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
             continue
-        values = pd.to_numeric(series, errors="coerce").dropna()
-        if len(values) < 8 or values.nunique() < 2:
+        if is_identifier_heading(col) or is_series_column(col, series):
+            if not is_identifier_heading(col):
+                unassessed.append(str(col))
             continue
-        median = float(values.median())
-        mad = float((values - median).abs().median())
-        robust_count = 0
-        if mad > 0:
-            robust_count = int((abs(0.6745 * (values - median) / mad) > 3.5).sum())
-        mean, std = float(values.mean()), float(values.std(ddof=1))
-        z_count = int((((values - mean) / std).abs() > 3.0).sum()) if std > 0 else 0
-        spike_count = 0
-        ordered = values.index
-        try:
-            diff = values.diff().dropna()
-            diff_median = float(diff.abs().median())
-            if diff_median > 0:
-                spike_count = int((diff.abs() > 8 * diff_median).sum())
-        except Exception:
-            pass
-        flatline = 0
-        if len(values) >= 10:
-            flatline = int((values.rolling(5).std().fillna(np.nan) == 0).sum())
-        if robust_count or z_count or spike_count or flatline:
+        reviewed_any = True
+        total = 1 if label is None else int(label.nunique())
+        left_out = 0
+        parts = [("", series)] if label is None else islice(series.groupby(label.to_numpy(), sort=False), EXTENDED_REVIEW_MAX_SERIES)
+        flagged: list[tuple[str, str]] = []
+        for name, part in parts:
+            values = pd.to_numeric(part, errors="coerce").dropna()
+            if len(values) < 8 or values.nunique() < 2:
+                left_out += 1
+                continue
+            median = float(values.median())
+            mad = float((values - median).abs().median())
+            robust_count = 0
+            if mad > 0:
+                robust_count = int((abs(0.6745 * (values - median) / mad) > 3.5).sum())
+            mean, std = float(values.mean()), float(values.std(ddof=1))
+            z_count = int((((values - mean) / std).abs() > 3.0).sum()) if std > 0 else 0
+            spike_count = 0
+            try:
+                diff = values.diff().dropna()
+                diff_median = float(diff.abs().median())
+                if diff_median > 0:
+                    spike_count = int((diff.abs() > 8 * diff_median).sum())
+            except Exception:
+                pass
+            flatline = 0
+            if len(values) >= 10:
+                flatline = int((values.rolling(5).std().fillna(np.nan) == 0).sum())
+            if robust_count or z_count or spike_count or flatline:
+                flagged.append((str(name), f"Robust-z={robust_count}, z>3={z_count}, abrupt changes={spike_count}, flatline windows={flatline}."))
+        if flagged:
+            shown = flagged[:3]
+            more = f" and {len(flagged) - len(shown)} more series" if len(flagged) > len(shown) else ""
             findings.append({
                 "Severity": "Low",
                 "Sheet": sheet,
                 "Field": str(col),
+                **({"Series": ", ".join(n for n, _ in shown) + more} if label is not None else {}),
                 "Issue": "Extended statistical/behavioral outlier review",
-                "Evidence": f"Robust-z={robust_count}, z>3={z_count}, abrupt changes={spike_count}, flatline windows={flatline}.",
+                "Evidence": ("; ".join((f"Series {n}: " if label is not None else "") + e for n, e in shown)) + more,
                 "Recommended action": "Review the affected records in context; preserve real industrial events.",
             })
+        too_short = max(too_short, left_out)
+        if total > EXTENDED_REVIEW_MAX_SERIES:
+            findings.append({
+                "Severity": "Low", "Sheet": sheet, "Field": str(col), "Series": "",
+                "Issue": "Series not reviewed",
+                "Evidence": f"Only the first {EXTENDED_REVIEW_MAX_SERIES} of {total:,} series were reviewed.",
+                "Recommended action": "Filter the sheet to the machines of interest and review again.",
+            })
+    if label is not None and too_short:
+        findings.append({
+            "Severity": "Low", "Sheet": sheet, "Field": "Series with few readings", "Series": "",
+            "Issue": "Series not assessed",
+            "Evidence": f"Up to {too_short:,} of {int(label.nunique()):,} series have fewer than 8 readings, or one repeated value, in a field and were not assessed.",
+            "Recommended action": "Add readings for those machines, or review them by eye.",
+        })
+    if unassessed and not reviewed_any:
+        findings.append({
+            "Severity": "Low", "Sheet": sheet, "Field": ", ".join(unassessed), "Series": "",
+            "Issue": "Column not tested for outliers",
+            "Evidence": "The heading and the whole, repeating numbers read as machine, product or unit codes, so they were not tested as readings.",
+            "Recommended action": "If the column holds readings, rename it (for example 'Sensor reading') and review again.",
+        })
     return findings
 
 def _excel_engineering_limits(df: pd.DataFrame, sheet: str, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:

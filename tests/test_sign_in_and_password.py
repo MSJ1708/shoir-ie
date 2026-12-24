@@ -41,6 +41,14 @@ def errors(at: AppTest) -> str:
 
 # --- sign-in ------------------------------------------------------------------------
 
+def test_the_username_and_password_are_in_one_form_so_that_enter_signs_in(edge):
+    """Enter in a field submits only inside a form; a bare button is reached by the mouse and Tab alone."""
+    at = open_app()
+    button = at.button(key="btn_sign_action")
+    assert button.proto.form_id, "the Sign In button is not a form submit"
+    assert at.text_input(key="signin_username_input").proto.form_id == at.text_input(key="signin_password_input").proto.form_id == button.proto.form_id
+
+
 @pytest.mark.parametrize("error, shown", [
     (store.EdgeError("Invalid username or password.", 401), "Invalid username or password"),
     (store.EdgeError("Too many sign-in attempts.", 429), "Too many sign-in attempts"),

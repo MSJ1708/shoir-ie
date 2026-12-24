@@ -295,7 +295,7 @@ def test_the_column_the_user_chose_is_the_one_drawn():
 
 @pytest.mark.parametrize("extra", [
     {"Material": [5.0, 7.5, 6.1, 8.2, 5.5, 7.1, 6.6, 8.8, 5.9, 7.7, 6.3, 8.1]}, {"Item": list(range(1, 13))},
-    {"Line": ["L1"] * 6 + ["L2"] * 6}, {"Supplier": ["A", "B"] * 6},
+    {"Line": ["L1"] * 6 + ["L2"] * 6},  # One changeover of line is still one series; "Supplier" taking turns is not (see below).
 ])
 @pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
 def test_one_series_with_a_descriptive_column_is_still_forecast(forecast, extra):
@@ -341,7 +341,7 @@ def test_the_date_column_orders_the_readings_when_x_is_the_machine():
     assert lines(_make_figure(table, "SPC", "Machine", "Width", None, ""))["UCL"][0] == pytest.approx(15 + 3 * 2 / 1.128, abs=1e-6)
 
 
-@pytest.mark.parametrize("extra", [{"Material": [5, 6] * 6}, {"Line": ["L1", "L2"] * 6}])
+@pytest.mark.parametrize("extra", [{"Material": [5, 6] * 6}])
 @pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
 def test_one_row_a_month_with_an_alternating_description_is_one_series(forecast, extra):
     months = pd.date_range("2025-01-01", periods=12, freq="MS")
@@ -369,3 +369,145 @@ def test_readings_stored_as_text_are_drawn_with_the_limits_of_the_table():
     table = pd.DataFrame({"Size": ["10", "11", "12", "11"], "UCL": 13.0, "LCL": 9.0})
     drawn = lines(_make_figure(table, "SPC", None, "Size", None, ""))
     assert drawn["Size"].tolist() == [10, 11, 12, 11] and drawn["UCL"].tolist() == [13.0] * 4
+
+
+# --- Category columns ---
+
+
+@pytest.mark.parametrize("name", ["Category", "Product Category", "Segment", "Family", "Brand", "Channel", "Region", "customer"])
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+@pytest.mark.parametrize("dates", [
+    pd.date_range("2025-01-01", periods=24, freq="MS"),  # Two rows a month: both series on the same dates.
+    pd.date_range("2025-01-01", periods=24, freq="15D"),  # Turns on the 1st and 15th (and the like): staggered.
+])
+def test_a_table_of_several_categories_is_refused_whether_their_dates_coincide_or_not(forecast, name, dates):
+    table = pd.DataFrame({"Date": dates, name: ["A", "B"] * 12, "Demand": [100.0, 1000.0] * 12})
+    if len(set(dates.day)) == 1:  # The same dates twice over, in place of turns.
+        table = pd.DataFrame({"Date": dates.repeat(2)[:24], name: ["A", "B"] * 12, "Demand": [100.0, 1000.0] * 12})
+    with pytest.raises(ValueError, match="different values"):
+        forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_one_category_over_time_is_still_forecast(forecast):
+    months = pd.date_range("2025-01-01", periods=12, freq="MS")
+    forecast(pd.DataFrame({"Date": months, "Category": "Fasteners", "Demand": np.arange(100.0, 112.0)}), "Date", "Demand")
+    forecast(pd.DataFrame({"Date": months, "Category": ["Fasteners"] * 6 + ["Bearings"] * 6, "Demand": np.arange(100.0, 112.0)}), "Date", "Demand")
+
+
+# --- Found by the fourth review ---
+
+import time
+
+
+def _months(n, start="2025-01-01"):
+    return pd.date_range(start, periods=n, freq="MS")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+@pytest.mark.parametrize("name", ["ProductID", "Sales Channel", "Product ID", "StoreCode", "Line", "Category"])
+def test_headings_with_an_id_or_two_words_are_recognised_as_items(forecast, name):
+    table = pd.DataFrame({"Date": _months(12), name: ["A", "B"] * 6, "Demand": [100.0, 1000.0] * 6})
+    with pytest.raises(ValueError, match=f"'{name}' holds 2 different values that run side by side"):
+        forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_a_missing_month_with_a_quantity_column_is_still_one_series(forecast):
+    months = _months(13).delete(5)
+    forecast(pd.DataFrame({"Date": months, "Demand": np.arange(100.0, 112.0), "Material": [5, 6] * 6}), "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_two_columns_with_the_same_item_heading_do_not_crash(forecast):
+    table = pd.DataFrame([[d, "North", "North", v] for d, v in zip(_months(12), np.arange(100.0, 112.0))], columns=["Date", "Region", "Region", "Demand"])
+    forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("heading", ["Machine Name", "Asset Tag", "Product", "SKU", "ProductID", "machine_id"])
+def test_common_machine_and_product_headings_keep_series_apart(heading):
+    # P holds 9 readings near 20 and one at 40; Q holds 9 near 80 and one at 100. Pooled, neither would stand out as Q does here.
+    table = pd.DataFrame({heading: ["P"] * 10 + ["Q"] * 10, "Metric": "Temp", "Value": STEADY + [40.0] + [v + 60 for v in STEADY] + [100.0]})
+    assert detect_twin_anomalies(table)["Alert"].tolist() == ["Normal"] * 9 + ["Investigate"] + ["Normal"] * 9 + ["Investigate"]
+    assert lines(_make_figure(table.assign(**{heading: table[heading]}), "SPC", None, "Value", None, "")).keys() >= {f"P · Value", "Q · Value"}
+
+
+def test_a_limit_column_of_dates_is_not_drawn_and_unreadable_limits_are_explained():
+    table = pd.DataFrame({"Size": [1.0, 2.0, 4.0, 3.0], "UCL Date": pd.date_range("2026-01-01", periods=4)})
+    assert "UCL" not in lines(_make_figure(table, "SPC", None, "Size", None, "")) or lines(_make_figure(table, "SPC", None, "Size", None, ""))["UCL"][0] < 100
+    text = _make_figure(pd.DataFrame({"Size": [1.0, 2.0, 4.0, 3.0], "UCL": ["1,000"] * 4}), "SPC", None, "Size", None, "").layout.title.text
+    assert "UCL column holds no numbers" in text
+
+
+def test_readings_that_are_not_numbers_are_counted_in_the_chart_note():
+    table = pd.DataFrame({"Size": ["1", "2", "x", "4", "", "3"]})
+    figure = _make_figure(table, "SPC", None, "Size", None, "")
+    assert len(figure.data[0].y) == 4 and "2 blank or non-numeric reading(s) left out" in figure.layout.title.text
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+@pytest.mark.parametrize("name", ["Supplier", "Vendor", "Sensor", "Device", "Type", "Model", "Product Line", "Product Group", "Production Line", "Product-ID", "Product No.", "PRODUCTID", "Products"])
+def test_more_item_headings_are_recognised_whatever_their_spelling(forecast, name):
+    table = pd.DataFrame({"Date": _months(12), name: ["A", "B"] * 6, "Demand": [100.0, 1000.0] * 6})
+    with pytest.raises(ValueError, match="different values that run side by side"):
+        forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+@pytest.mark.parametrize("name", ["Product", "SKU", "Machine", "Store", "Line", "Category"])
+def test_numeric_codes_under_an_item_heading_are_items(forecast, name):
+    table = pd.DataFrame({"Date": _months(12), name: [101, 102] * 6, "Demand": [100.0, 1000.0] * 6})
+    with pytest.raises(ValueError, match="different values that run side by side"):
+        forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_a_blank_name_taking_turns_with_a_product_is_a_second_series(forecast):
+    table = pd.DataFrame({"Date": _months(12), "Product": ["A", None] * 6, "Demand": [100.0, 1000.0] * 6})
+    with pytest.raises(ValueError, match="different values that run side by side"):
+        forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+@pytest.mark.parametrize("products", [["A"] * 10 + ["B"] * 2, ["A", "A", "B", "B", "C", "C", "D", "D", "E", "E", "F", "F"]])
+def test_products_with_only_a_few_rows_each_are_still_several_series(forecast, products):
+    table = pd.DataFrame({"Date": _months(12), "Product": products, "Demand": np.arange(100.0, 112.0)})
+    if products[0] == "A" and products[-1] == "B" and products.count("B") == 2:
+        table.loc[3, "Product"] = "B"  # One B inside the run of A: it overlaps, so the rows are not one series.
+    with pytest.raises(ValueError, match="different values"):
+        forecast(table, "Date", "Demand")
+
+
+# --- Found by the confirmation review: counts, spelling and succession are not several series ---
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+@pytest.mark.parametrize("extra", [
+    {"Customers": [50, 51, 52, 53] * 3}, {"Machines": [5, 6] * 6}, {"Stores": [3, 4, 5, 6] * 3}, {"Products": [7, 8] * 6},
+    {"Product": ["A"] * 5 + [None] + ["A"] * 6}, {"Product": ["A"] * 5 + ["a "] + ["A"] * 6}, {"Unit": ["pcs", "PCS"] * 6},
+])
+def test_a_count_a_stray_blank_or_a_different_spelling_is_still_one_series(forecast, extra):
+    forecast(pd.DataFrame({"Date": _months(12), "Demand": np.arange(100.0, 112.0), **extra}), "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_versions_one_after_another_are_refused_with_a_message_that_says_so(forecast):
+    table = pd.DataFrame({"Date": _months(12), "Model": ["v1"] * 4 + ["v2"] * 4 + ["v3"] * 4, "Demand": np.arange(100.0, 112.0)})
+    with pytest.raises(ValueError, match="one after another") as shown:
+        forecast(table, "Date", "Demand")
+    assert "side by side" not in str(shown.value)
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+@pytest.mark.parametrize("name", ["Product Type", "Item Category", "Material Group", "Customer Segment", "Group", "Division", "Branch", "Market", "Operator", "Shift"])
+def test_further_item_headings(forecast, name):
+    table = pd.DataFrame({"Date": _months(12), name: ["A", "B"] * 6, "Demand": [100.0, 1000.0] * 6})
+    with pytest.raises(ValueError, match="different values"):
+        forecast(table, "Date", "Demand")
+
+
+@pytest.mark.parametrize("forecast", [engineering_forecast, forecast_series])
+def test_twelve_different_product_codes_are_twelve_series(forecast):
+    table = pd.DataFrame({"Date": _months(12), "Product ID": range(101, 113), "Demand": np.arange(100.0, 112.0)})
+    with pytest.raises(ValueError, match="different values"):
+        forecast(table, "Date", "Demand")

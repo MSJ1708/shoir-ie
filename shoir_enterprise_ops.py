@@ -1430,17 +1430,82 @@ def render_jobs_extension(username: str = "unknown", module: str = "Industrial S
 
 ANOMALY_MIN_READINGS = 10
 ANOMALY_LIMIT = 3.5
+_NAME_ENDINGS = ("", " id", " name", " tag", " code", " number", " no")
+_ID_ENDINGS = ("id", "tag", "code", "number", "no")  # Compact form: what a heading must end in to be an identifier.
+
+
+def _compact(column: Any) -> str:
+    """A heading without case, spaces or punctuation: "Machine No.", "Machine #", "machine_no" and "MACHINENO" agree."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column).replace("#", " number "))  # "ProductID" is "Product ID".
+    return re.sub(r"[^a-z0-9]", "", spaced.casefold())
+
+
+def _names(bases: Sequence[str], endings: Sequence[str] = _NAME_ENDINGS, plurals: Sequence[str] = ()) -> frozenset[str]:
+    return frozenset({_compact(base + ending) for base in bases for ending in endings} | {_compact(p) for p in plurals})
+
+
 _SERIES_COLUMNS = (
-    {"asset", "asset id", "machine", "machine id", "equipment", "equipment id", "sensor", "sensor id", "device", "device id"},
-    {"metric", "type", "measure", "parameter", "signal", "tag"},
-    {"station", "station id", "workstation", "workstation id", "node", "node id", "line", "line id", "production line"},
-    {"site", "site id", "plant", "plant id"},
-    {"unit", "uom", "unit of measure"},  # The same metric in two units is two series.
+    _names(("asset", "machine", "equipment", "sensor", "device", "product", "sku", "item", "part", "material", "supplier", "vendor", "category", "model",
+            "warehouse", "operator", "department", "shift", "batch", "pump", "tool", "robot", "resource", "crew", "team", "zone", "area", "location",
+            "region", "store", "customer", "group", "division", "branch", "market", "worker", "employee", "vehicle", "truck", "tank", "valve", "motor",
+            "fan", "conveyor", "product type", "item category", "material group", "customer segment", "product segment"),
+           plurals=("assets", "machines", "devices", "sensors", "products", "skus", "items", "parts", "materials", "suppliers", "vendors", "categories", "models")),
+    _names(("metric", "type", "measure", "parameter", "signal", "tag"), (" name", " id", " code")) | _names(("metric", "type", "measure", "parameter", "signal", "tag"), ("",)),
+    _names(("station", "workstation", "work center", "work centre", "workcell", "cell", "node", "line", "production line", "product line", "product group"),
+           plurals=("stations", "lines")),
+    _names(("site", "plant"), ("", " id", " name", " code", " number", " no")),
+    _names(("unit", "uom", "unit of measure"), ("",)),  # The same metric in two units is two series.
 )
 
 
-def _column_name(column: Any) -> str:
-    return re.sub(r"[\s_]+", " ", str(column)).strip().casefold()
+def _is_whole_numbers(values: pd.Series) -> bool:
+    numbers = pd.to_numeric(values, errors="coerce").dropna()
+    return bool(len(numbers)) and bool(np.isfinite(numbers).all()) and bool((numbers % 1 == 0).all())
+
+
+def _code_like(values: pd.Series) -> bool:
+    """Text is a name. A number is a code only when it is whole and repeats (a few codes over many rows)."""
+    if not pd.api.types.is_numeric_dtype(values) or pd.api.types.is_bool_dtype(values):
+        return True
+    return _is_whole_numbers(values) and values.nunique() * 2 <= values.notna().sum()
+
+
+# Whole numbers under these headings are codes of a machine or product. Under any other heading of the groups (a "Parts" count,
+# a "Sensor" reading, "Units") they are measurements, unless the heading ends in id, code, number, no or tag.
+_NUMERIC_NAME_HEADINGS = _names(("asset", "machine", "equipment", "device", "product", "sku", "supplier", "vendor", "category", "station", "workstation",
+                                 "work center", "work centre", "workcell", "cell", "node", "line", "production line", "product line", "product group",
+                                 "site", "plant", "unit", "pump", "robot", "vehicle", "truck", "tank", "valve", "motor", "fan", "conveyor", "warehouse", "store"), ("",))
+
+
+def _is_name(column: Any, values: pd.Series) -> bool:
+    """Whether the values under a series-like heading name the series, as opposed to being measured or counted."""
+    if not _code_like(values):
+        return False
+    if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+        name = _compact(column)
+        return name.endswith(_ID_ENDINGS) or name in _NUMERIC_NAME_HEADINGS
+    return True
+
+
+def is_series_column(column: Any, values: pd.Series | None = None) -> bool:
+    """Whether a column names the asset, metric, place or unit of a reading, and so is not itself a reading.
+
+    Given the values, a numeric column of measured (fractional or never repeating) numbers under such a heading, for
+    example "Sensor" holding 10.2, 9.8 ..., is a reading and not a name.
+    """
+    if _compact(column) not in set().union(*_SERIES_COLUMNS):
+        return False
+    return values is None or _is_name(column, values)
+
+
+def is_identifier_heading(column: Any) -> bool:
+    """Headings that end in id, code, number, no or tag name an item: their numbers are never measurements."""
+    return _compact(column).endswith(_ID_ENDINGS) and is_series_column(column)
+
+
+def _column_name(column: Any) -> str:  # Kept for callers that compare plain headings.
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(column))
+    return re.sub(r"[\s_]+", " ", spaced).strip().casefold()
 
 
 def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | None:
@@ -1451,13 +1516,18 @@ def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | N
     parts = []
     for names in _SERIES_COLUMNS:
         for position, column in enumerate(df.columns):
-            if _column_name(column) not in names or column in exclude:
+            if _compact(column) not in names or column in exclude:
                 continue
             values = df.iloc[:, position]
+            if not _is_name(column, values):
+                continue  # Measured or counted numbers under such a heading are readings, not names.
             text = values.astype(object).where(values.notna(), "").map(str).str.strip()
             text = text.where(text != "", "(blank)")
             if text.nunique() < 2:
                 continue
+            # A heading whose values are mostly different on every row names the row (a serial number), not a series.
+            if text.nunique() * 2 > len(text) and text.value_counts().max() < 8:
+                continue  # No series has enough readings to judge, and the names are mostly one per row.
             # Many different "units" with one or two readings each are serial numbers, not units of measure.
             if "uom" in names and text.nunique() > 4 and text.nunique() * 3 > len(text):
                 continue
@@ -1472,10 +1542,10 @@ def series_label(df: pd.DataFrame, exclude: Sequence[Any] = ()) -> pd.Series | N
 
 def _reading_columns(d: pd.DataFrame) -> list[str]:
     """Columns that can hold readings, the most likely one first."""
-    skip = set().union(*_SERIES_COLUMNS) | {"id", "threshold", "limit", "alarm limit"}
+    skip = {"id", "threshold", "limit", "alarmlimit"}
     usable = [
         c for c in d.columns
-        if _column_name(c) not in skip and not pd.api.types.is_bool_dtype(d[c])
+        if _compact(c) not in skip and not is_series_column(c, d[c]) and not pd.api.types.is_bool_dtype(d[c])
         and not pd.api.types.is_datetime64_any_dtype(d[c]) and _numeric(d[c]).notna().any()
     ]
     named = [c for c in usable if any(x in str(c).lower() for x in ("value", "reading", "measurement", "vibration", "temperature", "pressure"))]
@@ -1673,31 +1743,35 @@ def render_benchmarking_evidence(username: str = "unknown") -> None:
     st.markdown("### 🧪 Benchmark & ROI Evidence Lab")
     st.caption("Enter measured baseline and Shoir-IE timings. The calculator does not invent savings; it exposes the assumptions used to derive them.")
     c1, c2, c3 = st.columns(3)
-    baseline = c1.number_input("Baseline cycle time (minutes)", 0.0, 100000.0, 240.0, 5.0, key="roi_baseline_minutes")
-    shoir = c2.number_input("Shoir-IE cycle time (minutes)", 0.0, 100000.0, 18.0, 1.0, key="roi_shoir_minutes")
-    runs = c3.number_input("Annual runs", 0.0, 10000000.0, 250.0, 10.0, key="roi_annual_runs")
+    baseline = c1.number_input("Baseline cycle time (minutes)", 0.0, 100000.0, 0.0, 5.0, key="roi_baseline_minutes")
+    shoir = c2.number_input("Shoir-IE cycle time (minutes)", 0.0, 100000.0, 0.0, 1.0, key="roi_shoir_minutes")
+    runs = c3.number_input("Annual runs", 0.0, 10000000.0, 0.0, 10.0, key="roi_annual_runs")
     c4, c5, c6 = st.columns(3)
-    hourly_rate = c4.number_input("Engineering labor rate / hour", 0.0, 100000.0, 50.0, 5.0, key="roi_hourly_rate")
-    implementation_cost = c5.number_input("Implementation cost", 0.0, 100000000.0, 25000.0, 1000.0, key="roi_implementation_cost")
+    hourly_rate = c4.number_input("Engineering labor rate / hour", 0.0, 100000.0, 0.0, 5.0, key="roi_hourly_rate")
+    implementation_cost = c5.number_input("Implementation cost", 0.0, 100000000.0, 0.0, 1000.0, key="roi_implementation_cost")
     adoption = c6.slider("Expected adoption fraction", 0.0, 1.0, 1.0, 0.05, key="roi_adoption_fraction")
     result = calculate_roi_evidence(baseline, shoir, runs, hourly_rate, implementation_cost, adoption)
-    metrics = pd.DataFrame([{
-        "Metric": "Annual hours saved", "Value": result["annual_hours_saved"], "Unit": "hours/year",
-    }, {
-        "Metric": "Annual labor value", "Value": result["annual_labor_value"], "Unit": "currency/year",
-    }, {
-        "Metric": "First-year net value", "Value": result["first_year_net_value"], "Unit": "currency",
-    }, {
-        "Metric": "Cycle reduction", "Value": result["cycle_reduction_pct"] or 0.0, "Unit": "%",
-    }])
+    # A figure is shown only when every entry it rests on was given: nothing is assumed in place of a missing one.
+    have_times = baseline > 0 and shoir > 0 and runs > 0
+    have_rate = have_times and hourly_rate > 0
+    hours = result["annual_hours_saved"] if have_times else None
+    value = result["annual_labor_value"] if have_rate else None
+    net = result["first_year_net_value"] if have_rate and implementation_cost > 0 else None
+    payback = result["payback_months"] if have_rate and implementation_cost > 0 else None
+    reduction = result["cycle_reduction_pct"] if baseline > 0 and shoir > 0 else None
+    metrics = pd.DataFrame([
+        {"Metric": "Annual hours saved", "Value": hours, "Unit": "hours/year"},
+        {"Metric": "Annual labor value", "Value": value, "Unit": "currency/year"},
+        {"Metric": "First-year net value", "Value": net, "Unit": "currency"},
+        {"Metric": "Cycle reduction", "Value": reduction, "Unit": "%"},
+    ])
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Annual hours saved", f"{result['annual_hours_saved']:,.1f}")
-    m2.metric("Annual labor value", f"{result['annual_labor_value']:,.2f}")
-    payback = result["payback_months"]
-    m3.metric("Payback", f"{payback:,.1f} months" if payback is not None else "Not reached")
-    m4.metric("Cycle reduction", f"{result['cycle_reduction_pct']:,.1f}%" if result["cycle_reduction_pct"] is not None else "n/a")
+    m1.metric("Annual hours saved", f"{hours:,.1f}" if hours is not None else "Enter times and runs")
+    m2.metric("Annual labor value", f"{value:,.2f}" if value is not None else "Enter a labor rate")
+    m3.metric("Payback", f"{payback:,.1f} months" if payback is not None else ("Not reached" if net is not None else "Enter a rate and a cost"))
+    m4.metric("Cycle reduction", f"{reduction:,.1f}%" if reduction is not None else "n/a")
     st.dataframe(metrics, use_container_width=True, hide_index=True)
-    st.caption("Evidence status: " + result["evidence_status"] + ". Replace defaults with measured pilot data before using the values externally.")
+    st.caption("Evidence status: " + result["evidence_status"] + ". Every figure comes from the values entered above; none is assumed.")
     st.session_state["benchmark_roi_df"] = metrics.copy(deep=True)
     _render_universal_viz("Benchmarking & Engineering Standards", "benchmark_roi_df")
 

@@ -1684,10 +1684,13 @@ if not st.session_state.get("current_user"):
     # ------------------------------------------
     with auth_tab1:
         st.subheader("Sign In to Your Workspace")
-        signin_user = st.text_input("Username", key="signin_username_input")
-        signin_pass = st.text_input("Password", type="password", key="signin_password_input")
+        # A form, so that Enter in either field signs in (a plain button is not reached by Enter).
+        with st.form("signin_form", border=False):
+            signin_user = st.text_input("Username", key="signin_username_input")
+            signin_pass = st.text_input("Password", type="password", key="signin_password_input")
+            sign_in_submitted = st.form_submit_button("Sign In", type="primary", key="btn_sign_action")
 
-        if st.button("Sign In", type="primary", key="btn_sign_action"):
+        if sign_in_submitted:
             if signin_user and is_login_rate_limited(signin_user):
                 st.error("Too many failed sign-in attempts. Please wait 10 minutes and try again.")
                 _shoir_module_stop()

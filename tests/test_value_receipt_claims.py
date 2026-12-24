@@ -223,3 +223,189 @@ def test_the_baseline_saved_message_is_shown_and_a_reference_source_is_not_prefi
     at.run()
     assert not at.exception and [s.value for s in at.success] == ["Value baseline saved for this module."]
     assert at.text_input(key="shoir_result_calibrate_inventory_source").value == ""
+
+
+# --- The hourly rate: a rate that was not entered is never replaced by an assumed one ---
+
+OWN = {"baseline_minutes": 120.0, "source": "Time study 12 Dec", "studies_per_year": 4, "currency": "SAR"}
+
+
+@pytest.mark.parametrize("value, expected", [
+    (100, 100.0), ("100", 100.0), (0.01, 0.01), (1e6, 1e6), (1e6 + 1, None), (1e9, None), (1e308, None),
+    (0, None), (0.0, None), ("0", None), (-0.01, None), (-250, None),
+    (None, None), ("", None), ("abc", None), (float("nan"), None), (float("inf"), None), (float("-inf"), None),
+])
+def test_only_a_positive_finite_rate_counts_as_entered(value, expected):
+    from shoir_value_evidence import entered_hourly_rate
+
+    assert entered_hourly_rate(value) == expected
+
+
+@pytest.mark.parametrize("rate", [0, -5.0, None, float("nan"), float("inf"), 1e308, "abc"])
+def test_no_money_is_shown_without_an_hourly_rate_of_the_customers_own(rate):
+    at = _run({**OWN, "hourly_rate": rate})
+    assert not at.exception
+    text = _text(at)
+    assert "250" not in text and "SAR 1" not in text and "SAR 0" not in text
+    assert "No hourly value is recorded" in text
+    for label in ("Labor-value", "Annual labor-value"):
+        assert [m.value for m in at.metric if m.label.startswith(label)] == ["No hourly value entered"]
+    assert "Your recorded baseline" in text  # The time comparison stays.
+
+
+def test_a_missing_rate_is_not_replaced_by_a_default():
+    assert "250" not in _text(_run(dict(OWN)))
+
+
+def test_the_smallest_entered_rate_is_used_as_entered():
+    # 120 min baseline against about 1 s: about 1.99 h saved at 0.01 a hour is 0.02, shown as 0 with no rounding up.
+    at = _run({**OWN, "hourly_rate": 0.01})
+    for label in ("Labor-value", "Annual labor-value"):
+        assert [m.value for m in at.metric if m.label.startswith(label)] == ["SAR 0"]
+    assert "250" not in _text(at) and "No hourly value is recorded" not in _text(at)
+
+
+def test_a_rate_that_was_entered_gives_the_money_difference():
+    at = _run({**OWN, "hourly_rate": 100})
+    # 2 h baseline minus about 1 s: 1.9997 h at 100 an hour is 200, and four studies a year give 800.
+    assert [m.value for m in at.metric if m.label.startswith("Labor-value")] == ["SAR 200"]
+    assert [m.value for m in at.metric if m.label.startswith("Annual labor-value")] == ["SAR 800"]
+
+
+# --- The save of the baseline form ---
+
+
+def test_the_baseline_form_saves_what_the_customer_entered_and_says_so(tmp_path, monkeypatch):
+    """The receipt removes its own run once shown, so a save made after the rerun was never reached: nothing was stored."""
+    monkeypatch.chdir(tmp_path)
+
+    def script():
+        import time as _t
+        import streamlit as st
+        import shoir_value_evidence as ve
+
+        ve.ensure_value_evidence_db()
+        ve.record_time_snapshot = lambda *a, **k: None
+        if "started" not in st.session_state:
+            st.session_state["started"] = True
+            st.session_state["shoir_value_active_run"] = {"module": "Inventory", "label": "Run", "started_at": _t.perf_counter() - 1.0, "started_wall": "x"}
+        ve.render_value_receipt("Inventory", "someone")
+        st.session_state["read_back"] = ve._saved_baseline("someone", "Inventory")  # In the script: the file depends on the session.
+
+    at = AppTest.from_function(script, default_timeout=30).run()
+    assert not at.exception and at.session_state["read_back"] is None and "shoir_value_active_run" not in at.session_state
+    key = "shoir_result_calibrate_" + "inventory"
+    at.number_input(key=key + "_baseline").set_value(90.0)
+    at.number_input(key=key + "_frequency").set_value(12.0)
+    at.number_input(key=key + "_hourly").set_value(120.0)
+    at.text_input(key=key + "_source").set_value("Time study 12 Dec")
+    next(b for b in at.button if b.label == "Save value baseline").click()
+    at.run()
+    assert not at.exception
+    assert any("Value baseline saved" in s.value for s in at.success)
+    saved = at.session_state["read_back"]
+    assert (saved["baseline_minutes"], saved["studies_per_year"], saved["hourly_rate"], saved["source"]) == (90.0, 12.0, 120.0, "Time study 12 Dec")
+
+
+# --- The ROI lab computes only from what was entered ---
+
+
+def _lab(**entered):
+    def script():
+        import shoir_enterprise_ops as ops
+
+        ops.render_benchmarking_evidence("someone")
+
+    at = AppTest.from_function(script, default_timeout=30).run()
+    for key, value in entered.items():
+        at.number_input(key="roi_" + key).set_value(value)
+    return at.run() if entered else at
+
+
+ROI_LABELS = ("Annual hours saved", "Annual labor value", "Payback", "Cycle reduction")
+
+
+def _values(at):
+    """The four figures of the ROI panel; the benchmarking page shows other metrics beside them."""
+    return {m.label: m.value for m in at.metric if m.label in ROI_LABELS}
+
+
+def test_the_roi_lab_shows_no_figure_before_anything_is_entered():
+    at = _lab()
+    assert not at.exception
+    assert _values(at) == {"Annual hours saved": "Enter times and runs", "Annual labor value": "Enter a labor rate", "Payback": "Enter a rate and a cost", "Cycle reduction": "n/a"}
+
+
+def test_the_roi_lab_gives_each_figure_when_its_inputs_are_entered():
+    # 120 minutes become 30: 1.5 h saved a run, 100 runs, adoption 1: 150 h. At 40 an hour: 6,000. Cost 3,000: payback 6 months.
+    at = _lab(baseline_minutes=120.0, shoir_minutes=30.0, annual_runs=100.0)
+    assert _values(at)["Annual hours saved"] == "150.0" and _values(at)["Annual labor value"] == "Enter a labor rate"
+    at.number_input(key="roi_hourly_rate").set_value(40.0)
+    at.number_input(key="roi_implementation_cost").set_value(3000.0)
+    at.run()
+    assert (_values(at)["Annual labor value"], _values(at)["Payback"], _values(at)["Cycle reduction"]) == ("6,000.00", "6.0 months", "75.0%")
+
+
+# --- Found by the fifth review ---
+
+
+def test_the_form_starts_blank_and_a_save_without_a_time_stores_nothing(tmp_path, monkeypatch):
+    """The built-in 150 minutes was prefilled and saved as the customer's own when only a rate was entered."""
+    monkeypatch.chdir(tmp_path)
+
+    def script():
+        import time as _t
+        import streamlit as st
+        import shoir_value_evidence as ve
+
+        ve.ensure_value_evidence_db()
+        ve.record_time_snapshot = lambda *a, **k: None
+        if "started" not in st.session_state:
+            st.session_state["started"] = True
+            st.session_state["shoir_value_active_run"] = {"module": "Inventory", "label": "Run", "started_at": _t.perf_counter() - 1.0, "started_wall": "x"}
+        ve.render_value_receipt("Inventory", "someone")
+        st.session_state["read_back"] = ve._saved_baseline("someone", "Inventory")
+
+    at = AppTest.from_function(script, default_timeout=30).run()
+    key = "shoir_result_calibrate_inventory"
+    assert at.number_input(key=key + "_baseline").value == 0.0
+    at.number_input(key=key + "_hourly").set_value(100.0)
+    next(b for b in at.button if b.label == "Save value baseline").click()
+    at.run()
+    assert not at.exception and at.session_state["read_back"] is None
+    assert any("Nothing was saved" in str(m.value) for m in [*at.success, *at.info, *at.warning, *at.error])
+    assert not any("Entered by the customer" in str(m.value) or "SAR" in str(m.value) for m in at.metric)
+
+
+@pytest.mark.parametrize("shoir", [0.0])
+def test_the_roi_lab_asks_for_the_shoir_time_instead_of_taking_it_as_zero(shoir):
+    """A blank Shoir-IE time gave 1,000 h, 50,000 and a 100% reduction as if the work took no time."""
+    at = _lab(baseline_minutes=240.0, annual_runs=250.0, shoir_minutes=shoir)
+    at.number_input(key="roi_hourly_rate").set_value(50.0)
+    at.number_input(key="roi_implementation_cost").set_value(1000.0)
+    at.run()
+    assert _values(at) == {"Annual hours saved": "Enter times and runs", "Annual labor value": "Enter a labor rate", "Payback": "Enter a rate and a cost", "Cycle reduction": "n/a"}
+
+
+@pytest.mark.parametrize("rate", [-5.0, None, float("inf"), 1e308, "abc", 0, 0.01, 1e6])
+def test_the_full_evidence_page_opens_whatever_rate_was_stored(rate):
+    """A stored -5, None, inf or text stopped the whole page; a huge rate showed "SAR inf"."""
+    def script(rate):
+        import shoir_value_evidence as ve
+
+        ve._saved_baseline = lambda owner, module: {"task": "t", "baseline_minutes": 60.0, "shoir_minutes": 10.0, "studies_per_year": 1, "hourly_rate": rate, "source": "Time study"}
+        ve.render_value_evidence_engine("someone", "Inventory")
+
+    at = AppTest.from_function(script, kwargs={"rate": rate}, default_timeout=30).run()
+    assert not at.exception
+    assert "inf" not in " ".join(str(m.value) for m in at.metric).casefold()
+
+
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 1e308 * 10])
+def test_the_roi_calculation_refuses_a_non_finite_input(bad):
+    from benchmark_harness import calculate_roi_evidence
+
+    with pytest.raises(ValueError):
+        calculate_roi_evidence(120.0, 30.0, 100.0, bad)
+    with pytest.raises(ValueError):
+        calculate_roi_evidence(120.0, 30.0, bad, 50.0)

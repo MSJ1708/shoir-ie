@@ -923,7 +923,10 @@ def _limits_in_table(df: pd.DataFrame) -> tuple[dict[str, pd.Series], str]:
         pattern = rf"(?:i )?{limit}(?: ?[(\[].*[)\]]| \S{{1,4}})?"
         positions = [
             i for i, column in enumerate(df.columns)
-            if re.fullmatch(pattern, _plain_name(column), re.IGNORECASE) and not pd.api.types.is_bool_dtype(df.iloc[:, i])
+            if re.fullmatch(pattern, _plain_name(column), re.IGNORECASE)
+            and not pd.api.types.is_bool_dtype(df.iloc[:, i])
+            and not pd.api.types.is_datetime64_any_dtype(df.iloc[:, i])
+            and not pd.api.types.is_timedelta64_dtype(df.iloc[:, i])
         ]
         if len(positions) > 1:
             return {}, f"the table has several {limit} columns, so the limits are calculated from the readings"
@@ -931,6 +934,8 @@ def _limits_in_table(df: pd.DataFrame) -> tuple[dict[str, pd.Series], str]:
             values = pd.to_numeric(df.iloc[:, positions[0]], errors="coerce")
             if values.notna().any():
                 found[limit] = values.rename(df.columns[positions[0]])
+            elif df.iloc[:, positions[0]].notna().any():
+                return {}, f"the {limit} column holds no numbers, so the limits are calculated from the readings"
     return found, ""
 
 
@@ -969,10 +974,13 @@ def _control_chart_figure(df: pd.DataFrame, x: str | None, y: str | None, title:
     for limit, values in limits.items():
         work[f"__{limit}"] = values
     work[metric] = pd.to_numeric(work[metric], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    rows_before = len(work)
     work = work.dropna(subset=[metric])
     if work.empty:
         return None
     notes = [limits_note] if limits_note else []
+    if len(work) < rows_before:
+        notes.append(f"{rows_before - len(work)} blank or non-numeric reading(s) left out")
     # Readings outside their limits are what the chart is for. The limits belong to another column only when the
     # readings do not fit them and another column does.
     others = [c for c in numeric if c != metric and _plain_name(c) not in _ORDER_COLUMNS | _DERIVED_COLUMNS | {"center", "center line", "mean"}]

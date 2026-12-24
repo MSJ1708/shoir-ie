@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS shoir_value_financial_bridges (
 """
 
 _FLASH = "_ve_flash"
+_FLASH_WARNING = "_ve_flash_warning"
 # What the app itself writes as a source when the customer typed none. It is not the customer's own evidence.
 _BUILT_IN_SOURCES = {"", "reference planning benchmark", "reference planning estimate"}
 
@@ -143,6 +144,19 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
         return x if math.isfinite(x) else default
     except Exception:
         return default
+
+MAX_HOURLY_RATE = 1_000_000.0  # Per hour. A larger figure is a typing slip, and would overflow the money figures.
+
+
+def entered_hourly_rate(value: Any) -> float | None:
+    """The customer's hourly value, or None when none was entered.
+
+    A rate that is missing, zero, negative or not a finite number is "not entered". No planning rate is assumed in its
+    place, so no money figure is shown without a rate that the customer gave.
+    """
+    rate = _safe_float(value, 0.0)
+    return rate if 0 < rate <= MAX_HOURLY_RATE else None
+
 
 def ensure_value_evidence_db() -> None:
     try:
@@ -309,6 +323,34 @@ def begin_result_timer(module: str, label: str) -> None:
         "started_wall": _now(),
     }
 
+def _save_value_baseline(key: str, owner: str, module: str, task: str, shoir_minutes: float, currency: str) -> None:
+    """Save the baseline form. It runs as the button's callback, before the page reruns.
+
+    The receipt that holds the form removes its own active run once shown, so a save made after the rerun would never
+    be reached: the form is not drawn again and the customer's entries were lost without a message.
+    """
+    state = st.session_state
+    if not (_safe_float(state.get(key + "_baseline"), 0.0) > 0):
+        # Without the customer's own time there is nothing to record: a blank or zero is never stored as their baseline.
+        state[_FLASH_WARNING] = "Nothing was saved: enter how long this task takes you today, in minutes."
+        return
+    with connect_records(DB_PATH, timeout=30) as conn:
+        conn.execute(
+            """INSERT INTO shoir_value_task_baselines
+               (owner,module,task,baseline_minutes,shoir_minutes,studies_per_year,hourly_rate,currency,source,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(owner,module) DO UPDATE SET
+               task=excluded.task,baseline_minutes=excluded.baseline_minutes,
+               shoir_minutes=excluded.shoir_minutes,studies_per_year=excluded.studies_per_year,
+               hourly_rate=excluded.hourly_rate,currency=excluded.currency,
+               source=excluded.source,updated_at=excluded.updated_at""",
+            (owner, module, task, state.get(key + "_baseline"), shoir_minutes, state.get(key + "_frequency"),
+             state.get(key + "_hourly"), currency, str(state.get(key + "_source") or "").strip()[:300] or "Entered by the customer", _now()),
+        )
+        conn.commit()
+    state[_FLASH] = "Value baseline saved for this module. The next result is compared with it."
+
+
 def render_value_receipt(module: str, username: str) -> None:
     """Show comparable task-value receipts; exclude modules whose outputs are not timed tasks."""
     # ShadowShift measures real-world interruption/recovery. Streamlit render
@@ -316,6 +358,10 @@ def render_value_receipt(module: str, username: str) -> None:
     # operational time or money.
     if "shadowshift" in str(module or "").casefold():
         return
+    if flash := st.session_state.pop(_FLASH_WARNING, None):
+        st.warning(flash)
+    if flash := st.session_state.pop(_FLASH, None):
+        st.success(flash)  # Set by the save below, which ran before this rerun and removed the active run.
     run = st.session_state.get("shoir_value_active_run")
     if not isinstance(run, dict) or str(run.get("module", "")) != str(module):
         return
@@ -323,8 +369,6 @@ def render_value_receipt(module: str, username: str) -> None:
     started = _safe_float(run.get("started_at"), 0.0)
     if started <= 0:
         return
-    if flash := st.session_state.pop(_FLASH, None):
-        st.success(flash)  # The save that set it ended with a rerun.
     elapsed = max(0.0, time.perf_counter() - started)
 
     profile = task_profile(module)
@@ -345,13 +389,11 @@ def render_value_receipt(module: str, username: str) -> None:
     saved_pct = abs(signed_time_delta) / traditional_hours * 100.0 if traditional_hours > 0 else 0.0
 
     studies = max(1.0, _safe_float(saved.get("studies_per_year", 1.0), 1.0))
-    hourly = _safe_float(saved.get("hourly_rate", 250.0), 250.0)
-    if hourly <= 0:
-        hourly = 250.0
+    hourly = entered_hourly_rate(saved.get("hourly_rate"))
     currency = str(saved.get("currency", "SAR") or "SAR").upper()
     annual_hours = signed_time_delta * studies
-    labor_value = signed_time_delta * hourly
-    annual_labor_value = annual_hours * hourly
+    labor_value = signed_time_delta * hourly if hourly is not None else None
+    annual_labor_value = annual_hours * hourly if hourly is not None else None
 
     if has_own_baseline:
         source_text = html.escape(str(saved.get("source") or "your recorded baseline"))
@@ -372,11 +414,11 @@ def render_value_receipt(module: str, username: str) -> None:
             delta=(f"{saved_pct:,.0f}% less time" if signed_time_delta >= 0 else f"{saved_pct:,.0f}% more time"),
             delta_color=("normal" if signed_time_delta >= 0 else "inverse"),
         )
-        c4.metric(f"Labor-value difference · {currency}", f"{currency} {labor_value:,.0f}")
+        c4.metric(f"Labor-value difference · {currency}", f"{currency} {labor_value:,.0f}" if labor_value is not None else "No hourly value entered")
 
         a1, a2, a3 = st.columns(3)
         a1.metric("Annual time difference", f"{annual_hours:,.1f} h")
-        a2.metric("Annual labor-value difference", f"{currency} {annual_labor_value:,.0f}")
+        a2.metric("Annual labor-value difference", f"{currency} {annual_labor_value:,.0f}" if annual_labor_value is not None else "No hourly value entered")
         a3.metric("Result action", str(run.get("label", "Result generation"))[:55])
     else:
         st.markdown(
@@ -393,29 +435,15 @@ def render_value_receipt(module: str, username: str) -> None:
         key = "shoir_result_calibrate_" + _slug(module)
         with st.form(key):
             b1, b2, b3 = st.columns(3)
-            baseline_input = b1.number_input("Traditional task time (minutes)", min_value=0.0, value=float(traditional_minutes), step=5.0, key=key+"_baseline")
-            freq_input = b2.number_input("Tasks / studies per year", min_value=1.0, value=float(studies), step=1.0, key=key+"_frequency")
-            hourly_input = b3.number_input(f"Loaded engineering value / hour ({currency})", min_value=0.0, value=float(hourly), step=10.0, key=key+"_hourly")
-            source_input = st.text_input("Traditional-time source / reference", value=str(saved.get("source", "")) if _own_source(saved.get("source")) else "", key=key+"_source")
-            save_input = st.form_submit_button("Save value baseline", type="primary", use_container_width=True)
-        if save_input:
-            with connect_records(DB_PATH, timeout=30) as conn:
-                conn.execute(
-                    """INSERT INTO shoir_value_task_baselines
-                       (owner,module,task,baseline_minutes,shoir_minutes,studies_per_year,hourly_rate,currency,source,updated_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?)
-                       ON CONFLICT(owner,module) DO UPDATE SET
-                       task=excluded.task,baseline_minutes=excluded.baseline_minutes,
-                       shoir_minutes=excluded.shoir_minutes,studies_per_year=excluded.studies_per_year,
-                       hourly_rate=excluded.hourly_rate,currency=excluded.currency,
-                       source=excluded.source,updated_at=excluded.updated_at""",
-                    (str(username or "unknown"), str(module), profile["task"], baseline_input,
-                     max(0.01, elapsed/60.0), freq_input, hourly_input, currency,
-                     source_input.strip()[:300] or "Entered by the customer", _now()),
-                )
-                conn.commit()
-            st.session_state[_FLASH] = "Value baseline saved for this module."
-            st.rerun()
+            b1.number_input("Traditional task time (minutes)", min_value=0.0, value=float(traditional_minutes) if has_own_baseline else 0.0, step=5.0, key=key+"_baseline")
+            b2.number_input("Tasks / studies per year", min_value=1.0, value=float(studies), step=1.0, key=key+"_frequency")
+            b3.number_input(f"Loaded engineering value / hour ({currency})", min_value=0.0, max_value=MAX_HOURLY_RATE, value=float(hourly or 0.0), step=10.0, key=key+"_hourly")
+            st.text_input("Traditional-time source / reference", value=str(saved.get("source", "")) if _own_source(saved.get("source")) else "", key=key+"_source")
+            st.form_submit_button(
+                "Save value baseline", type="primary", use_container_width=True,
+                on_click=_save_value_baseline,
+                args=(key, str(username or "unknown"), str(module), profile["task"], max(0.01, elapsed / 60.0), currency),
+            )
 
     if not has_own_baseline:
         st.caption(f"Measured at {elapsed:,.2f}s after '{str(run.get('label','result'))[:80]}'. Nothing was recorded as a saving.")
@@ -425,7 +453,8 @@ def render_value_receipt(module: str, username: str) -> None:
         f"Measured at {elapsed:,.2f}s after '{str(run.get('label','result'))[:80]}'. "
         f"Your baseline: {traditional_minutes:,.0f} min. "
         f"Time difference: {signed_time_delta:,.2f} h. "
-        f"Money shown is a labor-value difference using {currency} {hourly:,.0f}/h, the rate you entered or the default planning rate."
+        + (f"Money shown is a labor-value difference using {currency} {hourly:,.2f}/h, the rate you entered."
+           if hourly is not None else "No hourly value is recorded, so no money is shown. Enter one under the baseline above.")
     )
     try:
         record_time_snapshot(
@@ -437,7 +466,7 @@ def render_value_receipt(module: str, username: str) -> None:
                 "shoir_hours": elapsed / 3600.0,
                 "hours_saved": signed_time_delta,
                 "annual_capacity_hours": annual_hours,
-                "annual_time_value": annual_labor_value,
+                "annual_time_value": annual_labor_value if annual_labor_value is not None else 0.0,  # The column cannot hold "none"; with no rate this stays unread.
                 "currency": currency,
             },
             str(saved.get("source") or "Customer-recorded baseline"),
@@ -496,12 +525,12 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     baseline = a.number_input("Baseline study time (minutes)", min_value=0.0, value=float(current["baseline_minutes"]), step=5.0, key="ve_full_baseline")
     shoir = b.number_input("Shoir-IE study time (minutes)", min_value=0.0, value=float(current["shoir_minutes"]), step=1.0, key="ve_full_shoir")
     freq = c.number_input("Studies per year", min_value=1.0, value=float(current.get("studies_per_year", 1.0)), step=1.0, key="ve_full_freq")
-    hourly = d.number_input("Loaded engineering value / hour (SAR)", min_value=0.0, value=float(current.get("hourly_rate", 0.0)), step=10.0, key="ve_full_hourly")
+    hourly = d.number_input("Loaded engineering value / hour (SAR)", min_value=0.0, value=float(entered_hourly_rate(current.get("hourly_rate")) or 0.0), max_value=MAX_HOURLY_RATE, step=10.0, key="ve_full_hourly")
     tv = calculate_time_value(baseline, shoir, freq, hourly)
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Hours saved / study", f"{tv['hours_saved']:,.2f} h")
     c2.metric("Annual capacity released", f"{tv['annual_capacity_hours']:,.1f} h")
-    c3.metric("Annual time value", f"SAR {tv['annual_time_value']:,.0f}")
+    c3.metric("Annual time value", f"SAR {tv['annual_time_value']:,.0f}" if entered_hourly_rate(hourly) is not None else "No hourly value entered")
     c4.metric("Evidence status", "Own baseline recorded" if saved and _own_source(saved.get("source")) else "Reference estimate")
 
     st.markdown("#### 2 · Financial value")
