@@ -582,7 +582,8 @@ def render_shadowshift(tier: str, username: str) -> None:
         # Shared visualization registry uses these canonical, safe in-memory result tables.
         # They contain only this authenticated workspace's current study results.
         st.session_state["shadowshift_event_df"] = events.copy(deep=True)
-        st.session_state["shadowshift_loss_summary_df"] = pd.DataFrame([
+        # Without events there is nothing to summarise: a table of zeros would be shown as a finished result.
+        st.session_state["shadowshift_loss_summary_df"] = pd.DataFrame() if events.empty else pd.DataFrame([
             {"Metric": "Observed interruption", "Value": metrics["interruption_minutes_observed"], "Status": "Observed"},
             {"Metric": "Observed recovery", "Value": metrics["recovery_minutes_observed"], "Status": "Observed"},
             {"Metric": "Observed total burden", "Value": metrics["observed_elapsed_burden_minutes"], "Status": "Observed"},

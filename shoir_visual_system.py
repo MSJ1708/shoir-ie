@@ -284,12 +284,12 @@ div[data-testid="stAlert"] {
 
 
 def apply_shoir_design_system() -> None:
-    """Inject the Shoir-IE presentation layer once per Streamlit run."""
-    marker = "_shoir_design_system_applied"
-    if st.session_state.get(marker):
-        return
+    """Inject the Shoir-IE presentation layer. Call it once in every run.
+
+    Streamlit removes what a run does not send again: sent once per session, the styles were gone after the first click, and
+    everything below moved up one place, so that the browser built the page anew and closed every open panel.
+    """
     st.markdown(SHOIR_CSS, unsafe_allow_html=True)
-    st.session_state[marker] = True
 
 
 def _save_label(status: dict | None) -> tuple[str, str]:

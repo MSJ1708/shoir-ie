@@ -393,7 +393,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
                 )
                 st.success(
                     f"✅ Loaded {len(result['cleaned_sheets']):,} cleaned sheet(s) "
-                    f"from **{result['filename']}** without blocking the application on export generation."
+                    f"from **{result['filename']}**."
                 )
             except Exception as exc:
                 message = _record_upload_failure(st.session_state, signature, exc)
@@ -467,8 +467,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
         st.markdown("### Source provenance")
         st.dataframe(pd.DataFrame(_source_metadata(result)), use_container_width=True, hide_index=True)
         st.info(
-            "The upload path is intentionally lazy: the application becomes usable as soon as the data is cleaned. "
-            "Workbook packaging is separate so a large export cannot prevent the core workspace from loading."
+            "The cleaned data is ready to use. The Excel report is made only when you ask for it, in the download center."
         )
 
     with tabs[1]:
@@ -499,8 +498,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
         st.markdown("### Download center")
         if result.get("xlsx") is None:
             st.info(
-                "No export has been built yet. This is intentional — building a full multi-sheet workbook can be "
-                "expensive for large source files."
+                "The Excel report has not been made yet. For a large file it can take a while."
             )
             if st.button(
                 "⚙️ Prepare Industrial Excel Workbook",
