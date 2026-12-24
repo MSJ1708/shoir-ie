@@ -7765,6 +7765,9 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                 fig_iot.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=280)
                 st.plotly_chart(fig_iot, use_container_width=True)
 
+        st.divider()
+        render_realtime_monitoring_extension(module="Digital Twin & DES")  # Anomaly check of the readings entered above, per machine or sensor.
+
     # ----------------------------------------------------
     # TAB 4: KANBAN WIP & BUFFERS
     # ----------------------------------------------------

@@ -752,6 +752,27 @@ def test_the_forecast_screen_a_customer_reaches_offers_the_chooser_and_takes_an_
     assert at.session_state["forecast_universal_result"]["Actual"].dropna().max() == 111.0
 
 
+def test_digital_twin_screen_checks_the_entered_readings_and_follows_the_users_choice_of_series(open_app):
+    # V11-17: the monitoring check was written and tested but nothing called it. It is now on the IoT Telemetry tab.
+    at = open_app("Digital Twin & Discrete-Event Simulation")
+    assert not at.exception, [e.value for e in at.exception]
+    shown = metrics_of(at)
+    assert (shown["Samples"], shown["Anomalies"], shown["Not assessed for anomalies"]) == ("3", "n/a", "3")  # Three sensors, one reading each.
+    steady = [0, 1, -1, 0, 2, -2, 0, 1, -1, 0, 1, 0]
+    rows = [{"sensor_id": f"SNS-{i}", "name": name, "type": "Temperature", "reading": base + d, "threshold": 1000.0, "status": "Normal"}
+            for name, base, last in (("Rig A", 20, 20), ("Rig B", 520, 900)) for i, d in enumerate(steady[:-1] + [last - base], start=100 * (name == "Rig B"))]
+    at.session_state["iot_sensors"] = rows
+    at.run()
+    assert not at.exception and metrics_of(at)["Samples"] == "24"
+    picker = next(m for m in at.multiselect if m.label.startswith("Columns that name the machine"))
+    pooled = metrics_of(at)["Anomalies"]
+    picker.select("name").run()
+    assert not at.exception and metrics_of(at)["Anomalies"] == "1"  # Rig B's 900 among its own readings near 520.
+    assert pooled == "0"  # Judged with Rig A's readings near 20, the 900 hides.
+    next(m for m in at.multiselect if m.label.startswith("Columns that name the machine")).unselect("name").run()
+    assert metrics_of(at)["Anomalies"] == "0"
+
+
 def test_experiment_screen_opens_and_names_the_levels_behind_each_effect():
     # The screen used to crash on opening, because its data lookup used a name that did not exist.
     at = AppTest.from_string("import shoir_experiment_engine as e\ne.render_experiment_engine('Experiment Lab', 'synthetic-user')", default_timeout=60).run()
