@@ -4,6 +4,10 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 series chooser after the fourth review: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | tree of e1f0fc69 | 1,394 + 1,312 = 2,706 passed, 0 failed, 5 skipped (the PostgreSQL files) |
+| V11.4 series chooser after the fourth review: PostgreSQL files and ruff | each file on an empty `shoir_test` database of a local disposable server; `ruff check .` | same tree | 3, 1 and 1 passed; ruff clean. A first run on a database that already held tables from an earlier run failed with "relation already exists"; the tests need a fresh database |
+| V11.4 series chooser after the fourth review: mutation checks | 11 single-line breaks of the new code, each run against the test that guards it | copies of e1f0fc69 | 10 caught; 1 survived (a constant widget-key fingerprint, which no longer matters because a choice that cannot be offered is removed and reported) |
+| V11.4 series chooser: independent review | read-only agent, probes and mutations in exports | 4b9f62dc and 871e8e9a | 8 findings (4 High, 1 Medium-High, 2 Medium, 1 Low); fixed in e1f0fc69 except V11-17, which is open |
 | V11.4 series chooser: full suite | two shards run at once, `python -m pytest -q -p no:cacheprovider -n 2 --dist worksteal <half of tests/>` | tree of 871e8e9a without its last test (the monitoring screen test) | 1,376 + 1,307 = 2,683 passed, 0 failed, 5 skipped (the PostgreSQL files) |
 | V11.4 series chooser: PostgreSQL files and ruff | each file on a newly created empty `shoir_test` database in a local disposable server; `ruff check .` | same tree | 3, 1 and 1 passed; ruff clean |
 | V11.4 series chooser: changed files rerun on the committed tree | `pytest -q` on test_series_are_not_pooled, test_platform_calculations, test_safety_and_monitoring_outputs, test_shoir_engine_visualization_contract | 871e8e9a | 234 + 67 + 64 + 2 = 367 passed |

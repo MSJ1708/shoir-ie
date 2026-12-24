@@ -16,13 +16,16 @@ Dated 2026-12-23. All work is on branch `claude/fervent-carson-02vil5`, pushed t
 | cc31fa6 | Plan rules, calculations, exports, search, AI client, lineage, merge fixes (QA-N1 to N8), bounded SQL functions, stable table order | full suite 2,248 passed; PostgreSQL files pass; independent review of this commit under way |
 
 The V11.4 portion of 2026-12-24 is on `claude/friendly-ritchie-2x5tdv`, which contains the branch above. Its rows are V11-01 to
-V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V11-08 and V11-10 to V11-14; 871e8e9a adds the series chooser for forecasts and monitoring (V11-15 narrowed, still open); V11-16 is open.
+V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V11-08 and V11-10 to V11-14; 871e8e9a adds the series chooser and e1f0fc69 corrects it after an independent review that refuted the first records (V11-15 narrowed, still open; V11-17 new); V11-16 is open.
 
 ## Changes customers will see (owner to confirm before release)
 
 - Control charts show limits for each machine, from the moving range, in time order. Limits differ from before.
 - The digital-twin check needs 10 readings of a series before it judges it, and says when it cannot judge.
 - A forecast table that holds several products, sites or assets over the same dates is refused with an explanation.
+- A forecast table with an unrecognised text column whose values take turns in time (rigs A and B on alternate days) is refused unless the user chooses one value or sets the column aside. A text column that follows from the date (a season) or is free text is not refused.
+- The forecasting studio asks which column names the series and which one to forecast, names the series in the result and its download, removes a forecast when its inputs change, and takes an imported table.
+- A table of machines with one reading each gives "Insufficient data" for each machine, where it used to compare the machines with one another.
 
 - Saved workbooks with NPV, CAPEX_NPV, CPK or OEE formulas, `-x^2`, `a^b^c`, and AVERAGE, COUNT or MIN over blanks now evaluate differently.
 - Maintenance scores stay blank until limits are entered; Cp/Cpk and Pp/Ppk are named correctly; IRR is omitted when the signs change several times; footprint, FMEA, MRP and currency tables refuse blanks.
