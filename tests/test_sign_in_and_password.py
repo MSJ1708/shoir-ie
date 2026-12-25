@@ -203,3 +203,42 @@ def test_an_approval_keeps_the_customer_email(edge, monkeypatch, tmp_path):
         email, expiry = conn.execute("SELECT email, ticket_expiry FROM enterprise_users WHERE username='new-customer'").fetchone()
     assert email == "new@example.test" and expiry.startswith("20")
     assert "is active, but the email was not sent" in " ".join(item.value for item in at.warning)
+
+
+# --- the owner account ---------------------------------------------------------------
+
+@pytest.mark.parametrize("role, opens", [("Enterprise Admin", True), ("", False), (None, False), ("User", False)])
+def test_only_the_role_from_the_account_service_opens_the_admin_panel(edge, monkeypatch, role, opens):
+    """A missing role was looked up in a row that the app writes itself, which always says administrator."""
+    def service(action, payload=None):
+        answer = edge(action, payload)
+        return {**answer, "role": role} if action == "login" else answer
+
+    monkeypatch.setattr(store, "_edge_call", service)
+    at = sign_in(open_app(), "sho")
+    # What the sign-in stores for a missing role is its own matter; here it is truly missing.
+    if not role:
+        at.session_state["user_role"] = ""
+    at.session_state["_shoir_requested_module"] = "Admin Panel"
+    at.session_state["shoir_shell_section"] = "ADMIN"
+    at.run()
+    text = " ".join(item.value for item in [*at.subheader, *at.title, *at.header, *at.markdown])
+    assert ("Registered Enterprise Users" in text) is opens
+
+
+def test_the_shared_file_holds_no_administrator_password_or_address(edge, monkeypatch, tmp_path):
+    monkeypatch.setenv("SHOIR_ADMIN_PASSWORD", "synthetic-owner-password")
+    open_app()
+    with sqlite3.connect(tmp_path / "enterprise_full_workspace.db") as conn:
+        rows = conn.execute("SELECT role, password_hash, email FROM enterprise_users WHERE username='sho'").fetchall()
+        assert rows == [("Enterprise Admin", None, None)]
+        assert conn.execute("SELECT COUNT(*) FROM users WHERE username='sho'").fetchone() == (0,)
+
+
+def test_the_support_address_is_the_only_mailbox_in_the_public_source():
+    import re
+    source = (ROOT / "app.py").read_text(encoding="utf-8")
+    support = re.search(r'^SUPPORT_EMAIL = "([^"]+)"', source, re.M).group(1)
+    for path in [*ROOT.glob("*.py"), *ROOT.glob("pages/*.py"), *ROOT.glob("scripts/*.py"), *ROOT.glob("supabase/**/*.*")]:
+        found = set(re.findall(r"[\w.+-]+@(?:gmail|outlook|hotmail|yahoo|icloud)\.com", path.read_text(encoding="utf-8")))
+        assert found <= {support}, path.name

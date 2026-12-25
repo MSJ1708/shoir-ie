@@ -462,9 +462,6 @@ def init_db():
             )
         """)
 
-        # Password hash is optional on first boot. Never synthesize a default credential.
-        admin_pass_hash = None
-
         # Auto-migrate missing columns safely if updating an existing database
         migrations = [
             ("tier", "TEXT DEFAULT 'Starter Tier'"),
@@ -608,58 +605,15 @@ def init_db():
             )
         """)
 
-        # 10. Seed Admin User 'sho' profile row
-        # SECURITY FIX: the admin password used to be hardcoded directly in
-        # this file as plain text (and hashed here with a bare, unsalted
-        # SHA-256 - fast to brute-force by design, not meant for passwords).
-        # It now reads from Streamlit secrets first. Add this to your
-        # .streamlit/secrets.toml (same file your email credentials already
-        # live in):
-        #   [admin]
-        #   password value should come from the configured secret provider.
-         # If no secret provider is configured, an existing admin password hash
-         # is preserved; the application never embeds a plaintext fallback.
-        # IMPORTANT: since that password has been sitting in plain text in
-        # this file, if this project has ever been pushed to git (even a
-        # private repo) or shared anywhere, treat it as compromised and
-        # change it via secrets.toml.
-        try:
-            admin_password = str(st.secrets["admin"]["password"])
-        except Exception:
-            admin_password = os.environ.get("SHOIR_ADMIN_PASSWORD", "").strip()
-
-        if admin_password:
-            admin_pass_hash = hash_password(admin_password)
-            cursor.execute("""
-                INSERT OR IGNORE INTO enterprise_users
-                (username, password_hash, role, tier, email, trial_expires, affiliate_code, ticket_expiry)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, ("sho", admin_pass_hash, "Enterprise Admin", "Enterprise Plus Tier ($399)",
-                  "mohsuhailji@gmail.com", "2030-01-01T00:00:00", "SHR-ADMIN01", "2030-01-01T00:00:00"))
-            cursor.execute("""
-                UPDATE enterprise_users
-                SET password_hash=?, role=?, tier=?, email=?
-                WHERE LOWER(username)='sho'
-            """, (admin_pass_hash, "Enterprise Admin", "Enterprise Plus Tier ($399)", "mohsuhailji@gmail.com"))
-        else:
-            # Preserve an existing admin credential; only seed metadata for a
-            # first-run account when one does not already exist.
-            existing_admin = cursor.execute(
-                "SELECT password_hash FROM enterprise_users WHERE LOWER(username)='sho' LIMIT 1"
-            ).fetchone()
-            if existing_admin and existing_admin[0]:
-                admin_pass_hash = existing_admin[0]
-            cursor.execute("""
-                INSERT OR IGNORE INTO enterprise_users
-                (username, role, tier, email, trial_expires, affiliate_code, ticket_expiry)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, ("sho", "Enterprise Admin", "Enterprise Plus Tier ($399)",
-                  "mohsuhailji@gmail.com", "2030-01-01T00:00:00", "SHR-ADMIN01", "2030-01-01T00:00:00"))
-            cursor.execute("""
-                UPDATE enterprise_users
-                SET role=?, tier=?, email=?
-                WHERE LOWER(username)='sho'
-            """, ("Enterprise Admin", "Enterprise Plus Tier ($399)", "mohsuhailji@gmail.com"))
+        # 10. Profile row of the owner account 'sho'. The account service decides who signs in and which role they get.
+        # No password and no address belongs here: this file is public and nothing reads them from this table.
+        cursor.execute("""
+            INSERT OR IGNORE INTO enterprise_users (username, role, tier, trial_expires, affiliate_code, ticket_expiry)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, ("sho", "Enterprise Admin", "Enterprise Plus Tier ($399)", "2030-01-01T00:00:00", "SHR-ADMIN01",
+              "2030-01-01T00:00:00"))
+        cursor.execute("UPDATE enterprise_users SET role=?, tier=? WHERE LOWER(username)='sho'",
+                       ("Enterprise Admin", "Enterprise Plus Tier ($399)"))
 
         # Rotate legacy discount-looking referral codes to neutral attribution
         # codes. This changes no payment/subscription records and promises no reward.
@@ -668,16 +622,6 @@ def init_db():
                SET affiliate_code = 'SHR-' || upper(hex(randomblob(6)))
              WHERE affiliate_code LIKE 'AFF-%'
         """)
-
-        # Never recreate/delete accounts on app startup.
-        cursor.execute("SELECT 1 FROM users WHERE LOWER(username)='sho' LIMIT 1")
-        if cursor.fetchone() is None and admin_pass_hash:
-            cursor.execute("""
-                INSERT INTO users
-                (username,password,role,tier,email,created_at,subscription_expires_at)
-                VALUES (?,?,?,?,?,?,?)
-            """, ("sho", admin_pass_hash, "admin", "Enterprise Plus Tier ($399)",
-                  "shoirtheagent@gmail.com", "2020-01-01T00:00:00", "2030-01-01T00:00:00"))
 
         conn.commit()
 
@@ -692,22 +636,6 @@ def hash_password(password, salt=None):
         salt = os.urandom(16).hex()
     pwd_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 200_000).hex()
     return f"{salt}${pwd_hash}"
-
-def verify_password(stored, provided):
-    """Checks a password against a stored value. Understands the new
-    salted-hash format ('salt$hash') and also accepts the old plain-text
-    format so any account created before this update - including sho's -
-    keeps working without anyone needing to reset a password. Returns
-    (is_valid, needs_upgrade) - needs_upgrade is True for a legacy
-    plaintext row that just matched, so the caller can transparently
-    re-hash it."""
-    if not stored or not provided:
-        return False, False
-    if "$" in stored:
-        salt, _ = stored.split("$", 1)
-        return (hash_password(provided, salt) == stored), False
-    # Legacy plaintext row from before hashing was added
-    return (stored == provided), (stored == provided)
 
 def _sign_in_key(username):
     # Failures count for one account from one address. Counted for the account alone, anyone could lock its owner out.
@@ -2555,21 +2483,11 @@ tier_val = st.session_state.user_tier
 _current_username = str(st.session_state.get("current_user", "")).strip()
 _current_role = str(st.session_state.get("user_role", "")).strip()
 # Admin access requires both the canonical admin identity and an admin role.
-# A stale tier, module selector, or username alone cannot expose administration.
+# A stale tier, module selector, or username alone cannot expose administration, and a missing role is no role.
 is_admin = (
     _current_username.casefold() == "sho"
     and _current_role.casefold() in {"enterprise admin", "administrator", "admin"}
 )
-if _current_username.casefold() == "sho" and not _current_role:
-    try:
-        with sqlite3.connect("enterprise_full_workspace.db") as _admin_probe:
-            _role_row = _admin_probe.execute(
-                "SELECT role FROM enterprise_users WHERE LOWER(username)=? LIMIT 1",
-                ("sho",),
-            ).fetchone()
-        is_admin = bool(_role_row and str(_role_row[0] or "").casefold() in {"enterprise admin", "administrator", "admin"})
-    except Exception:
-        is_admin = False
 
 
 tier1_features = ["MILP Solvers", "Inventory Playback", "Core IE Tools", "Subscriptions", "Persistence", "Facility Layout & Warehousing", "Enterprise Integration & Collaboration", "Engineering Validation Center", "Excel Data Cleaning & Import", "Industrial Workbook", "AI Copilot", "Venture Studio"]
