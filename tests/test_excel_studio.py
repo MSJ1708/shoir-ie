@@ -158,4 +158,6 @@ def test_a_column_without_any_entry_does_not_stop_the_import(empty):
     from shoir_excel_studio import process_uploaded_workbook
     file = ("Machine;Remark;Hours\n" + "".join(f"M{i};{empty};{i}\n" for i in range(1, 21))).encode()
     table = next(iter(process_uploaded_workbook(file, "t.csv")["cleaned_sheets"].values()))
-    assert table.iloc[:, -1].tolist() == list(range(1, 21))
+    assert table["Hours"].tolist() == list(range(1, 21))
+    assert table["Machine"].tolist() == [f"M{i}" for i in range(1, 21)]
+    assert table["Remark"].isna().all(), "kept, as an empty column"

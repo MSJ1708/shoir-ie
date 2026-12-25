@@ -164,7 +164,7 @@ def test_a_blank_studio_keeps_the_label_of_the_sample():
 
 
 def test_the_sample_is_not_copied_into_a_tools_own_tables():
-    from shoir_first_steps import SAMPLE_SOURCE
+    from shoir_first_steps import SAMPLE_SOURCE, sample_table
     from shoir_module_parity import _store_copy, parity_keys
 
     module = "Industrial Sustainability & LCA"
@@ -175,9 +175,9 @@ def test_the_sample_is_not_copied_into_a_tools_own_tables():
 
     from industrial_platform import MODULE_TABLE_KEYS
     target = MODULE_TABLE_KEYS[module][0]
-    for source, blocked in ((f"Shared Data Hub · {SAMPLE_SOURCE}", True), ("mine.csv", False)):
+    own = pd.DataFrame({"Demand": [1.0, 2.0]})
+    for source, table, blocked in ((f"Shared Data Hub · {SAMPLE_SOURCE}", own, True), ("mine.csv", sample_table(), True), ("mine.csv", own, False)):
         at = AppTest.from_function(page, default_timeout=60)
-        table = pd.DataFrame({"Demand": [1.0, 2.0]})
         state = {}
         import streamlit as st
         st.session_state.clear()

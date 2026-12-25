@@ -204,3 +204,15 @@ def test_a_number_cell_does_not_say_how_the_texts_beside_it_are_written():
     table, audit = clean_dataset(pd.DataFrame({"Hours": ["1,5", "2,5", "3,5"], "Amount": pd.Series(amounts, dtype=object)}))
     assert [str(v) for v in table["Amount"]] == ["12.5", "300", "1,250"]
     assert any("Amount" in step.get("rule", "") and "two ways" in step["rule"] for step in audit)
+
+
+@pytest.mark.parametrize("entries", [["- 001", "- 002", "- 003"], ["- 1", "- 2", "- 3"], ["+ 966501234567", "+ 966501234568", "+ 966501234569"]])
+def test_codes_lists_and_phone_numbers_with_a_sign_and_a_space_stay_text(entries):
+    from research_statistics import coerce_numeric_columns
+    from shoir_160 import clean_dataset
+    from shoir_excel_studio import process_uploaded_workbook
+    file = ("Machine;Ref\n" + "".join(f"M;{entry}\n" for entry in entries)).encode()
+    studio = next(iter(process_uploaded_workbook(file, "t.csv")["cleaned_sheets"].values()))["Ref"]
+    table = pd.DataFrame({"Ref": entries})
+    for read in (studio, clean_dataset(table)[0]["Ref"], coerce_numeric_columns(table)["Ref"]):
+        assert read.tolist() == entries

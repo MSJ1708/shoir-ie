@@ -89,7 +89,7 @@ def plain_numbers(values: pd.Series, style: str | None = None) -> pd.Series:
     ``style`` comes from ``comma_styles``. Without it, the column is read as if it were the whole file.
     """
     style = style or comma_styles(values.to_frame())[0]
-    everything = values.astype("string").str.strip().str.replace(r"^([-+])\s+(?=[\d.])", r"\1", regex=True)  # - 1,5 is -1.5.
+    everything = values.astype("string").str.strip().str.replace(r"^([-+])\s+(?=[\d.,]*[.,]\d)", r"\1", regex=True)  # - 1,5 is -1.5. - 001 can be a code, - 1 a list.
     text = everything.where(values.map(lambda v: isinstance(v, str)).astype(bool))
     if style == DECIMAL:
         fits = _fits(text, _DECIMAL_COMMA) | _fits(text, _POINT_GROUPED)

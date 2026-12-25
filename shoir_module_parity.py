@@ -739,7 +739,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     if native_targets and not df.empty:
         st.markdown("### 🔄 Native Module Input Bridge")
         st.caption("Apply the validated parity dataset to compatible native module inputs. This is schema-aware and never overwrites unrelated tables.")
-        invented = SAMPLE_SOURCE in str((st.session_state.get(keys["meta"]) or {}).get("source", ""))
+        invented = SAMPLE_SOURCE in str((st.session_state.get(keys["meta"]) or {}).get("source", "")) or is_sample(df)
         if invented:
             st.caption("Sample data stays here, because the tool's own tables cannot show that its numbers are invented.")
         if st.button("🔗 Apply parity data to compatible native inputs", disabled=invented, use_container_width=True, key=f"module_parity_apply_native_{token}"):
