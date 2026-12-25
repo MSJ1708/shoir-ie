@@ -55,6 +55,7 @@ from research_experiment_engine import apply_evidence_conflict
 from industrial_excellence_hub import render_platform_excellence_hub
 from workspace_persistence import ensure_workspace_state_db, save_user_workspace
 from shoir_data_export import render_data_export
+from shoir_data_import import render_data_import
 from workspace_recovery import (
     StatusRibbon,
     render_earlier_versions,
@@ -8133,6 +8134,7 @@ if current_view == "Edit Account":
 
     render_earlier_versions()
     render_data_export()
+    render_data_import()
 
 elif current_view == "Become an affiliate":
     st.header("🤝 Referral Program — Beta")

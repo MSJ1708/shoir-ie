@@ -49,7 +49,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 90974211 | Screens that need only the tables of a file no longer wait for the finished workbook (V11-55) |
 | 76ed1b52 | Draft implementation method with a rehearsal on made-up data, and questions for entering another country (V11A-12.19, 6.5, 11.3) |
 | 2db76ad8 | The notes of the nineteenth review: one decimal no longer hides numbers of people, more complete answers are recognised, clearer server errors |
-| the code commit after 2db76ad8 | The twentieth review: the rehearsal really goes back after a wrong save; fewer answers are called complete without proof |
+| c0c41f4c | The twentieth review: the rehearsal really goes back after a wrong save; fewer answers are called complete without proof |
+| the code commit after c0c41f4c | A customer can bring tables and settings back from their own export, and undo it; approvals, logs and records are not taken from a file |
 
 ## Changes customers will see (owner to confirm before release)
 

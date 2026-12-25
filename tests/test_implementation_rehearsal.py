@@ -15,6 +15,7 @@ import pytest
 import shoir_data_dictionary as dictionary
 from shoir_data_export import build_export, check_export
 from shoir_excel_studio import import_notes, process_uploaded_workbook
+from shoir_data_import import bring_back, open_export
 from shoir_records import acting_for, connect_records
 from workspace_persistence import load_user_workspace, save_user_workspace
 
@@ -81,14 +82,14 @@ def test_the_rehearsal_from_first_file_to_exit(tmp_path, monkeypatch):
     assert load_user_workspace("customer-a", overwritten, db)
     missing, report = dictionary.pack_report(dictionary.to_canonical(overwritten["week_table"], PACK)[0], PACK)
     assert missing == ["defect_qty"] and report["Value"].isna().all()
-    # The table is brought back from the export, by importing its file and saving again.
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
-        saved_file = archive.read(next(item["path"] for item in manifest["files"] if item.get("item") == "week_table"))
-    brought_back, _ = imported(saved_file)
-    assert save_user_workspace("customer-a", {**overwritten, "week_table": brought_back}, db)
+    # The customer picks the table in their own export, and saves again.
+    values, _, _ = open_export(content)
+    bring_back(overwritten, values, ["week_table"])
+    assert save_user_workspace("customer-a", overwritten, db)
     final: dict = {}
     assert load_user_workspace("customer-a", final, db)
-    assert len(final["week_table"]) == 3 and defect_rate(dictionary.to_canonical(final["week_table"], PACK)[0]) == pytest.approx(6.0)
+    pd.testing.assert_frame_equal(final["week_table"], week_1)
+    assert defect_rate(dictionary.to_canonical(final["week_table"], PACK)[0]) == pytest.approx(6.0)
 
     # Stage 17, benefits: 15 defects in 500 units is 3 %, so 3 points less. Only this data says so, not a promise.
     assert 6.0 - defect_rate(dictionary.to_canonical(imported(AFTER)[0], PACK)[0]) == pytest.approx(3.0)

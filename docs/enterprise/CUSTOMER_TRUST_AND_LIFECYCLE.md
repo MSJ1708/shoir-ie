@@ -93,8 +93,9 @@ list of worries with an owner. **Use is measured by** how many named users finis
 **Rehearsal:** `tests/test_implementation_rehearsal.py` runs the software part of stages 6, 9, 11, 12, 15, 17 and 18 with a made-up customer and a local
 file. It does not rehearse people, contracts, training, the acceptance test by users (13), sign-in, the account service or connectors.
 
-**The way back** is slow: a save replaces the one before it, and the app cannot load an export as a whole. Take the full export (Edit Account >
-Your data) before every go-live. Each table is then imported again from its CSV file; settings are typed in again by hand.
+**The way back.** A save replaces the one before it, so take the full export (Edit Account > Your data) before every go-live. The same page
+takes that file again: the customer picks the tables and settings to bring back, can undo it, and saves. Records, logs, histories and
+approvals are not taken from a file, because anyone can edit a file. What the file could not hold is imported from its CSV files.
 
 ## Entering another country (Annex 6.5, 11.2 and 11.3)
 
