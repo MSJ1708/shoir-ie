@@ -1,6 +1,6 @@
 # Operations, incident and recovery runbook (proposal)
 
-Dated 2026-12-23. This is a proposal for the owner. **It describes no measured service level.** No monitoring, alerting, backup or restore drill exists in the repository, and no recovery point or time was measured, so none is stated.
+Dated 2026-12-23. This is a proposal for the owner. **It describes no measured service level.** No monitoring or alerting exists. A restore drill exists for a disposable server (below). No recovery point or time was measured for the live project, so none is stated.
 
 ## Service level objectives
 
@@ -16,6 +16,8 @@ None are set. Before promising any to customers (which needs the owner's approva
 6. **Review:** add a test that fails without the fix, record it in the gap register.
 
 ## Backup and restore
+
+- **Drill:** `tests/test_restore_drill_postgres.py` backs up the account database with `pg_dump`, loses it, restores it and compares every row, access rule and restored workspace. On 2026-12-25 it passed on PostgreSQL 16 with 60 synthetic accounts (backup 0.17 s, restore and check 0.25 s). Work saved after the backup is lost: the time between backups is the recovery point. These times say nothing about the live project.
 
 - **Supabase:** the owner should confirm whether point-in-time recovery is on for the project and test a restore into a disposable project. Not done here (no access, and no change to settings without approval).
 - **Customer records:** rebuilt from each customer's last saved workspace at their next sign-in. If the workspace itself is lost, the records are lost.

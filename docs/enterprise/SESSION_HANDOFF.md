@@ -9,15 +9,17 @@
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.
-- **Not done:** the 8 requirements that are NOT_STARTED and the 76 that are PARTIAL in `PROMPT_REQUIREMENTS_TRACEABILITY.csv`;
-  ARC-05 (the rest), ARC-08. Overall completion must not be claimed.
+- **Not done:** every row that is not IMPLEMENTED or PROCESS_RULE in `PROMPT_REQUIREMENTS_TRACEABILITY.csv`; ARC-08. Overall completion must not be claimed.
 - **Needs the owner:** merging, deployment, production migrations, the edge function (SEC-15/20/23/35/36/37/41, R2-16), SEC-33,
   ARC-07, QA-N7, MOD-20, R2-14, and a change to the AutoMode plugin.
-- **Controlling text not at hand:** the V11.4 master prompt and annex are not in the repository. Until they are attached again,
-  requirements are worked from the traceability register.
-- **AutoMode:** the main session was served by the configured model from 16:17 to 17:03, by a smaller model from 17:49 to 20:56 and by the configured model
-  again from 20:57 (UTC), from the session transcript. Nothing was changed in the plugin; the cause of the return is not known. See
-  MODEL_ROUTING_AND_AUTOMODE_EVIDENCE.md.
+- **Controlling documents (version V11.4, both complete copies, attached on 2026-12-25; not in this public repository):**
+  `SHOIR-IE_V11.4_Execution_Optimised_Master_Prompt_1.md`, 35,529 bytes, sha256
+  `f352674c99757fd061703e25e31436d2ed3a24fc182ad8fd794338f66722eb37`; `SHOIR-IE_V11.4_Detailed_Requirements_Annex_1.md`, 409,021
+  bytes, sha256 `7447ccc77fa78b4b7c9955ac497e17f0ced3662ec18cfbbfc794bac8b5660536`. The Master Prompt controls; the Annex is a
+  library. Requirement ids: V11M = Master Prompt, V11A to V11F = Annex parts A to F.
+- **Reconciliation:** the register had no row for Annex parts A, D, E and F, so the earlier totals (112, 76, 8) were not proof of
+  coverage. It now has one row for each section (282 rows), with place, tests, limits and review state. A row that repeats another names it in `also_in`.
+- **AutoMode:** see the update at the top of MODEL_ROUTING_AND_AUTOMODE_EVIDENCE.md. Do not call routing verified.
 
 ## Latest: V11.4, second portion (2026-12-24)
 

@@ -1,5 +1,20 @@
 # Model, effort and AutoMode evidence
 
+## Update 2026-12-25: what the routing records show
+
+Read from AutoMode's own record file for this session (572 lines). No extra model call was made.
+
+| Question | Finding |
+|---|---|
+| Did AutoMode ever change the model by itself? | **Yes, for a limited time.** From 17:49 to 20:52 UTC on 24 December, 386 main-session requests were configured as Opus 5.6, sent as Sonnet 5.5 and answered by Sonnet 5.5. The answering model is reported with the response, so this is evidence of routing, not only of a setting. |
+| Did it change the effort? | **Asked for, not proven.** It asked for medium (2), high (367) and max (17). The answer does not report the effort that was used, so only the request is known. |
+| Did it follow its own floor for critical work? | No. It rated security and persistence work as critical and still sent it to Sonnet 5.5 at high effort. |
+| Did it raise the effort of helper agents? | No. For 62 helper requests the wish was high or xhigh, and medium was sent (`effortApplied` false). |
+| Is it routing now? | **No evidence that it is.** The file has no line after 20:52 UTC on 24 December. Since 20:57 the session record shows Opus 5.6 at medium effort, which is the session's own setting. That configured and last served model are equal does not prove routing. |
+
+Status: **automatic model routing was observed once and is not active now; automatic effort routing is not verified.** Nothing in
+the plugin, ECC or the billing settings was changed. Critical work stays on the session's own model.
+
 Scope: the browser cloud session `session_0124YZ6ZcDN7f7u6p68Gj2e7`, read on 23 December 2026. Source of each fact is
 named. Nothing here is estimated; where the session does not show a value, it says so.
 

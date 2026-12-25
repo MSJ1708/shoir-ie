@@ -23,7 +23,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from shoir_table_checks import duplicated_rows
 from shoir_app_calculations import oee_from_rates
-from shoir_lineage import activate_dataset
+from shoir_lineage import activate_dataset, release
 from shoir_records import connect_records, connect_shared
 from industrial_experience import (
     render_experience_shell, render_blank_module_studio, create_decision,
@@ -797,6 +797,23 @@ def save_experiment(name: str, module: str, scenarios: list, results: dict, user
         c.commit()
     return eid
 
+REPORT_COLUMNS, _REPORT_CELL_CHARACTERS = 8, 200
+
+def _report_parts(label: Any, df: pd.DataFrame, limit: int) -> list[tuple[str, pd.DataFrame]]:
+    """A table in parts that fit on a page, each with a heading that says which rows and columns are missing from it."""
+    shown=df.head(limit); total=len(df.columns); parts=[]
+    for first in range(0,max(1,total),REPORT_COLUMNS):
+        notes=[]
+        if len(df)>limit: notes.append(f"first {limit:,} of {len(df):,} rows")
+        if total>REPORT_COLUMNS: notes.append(f"columns {first+1} to {min(total,first+REPORT_COLUMNS)} of {total}")
+        cells=shown.iloc[:,first:first+REPORT_COLUMNS].astype(object)
+        cells=cells.where(cells.notna(),"").map(lambda value: text if len(text:=str(value))<=_REPORT_CELL_CHARACTERS else text[:_REPORT_CELL_CHARACTERS]+"…")
+        parts.append((f"{label} ({', '.join(notes)})" if notes else str(label),cells))
+    return parts
+
+def _report_source() -> str:
+    return f"Made {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC with Shoir-IE release {release()}. Not certified or approved by a person."
+
 def export_pdf(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: Sequence[Tuple[str,Any]]=()) -> bytes:
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
@@ -804,12 +821,14 @@ def export_pdf(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: S
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.lib.units import inch
     out=io.BytesIO(); doc=SimpleDocTemplate(out,pagesize=landscape(A4)); styles=getSampleStyleSheet()
-    story=[Paragraph(html.escape(str(title or ""), quote=False),styles["Title"]),Spacer(1,8)]
+    small=styles["BodyText"].clone("ReportCell",fontSize=7,leading=8.5,wordWrap="CJK"); head=small.clone("ReportHead",textColor=colors.white)
+    text=lambda value,style: Paragraph(html.escape(str(value), quote=False),style)
+    story=[text(title or "",styles["Title"]),text(_report_source(),styles["Normal"]),Spacer(1,8)]
     for label,df in tables:
-        safe=df.head(30).fillna("").astype(str)
-        story.append(Paragraph(html.escape(str(label), quote=False),styles["Heading2"]))
-        if len(safe.columns):
-            t=Table([list(safe.columns)]+safe.values.tolist(),repeatRows=1); t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1E3A8A")),("TEXTCOLOR",(0,0),(-1,0),colors.white),("GRID",(0,0),(-1,-1),.25,colors.grey),("FONTSIZE",(0,0),(-1,-1),7)])); story += [t,Spacer(1,8)]
+        for heading,part in _report_parts(label,df,30):
+            story.append(text(heading,styles["Heading2"]))
+            if len(part.columns):
+                t=Table([[text(c,head) for c in part.columns]]+[[text(v,small) for v in row] for row in part.values.tolist()],colWidths=[doc.width/len(part.columns)]*len(part.columns),repeatRows=1); t.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,0),colors.HexColor("#1E3A8A")),("GRID",(0,0),(-1,-1),.25,colors.grey),("VALIGN",(0,0),(-1,-1),"TOP")])); story += [t,Spacer(1,8)]
     for label,fig in figures:
         safe_label=html.escape(str(label), quote=False)
         try:
@@ -826,14 +845,14 @@ def export_pdf(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: S
 
 def export_pptx(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: Sequence[Tuple[str,Any]]=()) -> bytes:
     from pptx import Presentation
-    from pptx.util import Inches
-    prs=Presentation(); cover=prs.slides.add_slide(prs.slide_layouts[0]); cover.shapes.title.text=str(title or "Shoir-IE Report"); cover.placeholders[1].text="Shoir-IE Industrial Decision Platform"
+    from pptx.util import Inches, Pt
+    prs=Presentation(); cover=prs.slides.add_slide(prs.slide_layouts[0]); cover.shapes.title.text=str(title or "Shoir-IE Report"); cover.placeholders[1].text="Shoir-IE Industrial Decision Platform\n"+_report_source()
     for label,fig in figures:
         safe_label=str(label or "Chart")[:180]
         try:
             png=fig.to_image(format="png",width=1600,height=900,scale=2)
             s=prs.slides.add_slide(prs.slide_layouts[5]); s.shapes.title.text=safe_label
-            s.shapes.add_picture(io.BytesIO(png),Inches(.4),Inches(1.1),width=Inches(12.5))
+            s.shapes.add_picture(io.BytesIO(png),Inches(.4),Inches(1.3),width=prs.slide_width-Inches(.8))
         except Exception:
             # A missing chart image should not silently vanish from a delivered deck.
             s=prs.slides.add_slide(prs.slide_layouts[5]); s.shapes.title.text=safe_label
@@ -843,11 +862,14 @@ def export_pptx(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: 
                 "Retry with chart-rendering support enabled, and include the related data table for a traceable result."
             )
     for label,df in tables:
-        d=df.head(15).fillna("").astype(str); s=prs.slides.add_slide(prs.slide_layouts[5]); s.shapes.title.text=str(label)
-        rows=max(1,len(d)+1); cols=max(1,len(d.columns)); table=s.shapes.add_table(rows,cols,Inches(.25),Inches(1.1),Inches(12.8),Inches(5.6)).table
-        for j,col in enumerate(d.columns): table.cell(0,j).text=str(col)
-        for i,row in enumerate(d.itertuples(index=False),1):
-            for j,val in enumerate(row): table.cell(i,j).text=str(val)
+        for heading,d in _report_parts(label,df,15):
+            s=prs.slides.add_slide(prs.slide_layouts[5]); s.shapes.title.text=heading
+            if not len(d.columns): continue
+            table=s.shapes.add_table(len(d)+1,len(d.columns),Inches(.25),Inches(1.1),prs.slide_width-Inches(.5),prs.slide_height-Inches(1.4)).table
+            for i,row in enumerate([list(d.columns)]+d.values.tolist()):
+                for j,val in enumerate(row):
+                    table.cell(i,j).text=str(val)
+                    for paragraph in table.cell(i,j).text_frame.paragraphs: paragraph.font.size=Pt(10)
     b=io.BytesIO(); prs.save(b); return b.getvalue()
 
 def _normalize_render_export_args(figures, tier, username):

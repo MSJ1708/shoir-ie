@@ -1,20 +1,31 @@
 # API, ERP, MES and industrial interoperability readiness
 
-Dated 2026-12-23. **Assessment only.** No connector, API or write-back was built, and no vendor system, sandbox or industrial endpoint was contacted. Nothing here is a claim that an integration works.
+Updated 2026-12-25 at e244fdc9. No vendor system, vendor sandbox or industrial endpoint was ever contacted. **No connector is above C2, so none may be called connected or ready for production.**
 
-## What exists
+## Levels
 
-- A connector profile screen and `test_connector_profile` that checks an endpoint address, with the safety rules in `shoir_connector_guard.py`: HTTPS only, address pinned to the one that was checked, internal and hosting-network ranges refused, secrets released only to named owners and approved hosts. MQTT connection tests use the checked address; OPC UA is read only and its library is not installed.
-- An API page that shows command examples. It sends no request and says so on screen.
-- File import and export (Excel, CSV). Exports neutralise spreadsheet formulas.
+C0 named only. C1 written with its safety rules. C2 tested against a stand-in. C3 tested in the provider's own test environment. C4 accepted in a customer's live environment. The app shows the level in the connection wizard (`CONNECTOR_EVIDENCE` in `shoir_enterprise_layer.py`).
 
-## What does not exist
+| Transport | Level | Evidence | Needed for the next level |
+|---|---|---|---|
+| REST, HTTPS | C2 | `test_shoir_rest_connector.py`, `test_connector_tenant_isolation.py`: replaced network, pinned address, redirects, size and time limits | A sandbox account from the owner |
+| SQL (PostgreSQL, read-only) | C2 | `test_sql_connector_postgres.py` on a disposable server: bounded sample, a deleting function is refused, a slow query is stopped | A customer-like test database with TLS |
+| OData | C1 | Uses the REST code; no OData paging or metadata test | A stand-in service with OData answers |
+| MQTT | C1 | Address rules and refusal are tested; no message was exchanged | A disposable broker |
+| OPC UA | C1 | Read-only code; its library is not installed | The library (new dependency, needs approval) and a simulator |
+| JDBC | C0 | A name in the list | A decision to build or remove it |
 
-- A public or customer API, API keys, rate limits, versioned contracts or webhooks.
-- ERP or MES read or write connectors; vendor sandboxes were not available.
-- Write-back to any external system (not attempted and not authorised).
-- Idempotency, retry or reconciliation for external calls.
+SAP, Oracle, WMS, MES and ERP are names for a profile. There is no vendor-specific contract for any of them.
 
-## If the owner wants this next
+## Safety rules that hold for all
 
-Order: (1) a read-only export API with per-account keys stored hashed, using the edge function pattern; (2) one ERP or MES read connector against a vendor sandbox the owner supplies; (3) only then, write-back with approval and an audit entry. Each step needs approval for any paid service.
+HTTPS or TLS only; the address that was checked is the one that is used; internal and hosting networks are refused; secrets are released only to named owners and approved hosts; a sample has a row and time limit. Nothing writes to an external system, and write-back is not authorised.
+
+## Missing
+
+- Idempotency keys, reconciliation and a common conformance suite for all connectors. Scheduled reads retry, with a limit.
+- A public API, API keys, rate limits, versioned contracts and webhooks.
+
+## Next, if the owner wants it
+
+(1) A sandbox for one ERP or MES that a real customer uses, to reach C3 read-only. (2) A read-only export API with hashed keys per account. (3) Write-back only after a separate risk review and approval.
