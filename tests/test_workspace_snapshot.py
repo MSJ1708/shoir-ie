@@ -272,6 +272,30 @@ def test_buttons_are_recognised_in_the_running_app():
     assert saved["include_scrap"] is True and "approve_order" not in saved and "editor" not in saved
 
 
+def test_a_cleared_field_does_not_make_buttons_part_of_the_workspace():
+    """Streamlit forgets the kind of a widget whose value was cleared. All buttons were then saved, and restoring one is an error."""
+    from streamlit.testing.v1 import AppTest
+
+    def app():
+        import streamlit as st
+
+        import workspace_snapshot
+
+        # Before the widgets are drawn, as at a save at the top of a page.
+        st.session_state["text"] = workspace_snapshot.build_snapshot(
+            st.session_state, workspace_snapshot.is_identity_key, 10**6)[0]
+        st.button("Approve", key="approve_order")
+        st.number_input("Hours", value=None, key="hours")
+        st.file_uploader("Receipt", key="receipt")
+
+    at = AppTest.from_function(app).run()
+    at.number_input(key="hours").set_value(7.0).run()
+    at.number_input(key="hours").set_value(None).run()
+    saved = json.loads(at.session_state["text"])
+    assert saved["hours"] is None
+    assert "approve_order" not in saved and "receipt" not in saved
+
+
 def test_an_earlier_version_stays_when_leaving_out_a_large_value_is_enough():
     earlier = snapshot.keep_aside({"records:mes_events": "x" * 100}, snapshot.EARLIER_PREFIX)
     text, too_large, *_ = snapshot.build_snapshot({"big": "y" * 5000, "small": "z"}, snapshot.is_identity_key, 1200, earlier)

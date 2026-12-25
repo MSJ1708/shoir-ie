@@ -130,10 +130,10 @@ def pressed_widget_keys(session_state: Any) -> set[str]:
         pressed = set()
         for widget_id, key in dict(state._key_id_mapper.id_key_mapping).items():
             details = metadata.get(widget_id)
-            if details is not None and (
-                "trigger" in details.value_type
-                or details.value_type in {"file_uploader_state_value", "chat_input_value"}
-            ):
+            # Streamlit forgets the kind of a widget that the user cleared. That must not hide the buttons beside it.
+            kind = str(getattr(details, "value_type", None) or "")
+            owner = type(getattr(getattr(details, "deserializer", None), "__self__", None)).__name__
+            if "trigger" in kind or kind in {"file_uploader_state_value", "chat_input_value"} or (not kind and owner == "FileUploaderSerde"):
                 pressed.add(str(key))
         return pressed
     except Exception:

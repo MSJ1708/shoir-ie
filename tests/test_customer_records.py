@@ -267,6 +267,16 @@ def test_viewing_a_page_again_saves_nothing(edge, module):
     assert sum(action == "workspace_save" for action, _ in edge.calls) == before
 
 
+def test_buttons_are_never_part_of_the_saved_workspace(edge):
+    """An upload box without a kind once hid every button, and Streamlit refuses to open a page with a restored button."""
+    open_module(sign_in("tenant-a"), "MILP Solvers")
+    saved = edge.state("tenant-a")
+    assert not [key for key in saved if key.startswith(("FormSubmitter:", "explore_open_target_", "kt_export"))]
+    edge.stored["tenant-a"] = (json.dumps({**saved, "FormSubmitter:active_subscription_renewal_form-Request renewal review": False}),
+                               edge.stored["tenant-a"][1])
+    sign_in("tenant-a")  # Asserts that the page opens without an error.
+
+
 def test_records_a_release_cannot_read_are_kept(edge):
     at = sign_in("tenant-a")
     add_records("tenant-a", "Plan")

@@ -51,7 +51,9 @@ from workspace_snapshot import (
     earlier_item,
     earlier_names,
     is_identity_key,
+    is_widget_event,
     keep_aside,
+    pressed_widget_keys,
     read_snapshot,
     reopen_kept,
 )
@@ -136,6 +138,7 @@ _PREFIX_EXCLUDE = (
     "upgrade_uploader_",
     # Never hydrate Streamlit button state; the global command Open button is transient.
     "global_command_open_",
+    "FormSubmitter:",
     "sx_save_",
     "sx_open_",
     "sx_job_",
@@ -304,9 +307,10 @@ def _series_content_signature(series: pd.Series) -> str:
 def _workspace_change_signature(session_state: MutableMapping[str, Any]) -> str:
     """Stable content signature that detects in-place mutation of mutable state."""
     parts: list[str] = []
+    pressed = pressed_widget_keys(session_state)
     for key, value in session_state.items():
         key = str(key)
-        if _excluded(key):
+        if _excluded(key) or key in pressed or is_widget_event(value):  # None of these is saved, so none of them is a change.
             continue
         if isinstance(value, pd.DataFrame):
             parts.append(f"DF|{key}|{_dataframe_content_signature(value)}")
