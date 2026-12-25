@@ -57,6 +57,63 @@ A draft for the owner. No customer has been contacted, and no price is proposed.
 - **Before the first pilot:** deploy the reviewed version, confirm a backup of the live service, approve terms and a data processing agreement, name a support contact.
 - **Owner decides:** price, contract, customers, support hours.
 
+## Implementation method (Annex 12.19)
+
+A draft. No customer has been through it. "Lead" is the person who delivers; today that can only be the owner of Shoir-IE, so delivery
+without the founder is **not** possible yet. "Customer" always means a named person. A stage starts when the one before it is approved.
+
+| # | Stage | Needs | Gives | Does it | Approves it | Done when |
+|---|---|---|---|---|---|---|
+| 1 | Qualification | One real problem | One-page problem statement | Lead | Customer sponsor | Both agree that the app can help, or stop here |
+| 2 | Baseline | Data of the present way of working | The measure, its value and how it was measured | Process owner | Sponsor | A second person gets the same value |
+| 3 | People and decisions | Organisation chart | Who decides, uses, supplies data, runs IT | Lead | Sponsor | Every role below has a name |
+| 4 | Present systems and data | Access to a sample | List of files, systems and owners | Data owner | IT owner | Each needed field has a source |
+| 5 | Way of running it | Stages 1 and 4 | The hosted app, or a stop | Lead | IT owner | The limits in "Procurement answers" are accepted in writing |
+| 6 | Data mapping | A sample file | Column mapping, units, industry pack | Lead | Process owner | No required field is missing |
+| 7 | Security, privacy, purchasing | The procurement answers | Signed terms, list of personal data | Lead | Customer legal and IT | No open question. Needs a lawyer on both sides |
+| 8 | Plan and changes | Stages 1 to 7 | Dates, owners, how a change is agreed | Lead | Sponsor | Written down and accepted |
+| 9 | Data check and trial import | A full copy of the data | Cleaned table, list of repeats and gaps | Data owner | Process owner | Every notice of the import is decided |
+| 10 | Accounts | List of users | One account each, right plan | Lead | IT owner | Each user signed in. No organisation, role or site rights exist in the app |
+| 11 | Set-up | Mapping from stage 6 | Working tables and saved workspace | Lead | Process owner | It is there again after signing in anew |
+| 12 | Check of the calculation | An example worked out by hand | Comparison | Customer engineer | Process owner | The results agree, or the difference is explained |
+| 13 | Acceptance test | Agreed list of tasks | Signed list | Users | Sponsor | Each task done by a user, not by the lead |
+| 14 | Training | Stage 13 | Who can do what | Lead | Process owner | Each user does one task alone |
+| 15 | Rehearsal and go-live | Export of the present state | Go or no-go | Lead | **Sponsor, in writing** | The way back was tried and took a known time |
+| 16 | Close support | Named contact | List of faults | Lead | Process owner | Two weeks without a serious fault |
+| 17 | Benefits | Same measure as stage 2 | Before and after | Process owner | Sponsor | Same method, same kind of period, other causes named |
+| 18 | Go on, extend or leave | Stage 17 | Decision | Sponsor | Sponsor | If leaving: the full export is checked and deletion is agreed |
+
+**No go-live** without the sponsor's written yes, a signed stage 13, a tried way back and a named person who runs it afterwards.
+**Go back** when saved work is lost, another customer's data appears, or a checked result is wrong.
+
+**People to name:** sponsor, process owner, engineering champion, IT and security owner, data owner, purchasing or legal, user groups.
+**Change plan:** what changes for each group and when they hear it, one task-based training for each role, a weekly question to users, and a
+list of worries with an owner. **Use is measured by** how many named users finished the agreed task in the week; the app has no such report.
+
+**Rehearsal:** `tests/test_implementation_rehearsal.py` runs stages 9, 11, 12, 13, 15 and 17 and the exit with a made-up customer. It does
+not rehearse people, contracts, training, accounts or connectors.
+
+## Entering another country (Annex 6.5, 11.2 and 11.3)
+
+The same questions for each country, answered one country at a time. Compliance in one country says nothing about another. The Saudi list in
+`docs/LEGAL_RISK_REGISTER.md` is the first use of the legal rows and is itself open.
+
+| Question | Evidence that counts | Stops entry when |
+|---|---|---|
+| Do industrial customers want it? | Talks or signed interest from three organisations there | None |
+| How do they buy? | A real purchasing form or tender | It asks for a certificate we lack |
+| Privacy, transfer abroad, where data must be kept | The law, read by a local lawyer | Data must stay in the country and the host cannot do that |
+| Cybersecurity and rules of the sector | The framework and whether it binds this customer | It binds, and there is no assessment |
+| Contract, buyer protection, intellectual property | A local lawyer's review of the terms | Not reviewed |
+| Tax and invoices | A local adviser | Registration is needed and missing |
+| Language and accessibility | What customers and the law ask for | A language is required and no qualified person checked it |
+| Support | Hours and a named person | Nobody can answer in their working day |
+| Competitors | Products they use now, with a source | Not a stop, but it sets the price and the offer |
+| Cost of running it | Hosting, support, adviser fees | More than the expected income |
+
+Result for each country: enter, wait or no, with the date and the names of those who answered. **No country is recommended now, and no order
+of the Gulf states is given, because none of these questions has customer evidence.** The owner decides.
+
 ## Procurement answers (Annex 12.24)
 
 | Question | Answer that the evidence supports |

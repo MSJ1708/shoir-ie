@@ -46,7 +46,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 9f321b6e | Fixes after the seventeenth review: what is kept of an address, proof of completeness, references that can be found |
 | e13afd52 | Excel import takes half the time; five replaced copies of the import function removed (ARC-05); no false phone numbers (V11-55, V11-60) |
 | 447efd35 | Fixes after the eighteenth review: an address that lost a part is marked and never used again; an answer is complete only when every field in it is understood (V11-47, V11-58) |
-| the code commit after 2b89b15d | Screens that need only the tables of a file no longer wait for the finished workbook (V11-55) |
+| 90974211 | Screens that need only the tables of a file no longer wait for the finished workbook (V11-55) |
+| the commit after 90974211 | Draft implementation method with a rehearsal on made-up data, and questions for entering another country (V11A-12.19, 6.5, 11.3) |
 
 ## Changes customers will see (owner to confirm before release)
 
