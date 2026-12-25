@@ -8,9 +8,9 @@ C0 named only. C1 written with its safety rules. C2 tested against a stand-in. C
 
 | Transport | Level | Evidence | Needed for the next level |
 |---|---|---|---|
-| REST, HTTPS | C2 | `test_shoir_rest_connector.py`, `test_connector_tenant_isolation.py`: replaced network, pinned address, redirects, size and time limits | A sandbox account from the owner |
+| REST, HTTPS | C2 | `test_connector_stand_in_server.py`: a real HTTPS server on this machine with its own certificate, paging header, redirect, failure, wrong name and unknown issuer. `test_shoir_rest_connector.py`, `test_connector_tenant_isolation.py`: replaced network, pinned address, redirects, size and time limits | A sandbox account from the owner |
 | SQL (PostgreSQL, read-only) | C2 | `test_sql_connector_postgres.py` on a disposable server: bounded sample, a deleting function is refused, a slow query is stopped | A customer-like test database with TLS |
-| OData | C1 | Uses the REST code; no OData paging or metadata test | A stand-in service with OData answers |
+| OData | C2 | The same server with OData answers, with and without a next page. Later pages are not read and `$metadata` is not used | A sandbox account from the owner |
 | MQTT | C1 | Address rules and refusal are tested; no message was exchanged | A disposable broker |
 | OPC UA | C1 | Read-only code; its library is not installed | The library (new dependency, needs approval) and a simulator |
 | JDBC | C0 | A name in the list | A decision to build or remove it |

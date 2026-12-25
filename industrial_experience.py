@@ -3740,7 +3740,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                                 st.plotly_chart(fig, use_container_width=True)
                         except Exception:
                             pass
-                    st.dataframe(outcome_df[["outcome_id","implementation_status","lesson","verified_at","created_at"]].head(20), use_container_width=True, hide_index=True)
+                    show_first(outcome_df[["outcome_id","implementation_status","lesson","verified_at","created_at"]], 20, use_container_width=True, hide_index=True)
 
     with tabs[4]:
         st.download_button(

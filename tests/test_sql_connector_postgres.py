@@ -6,7 +6,7 @@ test_connector_tenant_isolation.py. A local server is a stand-in for a customer'
 from __future__ import annotations
 
 import os
-from urllib.parse import urlparse
+from disposable_postgres import checked_parts
 
 import pytest
 
@@ -20,8 +20,7 @@ pytestmark = pytest.mark.skipif(not URL, reason="needs a disposable PostgreSQL i
 
 @pytest.fixture
 def orders(monkeypatch, tmp_path):
-    parsed = urlparse(URL)
-    assert parsed.hostname in {"localhost", "127.0.0.1", "::1"} and parsed.path == "/shoir_test", "only a disposable server"
+    checked_parts(URL)
     monkeypatch.chdir(tmp_path)
     real = guard.postgres_connect_arguments
     monkeypatch.setattr(guard, "postgres_connect_arguments", lambda dsn, **options: {

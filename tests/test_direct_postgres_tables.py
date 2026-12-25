@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import os
-from urllib.parse import urlparse
+from disposable_postgres import checked_parts
 
 import pytest
 
@@ -20,8 +20,7 @@ TABLES = (
 
 @pytest.fixture
 def database(monkeypatch):
-    parsed = urlparse(DATABASE_URL)
-    assert parsed.hostname in {"localhost", "127.0.0.1", "::1"} and parsed.path == "/shoir_test", "not a disposable database"
+    checked_parts(DATABASE_URL)
     admin = store.psycopg2.connect(DATABASE_URL, connect_timeout=5)
     admin.autocommit = True
     # A schema of its own, so that other database tests are not disturbed.

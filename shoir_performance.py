@@ -161,12 +161,11 @@ def cached_bytes_sha256(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def quick_readiness(df: pd.DataFrame, sample_rows: int = 5000) -> dict[str, Any]:
-    """Fast, explicitly sampled readiness telemetry for interactive UI surfaces."""
+def quick_readiness(df: pd.DataFrame) -> dict[str, Any]:
+    """Readiness of the whole table. A sample cannot see rows that repeat, so it gave another figure than other screens."""
     if not isinstance(df, pd.DataFrame):
         return {"rows": 0, "columns": 0, "missing_cells": 0, "duplicate_rows": 0, "score": 0.0, "ready": False, "approximate": True}
-    sample = sample_preview(df, sample_rows)
-    quality = table_quality(sample)
+    quality = table_quality(df)
     return {
         "rows": len(df),
         "columns": quality["columns"],
@@ -175,8 +174,8 @@ def quick_readiness(df: pd.DataFrame, sample_rows: int = 5000) -> dict[str, Any]
         "duplicate_columns": quality["duplicate_columns"],
         "score": round(quality["score"], 1),
         "ready": quality["duplicate_columns"] == 0 and quality["score"] >= 85.0,
-        "approximate": len(sample) < len(df),
-        "sample_rows": len(sample),
+        "approximate": False,
+        "sample_rows": len(df),
     }
 
 

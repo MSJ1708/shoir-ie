@@ -458,10 +458,9 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
             with _db() as conn:
                 conn.execute("INSERT INTO unified_dataset_runs(study_id,source_name,rows,columns,quality,readiness_json,created_at) VALUES(?,?,?,?,?,?,?)", (st.session_state["unified_study_id"], st.session_state.get("unified_source", "session"), len(data), len(data.columns), ready["score"], json.dumps(ready, default=str), _now()))
                 conn.commit()
-        d1, d2, d3 = st.columns(3)
+        d1, d2 = st.columns(2)
         d1.metric("Data checks passed", f'{ready["passed"]} of {ready["total"]}')
-        d2.metric("Checks passed", f'{ready["passed"]}/{ready["total"]}')
-        d3.metric("Rows", f'{len(data):,}')
+        d2.metric("Rows", f'{len(data):,}')
         checks_df = pd.DataFrame(ready["checks"])
         checks_df["Status"] = checks_df["status"].map(lambda x: "✓ PASS" if x else "⚠ REVIEW")
         st.dataframe(checks_df[["name", "Status", "detail"]].rename(columns={"name":"Check","detail":"Details"}), use_container_width=True, hide_index=True)

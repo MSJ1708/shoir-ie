@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from disposable_postgres import checked_parts
 
 import pandas as pd
 import pytest
@@ -39,8 +39,7 @@ ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 
 
 def url(database: str) -> str:
-    parsed = urlparse(URL)
-    assert parsed.hostname in {"localhost", "127.0.0.1", "::1"} and parsed.path == "/shoir_test", "only a disposable server"
+    parsed = checked_parts(URL)
     return parsed._replace(path=f"/{database}").geturl()
 
 

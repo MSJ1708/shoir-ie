@@ -2464,7 +2464,7 @@ def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
             if indicator is None and not series.empty:
                 for label, regex in rules:
                     hits = int(series.map(lambda v: bool(regex.fullmatch(v))).astype(bool).sum())
-                    if hits >= max(2, int(len(series) * 0.10)):
+                    if hits >= min(100, max(2, int(len(series) * 0.10))):  # 100 people count, also in a long column.
                         indicator = label
                         match_count = hits
                         break
@@ -4639,7 +4639,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                             converted, changed = _excel_convert_unit_values(active[field], source_unit, target)
                             preview = active.copy(deep=True)
                             preview[field] = converted
-                            st.dataframe(pd.DataFrame({"Before": active[field].head(20), "After": preview[field].head(20)}), use_container_width=True, hide_index=True)
+                            show_first(pd.DataFrame({"Before": active[field], "After": preview[field]}), 20, use_container_width=True, hide_index=True)
                             if st.button("Apply unit conversion", key="excel_studio_apply_unit", type="primary"):
                                 if chosen_key in result.get("table_datasets", {}):
                                     result["table_datasets"][chosen_key] = preview

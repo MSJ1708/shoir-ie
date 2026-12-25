@@ -4006,14 +4006,14 @@ elif selected_module == "Advanced Regression Analysis":
     st.markdown("Fit ordinary least squares, ridge, lasso and polynomial regression. OLS and polynomial models come with tests, confidence intervals, VIF, residual plots and LaTeX or CSV export. The starting table is sample data.")
 
     # Initialize Session State Data for Regression
-    if "reg_dataset" not in st.session_state:
+    if "regression_dataset" not in st.session_state:
         np.random.seed(42)
         n = 150
         x1 = np.random.uniform(10, 100, n)
         x2 = np.random.uniform(5, 50, n)
         noise = np.random.normal(0, 5, n)
         y = 3.5 * x1 - 2.1 * x2 + 45.0 + noise
-        st.session_state.reg_dataset = pd.DataFrame({
+        st.session_state.regression_dataset = pd.DataFrame({
             "Throughput_Y": y,
             "Machine_Load_X1": x1,
             "Operator_Hours_X2": x2,
@@ -4040,7 +4040,7 @@ elif selected_module == "Advanced Regression Analysis":
             if uploaded_reg_file and st.session_state.get("reg_loaded_file") != uploaded_reg_file.file_id:
                 st.session_state.reg_loaded_file = uploaded_reg_file.file_id
                 try:
-                    st.session_state.reg_dataset = pd.read_csv(uploaded_reg_file) if uploaded_reg_file.name.lower().endswith('.csv') else pd.read_excel(uploaded_reg_file)
+                    st.session_state.regression_dataset = pd.read_csv(uploaded_reg_file) if uploaded_reg_file.name.lower().endswith('.csv') else pd.read_excel(uploaded_reg_file)
                 except Exception as exc:
                     st.error(f"This file could not be read as a table: {exc}")
                 else:
@@ -4048,11 +4048,11 @@ elif selected_module == "Advanced Regression Analysis":
                     st.rerun()
         with col_up2:
             if st.button("🔄 Reset Regression Dataset"):
-                del st.session_state.reg_dataset
+                del st.session_state.regression_dataset
                 st.rerun()
 
-        st.session_state.reg_dataset = keeping_editor(
-            st.session_state.reg_dataset,
+        st.session_state.regression_dataset = keeping_editor(
+            st.session_state.regression_dataset,
             num_rows="dynamic",
             use_container_width=True,
             key="reg_data_editor"
@@ -4060,7 +4060,7 @@ elif selected_module == "Advanced Regression Analysis":
 
     with tab_fe:
         st.markdown("**Interactive Feature Transformation & Interaction Builder**")
-        df_reg = st.session_state.reg_dataset
+        df_reg = st.session_state.regression_dataset
         numeric_cols = df_reg.select_dtypes(include=np.number).columns.tolist()
 
         col_f1, col_f2 = st.columns(2)
@@ -4096,7 +4096,7 @@ elif selected_module == "Advanced Regression Analysis":
 
     with tab_model:
         st.markdown("**Econometric Model Specification Suite**")
-        df_model = st.session_state.reg_dataset
+        df_model = st.session_state.regression_dataset
         num_cols_m = df_model.select_dtypes(include=np.number).columns.tolist()
 
         col_m1, col_m2 = st.columns(2)
@@ -4742,7 +4742,7 @@ if selected_module == "Statistical Hypothesis Testing":
             )
 
         with st.expander("Preview cleaned data", expanded=False):
-            st.dataframe(df.head(25), use_container_width=True)
+            show_first(df, 25, use_container_width=True)
 
         st.markdown("---")
         st.subheader("⚙️ Test Configuration & Parameters")

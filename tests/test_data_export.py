@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import zipfile
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -124,3 +125,66 @@ def test_the_customer_can_make_the_file_on_the_account_page(edge):  # noqa: F811
     assert owner == "tenant-a" and check_export(content) == []
     assert "tables/downtime_table.csv" in [entry["path"] for entry in manifest["files"]]
     assert _READY not in edge.state("tenant-a"), "the file itself is not saved with the workspace"
+
+
+def test_what_is_not_in_the_file_is_named(folder):
+    table = pd.DataFrame({"x": [1]})
+    _, manifest = build_export("tenant-a", session(trial_runs=table, regression_dataset=table, **{store.RESTORE_FAILED: True}))
+    items = [entry["item"] for entry in manifest["left_out"]]
+    assert sorted(items) == ["Your saved workspace", "trial_runs"] and len(items) == len(set(items))
+    assert "tables/regression_dataset.csv" in [entry["path"] for entry in manifest["files"]]
+
+
+def test_the_regression_table_is_saved_with_the_workspace():
+    source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
+    assert "reg_dataset" not in source and not store._excluded("regression_dataset")
+
+
+def test_a_column_that_can_hold_passwords_is_pointed_out(folder):
+    _, manifest = build_export("tenant-a", session(machines=pd.DataFrame({"Machine": ["M1"], "API key": ["made-up"]})))
+    assert manifest["may_hold_secrets"] == ["machines: API key"]
+    assert "the app itself uses" in " ".join(manifest["never_included"])
+
+
+def test_long_texts_and_records_count_towards_the_limit(folder):
+    long_text = pd.DataFrame({"note": ["x" * 20_000] * 100})
+    with acting_for("tenant-a"), connect_records() as conn:
+        conn.execute("CREATE TABLE big_notes(note TEXT)")
+        conn.executemany("INSERT INTO big_notes VALUES(?)", [("y" * 20_000,)] * 100)
+    content, manifest = build_export("tenant-a", session(notes_table=long_text), max_bytes=1_000_000)
+    assert {"notes_table", "big_notes"} <= {entry["item"] for entry in manifest["left_out"]}
+    assert sum(entry["bytes"] for entry in manifest["files"]) <= 1_010_000 and check_export(content) == []
+
+
+def test_a_table_that_is_only_in_the_csv_file_is_named_once(folder):
+    content, manifest = build_export("tenant-a", session(big_table=pd.DataFrame({"x": range(20_000)})), max_bytes=220_000)
+    assert "tables/big_table.csv" in opened(content)[0].namelist()
+    assert [entry for entry in manifest["left_out"]] == [{"item": "big_table", "reason": "Too large for workspace.json. It is in the file as a CSV file."}]
+
+
+def test_the_page_never_offers_a_file_of_another_account():
+    from streamlit.testing.v1 import AppTest
+
+    def page():
+        import streamlit as st
+        import shoir_data_export as export
+
+        st.session_state["current_user"] = "tenant-b"
+        st.session_state[export._READY] = ("tenant-a", b"zip", {"files": [], "left_out": [], "may_hold_secrets": [], "never_included": [], "created_at": "2026-01-01T00:00"})
+        export.render_data_export()
+
+    at = AppTest.from_function(page).run()
+    assert not at.exception and not at.get("download_button")
+
+
+def test_a_table_written_in_parts_is_the_same_as_in_one_piece():
+    from shoir_data_export import _csv_bytes
+    from shoir_safe_export import safe_csv
+
+    rows = 45_001
+    table = pd.DataFrame({"a": [number / 3 for number in range(rows)], "b": ["=x", None, "y"] * (rows // 3) + ["z"], "c": [1.0, None, 3.0] * (rows // 3) + [4.0]})
+    dated = table.assign(d=pd.to_datetime(["2026-01-01 00:00"] * (rows - 1) + ["2026-01-02 10:30"]))
+    for frame in (table, table.iloc[::2], dated, table.iloc[:0], pd.DataFrame()):
+        assert _csv_bytes(frame, 10**9) == safe_csv(frame, index=not isinstance(frame.index, pd.RangeIndex)).encode()
+    with pytest.raises(MemoryError):
+        _csv_bytes(table, 1000)

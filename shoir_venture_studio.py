@@ -21,6 +21,7 @@ from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
+from shoir_table_view import show_first
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -1258,7 +1259,7 @@ def _render_demo(owner:str)->None:
         st.dataframe(data["clean"],use_container_width=True,hide_index=True); st.success("Synthetic clean/activated dataset prepared.")
     with tabs[2]:
         st.markdown("**Inputs | Data | Calculations | KPIs | Simulation | Optimization | Scenarios | Decisions | Dashboard**")
-        st.dataframe(data["clean"].head(12),use_container_width=True,hide_index=True)
+        show_first(data["clean"], 12,use_container_width=True,hide_index=True)
     with tabs[3]:
         st.dataframe(data["flow"],use_container_width=True,hide_index=True)
         sankey=go.Figure(go.Sankey(node=dict(label=["Receiving","Machining","Assembly","Pack"]),link=dict(source=[0,1,2],target=[1,2,3],value=data["flow"]["Flow units / day"].tolist())))

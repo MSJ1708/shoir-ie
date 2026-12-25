@@ -30,9 +30,9 @@ _ACCOUNT_FIELDS = {"username": "current_user", "email": "user_email", "plan": "u
                    "subscription_ends": "subscription_expires_at"}
 NEVER_INCLUDED = (
     "Your password. It is stored only as a hash and cannot be read back.",
-    "Sign-in sessions, tokens and connector secrets.",
+    "Sign-in sessions, and the tokens and secrets that the app itself uses.",
     "The original files you uploaded. The app keeps the tables it read from them, not the files.",
-    "Payment receipts and subscription requests. Ask the administrator for these.",
+    "Payment receipts, subscription requests, your activity log, team members and referrals. Ask the administrator for these.",
 )
 _README = """Your Shoir-IE data
 ==================
@@ -45,8 +45,33 @@ account.json     Your account details as this session knows them.
 manifest.json    Every file with its size, rows and SHA-256, and what is not in this export.
 
 In the CSV files, text that a spreadsheet would run as a formula starts with an apostrophe. workspace.json has the
-unchanged text. All times are UTC.
+unchanged text, and also tables that are inside other values. All times are UTC.
+
+Your own tables are included as they are. If you typed or loaded a password into one of them, it is in this file.
+Keep the file in a safe place.
 """
+
+
+_TOO_LARGE = "Larger than the export limit. Download it from its own module."
+
+
+def _text_length(frame: pd.DataFrame) -> int:
+    """The characters in the text columns. Their memory size counts only a pointer for each cell."""
+    return sum(int(frame.iloc[:, place].astype(str).str.len().sum()) for place, dtype in enumerate(frame.dtypes) if dtype.kind == "O")
+
+
+def _csv_bytes(frame: pd.DataFrame, limit: int) -> bytes:
+    """The table as CSV. Raises ``MemoryError`` as soon as it is longer than ``limit``, not after all of it was written."""
+    index = not isinstance(frame.index, pd.RangeIndex)
+    # How pandas writes a date depends on all dates in the column, so a table with dates is written in one piece.
+    dated = any(dtype.kind in "mM" or isinstance(dtype, (pd.DatetimeTZDtype, pd.CategoricalDtype)) for dtype in [*frame.dtypes, frame.index.dtype])
+    step, parts, size = len(frame) if dated else 20_000, [], 0
+    for first in range(0, max(1, len(frame)), max(1, step)):
+        parts.append(safe_csv(frame.iloc[first:first + max(1, step)], index=index, header=first == 0).encode("utf-8", errors="replace"))
+        size += len(parts[-1])
+        if size > limit:
+            raise MemoryError
+    return b"".join(parts)
 
 
 def _file_name(folder: str, name: str, taken: set[str]) -> str:
@@ -75,76 +100,100 @@ def _tables(session_state: MutableMapping[str, Any]) -> list[tuple[str, pd.DataF
     return found
 
 
+def _not_saved_tables(session_state: MutableMapping[str, Any]) -> list[str]:
+    """Tables under a name that the app keeps for itself, such as "payment_...". They can hold another person's data."""
+    return [str(key) for key, value in session_state.items()
+            if isinstance(value, pd.DataFrame) and store._excluded(str(key)) and not str(key).startswith("_")]
+
+
 def build_export(username: str, session_state: MutableMapping[str, Any], max_bytes: int = MAX_BYTES) -> tuple[bytes, dict[str, Any]]:
     """Return ``(zip_bytes, manifest)`` for one account. Raises ``ValueError`` when no account is signed in."""
     if not username or username == "Guest Visitor" or username != session_state.get("current_user"):
         raise ValueError("Sign in to export your data.")
-    records, records_too_large = export_records(username)
-    stored = {SNAPSHOT_PREFIX + table: item for table, item in records.items()}
-    kept = session_state.get(store.UNREAD_ITEMS) or {}
-    workspace, too_large, unsupported, secret = build_snapshot(session_state, store._excluded, max_bytes, {**stored, **kept})
-
-    left_out = [{"item": key, "reason": reason} for reason, keys in (
-        ("Larger than the export limit. Download it from its own module.", [*too_large, *records_too_large]),
-        ("A kind of value that cannot be written to a file.", unsupported),
-        ("Its name suggests a password or key.", secret),
-    ) for key in keys]
-    files: list[tuple[str, bytes, dict[str, Any]]] = []
+    left_out: dict[str, str] = {}
+    files: list[dict[str, Any]] = []
+    look_at: list[str] = []
     taken: set[str] = set()
-    used = len(workspace.encode("utf-8"))
-
-    def add_table(folder: str, name: str, frame: pd.DataFrame) -> None:
-        nonlocal used
-        try:
-            # A table that is too large as a file must not take the memory of every other customer.
-            if frame.memory_usage(index=True).sum() > max_bytes - used:
-                raise MemoryError
-            plain = isinstance(frame.index, pd.RangeIndex)
-            content = safe_csv(frame, index=not plain).encode("utf-8", errors="replace")
-        except MemoryError:
-            left_out.append({"item": name, "reason": "Larger than the export limit. Download it from its own module."})
-            return
-        except Exception:
-            left_out.append({"item": name, "reason": "Could not be written as a CSV file. It is in workspace.json."})
-            return
-        used += len(content)
-        path = _file_name(folder, name, taken)
-        files.append((path, content, {"item": name, "rows": len(frame), "columns": frame.shape[1]}))
-
-    for name, frame in _tables(session_state):
-        add_table("tables", name, frame)
-    for table, item in records.items():
-        columns, rows = read_table(item)
-        add_table("records", table, pd.DataFrame(rows, columns=columns, dtype=object))
-    for key in store.earlier_version_names(session_state):
-        try:
-            table, frame, _ = store.open_earlier_version(session_state, key)
-        except ValueError:
-            left_out.append({"item": key, "reason": "An earlier version that is damaged."})
-        else:
-            add_table("earlier_versions", table, frame)
-
-    account = {name: str(session_state.get(key) or "") for name, key in _ACCOUNT_FIELDS.items()}
-    files += [
-        ("workspace.json", workspace.encode("utf-8"), {}),
-        ("account.json", json.dumps(account, ensure_ascii=False, indent=2).encode("utf-8"), {}),
-        ("README.txt", _README.encode("utf-8"), {}),
-    ]
-    manifest = {
-        "format": FORMAT,
-        "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "app_release": release(),
-        "files": [
-            {"path": path, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest(), **details}
-            for path, content, details in files
-        ],
-        "left_out": left_out,
-        "never_included": list(NEVER_INCLUDED),
-    }
     target = io.BytesIO()
+    if session_state.get(store.RESTORE_FAILED):
+        left_out["Your saved workspace"] = "It could not be opened. This file holds only what was on the screen."
+    for key in _not_saved_tables(session_state):
+        left_out[key] = "The app uses names like this for itself and does not save them. Download it from its own module."
+
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        for path, content, _ in files:
+        def write(path: str, content: bytes, **details: Any) -> None:
+            # Each file goes into the archive at once, so that the texts are not all in memory together.
             archive.writestr(path, content)
+            files.append({"path": path, "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest(), **details})
+
+        def room() -> int:
+            return max_bytes - sum(entry["bytes"] for entry in files)
+
+        def add_table(folder: str, name: str, frame: pd.DataFrame) -> None:
+            try:
+                # A table that is too large as a file must not take the memory of every other customer. The length of the
+                # texts counts, not only the columns.
+                if frame.memory_usage(index=True).sum() > room() or _text_length(frame) > room():
+                    raise MemoryError
+                content = _csv_bytes(frame, room())
+            except MemoryError:
+                left_out[name] = _TOO_LARGE
+                return
+            except Exception:
+                left_out[name] = "Could not be written as a CSV file. Look in workspace.json."
+                return
+            write(_file_name(folder, name, taken), content, item=name, rows=len(frame), columns=frame.shape[1])
+            look_at.extend(f"{name}: {column}" for column in frame.columns if is_secret(column, "text"))
+
+        records, records_too_large = export_records(username)
+        stored = {SNAPSHOT_PREFIX + table: item for table, item in records.items()}
+        kept = session_state.get(store.UNREAD_ITEMS) or {}
+        # A table becomes about twice as long as text. One that cannot fit is not turned into text first and then dropped.
+        long = [str(key) for key, value in session_state.items() if isinstance(value, pd.DataFrame) and not store._excluded(str(key))
+                and 2 * (int(value.memory_usage(index=True).sum()) + _text_length(value)) > max_bytes // 2]
+        workspace, too_large, unsupported, secret = build_snapshot(
+            session_state, lambda key: store._excluded(key) or key in long, max_bytes // 2, {**stored, **kept})
+        write("workspace.json", workspace.encode("utf-8"))
+        del workspace
+
+        for name, frame in _tables(session_state):
+            add_table("tables", name, frame)
+        for table, item in records.items():
+            try:
+                columns, rows = read_table(item, room())
+            except ValueError:
+                left_out[table] = "Larger than the export limit, or damaged."
+            else:
+                add_table("records", table, pd.DataFrame(rows, columns=columns, dtype=object))
+        for key in store.earlier_version_names(session_state):
+            try:
+                table, frame, _ = store.open_earlier_version(session_state, key)
+            except ValueError:
+                left_out[key] = "An earlier version that is damaged."
+            else:
+                add_table("earlier_versions", table, frame)
+
+        in_csv = {entry.get("item") for entry in files}
+        for key in (*long, *too_large, *records_too_large):
+            name = str(key).removeprefix(SNAPSHOT_PREFIX)
+            left_out.setdefault(name, "Too large for workspace.json. It is in the file as a CSV file." if name in in_csv else _TOO_LARGE)
+        for key in unsupported:
+            left_out.setdefault(key, "A kind of value that cannot be written to a file.")
+        for key in secret:
+            left_out.setdefault(key, "Its name suggests a password or key.")
+
+        account = {name: str(session_state.get(key) or "") for name, key in _ACCOUNT_FIELDS.items()}
+        write("account.json", json.dumps(account, ensure_ascii=False, indent=2).encode("utf-8"))
+        write("README.txt", _README.encode("utf-8"))
+        manifest = {
+            "format": FORMAT,
+            "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "app_release": release(),
+            "files": files,
+            "left_out": [{"item": key, "reason": reason} for key, reason in left_out.items()],
+            "may_hold_secrets": look_at,
+            "never_included": list(NEVER_INCLUDED),
+        }
         archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
     return target.getvalue(), manifest
 
@@ -191,5 +240,8 @@ def render_data_export() -> None:
     if manifest["left_out"]:
         st.warning("Not in the file:")
         st.dataframe(pd.DataFrame(manifest["left_out"]).rename(columns={"item": "Item", "reason": "Why"}), hide_index=True)
+    if manifest["may_hold_secrets"]:
+        st.warning("These columns are in the file as you entered them, and their names suggest passwords or keys: "
+                   + ", ".join(manifest["may_hold_secrets"][:20]) + ". Keep the file in a safe place.")
     with st.expander("What an export never holds"):
         st.markdown("\n".join(f"- {line}" for line in manifest["never_included"]))

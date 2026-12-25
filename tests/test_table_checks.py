@@ -69,3 +69,11 @@ def test_a_large_table_with_a_repeated_column_name_is_not_ready():
     from shoir_universal_engine import data_readiness
 
     assert quick_readiness(table)["ready"] is False and data_readiness(table)["ready"] is False
+
+
+def test_repeated_rows_count_the_same_in_a_large_table():
+    from shoir_performance import quick_readiness
+    from shoir_universal_engine import data_readiness
+
+    table = pd.DataFrame({"x": [number // 2 for number in range(60_000)]})
+    assert quick_readiness(table)["score"] == data_readiness(table)["score"] == 50.0 and quick_readiness(table)["ready"] is False

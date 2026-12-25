@@ -68,5 +68,24 @@ def test_a_shortened_table_on_the_screen_says_so():
 def test_no_screen_shortens_a_table_by_itself():
     found = [f"{path.name}:{number}" for path in [*ROOT.glob("*.py"), *ROOT.glob("pages/*.py")]
              for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-             if re.search(r"dataframe\(.*\.head\(\d{3,}\)", line)]
+             if re.search(r"dataframe\(.*\.head\(\d+\)", line)]
     assert not found, "Use shoir_table_view.show_first"
+
+
+def test_a_hundred_personal_values_are_reported_in_a_long_column():
+    values = [f"user{number}@example.test" for number in range(5000)] + ["none"] * 60_000
+    assert [row["Estimated matches"] for row in studio._privacy_scan({"S": pd.DataFrame({"Contact": values})})] == [5000]
+    assert studio._privacy_scan({"S": pd.DataFrame({"Contact": values[:5] + ["none"] * 60_000})}) == []
+
+
+def test_no_drift_in_percent_when_the_earlier_mean_is_only_rounding():
+    old, new = pd.DataFrame({"x": [-0.1, 0.1 + 1e-17, -0.3, 0.1, 0.2] * 4}), pd.DataFrame({"x": [1.0, 2.0] * 10})
+    old.iloc[0, 0] += 1e-16
+    assert pd.isna(ops.infer_data_intelligence(new, old).set_index("Column").loc["x", "Drift % vs prior"])
+
+
+def test_named_row_labels_are_in_the_report():
+    import industrial_platform as platform
+
+    frame = pd.DataFrame({"Machine": ["M1", "M2"], "Qty": [1, 2]}).groupby("Machine").sum()
+    assert list(platform._report_parts("T", frame, 30)[0][1].columns) == ["Machine", "Qty"]

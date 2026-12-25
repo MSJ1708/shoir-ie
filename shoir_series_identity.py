@@ -447,8 +447,6 @@ def show_groups(df: pd.DataFrame, columns: Sequence[Any], expanded: bool = False
     with st.expander("Groups that are compared", expanded=expanded):
         groups = preview(df, columns)
         show_first(groups, 100, use_container_width=True, hide_index=True)
-        if len(groups) > 100:
-            st.caption(f"The first 100 of {len(groups):,} groups are shown.")
         for note in choice_notes(df, columns):
             st.caption(note)
 

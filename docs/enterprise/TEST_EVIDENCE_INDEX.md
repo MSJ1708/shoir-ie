@@ -4,6 +4,7 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 full suite | two halves of tests/, `-n 2 --dist worksteal`, clean `git archive` copy | 72c0c9a4 | 3,284 passed, 13 skipped, 0 failed (1,786 and 1,498) |
 | V11.4 full suite | two halves of tests/, `-n 2 --dist worksteal`, clean `git archive` copy | e244fdc9 | 3,207 passed, 12 skipped, 0 failed (1,759 and 1,448) |
 | V11.4 SQL connector and restore drill | each on its own disposable PostgreSQL 16 | a3b378f1; 1e300fac | 4 and 4 passed |
 | V11.4 several people at once | `scripts/local_load_check.py`, 1 to 20 people; a copy with a planted leak | 76053b6b before its commit | no text crossed accounts; the leak was found. Times: FINOPS_AND_PERFORMANCE_REPORT.md |

@@ -17,6 +17,7 @@ from shoir_lineage import activate_dataset, table_fingerprint
 from shoir_records import connect_records
 
 import pandas as pd
+from shoir_table_view import show_first
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
@@ -499,7 +500,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                     if not durable:
                         st.warning("The dataset is active in this session, but durable workspace storage did not confirm the save.")
                     st.rerun()
-                st.dataframe(df.head(18),use_container_width=True,hide_index=True)
+                show_first(df, 18,use_container_width=True,hide_index=True)
                 profile={"rows":len(df),"columns":len(df.columns),"quality_score":0}
                 try:
                     from shoir_enterprise_services import data_intelligence_profile

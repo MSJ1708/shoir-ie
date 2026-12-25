@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from shoir_table_view import show_first
 import streamlit as st
 from shoir_numbers import comma_notes, comma_styles, plain_numbers
 
@@ -637,7 +638,7 @@ def render_tool_file_intake(tool_id: str) -> None:
             f"{len(file_bytes) / 1024:,.1f} KB"
         )
         with st.expander("Preview uploaded data", expanded=True):
-            st.dataframe(frame.head(8), use_container_width=True, hide_index=True)
+            show_first(frame, 8, use_container_width=True, hide_index=True)
             for note in comma_notes(frame, comma_styles(frame)):
                 st.info(note)
             st.caption(f"Showing the first {min(8, len(frame)):,} of {len(frame):,} rows. Imported rows are not yet treated as validated operational evidence.")

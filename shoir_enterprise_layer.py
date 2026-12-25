@@ -1140,7 +1140,7 @@ CONNECTOR_LEVELS = {
 }
 # The level that the tests in this repository prove for each transport. Raise one only with the evidence named in
 # docs/enterprise/API_ERP_MES_READINESS.md. C0 to C2 are never called connected or ready for production.
-CONNECTOR_EVIDENCE = {"REST": "C2", "ODATA": "C1", "HTTPS": "C2", "SQL": "C2", "JDBC": "C0", "MQTT": "C1", "OPC-UA": "C1"}
+CONNECTOR_EVIDENCE = {"REST": "C2", "ODATA": "C2", "HTTPS": "C2", "SQL": "C2", "JDBC": "C0", "MQTT": "C1", "OPC-UA": "C1"}
 _NAMED_PRODUCTS = {"SAP", "ORACLE", "WMS", "MES", "ERP"}
 
 
@@ -1414,26 +1414,85 @@ def _safe_read_sql_query(query: str) -> bool:
     return not bool(re.search(r"\b(insert|update|delete|drop|alter|create|truncate|attach|detach|pragma|vacuum|grant|revoke)\b", normalized))
 
 
-def _records_in(payload: Any) -> tuple[list[Any], bool]:
-    """The records in a JSON answer, and whether the source says that more pages follow."""
+_NEXT_PAGE_KEYS = {
+    "odatanextlink", "next", "nextpage", "nextpagetoken", "nextpageurl", "nexttoken", "nextcursor", "nextrecordsurl", "nextlink",
+    "nexturl", "nextoffset", "hasmore", "hasnext", "hasnextpage", "morerecords", "continuationtoken",
+}
+_TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "totalrecords", "totalresults", "totalelements", "totalitems"}
+_LAST_PAGE_KEYS = {"done", "last", "islast", "islastpage"}
+_WRAPPER_KEYS = _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {
+    "meta", "metadata", "links", "pagination", "paging", "pageinfo", "info", "page", "pages", "totalpages", "pagenumber", "pagesize",
+    "perpage", "limit", "offset", "size", "start", "type", "kind", "etag", "self", "href", "url", "first", "prev", "previous", "cursor",
+    "cursors", "crs", "bbox", "status", "success", "ok", "code", "message", "error", "errors", "warnings", "odatacontext", "odatametadata",
+    "numberofelements", "requestid", "timestamp", "version",
+}
+
+
+def _plain_key(key: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
+    """What an answer says about its own size, also inside "meta" or "pagination". Records are in lists and not read."""
+    marks: dict[str, Any] = {"more": False, "end": False, "totals": []}
+    for key, item in value.items():
+        name = _plain_key(key)
+        if name in _NEXT_PAGE_KEYS:
+            marks["more" if item else "end"] = True
+        elif name in _LAST_PAGE_KEYS and isinstance(item, bool):
+            marks["end" if item else "more"] = True
+        elif name in _TOTAL_KEYS and not isinstance(item, (bool, dict, list)) and re.fullmatch(r"\d+", str(item)):
+            marks["totals"].append((name, int(item)))
+        if isinstance(item, dict) and name not in _NEXT_PAGE_KEYS and depth < 3:
+            inner = _page_marks(item, depth + 1)
+            marks = {"more": marks["more"] or inner["more"], "end": marks["end"] or inner["end"], "totals": marks["totals"] + inner["totals"]}
+    return marks
+
+
+def _record_list(source: dict[str, Any], depth: int = 0) -> list[Any] | None:
+    """The list that holds the records, or None when the object is itself one record."""
+    odata = any(str(key).startswith(("@odata.", "odata.")) for key in source)
+    empty = None
+    for key in ("d", "data", "results", "value", "_embedded"):
+        rows = source.get(key)
+        if isinstance(rows, dict) and depth < 3 and key != "value":
+            rows = _record_list(rows, depth + 1)
+        # "value" is a list in OData. Elsewhere it can be one reading of a sensor, so it counts only when it holds records.
+        if isinstance(rows, list) and (key != "value" or odata or (rows and isinstance(rows[0], dict))):
+            if rows:
+                return rows
+            empty = rows
+    # Any other name, such as "items" or "orders", counts when the rest of the object only describes the answer. An order
+    # with its lines also holds a list, but it is one record.
+    lists = [item for key, item in source.items() if _plain_key(key) not in _WRAPPER_KEYS and isinstance(item, list)]
+    others = [key for key, item in source.items() if _plain_key(key) not in _WRAPPER_KEYS and not isinstance(item, list)]
+    if empty is None and len(lists) == 1 and not others and all(isinstance(row, dict) for row in lists[0]):
+        return lists[0]
+    return empty
+
+
+def _records_in(payload: Any, link_header: str = "") -> tuple[list[Any], bool | None]:
+    """The records in a JSON answer, and whether they are all: yes, no, or None when the source does not say."""
+    linked = bool(re.search(r"rel\s*=\s*[\"']?[^\"';,]*\bnext\b", str(link_header or ""), re.I))
     if isinstance(payload, list):
-        return payload, False
+        return payload, not linked
     if not isinstance(payload, dict):
         raise ValueError("Response body is not JSON object/array data.")
-    inner = payload.get("d")  # OData version 2 wraps everything in "d".
-    if isinstance(inner, list):
-        return inner, False
-    source = inner if isinstance(inner, dict) else payload
-    more = any(source.get(key) for key in ("@odata.nextLink", "odata.nextLink", "__next", "next", "next_page", "nextPageToken", "has_more"))
-    if isinstance(source.get("links"), dict):
-        more = more or bool(source["links"].get("next"))
-    odata = any(str(key).startswith(("@odata.", "odata.")) for key in source)
-    # "value" is a list in OData. Elsewhere it can be one reading of a sensor, so it counts only when it holds records.
-    value = source.get("value")
-    for rows in (source.get("data"), source.get("results"), value if odata or (isinstance(value, list) and value and isinstance(value[0], dict)) else None):
-        if isinstance(rows, list):
-            return rows, more
-    return [source], False
+    rows = _record_list(payload)
+    described = all(_plain_key(key) in _WRAPPER_KEYS for key in payload)  # {"machine": "M1", "errors": 3} is a record.
+    if not rows and (rows is not None or described) and any(payload.get(key) for key in ("error", "errors", "Error")):
+        raise ValueError("The endpoint answered with an error message instead of records.")
+    marks = _page_marks(payload)
+    if rows is None:
+        # One record. Lists of records inside it, or a stated total, can mean a layout that is not known here.
+        nested = any(isinstance(item, list) and item and isinstance(item[0], dict) for item in payload.values())
+        return [payload], None if linked or nested or marks["totals"] else True
+    if linked or marks["more"] or any(total > len(rows) for _, total in marks["totals"]):
+        return rows, False
+    # A plain "count" can be the size of this page. OData must send a link when more rows follow.
+    counted = any(name != "count" and total == len(rows) for name, total in marks["totals"])
+    odata = "d" in payload or any(str(key).startswith(("@odata.", "odata.")) for key in payload)
+    return rows, True if marks["end"] or counted or odata else None
 
 
 def fetch_connector_sample(
@@ -1462,15 +1521,17 @@ def fetch_connector_sample(
             if not 200 <= response.status < 300:
                 raise ValueError(f"The endpoint returned HTTP {response.status}.")
             payload = response.json()
-            rows, more_pages = _records_in(payload)
+            rows, whole = _records_in(payload, getattr(response, "link", ""))
             received, frame = len(rows), pd.json_normalize(rows).head(limit)
             status = "Healthy"
             detail = f"Fetched {len(frame):,} record(s) from the REST endpoint."
             if received > limit:
                 detail += f" The answer held {received:,}; the rest was left out because of the sample limit."
-            if more_pages:
+            if whole is False:
                 detail += " The source has more pages. Only the first page was read."
-            complete = received <= limit and not more_pages
+            elif whole is None:
+                detail += " The source does not say whether these are all its records."
+            complete = received <= limit and whole is True
         except Exception as exc:
             detail = str(exc)[:300] if isinstance(exc, ValueError) else f"The endpoint could not be read ({type(exc).__name__})."
             status = "Offline" if isinstance(exc, connector_guard.CONNECTION_ERRORS) else "Read Error"

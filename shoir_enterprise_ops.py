@@ -726,8 +726,6 @@ def render_connectivity_extension() -> None:
                 frame = sample.get("frame")
                 if isinstance(frame, pd.DataFrame) and not frame.empty:
                     show_first(frame, 100, use_container_width=True, hide_index=True)
-                    if len(frame) > 100:
-                        st.caption(f"Showing the first 100 of {len(frame):,} rows.")
                     st.json(sample.get("schema_mapping", {}))
                     st.session_state["connector_sample_df"] = frame.copy(deep=True)
     if health.empty:
@@ -1208,8 +1206,8 @@ def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = No
             old = pd.to_numeric(previous[col], errors="coerce").dropna()
             new = pd.to_numeric(series, errors="coerce").dropna()
             if len(old) >= 10 and len(new) >= 10 and old.std(ddof=1) > 0 and new.std(ddof=1) > 0:
-                # A change in percent has no meaning when the earlier mean is zero.
-                drift = float((new.mean() - old.mean()) / abs(old.mean()) * 100) if old.mean() else np.nan
+                # A change in percent has no meaning when the earlier mean is zero, or only not zero by rounding.
+                drift = float((new.mean() - old.mean()) / abs(old.mean()) * 100) if abs(old.mean()) > 1e-9 * old.abs().max() else np.nan
         rows.append({
             "Column": name,
             "Type": str(series.dtype),

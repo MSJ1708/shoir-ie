@@ -534,9 +534,9 @@ def _combine(
     return complete
 
 
-def read_table(item: Any) -> tuple[list[str], list[list[Any]]]:
-    """Return the columns and rows of a table in stored form."""
-    columns, rows = _read_rows(_unpack(item))
+def read_table(item: Any, limit: int = _MAX_UNPACKED_BYTES) -> tuple[list[str], list[list[Any]]]:
+    """Return the columns and rows of a table in stored form. Raises ``ValueError`` when it is larger than ``limit`` bytes."""
+    columns, rows = _read_rows(_unpack(item, min(limit, _MAX_UNPACKED_BYTES)))
     return columns, list(rows)
 
 

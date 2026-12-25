@@ -802,6 +802,7 @@ REPORT_COLUMNS, _REPORT_CELL_CHARACTERS = 8, 200
 
 def _report_parts(label: Any, df: pd.DataFrame, limit: int) -> list[tuple[str, pd.DataFrame]]:
     """A table in parts that fit on a page, each with a heading that says which rows and columns are missing from it."""
+    if any(name is not None for name in df.index.names): df=df.reset_index(allow_duplicates=True)  # Named row labels are data.
     shown=df.head(limit); total=len(df.columns); parts=[]
     for first in range(0,max(1,total),REPORT_COLUMNS):
         notes=[]
@@ -1016,7 +1017,7 @@ def render_module_data_exchange(module: str, st, tier: str, username: str) -> No
         if isinstance(imported, pd.DataFrame) and not imported.empty:
             source = st.session_state.get(f"{slug}_import_source", "Imported dataset")
             st.success(f"{source} · {len(imported):,} rows × {len(imported.columns):,} columns staged.")
-            st.dataframe(imported.head(12), use_container_width=True, hide_index=True)
+            show_first(imported, 12, use_container_width=True, hide_index=True)
 
             actions = st.columns(2)
             if target_exists:
@@ -1670,7 +1671,7 @@ def render_module(module: str, tier: str, username: str):
                 st.error(f"Travel analysis failed: {exc}")
         _factory3d_dist_result = _safe_df(st.session_state.get("factory3d_dist_result"))
         if not _factory3d_dist_result.empty:
-            st.dataframe(_factory3d_dist_result.head(50),use_container_width=True)
+            show_first(_factory3d_dist_result, 50,use_container_width=True)
         render_export_bar(module,[("3D Layout",df),("Travel Matrix",st.session_state.get("factory3d_dist_result",pd.DataFrame()))],[("3D Factory",fig)],tier,username)
     elif module=="Industrial Connectivity Hub":
         tabs=st.tabs(["REST / SAP / Oracle / WMS","SQL","MQTT / OPC-UA"])
@@ -1703,6 +1704,8 @@ def render_module(module: str, tier: str, username: str):
             mqtt_topic=st.text_input("MQTT topic","factory/telemetry/#"); opc_url=st.text_input("OPC-UA endpoint","opc.tcp://localhost:4840")
             if st.button("🧪 Validate Connector Settings",use_container_width=True,key="conn_validate"): st.write({"MQTT":mqtt_topic,"OPC-UA":opc_url,"Status":"Configuration accepted; no live connection attempted."})
         render_export_bar(module,[("Connector Profiles",conn_df)],tier,username)
+        from shoir_enterprise_ops import render_connectivity_extension
+        render_connectivity_extension()
     elif module=="Robust & Resilient Optimization":
         st.subheader("🛡️ Robust & Resilient Optimization Studio")
         tabs_r=st.tabs(["🎲 Monte Carlo Risk","🧮 Robust / Stochastic Optimization"])
@@ -1755,7 +1758,7 @@ def render_module(module: str, tier: str, username: str):
                 for name,df in sheets.items():
                     did=register_dataset(name,up.name,df)
                     st.session_state["data_platform_latest_df"] = df.copy(deep=True)
-                    st.subheader(name); st.write(data_quality_report(df)); st.dataframe(df.head(25),use_container_width=True)
+                    st.subheader(name); st.write(data_quality_report(df)); show_first(df, 25,use_container_width=True)
                     st.success(f"Registered dataset {did}")
                 with connect_records("enterprise_full_workspace.db") as c: cat=pd.read_sql("SELECT * FROM platform_datasets ORDER BY created_at DESC",c)
                 st.dataframe(cat,use_container_width=True,hide_index=True)

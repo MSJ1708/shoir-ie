@@ -151,3 +151,39 @@ def test_the_screen_shows_the_pack_measure_and_keeps_it_on_the_next_run():
         assert measures["Value"].tolist() == [90.0]
         at.run()
     assert not at.exception
+
+
+@pytest.mark.parametrize("column", ["Downtime per day", "Downtime by day", "Downtime last day", "Downtime per hour", "Labor hours per day",
+                                    "Downtime each day", "Power mW", "Energy (mWh)", "Energy mWh", "Power (mW)"])
+def test_a_period_or_a_thousandth_is_not_taken_for_the_unit(column):
+    table, mapping = dictionary.to_canonical(pd.DataFrame({column: [2.0]}))
+    assert list(table.columns) == [column], mapping.to_dict("records")
+
+
+def test_mega_units_are_still_converted():
+    for column, expected in (("Energy (MWh)", 2000.0), ("Energy MWh", 2000.0), ("Power (MW)", 2000.0), ("Downtime (h)", 120.0), ("Downtime hours", 120.0)):
+        table, _ = dictionary.to_canonical(pd.DataFrame({column: [2.0]}))
+        assert table.iloc[0, 1] == pytest.approx(expected), column
+
+
+@pytest.mark.parametrize("values", [
+    pd.Series(pd.to_timedelta(["2h", "3h"])), pd.Series(pd.to_datetime(["2026-01-01", "2026-01-02"])), pd.Series([pd.Timedelta("2h"), True], dtype=object),
+    pd.Series([True, False]), pd.Series([float("inf"), float("-inf")]), pd.Series(pd.to_datetime(["2026-01-01", "2026-01-02"], utc=True)),
+])
+def test_values_that_are_not_numbers_become_blank_and_are_counted(values):
+    table, mapping = dictionary.to_canonical(pd.DataFrame({"Downtime (h)": values}))
+    assert table.iloc[:, 1].isna().all() and "2 values could not be read" in mapping["Rule"].iloc[0]
+
+
+def test_a_measure_needs_finite_numbers_and_no_row_with_more_outage_than_time():
+    def measure(pack, **columns):
+        return dictionary.pack_report(pd.DataFrame({dictionary.PREFIX + name: values for name, values in columns.items()}), pack)[1].iloc[0]
+
+    warehouse, utilities = "Warehouse and logistics", "Utilities and energy"
+    endless = measure(warehouse, shipped_qty=[float("inf")], demand_qty=[1.0])
+    dates = pd.to_datetime(["2026-01-01"])
+    for row in (endless, measure(warehouse, shipped_qty=dates, demand_qty=dates)):
+        assert pd.isna(row["Value"]) and row["Reason"]
+    hidden = measure(utilities, downtime=[1800.0, 0.0], period_time=[1440.0, 1440.0])
+    assert pd.isna(hidden["Value"]) and "at least one row" in hidden["Reason"]
+    assert measure(utilities, downtime=[144.0, 0.0], period_time=[1440.0, 1440.0])["Value"] == pytest.approx(95.0)

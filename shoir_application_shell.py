@@ -597,13 +597,13 @@ def render_global_search(
             _render_tool_results(tool_hits[:12], tier, _global_tool_button_key)
         if not dataset_hits.empty:
             st.markdown("**Datasets**")
-            st.dataframe(dataset_hits.head(20), use_container_width=True, hide_index=True)
+            show_first(dataset_hits, 20, use_container_width=True, hide_index=True)
         if not run_hits.empty:
             st.markdown("**Runs**")
-            st.dataframe(run_hits.head(20), use_container_width=True, hide_index=True)
+            show_first(run_hits, 20, use_container_width=True, hide_index=True)
         if not decision_hits.empty:
             st.markdown("**Decisions**")
-            st.dataframe(decision_hits.head(20), use_container_width=True, hide_index=True)
+            show_first(decision_hits, 20, use_container_width=True, hide_index=True)
         if not module_hits and not locked_modules and not tool_hits and not tool_search_error and dataset_hits.empty and run_hits.empty and decision_hits.empty:
             st.info("No matching modules, specialist tools, datasets, runs or decisions were found.")
 
@@ -987,7 +987,7 @@ def render_data_hub(username: str, tier: str) -> None:
             b.metric("Columns", f"{len(active_df.columns):,}")
             c.metric("Readiness", f"{ready['score']:.0f}%")
             d.metric("State", infer_provenance())
-            st.dataframe(active_df.head(12), use_container_width=True, hide_index=True)
+            show_first(active_df, 12, use_container_width=True, hide_index=True)
             if ready["warnings"]:
                 st.caption(" · ".join(ready["warnings"][:2]))
     else:

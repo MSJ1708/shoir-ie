@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from numbers import Number
 from typing import Any, Mapping, Sequence
 
+import numpy as np
 import pandas as pd
 
 DICTIONARY_VERSION = "1.0.0"
@@ -167,6 +169,25 @@ def fields_of(pack: str = "") -> dict[str, Field]:
     return {name: Field(item.entity, item.meaning, item.words + tuple(chosen.words.get(name, ())), item.unit) for name, item in merged.items()}
 
 
+# In "Downtime per day" or "Downtime last day" the day is the period, not the unit of the values.
+_PERIOD_WORDS = {"per", "by", "last", "each", "every", "this", "previous", "next", "a", "an", "of", "in", "for"}
+
+
+def _unit_key(text: str) -> str:
+    """The name under which a written unit is known, or the text itself. mW and mWh are thousandths, not MW and MWh."""
+    return text if re.match(r"m[Ww]", text) and "W" in text else text.lower()
+
+
+def numbers_in(values: pd.Series) -> pd.Series:
+    """The values as finite numbers. Dates, durations and true/false are not numbers and become blank."""
+    if values.dtype.kind in "mMb" or isinstance(values.dtype, (pd.DatetimeTZDtype, pd.PeriodDtype)):
+        return pd.Series(float("nan"), index=values.index)
+    if values.dtype.kind == "O":
+        values = values.map(lambda value: value if isinstance(value, (str, Number)) and not isinstance(value, (bool, np.bool_, np.timedelta64)) else None)
+    found = pd.to_numeric(values, errors="coerce").astype("float64")
+    return found.where(np.isfinite(found))
+
+
 def _written_unit(name: Any) -> tuple[str, str]:
     """The column name without its bracket, and the text in the bracket."""
     found = re.search(r"[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$", str(name))
@@ -177,16 +198,17 @@ def match_column(name: Any, pack: str = "") -> Match:
     """The field a column name points to. The last matching words decide: an "Item Cost" is a cost, not an item."""
     text, bracket = _written_unit(name)
     tokens, fields = _tokens(text), fields_of(pack)
-    unit = "" if bracket == "mW" else bracket.lower()
-    if not bracket and len(tokens) > 1 and re.findall(r"[^\W_]+", text.lower())[-1] in _UNITS:
-        last = re.findall(r"[^\W_]+", text)[-1]
+    unit, words = _unit_key(bracket), re.findall(r"[^\W_]+", text)
+    last = _unit_key(words[-1]) if words else ""
+    period = len(words) > 1 and words[-2].lower() in _PERIOD_WORDS
+    if not bracket and not period and len(tokens) > 1 and last in _UNITS:
         before = _best(tokens[:-1], fields)
         # "Stock min" is a minimum, not minutes, so a loose last word is a unit only when it suits the field.
-        if before and last != "mW" and fields[before[0]].unit and _UNITS[last.lower()][1] == _UNITS[fields[before[0]].unit.lower()][1]:
-            tokens, unit = tokens[:-1], last.lower()
+        if before and fields[before[0]].unit and _UNITS[last][1] == _UNITS[fields[before[0]].unit.lower()][1]:
+            tokens, unit = tokens[:-1], last
     best = _best(tokens, fields)
-    if best and not bracket and not unit and tokens[-1] in _UNITS and fields[best[0]].unit and _UNITS[tokens[-1]][1] == _UNITS[fields[best[0]].unit.lower()][1]:
-        unit = tokens[-1]  # A column named only "kWh".
+    if best and not bracket and not unit and not period and last in _UNITS and fields[best[0]].unit and _UNITS[last][1] == _UNITS[fields[best[0]].unit.lower()][1]:
+        unit = last  # A column named only "kWh".
     if not best:
         return Match(UNMAPPED, 0.0, bracket)
     wanted = fields[best[0]].unit
@@ -231,7 +253,7 @@ def map_columns(columns: Sequence[Any], pack: str = "", chosen: Mapping[str, str
         if str(column) in chosen and RENAMED.get(chosen[str(column)], chosen[str(column)]) != name:
             name, how = RENAMED.get(chosen[str(column)], chosen[str(column)]), EXACT
             wanted = fields[name].unit if name != UNMAPPED else ""
-            known = _UNITS.get(unit.lower()) if unit != "mW" else None
+            known = _UNITS.get(_unit_key(unit))
             note = "Chosen by you." + (" The values are not converted: the unit is missing or does not fit." if wanted and (not known or known[1] != _UNITS[wanted.lower()][1]) else "")
         rows.append({"Original Column": column, "Canonical Field": name, "Confidence": round(how, 2),
                      "Entity": fields[name].entity if name != UNMAPPED else "", "Source Unit": unit, "Note": note})
@@ -268,7 +290,7 @@ def to_canonical(frame: pd.DataFrame, pack: str = "", chosen: Mapping[str, str] 
             if "not converted" in str(row["Note"]):
                 mapping.loc[row.name, "Rule"] = "Left out: the unit is not known"
                 continue
-            numbers = pd.to_numeric(source, errors="coerce")
+            numbers = numbers_in(source)
             known = str(_UNITS[str(row["Source Unit"]).lower()][0])
             values = numbers * convert_units(1.0, known, wanted)
             unread = int((numbers.isna() & source.notna()).sum())
@@ -292,7 +314,7 @@ def pack_report(canonical: pd.DataFrame, pack: str) -> tuple[list[str], pd.DataF
         if any(column not in canonical.columns for column in columns):
             reason = "Missing: " + ", ".join(column.removeprefix(PREFIX) for column in columns if column not in canonical.columns)
         else:
-            numbers = canonical[columns].apply(pd.to_numeric, errors="coerce").dropna()
+            numbers = canonical[columns].apply(numbers_in).dropna()
             used = len(numbers)
             if numbers.empty:
                 reason = "No row has all the numbers"
@@ -305,8 +327,8 @@ def pack_report(canonical: pd.DataFrame, pack: str) -> tuple[list[str], pd.DataF
             else:
                 ratio = 100.0 * float(numbers.iloc[:, 0].sum()) / float(numbers.iloc[:, 1].sum())
                 value = 100.0 - ratio if measure.complement else ratio
-                if measure.complement and value < 0:
-                    value, reason = None, f"{measure.above} is larger than {measure.below}"
+                if measure.complement and (numbers.iloc[:, 0] > numbers.iloc[:, 1]).any():
+                    value, reason = None, f"{measure.above} is larger than {measure.below} in at least one row"
         rows.append({"Measure": measure.name, "Value": value, "Unit": measure.unit, "Formula": measure.formula,
                      "Rows used": used, "Rows left out": len(canonical) - used, "Reason": reason})
     return missing, pd.DataFrame(rows)
