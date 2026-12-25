@@ -90,3 +90,44 @@ def test_named_row_labels_are_in_the_report():
 
     frame = pd.DataFrame({"Machine": ["M1", "M2"], "Qty": [1, 2]}).groupby("Machine").sum()
     assert list(platform._report_parts("T", frame, 30)[0][1].columns) == ["Machine", "Qty"]
+
+
+def test_dates_and_decimals_are_not_reported_as_phone_numbers():
+    count = 50
+    frame = pd.DataFrame({
+        "when": pd.date_range("2026-01-01", periods=count), "day": ["2026-01-05"] * count, "qty": [0.12345678 + n for n in range(count)],
+        "text qty": ["12345.6789"] * count, "Contact": ["+966 50 123 4567"] * count, "Tel": [966501234567.0] * (count - 1) + [None],
+        "Mail": [" a@example.com "] * count,
+    })
+    found = {row["Field"]: (row["Indicator"], row["Estimated matches"]) for row in studio._privacy_scan({"S": frame})}
+    assert found == {"Contact": ("Phone-like value", 50), "Tel": ("Phone-like value", 49), "Mail": ("Email address", 50)}
+
+
+def test_an_import_opens_the_finished_workbook_once(monkeypatch):
+    import openpyxl
+
+    opened, real = [], openpyxl.load_workbook
+    monkeypatch.setattr(openpyxl, "load_workbook", lambda *args, **options: opened.append(options) or real(*args, **options))
+    out = studio.process_uploaded_workbook(b"Machine,Note,Qty\nM1,=1+1,2\nM2,,3\nMachine,Note,Qty\nM3,x,4\n", "a.csv")
+    assert len([options for options in opened if not options.get("read_only")]) == 1
+    book = real(io.BytesIO(out["xlsx"]))
+    assert {"DATA CONTRACT", "PRIVACY SCAN", "EXECUTIVE SUMMARY"} <= set(book.sheetnames)
+    clean = next(sheet for sheet in book.worksheets if sheet.title.startswith("CLEAN - "))
+    assert "=1+1" in [cell.value for row in clean.iter_rows() for cell in row] and all(cell.data_type != "f" for row in clean.iter_rows() for cell in row)
+    raw = next(sheet for sheet in book.worksheets if sheet.title.startswith("RAW - "))
+    assert all(cell.data_type != "inlineStr" for row in raw.iter_rows() for cell in row)
+    assert out["table_catalog"][0]["Repeated header rows removed"] == 1
+
+
+def test_a_failed_finishing_step_does_not_undo_the_others():
+    import openpyxl
+
+    book, out = openpyxl.Workbook(), io.BytesIO()
+    book.save(out)
+
+    def broken(open_book):
+        open_book.create_sheet("half done")
+        raise RuntimeError("made up")
+
+    finished = studio._finish_workbook(out.getvalue(), (lambda b: b.create_sheet("one") and None, broken, lambda b: b.create_sheet("two") and None))
+    assert openpyxl.load_workbook(io.BytesIO(finished)).sheetnames == ["Sheet", "one", "two"]
