@@ -65,7 +65,7 @@ def test_smart_mapper_and_contract():
 
 def test_cleaning_is_deterministic_and_audited():
     df = pd.DataFrame({" Name ": [" A ", " A "], "Demand": ["1,200", "1,200"]})
-    cleaned, audit = clean_dataset(df)
+    cleaned, audit = clean_dataset(df, remove_repeats=True)
     assert cleaned.columns.tolist() == ["Name", "Demand"]
     assert len(cleaned) == 1
     assert cleaned.loc[0, "Name"] == "A"

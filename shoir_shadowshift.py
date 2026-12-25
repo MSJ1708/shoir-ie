@@ -226,7 +226,8 @@ _EVENT_ALIASES = {
 }
 
 
-_DAY_OR_MONTH = re.compile(r"(?<!\d)(\d{1,2})[-/., ]+(\d{1,2})[-/., ]+\d{4}(?!\d)")
+_AFTER_A_YEAR = r"(?<!\d{4}[-/., ])(?<!\d{4}[-/., ]\d{2}[-/., ])"  # In 2026-04-03 10.30 the parts after the year have one meaning.
+_DAY_OR_MONTH = re.compile(r"(?<!\d)" + _AFTER_A_YEAR + r"(?=(\d{1,2})[-/., ]+(\d{1,2})[-/., ]+(?:\d{4}|\d{2})(?!\d))")  # Looks ahead only, so that "10.30 03/04/2026" gives both readings.
 _WITH_A_YEAR = re.compile(r"(?<!\d)\d{4}(?!\d)\D")  # "14:30" would be read as today, and "46115" as nanoseconds since 1970.
 
 
@@ -278,7 +279,8 @@ def _text_or_blank(value: Any) -> str:
 def _time_stamp(value: Any) -> str:
     """The time of an event in one spelling, or "" when it is missing or cannot be read. 03/04/2026 can be two dates, so it is not read."""
     text = _text_or_blank(value)
-    if not _WITH_A_YEAR.search(text + " ") or re.fullmatch(r"[-+]?[\d.,]+", text) and not _DAY_OR_MONTH.search(text) or ((day := _DAY_OR_MONTH.search(text)) and max(int(day[1]), int(day[2])) <= 12 and day[1] != day[2]):
+    dates = [(int(found[1]), int(found[2])) for found in _DAY_OR_MONTH.finditer(text)]
+    if not _WITH_A_YEAR.search(text + " ") or (re.fullmatch(r"[-+]?[\d.,]+", text) and not dates) or any(max(d) <= 12 and d[0] != d[1] for d in dates):
         return ""
     parsed = pd.to_datetime(text, utc=True, errors="coerce")
     return parsed.isoformat(timespec="seconds") if pd.notna(parsed) else ""
@@ -540,6 +542,18 @@ def _observations(result_json: Any) -> float:
         return _num(json.loads(result_json).get("observations_completed"))
     except (TypeError, ValueError, AttributeError):
         return 0.0
+
+
+def _entered_result(result_json: Any) -> dict[str, Any]:
+    """The stored result to show in the form. An earlier version saved an untouched form as two zeros: those were never entered."""
+    try:
+        stored = json.loads(str(result_json or "{}"))
+    except ValueError:
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    entered = _observations(result_json) >= 1 or any(_num(stored.get(k)) for k in ("control_value", "test_value")) or str(stored.get("notes") or "").strip()
+    return stored if entered else {}
 
 
 def record_experiment_result(experiment_id: str, study_id: str, owner: str, result: dict[str, Any], db_path: str = DB_PATH) -> bool:
@@ -862,13 +876,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                 st.dataframe(experiments.drop(columns=["Result"], errors="ignore"), use_container_width=True, hide_index=True)
                 experiment_labels = {str(r["Experiment ID"]): f'{r["Experiment ID"]} · {str(r["Hypothesis"])[:70]}' for _, r in experiments.iterrows()}
                 chosen = st.selectbox("Record a measured result", list(experiment_labels), format_func=lambda x: experiment_labels[x], key=f"shadowshift_result_pick_{study_id}")
-                current_result = {}
-                try:
-                    current_result = json.loads(str(experiments.loc[experiments["Experiment ID"].astype(str).eq(chosen), "Result"].iloc[0] or "{}"))
-                except Exception:
-                    pass
-                if _num(current_result.get("observations_completed")) < 1:
-                    current_result = {}
+                current_result = _entered_result(experiments.loc[experiments["Experiment ID"].astype(str).eq(chosen), "Result"].iloc[0])
                 with st.form(f"shadowshift_result_{chosen}"):
                     x, y = st.columns(2)
                     control_value = x.number_input("Control / baseline value", value=current_result.get("control_value"), key=f"ss_control_{chosen}")

@@ -415,6 +415,10 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
     if check_by_current_rules(result):
         st.session_state["excel_studio_safe_result"] = result
         st.info("This workbook was checked by an earlier version. It has been checked again, so outliers may differ. Prepare the export again before you download it.")
+    from shoir_excel_studio import import_notes
+    for sheet, steps in (result.get("audits") or {}).items():
+        for line in import_notes(steps):
+            st.warning(f"{sheet}: {line}")
     profiles = result.get("profiles") or {}
     if not cleaned:
         st.warning("No usable tables are currently active.")

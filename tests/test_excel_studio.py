@@ -13,12 +13,12 @@ def test_clean_dataframe_handles_messy_export_conservatively():
     ], columns=["Name", "Order ID", "Rate", "Date"])
     cleaned, audit = clean_dataframe(table)
     assert cleaned.columns.tolist() == ["Name", "Order ID", "Rate", "Date"]
-    assert len(cleaned) == 2
+    assert len(cleaned) == 3  # The repeated row is kept: only the user can tell whether it is a copy.
     assert cleaned.loc[0, "Name"] == "Alice"
     assert cleaned.loc[0, "Order ID"] == "0012"
     assert abs(float(cleaned.loc[0, "Rate"]) - 0.125) < 1e-9
     assert pd.api.types.is_datetime64_any_dtype(cleaned["Date"])
-    assert any(item["Action"] == "Remove duplicate rows" for item in audit)
+    assert any(item["Action"] == "Repeated rows kept" for item in audit)
 
 def test_process_uploaded_workbook_assembles_traceable_xlsx():
     buf = io.BytesIO()

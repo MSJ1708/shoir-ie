@@ -70,7 +70,7 @@ def test_cleaned_sheet_is_returned_by_both_import_surfaces(monkeypatch):
         },
     )
 
-    enterprise_frames, digest = shoir_enterprise_integration._import_dataset(
+    enterprise_frames, digest, _ = shoir_enterprise_integration._import_dataset(
         _csv_upload()
     )
     facility_frames = shoir_facility_layout._file_to_frames(_csv_upload())

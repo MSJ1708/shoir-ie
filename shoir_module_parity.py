@@ -18,6 +18,7 @@ import json
 import re
 import time
 import zipfile
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -267,15 +268,16 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def summarize_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
+def summarize_module_dataframe(df: pd.DataFrame, validation: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Figures of a table. Pass ``validation`` when the table has just been validated, so that it is not done twice."""
     if not isinstance(df, pd.DataFrame):
         df = _as_frame(df)
 
-    validation = validate_module_dataframe(df)
+    validation = validation or validate_module_dataframe(df)
     numeric_summary = pd.DataFrame()
     if validation["numeric_columns"] and not df.empty:
         numeric_summary = (
-            df[validation["numeric_columns"]]
+            df.set_axis([str(c) for c in df.columns], axis=1)[validation["numeric_columns"]]  # A heading can be a number.
             .apply(pd.to_numeric, errors="coerce")
             .agg(["count", "mean", "median", "min", "max"])
             .T.reset_index()
@@ -298,72 +300,87 @@ def summarize_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def _forget_an_outdated_copy(module: str, keys: dict[str, str]) -> None:
-    """Drop a table that was copied here from a result of the module or from the Data Hub, once that source shows something else.
+def _store_copy(keys: dict[str, str], table: pd.DataFrame, source: str, sheet: str = "") -> None:
+    """Put a copy of a table that already exists in the workspace into the panel."""
+    seed = table.copy(deep=True)
+    validation = validate_module_dataframe(seed)
+    st.session_state[keys["data"]] = seed
+    st.session_state[keys["original"]] = seed.copy(deep=True)
+    st.session_state[keys["validation"]] = validation
+    st.session_state[keys["results"]] = summarize_module_dataframe(seed, validation)
+    st.session_state[keys["clean_audit"]] = []
+    st.session_state[keys["meta"]] = {
+        "source": source,
+        "source_sheet": sheet,
+        "imported_at": datetime.now(timezone.utc).isoformat() if len(seed) else "",
+    }
 
-    Only a copy that nobody changed is dropped: what the user edited, cleaned or imported here stays.
+
+def _module_table(module: str) -> tuple[str, pd.DataFrame] | None:
+    """The first table with rows among the module's own results."""
+    from shoir_live_visuals import _MODULE_KEYS
+    for state_key in _MODULE_KEYS.get(module, []):
+        table = st.session_state.get(state_key)
+        if isinstance(table, pd.DataFrame) and not table.empty:
+            return state_key, table
+    return None
+
+
+def _hub_table() -> pd.DataFrame | None:
+    shared = st.session_state.get("universal_active_dataset")
+    return shared if isinstance(shared, pd.DataFrame) and not shared.empty else None
+
+
+def _has_typed_changes(module: str) -> bool:
+    """Whether the user changed the table in the panel since it was last drawn."""
+    typed = st.session_state.get(f"module_parity_editor_{module_token(module)}")
+    return isinstance(typed, Mapping) and any(typed.get(part) for part in ("edited_rows", "added_rows", "deleted_rows"))
+
+
+def _follow_the_source(module: str, keys: dict[str, str]) -> None:
+    """Renew a table that was copied here from a result of the module or from the Data Hub, once that source shows something else.
+
+    Only a copy that nobody changed is renewed, and from the same kind of source: what the user edited, cleaned or
+    imported here stays. A source that is not in the workspace, such as one too large to be saved, says nothing new.
     """
     meta, data, original = (st.session_state.get(keys[k]) for k in ("meta", "data", "original"))
     source = str(meta.get("source", "")) if isinstance(meta, dict) else ""
     if not isinstance(data, pd.DataFrame) or data.empty or not isinstance(original, pd.DataFrame):
         return
     if source == _FROM_HUB:
-        now = st.session_state.get("universal_active_dataset")
+        source_key, now = "universal_active_dataset", _hub_table()
+        name, sheet = _FROM_HUB, str(st.session_state.get("shoir_active_workbook_sheet", ""))
     elif source.startswith(_FROM_MODULE):
-        from shoir_live_visuals import _MODULE_KEYS
-        tables = (st.session_state.get(key) for key in _MODULE_KEYS.get(module, []))
-        now = next((t for t in tables if isinstance(t, pd.DataFrame) and not t.empty), None)
+        source_key, found = source.removeprefix(_FROM_MODULE), _module_table(module)
+        now = found[1] if found else None
+        name, sheet = f"{_FROM_MODULE}{found[0]}" if found else source, ""
     else:
         return
-    if (isinstance(now, pd.DataFrame) and now.equals(original)) or not data.equals(original):
+    if source_key not in st.session_state or (now is not None and now.equals(original)):
         return
-    empty = pd.DataFrame()
-    st.session_state[keys["data"]], st.session_state[keys["original"]] = empty, empty.copy()
-    st.session_state[keys["validation"]] = validate_module_dataframe(empty)
-    st.session_state[keys["results"]] = summarize_module_dataframe(empty)
-    st.session_state[keys["meta"]] = {"source": "No dataset imported yet", "source_sheet": "", "imported_at": ""}
+    if _has_typed_changes(module) or not data.equals(original):
+        return
+    if now is None:
+        _store_copy(keys, pd.DataFrame(), "No dataset imported yet")
+    else:
+        _store_copy(keys, now, name, sheet)
 
 
 def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
-    _forget_an_outdated_copy(module, keys)
+    _follow_the_source(module, keys)
     if isinstance(st.session_state.get(keys["data"]), pd.DataFrame) and not st.session_state[keys["data"]].empty:
         return
 
     # The Data Hub is the shared handoff point. When a user has already loaded
     # data on Home/Data, every module should start from that active dataset
     # rather than presenting a disconnected empty state or requiring another upload.
-    shared = st.session_state.get("universal_active_dataset")
-    if isinstance(shared, pd.DataFrame) and not shared.empty:
-        seed = shared.copy(deep=True)
-        st.session_state[keys["data"]] = seed
-        st.session_state[keys["original"]] = seed.copy(deep=True)
-        st.session_state[keys["validation"]] = validate_module_dataframe(seed)
-        st.session_state[keys["results"]] = summarize_module_dataframe(seed)
-        st.session_state[keys["meta"]] = {
-            "source": _FROM_HUB,
-            "source_sheet": str(st.session_state.get("shoir_active_workbook_sheet", "")),
-            "imported_at": datetime.now(timezone.utc).isoformat(),
-        }
+    shared = _hub_table()
+    if shared is not None:
+        _store_copy(keys, shared, _FROM_HUB, str(st.session_state.get("shoir_active_workbook_sheet", "")))
         return
-
-    try:
-        from shoir_live_visuals import _MODULE_KEYS
-        for state_key in _MODULE_KEYS.get(module, []):
-            candidate = st.session_state.get(state_key)
-            if isinstance(candidate, pd.DataFrame) and not candidate.empty:
-                seed = candidate.copy(deep=True)
-                st.session_state[keys["data"]] = seed
-                st.session_state[keys["original"]] = seed.copy(deep=True)
-                st.session_state[keys["validation"]] = validate_module_dataframe(seed)
-                st.session_state[keys["results"]] = summarize_module_dataframe(seed)
-                st.session_state[keys["meta"]] = {
-                    "source": f"{_FROM_MODULE}{state_key}",
-                    "source_sheet": "",
-                    "imported_at": datetime.now(timezone.utc).isoformat(),
-                }
-                return
-    except Exception:
-        pass
+    found = _module_table(module)
+    if found:
+        _store_copy(keys, found[1], f"{_FROM_MODULE}{found[0]}")
 
 
 def _init_state(module: str) -> dict[str, str]:
@@ -386,16 +403,17 @@ def _init_state(module: str) -> dict[str, str]:
     return keys
 
 
-def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str, str]:
-    """Return the sheets, the file hash, and a note when the usual cleaning could not be done."""
+def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str, str, dict[str, list[str]]]:
+    """Return the sheets, the file hash, a note when the usual cleaning could not be done, and what cleaning left blank or found repeated in each sheet."""
     note = ""
+    notes: dict[str, list[str]] = {}
     raw = uploaded.getvalue()
     signature = cached_bytes_sha256(raw)
     try:
         # Reuse the production Excel Intelligence pipeline so module uploads
         # receive the same header detection, cleaning and governance treatment
         # as the dedicated Excel Data Cleaning Studio.
-        from shoir_excel_studio import process_uploaded_workbook
+        from shoir_excel_studio import import_notes, process_uploaded_workbook
         processed = process_uploaded_workbook(raw, uploaded.name)
         books = processed.get("cleaned_sheets") or processed.get("raw_sheets") or {}
         books = {
@@ -404,13 +422,14 @@ def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str, str]:
             if isinstance(frame, pd.DataFrame) and not frame.empty
         }
         signature = str(processed.get("signature") or signature)
+        notes = {str(name): import_notes(steps) for name, steps in (processed.get("audits") or {}).items()}
     except Exception as exc:
         # A plain reader may still open the file, but then nothing was cleaned, so say so.
         books = cached_workbook_read(raw, uploaded.name)
         note = f"The file was read without the usual cleaning and header detection ({exc}). Check the columns before you use it."
     if not books:
         raise ValueError("The uploaded workbook contains no readable sheets.")
-    return books, signature, note
+    return books, signature, note, notes
 
 
 def _store_import(module: str, raw_df: pd.DataFrame, filename: str, sheet: str, signature: str) -> None:
@@ -438,7 +457,7 @@ def _apply_module_edit(module: str, edited: pd.DataFrame) -> None:
     current = edited.copy(deep=True)
     st.session_state[keys["data"]] = current
     st.session_state[keys["validation"]] = validate_module_dataframe(current)
-    st.session_state[keys["results"]] = summarize_module_dataframe(current)
+    st.session_state[keys["results"]] = summarize_module_dataframe(current, st.session_state[keys["validation"]])
 
 
 def _build_export_xlsx(module: str, df: pd.DataFrame, validation: dict[str, Any], results: dict[str, Any], figure: go.Figure | None) -> bytes:
@@ -593,12 +612,14 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
 
     if up is not None:
         try:
-            books, signature, import_note = _import_workbook(up)
+            books, signature, import_note, sheet_notes = _import_workbook(up)
             if import_note:
                 st.warning(import_note)
             st.session_state[keys["workbook"]] = books
             sheet_names = list(books.keys())
             current_sheet = st.selectbox("Workbook sheet", sheet_names, key=f"module_parity_sheet_{token}")
+            for line in sheet_notes.get(current_sheet, []):
+                st.warning(line)
             import_signature = f"{signature}:{current_sheet}"
             if st.session_state.get(keys["signature"]) != import_signature:
                 _store_import(module, books[current_sheet], up.name, current_sheet, import_signature)
@@ -632,8 +653,10 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
             use_container_width=True,
             key=f"module_parity_editor_{token}",
         )
-        _apply_module_edit(module, edited)
-        df = edited
+        # Without a change the table stays as it is: the editor may give back other types than it was given.
+        if _has_typed_changes(module):
+            _apply_module_edit(module, edited)
+            df = edited
         current_validation = st.session_state[keys["validation"]]
 
     render_module_customization(
@@ -681,6 +704,13 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
             st.session_state[keys["validation"]] = validate_module_dataframe(restored)
             st.session_state[keys["results"]] = summarize_module_dataframe(restored)
             st.success("Module dataset restored to the imported snapshot.")
+
+    repeated = duplicated_rows(df) if not df.empty else pd.Series(dtype=bool)
+    if repeated.any():
+        st.caption(f"{int(repeated.sum()):,} row(s) repeat an earlier row exactly. Cleaning keeps them, because they can be separate observations.")
+        if st.button("Remove repeated rows", key=f"module_parity_clean_repeats_{token}"):
+            _apply_module_edit(module, df[~repeated].reset_index(drop=True))
+            st.rerun()
 
     meta = st.session_state.get(keys["meta"], {})
     source = meta.get("source", "No source recorded") if isinstance(meta, dict) else "No source recorded"

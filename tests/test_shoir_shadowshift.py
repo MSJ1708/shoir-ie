@@ -272,7 +272,7 @@ def test_what_a_log_does_not_say_is_kept_as_not_stated(tmp_path):
 
 @pytest.mark.parametrize("column, value", [
     ("Evidence strength (1-5)", "abc"), ("Evidence strength (1-5)", 9), ("Evidence strength (1-5)", 2.5),
-    ("Observed at", "yesterday"), ("Observed at", "03/04/2026"), ("Observed at", "14:30"), ("Observed at", 46115), ("Observed at", "Fri 03/04/2026"), ("Observed at", "10:30 03/04/2026"),
+    ("Observed at", "yesterday"), ("Observed at", "03/04/2026"), ("Observed at", "14:30"), ("Observed at", 46115), ("Observed at", "Fri 03/04/2026"), ("Observed at", "03/04/26 1430"), ("Observed at", "03/04/26 at 1430"), ("Observed at", "10:30 03/04/2026"),
     ("Observed at", "03 04 2026"), ("Observed at", "3,4,2026"), ("Observed at", 2026.5),
     ("People affected", 20_000), ("Interruption min", 600_000_000),
 ])
@@ -358,6 +358,19 @@ def test_an_empty_result_of_an_earlier_version_is_not_shown_as_measured(tmp_path
                      (json.dumps({"control_value": 0.0, "test_value": 0.0, "observations_completed": 0}), old))
     shown = list_experiments(study, "alice", db_path=db).set_index("Experiment ID")["Status"]
     assert shown[old] == "No observations recorded" and shown[real] == "Measured"
+
+
+def test_the_form_shows_what_was_entered_and_not_the_zeros_of_an_untouched_form():
+    from shoir_shadowshift import _entered_result
+    untouched = {"control_value": 0.0, "test_value": 0.0, "observations_completed": 0, "conclusion": "Inconclusive", "notes": ""}
+    assert _entered_result(json.dumps(untouched)) == {} and _entered_result(None) == {} and _entered_result("[1]") == {}
+    for part in ({"control_value": 12.5, "test_value": 9.1}, {"notes": "5 cycles by stopwatch"}, {"observations_completed": 3}):
+        assert _entered_result(json.dumps({**untouched, **part})) == {**untouched, **part}
+
+
+def test_a_date_with_the_year_first_is_read_with_any_time():
+    log = clean_event_frame(_events().assign(**{"Observed at": ["2026-04-03 10:30", "2026/04/03 09:08:07"]}))
+    assert log["Observed at"].tolist() == ["2026-04-03T10:30:00+00:00", "2026-04-03T09:08:07+00:00"]
 
 
 def test_the_report_has_null_for_what_is_not_stated():

@@ -208,11 +208,12 @@ def _validate_endpoint(endpoint: str) -> tuple[str, str]:
     return "Review", "Use a recognized URI or server/DSN descriptor."
 
 
-def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str]:
+def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str, dict[str, list[str]]]:
+    """Return the sheets, the file hash, and what cleaning left blank or found repeated in each sheet."""
     raw = upload.getvalue()
     name = str(upload.name)
     try:
-        from shoir_excel_studio import process_uploaded_workbook
+        from shoir_excel_studio import import_notes, process_uploaded_workbook
     except ModuleNotFoundError as exc:
         # Raw-parser compatibility fallback is permitted only if this optional
         # module itself is absent; do not hide its broken dependencies.
@@ -233,15 +234,15 @@ def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str]:
                 f"The workbook processor returned no non-empty worksheets for {name!r}. "
                 "Check the file's sheets and headers, then try importing it again."
             )
-        return frames, str(result.get("signature") or "")
+        return frames, str(result.get("signature") or ""), {str(k): import_notes(v) for k, v in (result.get("audits") or {}).items()}
 
     lower=name.lower()
     if lower.endswith(".csv"):
-        return {"Data":pd.read_csv(io.BytesIO(raw))},""
+        return {"Data":pd.read_csv(io.BytesIO(raw))},"",{}
     if lower.endswith(".tsv") or lower.endswith(".txt"):
-        return {"Data":pd.read_csv(io.BytesIO(raw),sep="\t")},""
+        return {"Data":pd.read_csv(io.BytesIO(raw),sep="\t")},"",{}
     xls=pd.ExcelFile(io.BytesIO(raw))
-    return {str(s):pd.read_excel(io.BytesIO(raw),sheet_name=s) for s in xls.sheet_names},""
+    return {str(s):pd.read_excel(io.BytesIO(raw),sheet_name=s) for s in xls.sheet_names},"",{}
 
 
 def _publish_active(df: pd.DataFrame, filename: str, sheet: str, digest: str = "") -> None:
@@ -463,10 +464,11 @@ def render_enterprise_integration(tier: str, username: str) -> None:
         upload=st.file_uploader("📥 Import Excel / CSV / TSV / TXT",type=["xlsx","xlsm","xls","csv","tsv","txt"],key="ei_shared_upload")
         if upload is not None:
             try:
-                frames,digest=_import_dataset(upload)
+                frames,digest,notes=_import_dataset(upload)
                 names=list(frames)
                 sheet=st.selectbox("Imported sheet",names,key="ei_import_sheet")
                 df=frames[sheet]
+                for line in notes.get(sheet,[]): st.warning(line)
                 if st.button("🔗 Publish sheet to shared workspace",type="primary",use_container_width=True,key="ei_publish_data"):
                     _publish_active(df,str(upload.name),sheet,digest)
                     asset_hash = table_fingerprint(df)

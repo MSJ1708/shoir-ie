@@ -235,6 +235,34 @@ def _coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, str]:
     return s.astype("string"), "Text"
 
 
+REPEATS_KEPT = "Repeated rows kept"
+VALUES_NOT_READ = "Values left blank"
+
+
+def _values_not_read(before: pd.Series, after: pd.Series) -> str:
+    """Name the entries that a conversion to numbers, dates or yes/no turned into blanks. Empty when there are none."""
+    text = before.astype("string").str.strip()
+    lost = (text.fillna("") != "").to_numpy() & after.reindex(before.index).isna().to_numpy()
+    if not lost.any():
+        return ""
+    rows = np.flatnonzero(lost)
+    shown = ", ".join(f"'{str(text.iloc[row])[:40]}' in data row {row + 1:,}" for row in rows[:5])
+    more = f" and {len(rows) - 5:,} more" if len(rows) > 5 else ""
+    return f"{len(rows):,} value(s) could not be read like the rest of the column and are now blank: {shown}{more}."
+
+
+def import_notes(audit: Iterable[Any]) -> list[str]:
+    """What the user must know before using a cleaned table: values that were lost and rows that repeat."""
+    notes = []
+    for step in audit or []:
+        action, details = (step.get("Action"), str(step.get("Details") or "")) if isinstance(step, dict) else (None, "")
+        if action in {VALUES_NOT_READ, REPEATS_KEPT}:
+            notes.append(details)
+        elif action == "Remove duplicate rows":  # A table that was cleaned and saved by an earlier version.
+            notes.append(f"{details} An earlier version did this. If the rows were separate observations, import the file again.")
+    return notes
+
+
 def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]]]:
     """Apply conservative, reversible, audit-friendly automatic cleaning."""
     if not isinstance(df, pd.DataFrame):
@@ -280,14 +308,18 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
             out = out.drop(columns=[out.columns[0]])
             audit.append({"Action": "Remove export index column", "Details": "Dropped the leading sequential row-index column from the source export."})
 
-    before_dupes = len(out)
-    out = out.drop_duplicates(keep="first").reset_index(drop=True)
-    if len(out) != before_dupes:
-        audit.append({"Action": "Remove duplicate rows", "Details": f"Removed {before_dupes - len(out):,} exact duplicate row(s)."})
+    # Two equal rows can be two real observations, such as two units stopped at the same hour. Only the user can tell.
+    out = out.reset_index(drop=True)
+    repeated = int(duplicated_rows(out).sum())
+    if repeated:
+        audit.append({"Action": REPEATS_KEPT, "Details": f"{repeated:,} row(s) repeat an earlier row exactly. They were kept, because they can be separate observations. Remove them if they are not."})
 
     type_counts: dict[str, int] = {}
     for col in list(out.columns):
         converted, inferred = _coerce_series(out[col], str(col))
+        lost = _values_not_read(out[col], converted)
+        if lost:
+            audit.append({"Action": VALUES_NOT_READ, "Details": f"{col}: {lost}"})
         out[col] = converted
         type_counts[inferred] = type_counts.get(inferred, 0) + 1
     audit.append({

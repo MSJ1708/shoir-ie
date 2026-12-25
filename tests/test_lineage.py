@@ -110,7 +110,7 @@ def test_the_evidence_package_lists_every_cleaning_step():
     with zipfile.ZipFile(io.BytesIO(result["bundle"])) as bundle:
         steps = " ".join(step["Details"] for step in json.loads(bundle.read("cleaning_audit.json"))["Costs"])
         source = pd.read_csv(io.BytesIO(bundle.read("source_metadata.csv"))).iloc[0]
-    for expected in ("Converted 1 parenthesized", "Converted 1 non-identifier token", "Removed 1 exact duplicate"):
+    for expected in ("Converted 1 parenthesized", "Converted 1 non-identifier token", "1 row(s) repeat an earlier row exactly"):
         assert expected in steps
     assert source["Merged ranges"] == "Not checked" and source["Imported"] == result["imported_at"]
 
@@ -157,7 +157,7 @@ def test_a_file_read_without_cleaning_says_so(monkeypatch):
 
     monkeypatch.setattr(studio, "process_uploaded_workbook", broken)
     upload = type("Upload", (), {"name": "a.csv", "getvalue": lambda self: b"Item,Cost\nA,1\n"})()
-    books, _, note = parity._import_workbook(upload)
+    books, _, note, _ = parity._import_workbook(upload)
     assert books and "without the usual cleaning" in note and "no header found" in note
 
 

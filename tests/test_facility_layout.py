@@ -303,3 +303,68 @@ def test_blank_slp_relationship_remains_missing_not_a_fabricated_score(
     matrix = facility._matrix(departments, slp)
     assert matrix.loc["D1", "D2"] == ""
     assert pd.isna(facility._slp_heatmap_values(matrix).loc["D1", "D2"])
+
+
+def _site():
+    return _facility_import_frames(
+        departments=[{"ID": "D1", "Name": "Mine", "X": 0, "Y": 0, "Area": 200}, {"ID": "D2", "Name": "Yours", "X": 30, "Y": 0, "Area": 500}],
+        flows=[{"Flow_ID": "A1", "From_ID": "D1", "To_ID": "D2", "Loads_Day": 40, "Distance_M": 30, "Relationship": "A"}])
+
+
+def test_an_imported_site_takes_the_place_of_the_sample(tmp_path, monkeypatch):
+    """The import was added to the sample, or refused because the sample already had a connection D1 to D2."""
+    facility = _use_temporary_facility_database(tmp_path, monkeypatch)
+    monkeypatch.setattr(facility.st, "session_state", {})
+    facility._seed_or_migrate("tester", "site")
+    assert facility._import_data(_site(), "tester", "site") == (2, 1)
+    departments, flows = facility._seed_or_migrate("tester", "site")
+    assert departments["name"].tolist() == ["Mine", "Yours"] and flows["flow_id"].tolist() == ["A1"]
+
+
+def test_a_sample_that_the_user_changed_is_kept_on_import(tmp_path, monkeypatch):
+    facility = _use_temporary_facility_database(tmp_path, monkeypatch)
+    monkeypatch.setattr(facility.st, "session_state", {})
+    facility._seed_or_migrate("tester", "site")
+    facility._save_departments("tester", "site", [{"id": "D6", "name": "My dock", "x": 1, "y": 1, "area_sqm": 77}])
+    own = _facility_import_frames(departments=[{"ID": "N1", "Name": "New", "X": 0, "Y": 0, "Area": 200}], flows=[])
+    facility._import_data(own, "tester", "site")
+    assert {"D1", "D6", "N1"} <= set(facility._load_departments("tester", "site")["id"])
+
+
+def test_a_user_without_connections_gets_no_invented_ones(tmp_path, monkeypatch):
+    facility = _use_temporary_facility_database(tmp_path, monkeypatch)
+    monkeypatch.setattr(facility.st, "session_state", {})
+    facility._save_departments("tester", "site", [{"id": d, "name": n, "x": 0, "y": 0, "area_sqm": 9} for d, n in (("D1", "Mine"), ("D2", "Yours"))])
+    assert facility._seed_or_migrate("tester", "site")[1].empty
+
+
+def test_a_selected_file_is_imported_once(tmp_path, monkeypatch):
+    import io
+    from streamlit.testing.v1 import AppTest
+    facility = _use_temporary_facility_database(tmp_path, monkeypatch)
+    calls, real = [], facility._import_data
+
+    def counted(*args):
+        calls.append(1)
+        assert len(calls) < 4, "the same file is imported again and again"
+        return real(*args)
+
+    monkeypatch.setattr(facility, "_import_data", counted)
+
+    def page():
+        import streamlit as st
+        import shoir_facility_layout
+        st.session_state["authenticated"], st.session_state["current_user"] = True, "tester"
+        shoir_facility_layout.render_facility_layout("Enterprise", "tester")
+
+    book = io.BytesIO()
+    with pd.ExcelWriter(book) as writer:
+        for name, frame in _site().items():
+            frame.to_excel(writer, sheet_name=name, index=False)
+    at = AppTest.from_function(page, default_timeout=60).run()
+    assert any("sample site" in i.value for i in at.info)
+    at.file_uploader(key="fl_import").upload("site.xlsx", book.getvalue(), "application/octet-stream").run()
+    at.run()
+    assert not at.exception and not at.error and len(calls) == 1
+    assert any("Imported 2 department(s) and 1 connection(s)" in s.value for s in at.success)
+    assert not any("sample site" in i.value for i in at.info)

@@ -1,6 +1,7 @@
 import io
 import zipfile
 
+import pytest
 import pandas as pd
 
 from shoir_module_parity import (
@@ -98,3 +99,52 @@ def test_what_the_user_changed_or_imported_stays(monkeypatch):
     assert _open_module(state)["Events"].tolist() == [5]
     parity._store_import(SHADOW, pd.DataFrame({"Events": [7]}), "mine.csv", "mine", "hash:mine")
     assert _open_module(state)["Events"].tolist() == [7]
+
+
+def _editor(state, **changes):
+    from shoir_module_parity import module_token
+    state[f"module_parity_editor_{module_token(SHADOW)}"] = {"edited_rows": {}, "added_rows": [], "deleted_rows": [], **changes}
+
+
+@pytest.mark.parametrize("changes", [{"edited_rows": {0: {"Events": 999}}}, {"added_rows": [{"Events": 1}]}, {"deleted_rows": [0]}])
+def test_a_change_typed_while_the_source_moves_on_is_not_lost(monkeypatch, changes):
+    state = _state(monkeypatch, shadowshift_event_df=pd.DataFrame({"Events": [0]}))
+    _open_module(state)
+    _editor(state, **changes)
+    state["shadowshift_event_df"] = pd.DataFrame({"Events": [8]})
+    assert _open_module(state)["Events"].tolist() == [0], "the editor still holds a change to this table"
+    _editor(state)
+    assert _open_module(state)["Events"].tolist() == [8]
+
+
+def test_a_restored_copy_stays_when_its_source_was_too_large_to_save(monkeypatch):
+    for source in ("shadowshift_event_df", "universal_active_dataset"):
+        state = _state(monkeypatch, **{source: pd.DataFrame({"Events": [3]})})
+        _open_module(state)
+        del state[source]
+        assert _open_module(state)["Events"].tolist() == [3]
+
+
+def test_a_copy_of_a_result_does_not_turn_into_the_shared_table(monkeypatch):
+    state = _state(monkeypatch, shadowshift_event_df=pd.DataFrame({"Events": [0]}))
+    _open_module(state)
+    state["universal_active_dataset"] = pd.DataFrame({"Load": [1]})
+    state["shadowshift_event_df"] = pd.DataFrame({"Events": [8]})
+    assert _open_module(state).to_dict("list") == {"Events": [8]}
+
+
+def test_a_table_that_the_editor_rewrites_still_follows_its_source():
+    from streamlit.testing.v1 import AppTest
+
+    def page():
+        import pandas as pd
+        import streamlit as st
+        from shoir_module_parity import render_universal_module_parity
+        st.session_state.setdefault("current_user", "synthetic-user")
+        st.session_state["shadowshift_event_df"] = pd.DataFrame({"Mixed": ["a", st.session_state.get("figure", 1)], 7: [1, 2]})
+        render_universal_module_parity("ShadowShift \u2014 Micro-Loss & Recovery Intelligence", phase="prepare")
+
+    at = AppTest.from_function(page, default_timeout=60).run().run()
+    at.session_state["figure"] = 2
+    at.run()
+    assert not at.exception and at.session_state[parity_keys(SHADOW)["data"]]["Mixed"].tolist() == ["a", 2]

@@ -6,6 +6,7 @@ immediately drive every visual and analysis surface.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import re
@@ -67,6 +68,15 @@ def _default_flows() -> list[dict[str, Any]]:
         {"flow_id": "F007", "from_id": "D4", "to_id": "D6", "loads_day": 30, "distance_m": 48.0, "relationship": "O", "reason": "Direct staging"},
         {"flow_id": "F008", "from_id": "D5", "to_id": "D6", "loads_day": 170, "distance_m": 22.0, "relationship": "E", "reason": "Finished goods release"},
     ]
+
+
+def _is_untouched_sample(departments: Any, flows: Any) -> bool:
+    """Whether these are the sample departments and connections as they were put there, with nothing added, changed or removed."""
+    def rows(records: Any, fields: tuple[str, ...]) -> set[tuple[Any, ...]]:
+        return {tuple(float(r[f]) if isinstance(r[f], (int, float)) else str(r[f]) for f in fields) for r in records}
+    place, link = ("id", "name", "x", "y", "area_sqm"), ("flow_id", "from_id", "to_id", "loads_day", "distance_m", "relationship", "reason", "transport")
+    sample = [{**r, "transport": "Forklift"} for r in _default_flows()]
+    return rows(departments, place) == rows(_default_departments(), place) and rows(flows, link) == rows(sample, link)
 
 
 def ensure_facility_schema() -> None:
@@ -163,17 +173,17 @@ def _save_departments(owner: str, workspace: str, rows: list[dict[str, Any]]) ->
 def _seed_or_migrate(owner: str, workspace: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     depts = _load_departments(owner, workspace)
     flows = _load_flows(owner, workspace)
-    if depts.empty:
+    with _db() as conn:  # Removed departments count too: someone who removed them all does not want the sample back.
+        started = conn.execute("SELECT 1 FROM facility_departments WHERE owner=? AND workspace=? LIMIT 1", (owner, workspace)).fetchone()
+    if not started:
         legacy = st.session_state.get("facility_depts")
-        rows = legacy if isinstance(legacy, list) and legacy else _default_departments()
-        _save_departments(owner, workspace, rows)
+        own = isinstance(legacy, list) and bool(legacy)
+        _save_departments(owner, workspace, legacy if own else _default_departments())
         depts = _load_departments(owner, workspace)
-    if flows.empty and len(depts) >= 2:
-        ids = set(depts["id"].astype(str))
-        defaults = [r for r in _default_flows() if r["from_id"] in ids and r["to_id"] in ids]
-        if defaults:
+        # Sample connections belong to the sample departments only, never to the user's own.
+        if not own:
             with _db() as conn:
-                for r in defaults:
+                for r in _default_flows():
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO facility_flows
@@ -440,7 +450,7 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
     raw = upload.getvalue()
     name = str(upload.name)
     try:
-        from shoir_excel_studio import process_uploaded_workbook
+        from shoir_excel_studio import VALUES_NOT_READ, process_uploaded_workbook
     except ModuleNotFoundError as exc:
         # Fall back only when the optional processor module itself is absent.
         # A broken processor or missing transitive dependency must be visible.
@@ -450,6 +460,10 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
 
     if process_uploaded_workbook is not None:
         result = process_uploaded_workbook(raw, name)
+        for sheet, steps in (result.get("audits") or {}).items():
+            for step in steps:
+                if step.get("Action") == VALUES_NOT_READ:
+                    raise ValueError(f"{sheet}, {step['Details']} Correct the file and import it again.")
         sheets = result.get("cleaned_sheets") or result.get("raw_sheets") or {}
         frames = {
             str(k): v.copy(deep=True)
@@ -739,6 +753,13 @@ def _import_data(
             (owner, workspace),
         ).fetchall()
 
+    # The user's own site takes the place of the sample. A sample that was changed, or that the file refers to, is kept.
+    incoming = {row["id"] for row in department_rows}
+    drop_sample = bool(incoming) and all({row["from_id"], row["to_id"]} <= incoming for row in raw_flow_rows) and _is_untouched_sample(
+        _load_departments(owner, workspace).to_dict("records"), _load_flows(owner, workspace).to_dict("records"))
+    if drop_sample:
+        existing_departments, existing_flows = [], []
+
     incoming_department_ids = {row["id"].casefold(): row["id"] for row in department_rows}
     existing_id_lookup = {str(row[0]).casefold(): str(row[0]) for row in existing_departments}
     for department_id in incoming_department_ids.values():
@@ -823,6 +844,9 @@ def _import_data(
             )
 
     with _db() as conn:
+        if drop_sample:
+            conn.execute("DELETE FROM facility_flows WHERE owner=? AND workspace=?", (owner, workspace))
+            conn.execute("DELETE FROM facility_departments WHERE owner=? AND workspace=?", (owner, workspace))
         for row in department_rows:
             conn.execute(
                 """
@@ -889,6 +913,8 @@ def render_facility_layout(tier: str, username: str) -> None:
 
     if depts.empty:
         st.warning("No departments are registered. Add the first department in Block Layout & CRUD.")
+    elif _is_untouched_sample(depts.to_dict("records"), flows.to_dict("records")):
+        st.info("This is a sample site. Change it, or import your own departments: they then take its place.")
     slp = _slp_frame(depts, flows)
 
     c1,c2,c3,c4,c5 = st.columns(5)
@@ -1117,12 +1143,17 @@ def render_facility_layout(tier: str, username: str) -> None:
     with tabs[4]:
         st.markdown("### Move layouts between Shoir-IE workspaces")
         upload=st.file_uploader("📥 Import Departments / From-To workbook",type=["xlsx","xlsm","xls","csv","tsv","txt"],key="fl_import")
-        if upload is not None:
+        imported=st.session_state.get("facility_import_done")
+        # The file stays selected after an import. It is brought in once, not on every run.
+        this_file=None if upload is None else hashlib.sha256(upload.getvalue()).hexdigest()
+        if upload is None: st.session_state.pop("facility_import_done",None)
+        if imported and imported.get("file")==this_file: st.success(imported["message"])
+        if upload is not None and not (imported and imported.get("file")==this_file):
             try:
                 frames=_file_to_frames(upload)
                 dep_count,flow_count=_import_data(frames,owner,workspace)
                 if dep_count or flow_count:
-                    st.success(f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace.")
+                    st.session_state["facility_import_done"]={"file":this_file,"message":f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace. To import the same file again, remove it from the box first."}
                     st.rerun()
                 st.error("No recognizable department or flow table was found. Use Department columns ID, Name, X, Y, Area and flow columns From_ID, To_ID, Loads_Day, Distance_M, Relationship.")
             except Exception as exc:

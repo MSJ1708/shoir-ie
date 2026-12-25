@@ -12,6 +12,7 @@ import pandas as pd
 import numpy as np
 
 from shoir_safe_export import chart_text, excel_writer
+from shoir_table_checks import duplicated_rows
 from shoir_search import method_note, recommend
 from shoir_tier_capabilities import MODULE_REQUIREMENTS
 
@@ -175,8 +176,9 @@ def auto_clean_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame,list]:
     if not out.equals(before): audit.append({"function":"CLEAN/TRIM","details":"Removed control characters and normalized whitespace"})
     out=excel_iferror(out)
     audit.append({"function":"IFERROR","details":"Replaced standard Excel error tokens"}) if any(v in EXCEL_ERROR_TOKENS for c in out.columns for v in out[c].astype(str).tolist()) else None
-    before_n=len(out); out=excel_remove_duplicates(out)
-    if len(out)!=before_n: audit.append({"function":"REMOVE DUPLICATES","details":f"Removed {before_n-len(out)} duplicate rows"})
+    # Equal rows can be separate observations, so they are counted and kept. REMOVE DUPLICATES is there for the user.
+    repeated=int(duplicated_rows(out).sum())
+    if repeated: audit.append({"function":"REPEATED ROWS","details":f"{repeated} row(s) repeat an earlier row exactly and were kept"})
     before_cols=out.copy(deep=True); out=excel_value(out)
     if not out.equals(before_cols): audit.append({"function":"VALUE","details":"Converted consistently numeric text columns"})
     return out,audit

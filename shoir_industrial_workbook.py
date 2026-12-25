@@ -1450,7 +1450,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
         try:
             upload_sig = hashlib.sha256(uploaded.getvalue()).hexdigest()
             if upload_sig != st.session_state.get("industrial_workbook_last_upload_signature"):
-                from shoir_excel_studio import process_uploaded_workbook
+                from shoir_excel_studio import import_notes, process_uploaded_workbook
                 processed=process_uploaded_workbook(uploaded.getvalue(),uploaded.name)
                 loaded=processed.get("cleaned_sheets") or processed.get("raw_sheets") or {}
                 if not loaded:
@@ -1461,12 +1461,10 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 st.session_state[FORMULA_STATE_KEY]={k:{} for k in wb}
                 st.session_state["industrial_workbook_redo"].clear()
                 st.session_state["industrial_workbook_last_upload_signature"]=upload_sig
-                st.success(
-                    f"Imported and governed {len(loaded):,} sheet(s) from {uploaded.name}. "
-                    "Headers, nulls, duplicates and structure were processed before workbook editing."
-                )
+                st.session_state["industrial_workbook_import_notes"]=[f"{sheet}: {line}" for sheet,steps in (processed.get("audits") or {}).items() for line in import_notes(steps)]
                 st.rerun()
         except Exception as exc: st.error(f"Excel import failed: {exc}")
+        for line in st.session_state.get("industrial_workbook_import_notes") or []: st.warning(line)
 
     if st.session_state.pop("industrial_workbook_show_saved",False):
         st.markdown("### Saved workbooks in this workspace")
