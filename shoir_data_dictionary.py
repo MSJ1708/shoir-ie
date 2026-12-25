@@ -1,0 +1,318 @@
+"""The shared industrial data dictionary: what a column means, in which unit, and how sure the match is.
+
+One list replaces the three that used to disagree. A match compares whole words, so "Department" is not a "part". Source
+columns are never changed: ``to_canonical`` adds normalised columns next to them. Industry packs are data in this file.
+They add words, required fields and measures; they cannot change the general dictionary or another pack.
+
+Version rule: adding a field or a word raises the second number. Renaming or removing a field, or changing its unit,
+raises the first number and needs an entry in RENAMED so that older saved mappings can still be read.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Sequence
+
+import pandas as pd
+
+DICTIONARY_VERSION = "1.0.0"
+UNMAPPED = "unmapped"
+PREFIX = "canonical."
+EXACT, WORDS, CHOSEN = 1.0, 0.85, "chosen"
+RENAMED: dict[str, str] = {}
+
+
+@dataclass(frozen=True)
+class Field:
+    entity: str
+    meaning: str
+    words: tuple[str, ...]
+    unit: str = ""  # The unit of the normalised column. Empty: the values are kept as they are.
+
+
+FIELDS: dict[str, Field] = {
+    "customer_id": Field("Customer", "Who the goods or service are for", ("customer", "client", "sold to")),
+    "supplier": Field("Supplier", "Who supplies the item", ("supplier", "vendor")),
+    "facility": Field("Site", "Plant, warehouse or other place", ("facility", "plant", "site", "warehouse", "dc", "distribution center", "distribution centre")),
+    "sku": Field("Product", "The product or item", ("sku", "item", "product", "part")),
+    "material": Field("Material", "Raw material or component", ("material", "raw material", "component")),
+    "batch": Field("Material", "Batch or lot", ("batch", "lot")),
+    "machine": Field("Asset", "Machine, line or other equipment", ("machine", "asset", "equipment", "work center", "workcenter", "work centre", "line", "station")),
+    "process": Field("Process", "Process step or operation", ("process", "operation", "process step", "step", "route", "activity")),
+    "order_id": Field("Order", "Order or job number", ("order", "work order", "sales order", "purchase order", "production order", "job")),
+    "operator": Field("Workforce", "Person or crew who does the work", ("operator", "employee", "worker", "technician", "staff", "crew", "workforce")),
+    "labor_time": Field("Workforce", "Hours worked", ("labor", "labour", "labor hours", "labour hours", "hours worked"), "h"),
+    "demand_qty": Field("Order", "Quantity asked for", ("demand", "qty", "quantity", "order qty", "order quantity", "ordered quantity")),
+    "stock_qty": Field("Product", "Quantity in stock", ("stock", "inventory", "on hand", "stock qty", "inventory qty")),
+    "defect_qty": Field("Quality", "Number of defective units", ("defect", "scrap", "reject", "defect qty", "scrap qty")),
+    "quality_result": Field("Quality", "A quality result", ("quality", "yield", "inspection", "cpk", "ppk")),
+    "failure": Field("Maintenance", "Failure, or a maintenance job", ("failure", "maintenance", "fault")),
+    "downtime": Field("Maintenance", "Time the equipment did not run", ("downtime", "down time", "stoppage time"), "min"),
+    "mtbf": Field("Maintenance", "Mean time between failures", ("mtbf",), "h"),
+    "mttr": Field("Maintenance", "Mean time to repair", ("mttr",), "h"),
+    "cycle_time": Field("Process", "Time for one unit or one cycle", ("cycle time", "cycle"), "s"),
+    "lead_time": Field("Order", "Time from order to receipt", ("lead time",), "day"),
+    "energy": Field("Energy", "Energy used", ("energy", "electricity", "energy use", "kwh", "mwh"), "kWh"),
+    "power": Field("Energy", "Power drawn", ("power",), "kW"),
+    "unit_cost": Field("Cost", "Cost or price of one unit", ("unit cost", "cost per unit", "unit price", "price", "price per unit")),
+    "cost": Field("Cost", "Cost or other money amount", ("cost", "expense", "capex", "opex", "revenue")),
+    "currency": Field("Cost", "Currency of the amounts", ("currency", "ccy")),
+    "due_date": Field("Order", "When it is needed", ("due", "due date", "required date", "required by", "need by", "delivery date")),
+    "timestamp": Field("Time", "When it happened", ("timestamp", "time", "datetime", "date time", "date", "event time")),
+    "risk": Field("Risk", "Risk or its rating", ("risk", "severity", "occurrence", "detection", "safety")),
+    "scenario": Field("Scenario", "Scenario or option", ("scenario", "alternative", "option", "variant")),
+    "decision": Field("Decision", "Decision or approval", ("decision", "approval", "recommendation")),
+    "outcome": Field("Outcome", "Measured result", ("outcome", "actual", "savings")),
+}
+
+
+@dataclass(frozen=True)
+class Measure:
+    """A ratio of two summed fields, or the mean of one field when ``below`` is empty."""
+
+    name: str
+    above: str
+    below: str = ""
+    unit: str = "%"
+    complement: bool = False  # 100 % minus the ratio.
+
+    @property
+    def formula(self) -> str:
+        if not self.below:
+            return f"mean of {self.above}"
+        ratio = f"sum of {self.above} ÷ sum of {self.below}"
+        return f"100 % − {ratio}" if self.complement else ratio
+
+
+@dataclass(frozen=True)
+class Pack:
+    version: str
+    scope: str
+    not_included: str
+    words: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    fields: Mapping[str, Field] = field(default_factory=dict)
+    required: tuple[str, ...] = ()
+    measures: tuple[Measure, ...] = ()
+    state: str = "PROTOTYPE"  # Annex H6 lifecycle. Tested with made-up data; no expert or customer has checked a pack.
+
+
+PACKS: dict[str, Pack] = {
+    "Discrete manufacturing": Pack(
+        "0.1.0", "Orders, stations, output, defects and downtime of separate units", "Machine control, certified quality records",
+        words={"machine": ("cell", "press"), "defect_qty": ("ng qty", "rework qty")},
+        fields={"good_qty": Field("Product", "Units made, good and defective", ("units made", "output qty", "produced qty"))},
+        required=("order_id", "machine", "good_qty", "defect_qty"),
+        measures=(Measure("Defect rate", "defect_qty", "good_qty"),)),
+    "Process and batch manufacturing": Pack(
+        "0.1.0", "Batches, material used and material made", "Batch release, recipe approval, regulated records",
+        words={"machine": ("reactor", "vessel", "mixer"), "batch": ("campaign",)},
+        fields={"input_mass": Field("Material", "Material put in", ("charge", "input mass", "feed mass"), "kg"),
+                "output_mass": Field("Product", "Material made", ("discharge", "output mass", "product mass"), "kg")},
+        required=("batch", "input_mass", "output_mass"),
+        measures=(Measure("Mass yield", "output_mass", "input_mass"),)),
+    "Warehouse and logistics": Pack(
+        "0.1.0", "Receipts, stock, picks and shipments", "Carrier booking, customs, warehouse control systems",
+        words={"machine": ("dock", "forklift"), "facility": ("hub", "depot")},
+        fields={"shipped_qty": Field("Order", "Quantity shipped", ("shipped", "shipped qty", "dispatched qty"))},
+        required=("order_id", "sku", "demand_qty", "shipped_qty"),
+        measures=(Measure("Fill rate by quantity", "shipped_qty", "demand_qty"),)),
+    "Utilities and energy": Pack(
+        "0.1.0", "Assets, outages, maintenance and meter readings", "Grid control, protection settings, safety decisions",
+        words={"machine": ("transformer", "feeder", "pump", "turbine"), "downtime": ("outage", "outage time", "outage duration")},
+        fields={"period_time": Field("Time", "Length of the period looked at", ("period", "period length", "planned time"), "min")},
+        required=("machine", "downtime", "period_time"),
+        measures=(Measure("Availability", "downtime", "period_time", complement=True),)),
+    "Healthcare operations": Pack(
+        "0.1.0", "Queues, rooms and staff capacity. Not for clinical use", "Diagnosis, treatment, triage and patient records",
+        words={"machine": ("room", "bed", "clinic")},
+        fields={"wait_time": Field("Process", "Time a person waited", ("wait", "wait time", "waiting time"), "min")},
+        required=("machine", "timestamp", "wait_time"),
+        measures=(Measure("Mean wait", "wait_time", unit="min"),)),
+}
+
+# Written unit -> (name the conversion engine knows, dimension). Case matters only for mW, which is not MW.
+_UNITS = {
+    **dict.fromkeys(("s", "sec", "secs", "second", "seconds"), ("s", "time")),
+    **dict.fromkeys(("min", "mins", "minute", "minutes"), ("min", "time")),
+    **dict.fromkeys(("h", "hr", "hrs", "hour", "hours"), ("h", "time")),
+    **dict.fromkeys(("d", "day", "days"), ("day", "time")),
+    "kwh": ("kWh", "energy"), "mwh": ("MWh", "energy"),
+    "w": ("W", "power"), "kw": ("kW", "power"), "mw": ("MW", "power"),
+    "g": ("g", "mass"), "kg": ("kg", "mass"), "lb": ("lb", "mass"), "lbs": ("lb", "mass"), "t": ("t", "mass"), "tonnes": ("t", "mass"),
+}
+
+
+@dataclass(frozen=True)
+class Match:
+    field: str
+    confidence: float
+    unit: str = ""
+    note: str = ""
+
+
+def _tokens(name: Any) -> list[str]:
+    spaced = re.sub(r"(?<=[a-z]{2})(?=[A-Z][a-z])", " ", str(name))
+    return [_singular(token) for token in re.findall(r"[^\W_]+", spaced.lower())]
+
+
+def _singular(token: str) -> str:
+    plural = len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us", "is"))
+    return token[:-1] if plural or token == "skus" else token
+
+
+def fields_of(pack: str = "") -> dict[str, Field]:
+    """The dictionary with the words of a pack added. The general dictionary itself is not changed."""
+    chosen = PACKS[pack] if pack else Pack("", "", "")
+    merged = {**FIELDS, **chosen.fields}
+    return {name: Field(item.entity, item.meaning, item.words + tuple(chosen.words.get(name, ())), item.unit) for name, item in merged.items()}
+
+
+def _written_unit(name: Any) -> tuple[str, str]:
+    """The column name without its bracket, and the text in the bracket."""
+    found = re.search(r"[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$", str(name))
+    return (str(name)[:found.start()], found.group(1)) if found else (str(name), "")
+
+
+def match_column(name: Any, pack: str = "") -> Match:
+    """The field a column name points to. The last matching words decide: an "Item Cost" is a cost, not an item."""
+    text, bracket = _written_unit(name)
+    tokens, fields = _tokens(text), fields_of(pack)
+    unit = "" if bracket == "mW" else bracket.lower()
+    if not bracket and len(tokens) > 1 and re.findall(r"[^\W_]+", text.lower())[-1] in _UNITS:
+        last = re.findall(r"[^\W_]+", text)[-1]
+        before = _best(tokens[:-1], fields)
+        # "Stock min" is a minimum, not minutes, so a loose last word is a unit only when it suits the field.
+        if before and last != "mW" and fields[before[0]].unit and _UNITS[last.lower()][1] == _UNITS[fields[before[0]].unit.lower()][1]:
+            tokens, unit = tokens[:-1], last.lower()
+    best = _best(tokens, fields)
+    if best and not bracket and not unit and tokens[-1] in _UNITS and fields[best[0]].unit and _UNITS[tokens[-1]][1] == _UNITS[fields[best[0]].unit.lower()][1]:
+        unit = tokens[-1]  # A column named only "kWh".
+    if not best:
+        return Match(UNMAPPED, 0.0, bracket)
+    wanted = fields[best[0]].unit
+    if not wanted:
+        return Match(best[0], best[1], bracket)
+    if not unit:
+        return Match(best[0], best[1], bracket, "Unit not known. The values are not converted." if bracket else "No unit in the column name. The values are not converted.")
+    if unit not in _UNITS:
+        return Match(best[0], best[1], bracket or unit, f"The unit '{bracket or unit}' is not known. The values are not converted.")
+    if _UNITS[unit][1] != _UNITS[wanted.lower()][1]:
+        return Match(best[0], best[1], bracket or unit, f"'{bracket or unit}' is not a unit of {_UNITS[wanted.lower()][1]}. The values are not converted.")
+    return Match(best[0], best[1], _UNITS[unit][0])
+
+
+def _best(tokens: list[str], fields: Mapping[str, Field]) -> tuple[str, float] | None:
+    for stop in ("of", "by"):  # "Date of order" is a date.
+        if stop in tokens[1:] and " ".join(tokens) not in {" ".join(_tokens(word)) for item in fields.values() for word in item.words}:
+            tokens = tokens[:tokens.index(stop, 1)]
+    found = []
+    for name, item in fields.items():
+        for word in item.words:
+            words = _tokens(word)
+            for start in range(len(tokens) - len(words) + 1):
+                if tokens[start:start + len(words)] == words:
+                    exact = len(words) == len(tokens)
+                    found.append((exact, start + len(words), len(words), name))
+    if not found:
+        return None
+    exact, _, _, name = max(found, key=lambda row: row[:3])
+    return name, EXACT if exact else WORDS
+
+
+def map_columns(columns: Sequence[Any], pack: str = "", chosen: Mapping[str, str] | None = None) -> pd.DataFrame:
+    """One row for each column: field, confidence, unit and a note. ``chosen`` holds the fields a person picked."""
+    rows, fields, chosen = [], fields_of(pack), dict(chosen or {})
+    unknown = sorted({RENAMED.get(value, value) for value in chosen.values()} - set(fields) - {UNMAPPED})
+    if unknown:
+        raise ValueError(f"These fields are not in the dictionary: {', '.join(unknown)}")
+    for column in columns:
+        match = match_column(column, pack)
+        name, how, unit, note = match.field, match.confidence, match.unit, match.note
+        if str(column) in chosen and RENAMED.get(chosen[str(column)], chosen[str(column)]) != name:
+            name, how = RENAMED.get(chosen[str(column)], chosen[str(column)]), EXACT
+            wanted = fields[name].unit if name != UNMAPPED else ""
+            known = _UNITS.get(unit.lower()) if unit != "mW" else None
+            note = "Chosen by you." + (" The values are not converted: the unit is missing or does not fit." if wanted and (not known or known[1] != _UNITS[wanted.lower()][1]) else "")
+        rows.append({"Original Column": column, "Canonical Field": name, "Confidence": round(how, 2),
+                     "Entity": fields[name].entity if name != UNMAPPED else "", "Source Unit": unit, "Note": note})
+    table = pd.DataFrame(rows, columns=["Original Column", "Canonical Field", "Confidence", "Entity", "Source Unit", "Note"])
+    for name, same in table[table["Canonical Field"] != UNMAPPED].groupby("Canonical Field"):
+        if len(same) > 1:
+            table.loc[same.index, "Note"] = (table.loc[same.index, "Note"] + f" {len(same)} columns point to {name}. Choose one.").str.strip()
+    return table
+
+
+def to_canonical(frame: pd.DataFrame, pack: str = "", chosen: Mapping[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The table with normalised columns added, and the mapping with what was done to each.
+
+    The source columns, their order and their values stay as they are. A field that several columns point to is left out
+    until a person chooses, except when exactly one of them is an exact match.
+    """
+    from shoir_industrial_workbook import convert_units
+
+    fields, mapping, result = fields_of(pack), map_columns(list(frame.columns), pack, chosen), frame.copy(deep=True)
+    mapping["Normalised Column"], mapping["Rule"] = "", ""
+    for name, same in mapping[mapping["Canonical Field"] != UNMAPPED].groupby("Canonical Field", sort=False):
+        exact = same[same["Confidence"] == EXACT]
+        if len(same) > 1 and len(exact) != 1:
+            mapping.loc[same.index, "Rule"] = "Left out: several columns point to this field"
+            continue
+        row = (exact if len(same) > 1 else same).iloc[0]
+        mapping.loc[same.index.difference([row.name]), "Rule"] = f"Left out: {row['Original Column']} is the exact match"
+        source, target, wanted = frame.iloc[:, row.name], PREFIX + str(name), fields[str(name)].unit
+        if target in frame.columns:
+            mapping.loc[row.name, "Rule"] = f"Left out: the table already has a column {target}"
+            continue
+        rule = "Copied"
+        if wanted:
+            if "not converted" in str(row["Note"]):
+                mapping.loc[row.name, "Rule"] = "Left out: the unit is not known"
+                continue
+            numbers = pd.to_numeric(source, errors="coerce")
+            known = str(_UNITS[str(row["Source Unit"]).lower()][0])
+            values = numbers * convert_units(1.0, known, wanted)
+            unread = int((numbers.isna() & source.notna()).sum())
+            rule = f"{known} to {wanted}" + (f"; {unread} values could not be read as numbers and are blank" if unread else "")
+        else:
+            values = source.copy()
+        result[target] = values
+        mapping.loc[row.name, ["Normalised Column", "Rule"]] = [target, rule]
+    mapping["Dictionary"] = DICTIONARY_VERSION + (f" + {pack} {PACKS[pack].version}" if pack else "")
+    return result, mapping
+
+
+def pack_report(canonical: pd.DataFrame, pack: str) -> tuple[list[str], pd.DataFrame]:
+    """The required fields that are missing, and the measures of a pack. A measure without its data has no value."""
+    chosen = PACKS[pack]
+    missing = [name for name in chosen.required if PREFIX + name not in canonical.columns]
+    rows = []
+    for measure in chosen.measures:
+        columns = [PREFIX + name for name in (measure.above, measure.below) if name]
+        value, reason, used = None, "", 0
+        if any(column not in canonical.columns for column in columns):
+            reason = "Missing: " + ", ".join(column.removeprefix(PREFIX) for column in columns if column not in canonical.columns)
+        else:
+            numbers = canonical[columns].apply(pd.to_numeric, errors="coerce").dropna()
+            used = len(numbers)
+            if numbers.empty:
+                reason = "No row has all the numbers"
+            elif (numbers < 0).any().any():
+                reason = "Negative values"
+            elif not measure.below:
+                value = float(numbers.iloc[:, 0].mean())
+            elif numbers.iloc[:, 1].sum() == 0:
+                reason = f"The sum of {measure.below} is zero"
+            else:
+                ratio = 100.0 * float(numbers.iloc[:, 0].sum()) / float(numbers.iloc[:, 1].sum())
+                value = 100.0 - ratio if measure.complement else ratio
+                if measure.complement and value < 0:
+                    value, reason = None, f"{measure.above} is larger than {measure.below}"
+        rows.append({"Measure": measure.name, "Value": value, "Unit": measure.unit, "Formula": measure.formula,
+                     "Rows used": used, "Rows left out": len(canonical) - used, "Reason": reason})
+    return missing, pd.DataFrame(rows)
+
+
+def dictionary_frame(pack: str = "") -> pd.DataFrame:
+    """The dictionary as a table that people can read."""
+    return pd.DataFrame([{"Field": name, "Entity": item.entity, "Meaning": item.meaning, "Unit": item.unit or "as given", "Words": ", ".join(item.words)}
+                         for name, item in fields_of(pack).items()])

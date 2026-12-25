@@ -9,9 +9,22 @@ Dated 2026-12-23. No cost data, billing export or production metrics were availa
 - Customer SQL: three bounded-function calls that took 17 seconds now finish in well under a second; the time limit is 5 seconds per query.
 - Page reruns: viewing a page again saves nothing (test). One page value (the table found for a module) depended on Streamlit's random order and caused an extra save under load; fixed.
 
+## Several people at once (2026-12-25)
+
+`python scripts/local_load_check.py --people 1 5 10 20 --reruns 3`: this machine, 4 cores, the start page after sign-in, a stand-in account service, a pause of 1 to 3 seconds between clicks.
+
+| People | First page, median | Rerun, median | Rerun, 95th percentile | Memory |
+|---|---|---|---|---|
+| 1 | 0.35 s | 0.32 s | 0.33 s | 301 MB |
+| 5 | 1.36 s | 0.32 s | 0.62 s | 366 MB |
+| 10 | 4.17 s | 1.51 s | 2.74 s | 394 MB |
+| 20 | 7.57 s | 4.76 s | 6.62 s | 362 MB |
+
+No session received the name of another account. A copy with a planted leak was detected. Heavy modules, saved workspaces and the hosted service were not measured.
+
 ## Not measured
 
-Start-up time, concurrent users, size of real workspaces, Supabase usage, and AI cost. The value receipts in the app (ARC-10) show invented savings and are not evidence of cost reduction.
+Start-up time, the hosted service, size of real workspaces, Supabase usage, and AI cost. The value receipts in the app (ARC-10) show invented savings and are not evidence of cost reduction.
 
 ## Cost drivers to watch
 

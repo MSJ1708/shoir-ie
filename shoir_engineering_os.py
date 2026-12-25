@@ -14,6 +14,8 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
+from shoir_data_dictionary import map_columns
+
 
 WORKFLOW_STAGES = (
     "Observe",
@@ -54,29 +56,12 @@ CANONICAL_ENTITIES = (
     "Decision", "Outcome",
 )
 
-CANONICAL_ALIASES = {
-    "Asset": ("asset", "machine", "equipment", "workcenter", "line"),
-    "Process": ("process", "operation", "step", "route"),
-    "Product": ("product", "sku", "part", "item"),
-    "Material": ("material", "component", "raw material"),
-    "Order": ("order", "work order", "job", "sales order"),
-    "Workforce": ("operator", "employee", "labor", "labour", "staff", "workforce"),
-    "Quality": ("quality", "defect", "scrap", "yield", "cpk", "ppk"),
-    "Maintenance": ("maintenance", "failure", "downtime", "mtbf", "mttr"),
-    "Energy": ("energy", "power", "kwh", "mwh", "electric"),
-    "Cost": ("cost", "price", "capex", "opex", "revenue"),
-    "Risk": ("risk", "severity", "occurrence", "detection", "safety"),
-    "Scenario": ("scenario", "alternative", "option"),
-    "Decision": ("decision", "approval", "recommendation"),
-    "Outcome": ("outcome", "actual", "verified", "savings"),
-}
-
 def digital_thread_contract(df: pd.DataFrame | None) -> pd.DataFrame:
     columns = [str(c) for c in df.columns] if isinstance(df, pd.DataFrame) else []
+    entities = map_columns(columns)["Entity"].tolist()
     rows = []
     for entity in CANONICAL_ENTITIES:
-        aliases = CANONICAL_ALIASES[entity]
-        detected = [c for c in columns if any(alias in c.lower() for alias in aliases)]
+        detected = [column for column, found in zip(columns, entities) if found == entity]
         rows.append({
             "Entity": entity,
             "Detected Fields": ", ".join(detected),
@@ -535,7 +520,6 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
 __all__ = [
     "WORKFLOW_STAGES",
     "CANONICAL_ENTITIES",
-    "CANONICAL_ALIASES",
     "INDUSTRY_PROFILES",
     "PERSONA_VIEWS",
     "RESOURCE_FAMILIES",

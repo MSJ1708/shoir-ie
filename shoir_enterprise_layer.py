@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import numpy as np
 import pandas as pd
 import streamlit as st
+from shoir_data_dictionary import map_columns
 from shoir_table_checks import different_values, duplicated_rows
 from shoir_records import connect_records, keep_account
 
@@ -1380,29 +1381,26 @@ def test_connector_profile(
     }
 
 
+# The role names saved with connector samples, and the dictionary fields behind each. The first field with a match wins.
+_SCHEMA_ROLES = {
+    "asset_id": ("machine",), "product_id": ("sku",), "material_id": ("material", "batch"), "order_id": ("order_id",),
+    "operator_id": ("operator",), "process": ("process",), "quality_metric": ("defect_qty", "quality_result"),
+    "maintenance_metric": ("downtime", "failure", "mtbf", "mttr"), "energy_metric": ("energy", "power"),
+    "cost_metric": ("unit_cost", "cost"), "scenario": ("scenario",),
+}
+
+
 def infer_canonical_schema(frame: pd.DataFrame) -> dict[str, str]:
-    """Map observed source fields to canonical industrial roles without renaming data silently."""
-    if not isinstance(frame, pd.DataFrame):
+    """Map source columns to industrial roles with the shared data dictionary. Nothing is renamed."""
+    if not isinstance(frame, pd.DataFrame) or not len(frame.columns):
         return {}
-    aliases = {
-        "asset_id": ("asset", "asset_id", "machine", "equipment", "workcenter", "work_center", "node"),
-        "product_id": ("product", "product_id", "sku", "part", "item"),
-        "material_id": ("material", "material_id", "component", "raw_material"),
-        "order_id": ("order", "order_id", "work_order", "sales_order", "purchase_order"),
-        "operator_id": ("operator", "employee", "employee_id", "worker", "technician"),
-        "process": ("process", "operation", "activity", "route"),
-        "quality_metric": ("quality", "defect", "scrap", "yield", "inspection"),
-        "maintenance_metric": ("maintenance", "downtime", "mtbf", "mttr", "rul", "failure"),
-        "energy_metric": ("energy", "kwh", "electricity", "power"),
-        "cost_metric": ("cost", "price", "opex", "capex", "expense"),
-        "scenario": ("scenario", "case", "variant", "alternative"),
-    }
+    mapping = map_columns(list(frame.columns)).sort_values("Confidence", ascending=False, kind="stable")
     result = {}
-    for role, terms in aliases.items():
-        for column in frame.columns:
-            lowered = str(column).lower().replace("-", "_").replace(" ", "_")
-            if any(term in lowered for term in terms):
-                result[role] = str(column)
+    for role, fields in _SCHEMA_ROLES.items():
+        for field in fields:
+            found = mapping.loc[mapping["Canonical Field"] == field, "Original Column"]
+            if len(found):
+                result[role] = str(found.iloc[0])
                 break
     return result
 

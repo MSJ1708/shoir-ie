@@ -248,3 +248,26 @@ def test_no_folder_for_payment_receipts_is_made_on_the_server(edge, tmp_path):
     """The account service stores receipts privately. Copies on the app server had no reader and were never deleted."""
     open_app()
     assert not (tmp_path / "payment_proofs").exists()
+
+
+def test_a_registration_sends_the_receipt_to_the_service_and_leaves_no_copy(edge, tmp_path):
+    import base64
+
+    receipt = b"\x89PNG\r\n\x1a\nmade-up receipt"
+    at = open_app()
+    at.text_input(key="reg_name").input("new-tenant")
+    at.text_input(key="reg_email").input("new-tenant@example.test")
+    at.text_input(key="reg_pass").input("synthetic-pass-1")
+    at.checkbox(key="reg_chk").check().run()
+    at.button(key="btn_confirm_pay").click().run()
+    at.file_uploader(key="payment_screenshot_upload").upload("receipt.png", receipt, "image/png")
+    at.checkbox(key="reg_confirm_delivery").check().run()
+    at.button(key="btn_send_request").click().run()
+    assert not at.exception
+    sent = [body for _, body in edge.calls if body.get("proof_base64")]
+    assert len(sent) == 1
+    assert base64.b64decode(sent[0]["proof_base64"]) == receipt and sent[0]["proof_content_type"] == "image/png"
+    # Neither the receipt nor the password may stay on the shared server.
+    for path in [item for item in tmp_path.rglob("*") if item.is_file()]:
+        content = path.read_bytes()
+        assert b"made-up receipt" not in content and b"synthetic-pass-1" not in content, path.name

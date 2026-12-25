@@ -263,7 +263,7 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                 c1,c2,c3=st.columns(3)
                 c1.metric("Contract",contract["status"])
                 c2.metric("Quality",f'{contract["verification"]["score"]:.0f}%')
-                c3.metric("Mapped",f'{len(frame.columns)-len(contract["missing_required"])} cols')
+                c3.metric("Mapped",f'{sum(row["Canonical field"]!="Unmapped" for row in contract["columns"])} of {len(frame.columns)} columns')
                 st.dataframe(pd.DataFrame(contract["columns"]),use_container_width=True,hide_index=True)
                 if contract["missing_required"]:
                     st.warning("Missing canonical fields: " + ", ".join(contract["missing_required"]))

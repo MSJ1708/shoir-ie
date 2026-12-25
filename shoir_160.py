@@ -43,6 +43,9 @@ from industrial_experience import (
 from industrial_platform import init_platform_db, PLATFORM_CATALOG
 from industrial_platform_excellence import dataframe_fingerprint, connector_validation
 from shoir_safe_export import safe_csv
+from shoir_data_dictionary import (DICTIONARY_VERSION, PACKS, UNMAPPED, dictionary_frame, fields_of, map_columns,
+                                   pack_report, to_canonical)
+from shoir_table_editor import keeping_editor
 
 
 FEATURES_160: list[dict[str, Any]] = [
@@ -207,19 +210,6 @@ FEATURES_160: list[dict[str, Any]] = [
     {"id": 159, "name": "Industrial Decision Memory", "area": "Decisions", "state": "Operational"},
     {"id": 160, "name": "Universal export / download", "area": "Reporting", "state": "Operational"},
 ]
-
-ENTITY_ALIASES: dict[str, tuple[str, ...]] = {
-    "customer_id": ("customer", "customer id", "customer_id", "client", "client id", "sold_to"),
-    "sku": ("sku", "sku id", "item", "item id", "material", "material id", "product"),
-    "demand_qty": ("demand", "demand qty", "demand quantity", "qty", "quantity", "order qty", "ordered quantity"),
-    "due_date": ("due", "due date", "required date", "required by", "need by", "delivery date"),
-    "facility": ("facility", "plant", "site", "warehouse", "dc", "distribution center"),
-    "machine": ("machine", "asset", "work center", "workcenter", "equipment"),
-    "supplier": ("supplier", "vendor", "source"),
-    "unit_cost": ("unit cost", "cost per unit", "unit price", "price"),
-    "currency": ("currency", "ccy"),
-    "timestamp": ("timestamp", "time", "datetime", "date time", "event time"),
-}
 
 UNIT_DEFINITIONS: dict[str, tuple[str, float]] = {
     "m": ("length", 1.0), "cm": ("length", 0.01), "mm": ("length", 0.001),
@@ -402,19 +392,9 @@ def capability_audit() -> dict[str, Any]:
 def normalize_column_name(name: Any) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(name).strip().lower())).strip()
 
-def smart_map_columns(df: pd.DataFrame) -> pd.DataFrame:
-    rows: list[dict[str, Any]] = []
-    for original in list(df.columns):
-        norm = normalize_column_name(original)
-        best, score = None, 0.0
-        for canonical, aliases in ENTITY_ALIASES.items():
-            for alias in aliases:
-                a = normalize_column_name(alias)
-                current = 1.0 if norm == a else (0.85 if a in norm else 0.0)
-                if current > score:
-                    best, score = canonical, current
-        rows.append({"Original Column": original, "Canonical Field": best or "unmapped", "Confidence": round(score, 2)})
-    return pd.DataFrame(rows)
+def smart_map_columns(df: pd.DataFrame, pack: str="", chosen: Optional[Mapping[str,str]]=None) -> pd.DataFrame:
+    """The proposed field of each column, from the shared data dictionary."""
+    return map_columns(list(df.columns),pack,chosen)
 
 def profile_dataset(df: pd.DataFrame) -> dict[str, Any]:
     if not isinstance(df, pd.DataFrame):
@@ -426,7 +406,7 @@ def profile_dataset(df: pd.DataFrame) -> dict[str, Any]:
     quality = max(0.0, min(100.0, 100.0 - missing_pct * 0.7 - duplicate_pct * 0.4))
     return {"rows": int(len(df)), "columns": int(len(df.columns)), "numeric_fields": int(len(numeric.columns)),
             "date_candidates": dates, "missing_pct": missing_pct, "duplicate_pct": duplicate_pct,
-            "quality_score": round(quality, 1), "fingerprint": dataframe_fingerprint(df),
+            "quality_score": round(quality, 1), "dictionary_version": DICTIONARY_VERSION, "fingerprint": dataframe_fingerprint(df),
             "mapping": smart_map_columns(df).to_dict("records")}
 
 def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
@@ -919,6 +899,42 @@ def run_verification_suite(username: str,db_path: str="enterprise_full_workspace
                          [(run_id,k,"Pass" if val else "Review",str(val),_now()) for k,val in results.items()]); conn.commit()
     return {"run_id":run_id,"passed":passed,"total":len(results),"results":results}
 
+def _render_column_meaning(df: pd.DataFrame, name: str, fingerprint: str) -> None:
+    """Show what each column was taken to mean, let the user correct it, and offer the normalised copy."""
+    general="General (no industry pack)"
+    pack=st.selectbox("Industry pack",[general,*PACKS],key="os160_pack",help="A pack adds words, required fields and measures for one industry.")
+    pack="" if pack==general else pack
+    if pack:
+        st.caption(f"Pack version {PACKS[pack].version}, prototype: tested with made-up data only. Covers: {PACKS[pack].scope}. Does not cover: {PACKS[pack].not_included}.")
+    st.markdown("**What each column means**")
+    st.caption("This is a proposal from the column names. Correct a wrong match in the Field column. Your own columns are not changed.")
+    proposal=map_columns(list(df.columns),pack)
+    if proposal["Original Column"].astype(str).duplicated().any():
+        st.warning("Two columns have the same name. Rename one to correct matches by hand.")
+        chosen={}
+        st.dataframe(proposal,use_container_width=True,hide_index=True)
+    else:
+        key=f"os160_fields_{fingerprint[:12]}_{list(PACKS).index(pack) if pack else 'general'}"
+        table=st.session_state.get(key+"_table")
+        if not isinstance(table,pd.DataFrame) or table["Column"].tolist()!=[str(c) for c in df.columns]:
+            table=pd.DataFrame({"Column":[str(c) for c in df.columns],"Field":proposal["Canonical Field"]})
+        table=keeping_editor(table,key=key,use_container_width=True,hide_index=True,disabled=["Column"],num_rows="fixed",
+                             column_config={"Field":st.column_config.SelectboxColumn("Field",options=[UNMAPPED,*fields_of(pack)],required=True)})
+        st.session_state[key+"_table"]=table
+        proposed=dict(zip(table["Column"],proposal["Canonical Field"]))
+        chosen={c:f for c,f in zip(table["Column"],table["Field"]) if f and f!=proposed[c]}
+    canonical,mapping=to_canonical(df,pack,chosen)
+    st.dataframe(mapping.drop(columns=["Dictionary"]),use_container_width=True,hide_index=True)
+    if pack:
+        missing,measures=pack_report(canonical,pack)
+        if missing: st.warning("This pack also needs: "+", ".join(missing)+".")
+        st.dataframe(measures,use_container_width=True,hide_index=True)
+    a,b=st.columns(2)
+    a.download_button("Download the table with normalised columns",data=safe_csv(canonical),file_name="normalised_data.csv",mime="text/csv",key="os160_canonical_csv")
+    b.download_button("Download the column meanings",data=safe_csv(mapping.assign(Dataset=name)),file_name="column_meanings.csv",mime="text/csv",key="os160_mapping_csv")
+    with st.expander(f"Data dictionary, version {DICTIONARY_VERSION}"):
+        st.dataframe(dictionary_frame(pack),use_container_width=True,hide_index=True)
+
 def render_160_command_center(username: str,tier: str) -> None:
     init_160_platform()
     stats=feature_matrix_stats(); health=health_snapshot(); audit=capability_audit()
@@ -1049,7 +1065,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             prof=profile_dataset(df); contract=dataset_contract(df,source_label)
             p1,p2,p3,p4=st.columns(4)
             p1.metric("Rows",f"{prof['rows']:,}"); p2.metric("Columns",f"{prof['columns']:,}"); p3.metric("Quality",f"{prof['quality_score']:.1f}%"); p4.metric("Duplicates",f"{prof['duplicate_pct']:.1f}%")
-            st.dataframe(smart_map_columns(df),use_container_width=True,hide_index=True)
+            _render_column_meaning(df,source_label,prof["fingerprint"])
             with st.expander("🔍 Contract & verification",expanded=True):
                 checks=verification_snapshot(df)
                 st.dataframe(pd.DataFrame([{"Check":k.replace("_"," ").title(),"Status":"Pass" if v else "Review"} for k,v in checks["checks"].items()]),use_container_width=True,hide_index=True)

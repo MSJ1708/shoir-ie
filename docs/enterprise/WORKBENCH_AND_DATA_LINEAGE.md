@@ -20,3 +20,14 @@ Dated 2026-12-23. Code: `shoir_lineage.py`, `shoir_excel_runtime.py`, `shoir_exc
 ## Workbench entitlement
 
 Mid-Tier users lose six Professional modules in the Workbench (they had been shown them by mistake). This is a visible change for customers and an owner decision to confirm (see `REMAINING_BLOCKERS_AND_RISKS.md`).
+
+## Shared data dictionary and industry packs (Annex H2, H6, H13)
+
+`shoir_data_dictionary.py`, version 1.0.0. The app had three word lists that disagreed: "Downtime (min)" was a time stamp, "Department" a product and "Item Cost" an item number. Whole words are compared now, and all three screens use one list.
+
+- The source columns stay as they are. Normalised columns are added with the prefix `canonical.`; each has its rule and the dictionary version.
+- A value is converted only when the column name states a unit that fits. Otherwise the field is left out with the reason.
+- Several columns for one field: nothing is guessed, the user chooses.
+- Five packs (discrete, batch, warehouse, utilities, healthcare operations) are data in the same file. All are **PROTOTYPE**: tested with made-up tables, not checked by an expert or a customer.
+
+Not done: relations and identifiers between entities, a choice of time zone, customer-specific packs, roles and approval paths for each pack. The Excel Studio and the Commercial workspace still name fields in their own way.

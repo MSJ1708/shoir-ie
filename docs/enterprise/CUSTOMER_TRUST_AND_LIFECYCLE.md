@@ -44,3 +44,42 @@ Use a claim in sales or marketing only when its status allows it. Everything her
 | It meets a standard or a law (ISO, PDPL, WCAG) | No audit | Do not claim |
 | Customers want it and will pay | None in the repository | Do not claim |
 | It covers every industry | General methods and nine keyword profiles | Do not claim |
+
+## Paid pilot: draft outline (Annex 7.3 and 7.4)
+
+A draft for the owner. No customer has been contacted, and no price is proposed.
+
+- **Who:** 3 to 5 organisations, each with one engineer who has a real problem and a table of data for it.
+- **Length:** 6 weeks. Week 1: agree the question, the baseline and how it was measured. Weeks 2 to 5: one workflow with the customer's own data. Week 6: compare and decide.
+- **Success is agreed in writing before the start:** the measure, its baseline, the target, and who confirms it.
+- **Data:** no patient data and no personal data beyond the user's account. The customer can download everything at the end.
+- **Stop at once if:** a result is used for a safety decision, data of another customer appears, or saved work is lost.
+- **Before the first pilot:** deploy the reviewed version, confirm a backup of the live service, approve terms and a data processing agreement, name a support contact.
+- **Owner decides:** price, contract, customers, support hours.
+
+## Procurement answers (Annex 12.24)
+
+| Question | Answer that the evidence supports |
+|---|---|
+| Certifications | None |
+| External penetration test | None. Internal tests and reviews only |
+| Where is data kept | Supabase, and temporary files on the Streamlit host. The region must be confirmed by the owner |
+| Encryption in transit | HTTPS to the hosted app and to Supabase |
+| Separation of customers | One record file for each account, with isolation tests |
+| Single sign-on, two-step sign-in | Not available |
+| Data export and deletion | Export: yes, after deployment. Deletion by the customer: not available |
+| Software components | `SBOM.cdx.json` |
+| Service level, support hours | None promised |
+| AI | Optional. Without a key no data leaves for an AI provider. With a key: the question, the saved study, column names and row counts, no cell values |
+| Company, insurance, references, tax details | Owner |
+
+## Continuity and suppliers (Annex 12.23)
+
+| Supplier | If it stops | Way out | Not done |
+|---|---|---|---|
+| Streamlit Community Cloud | The app is not reachable | `streamlit run app.py` works on any Python host | No second host was tried |
+| Supabase | No sign-in and no saving; open work stays only in the session | Standard PostgreSQL; restore drill in the runbook | The sign-in function has not been run on another host |
+| AI provider (optional) | Built-in replies are used | None needed | |
+| GitHub | No new releases | Any full clone holds the history | No scheduled copy elsewhere |
+
+The largest single risk is that one person holds every account. The owner should name a second person.
