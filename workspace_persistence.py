@@ -139,6 +139,7 @@ _PREFIX_EXCLUDE = (
     # Never hydrate Streamlit button state; the global command Open button is transient.
     "global_command_open_",
     "FormSubmitter:",
+    "first_steps_",
     "sx_save_",
     "sx_open_",
     "sx_job_",
@@ -221,8 +222,9 @@ def _dataframe_content_signature(frame: pd.DataFrame) -> str:
     """
     metadata = {
         "shape": tuple(frame.shape),
-        "columns": [str(column) for column in frame.columns],
+        "columns": [repr(column) for column in frame.columns],  # The heading 1 is not the heading "1".
         "dtypes": [str(dtype) for dtype in frame.dtypes],
+        "kinds": [pd.api.types.infer_dtype(frame.iloc[:, i], skipna=False) for i, dtype in enumerate(frame.dtypes) if dtype == object],
         "index_names": [str(name) if name is not None else None for name in frame.index.names],
         "index_type": type(frame.index).__name__,
     }
@@ -261,7 +263,7 @@ def _nested_value_signature(value: Any) -> str:
             return {
                 "__type__": "dict",
                 "items": [
-                    [str(k), normalize(v, depth + 1)]
+                    [repr(k), normalize(v, depth + 1)]
                     for k, v in sorted(item.items(), key=lambda pair: str(pair[0]))
                 ],
             }

@@ -34,7 +34,7 @@ from shoir_module_customization import (
     get_module_profile,
 )
 from shoir_safe_export import safe_csv
-from shoir_first_steps import SAMPLE_WARNING, is_sample
+from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING
 from shoir_table_editor import keeping_editor
 
 try:
@@ -3453,10 +3453,11 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
     if data_key not in st.session_state:
         if isinstance(active, pd.DataFrame) and not active.empty:
             st.session_state[data_key] = active.copy(deep=True)
+            st.session_state[data_key + "_source"] = st.session_state.get("shoir_data_source", "")
         else:
             st.session_state[data_key] = _starter_data(module)
 
-    if is_sample(st.session_state[data_key]):
+    if st.session_state.get(data_key + "_source") == SAMPLE_SOURCE:
         st.warning(SAMPLE_WARNING)
     df = keeping_editor(
         st.session_state[data_key],

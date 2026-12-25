@@ -271,8 +271,8 @@ def test_buttons_are_never_part_of_the_saved_workspace(edge):
     """An upload box without a kind once hid every button, and Streamlit refuses to open a page with a restored button."""
     open_module(sign_in("tenant-a"), "MILP Solvers")
     saved = edge.state("tenant-a")
-    assert not [key for key in saved if key.startswith(("FormSubmitter:", "explore_open_target_", "kt_export"))]
-    edge.stored["tenant-a"] = (json.dumps({**saved, "FormSubmitter:active_subscription_renewal_form-Request renewal review": False}),
+    assert not [key for key in saved if key.startswith(("FormSubmitter:", "first_steps_", "explore_open_target_", "kt_export"))]
+    edge.stored["tenant-a"] = (json.dumps({**saved, "first_steps_skip": False, "FormSubmitter:active_subscription_renewal_form-Request renewal review": False}),
                                edge.stored["tenant-a"][1])
     sign_in("tenant-a")  # Asserts that the page opens without an error.
 

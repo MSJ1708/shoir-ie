@@ -158,3 +158,21 @@ def test_an_error_in_the_sheet_is_reported():
     from shoir_excel_studio import clean_dataframe, import_notes
     _, audit = clean_dataframe(pd.DataFrame({"Yield": ["1", "2", "#DIV/0!", "4"]}))
     assert any("1 standard Excel error" in note for note in import_notes(audit))
+
+
+@pytest.mark.parametrize("first, rest, number", [("about 1,5", "2,5", 2.5), ("1,250 pcs", "1,250", 1250), ("1,250-", "1,250", 1250), ("\u22121,5", "2,5", 2.5)])
+def test_an_entry_that_is_no_number_never_stops_an_import(first, rest, number):
+    """The note took the first entry with a comma as its example and failed on it, and the whole file with it."""
+    from research_statistics import coerce_numeric_columns
+    from shoir_160 import clean_dataset
+    from shoir_excel_studio import process_uploaded_workbook
+    from shoir_upgrade import auto_clean_dataframe
+    entries = [first] + [rest] * 59
+    file = ("Machine;Hours\n" + "".join(f"M;{entry}\n" for entry in entries)).encode()
+    studio = next(iter(process_uploaded_workbook(file, "t.csv")["cleaned_sheets"].values())).iloc[:, 1]
+    table = pd.DataFrame({"Hours": entries})
+    # This one converts only columns that are numbers throughout, so nothing is changed.
+    assert auto_clean_dataframe(table)[0]["Hours"].tolist() == entries
+    for read in (studio, clean_dataset(table)[0]["Hours"], coerce_numeric_columns(table)["Hours"]):
+        assert read.iloc[1:].tolist() == [number] * 59
+        assert pd.isna(read.iloc[0]), "blank, never guessed"

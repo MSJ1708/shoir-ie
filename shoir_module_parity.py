@@ -347,7 +347,7 @@ def _newer_source(module: str, keys: dict[str, str]) -> tuple[pd.DataFrame, str,
     source = str(meta.get("source", "")) if isinstance(meta, dict) else ""
     if not isinstance(data, pd.DataFrame) or data.empty or not isinstance(original, pd.DataFrame):
         return None
-    if source.startswith(_FROM_HUB):
+    if source in (_FROM_HUB, f"{_FROM_HUB} · {SAMPLE_SOURCE}"):
         source_key, now = "universal_active_dataset", _hub_table()
         name, sheet = shared_table_source(st.session_state, _FROM_HUB), str(st.session_state.get("shoir_active_workbook_sheet", ""))
     elif source.startswith(_FROM_MODULE):

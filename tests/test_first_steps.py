@@ -113,3 +113,51 @@ def test_the_menu_is_not_shown_as_a_dataset_of_the_user():
     """A new workspace showed "Dataset shoir_shell…, readiness 100%": the page's own menu, taken for data."""
     header = "".join(m.value for m in _sign_in().markdown if "shoir-shell-label" in m.value)
     assert "No active dataset" in header and 'value">100%' not in header and 'value">shoir_' not in header
+
+
+def test_a_table_made_after_the_sample_is_the_users_own():
+    """The same headings, weeks and machine as the sample, with the user's numbers."""
+    from shoir_first_steps import is_sample, sample_table, steps_done
+    own = sample_table().assign(Stops=3)
+    assert is_sample(sample_table()) and not is_sample(own)
+    assert steps_done({"universal_active_dataset": own, "shoir_data_source": "mine.csv", "shoir_data_status": "IMPORTED"})["Import your own table"]
+    at = _page().run()
+    at.button(key="first_steps_sample").click().run()
+    at.session_state["data_platform_latest_df"] = own
+    at.button(key="first_steps_remove_sample").click().run()
+    pd.testing.assert_frame_equal(at.session_state["data_platform_latest_df"], own)
+    assert any("Industrial Data Platform" in i.value and "was kept" in i.value for i in at.info)
+    assert any("Industrial Data Platform" in c.value for c in at.caption), "the reason why the sample is not offered"
+
+
+def test_a_changed_sample_goes_from_every_shared_table():
+    at = _page().run()
+    at.button(key="first_steps_sample").click().run()
+    changed = at.session_state["universal_active_dataset"].assign(Machine="Lathe")
+    at.session_state["universal_active_dataset"] = at.session_state["unified_data"] = changed
+    at.button(key="first_steps_remove_sample").click().run()
+    assert at.session_state["universal_active_dataset"].empty and at.session_state["unified_data"].empty
+
+
+def test_a_blank_studio_keeps_the_label_of_the_sample():
+    from shoir_first_steps import SAMPLE_WARNING
+
+    from industrial_experience import _safe_key
+
+    key = "sx_blank_data_" + _safe_key("Any tool")
+
+    def page():
+        from industrial_experience import render_blank_module_studio
+        import streamlit as st
+
+        from shoir_first_steps import render_first_steps
+        render_first_steps([])
+        if st.session_state.get("shoir_data_source") or st.session_state.get("opened"):
+            st.session_state["opened"] = True
+            render_blank_module_studio("Any tool", "Enterprise Plus Tier", "tester")
+
+    at = AppTest.from_function(page, default_timeout=60).run()
+    at.button(key="first_steps_sample").click().run()
+    at.session_state[key] = at.session_state[key].assign(Machine="Lathe")
+    at.button(key="first_steps_remove_sample").click().run()
+    assert SAMPLE_WARNING in [w.value for w in at.warning]

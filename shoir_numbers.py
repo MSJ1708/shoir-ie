@@ -113,7 +113,7 @@ def comma_notes(table: pd.DataFrame, styles: list[str], result: pd.DataFrame | N
         if style != UNCLEAR and result is not None and not pd.api.types.is_numeric_dtype(result.iloc[:, i]):
             continue
         name = str(table.columns[i])
-        marked = text[text.str.contains(",", regex=False).fillna(False).astype(bool)]
+        marked = text[_fits(text, _GROUPED) | _fits(text, _DECIMAL_COMMA)]  # Never an entry such as "about 1,5" as the example.
         grouped = text[_fits(text, _POINT_GROUPED)]
         if style == UNCLEAR:
             example = str((marked if len(marked) else grouped).iloc[0])[:40]

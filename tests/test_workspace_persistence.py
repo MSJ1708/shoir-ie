@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 import pandas as pd
@@ -163,3 +164,12 @@ def test_legacy_renewal_widget_keys_are_not_hydrated_from_existing_snapshot(tmp_
     restored = {}
     assert load_user_workspace("Alice", restored, db)
     assert restored == {"durable_project_name": "Pump line study"}
+
+
+@pytest.mark.parametrize("before, after", [
+    (pd.DataFrame({"Code": ["1", "2"]}), pd.DataFrame({"Code": pd.Series([1, 2], dtype=object)})),
+    (pd.DataFrame([[5]], columns=["1"]), pd.DataFrame([[5]], columns=[1])),
+    ({"1": "a"}, {1: "a"}),
+])
+def test_a_number_in_place_of_the_same_text_is_a_change(before, after):
+    assert _workspace_change_signature({"x": before}) != _workspace_change_signature({"x": after})

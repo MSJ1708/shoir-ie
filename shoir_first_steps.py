@@ -12,6 +12,8 @@ from shoir_lineage import SHARED_TABLE_KEYS, activate_dataset
 SAMPLE_SOURCE = "Sample data (invented numbers)"
 SAMPLE_WARNING = "This table comes from the sample data. The numbers are invented."
 _KEPT = "first_steps"  # Saved with the workspace, so that the steps do not come back after the next sign-in.
+_STAYED = "_first_steps_tables_that_stayed"
+_PLACES = dict(zip(SHARED_TABLE_KEYS, ("the shared table", "Excel Data Cleaning", "Industrial Data Platform", "the shared workbook data", "Industrial Workbook")))
 IMPORT_TOOL = "Excel Data Cleaning & Import"
 
 
@@ -24,11 +26,8 @@ def sample_table() -> pd.DataFrame:
 
 
 def is_sample(table: Any) -> bool:
-    """Whether a table, or a copy that someone changed, comes from the sample."""
-    if not isinstance(table, pd.DataFrame) or table.empty or not {"Week", "Machine", "Running hours", "Stops"} <= set(table.columns):
-        return False
-    sample = sample_table()
-    return all(set(table[c].dropna().astype(str)) & set(sample[c]) for c in ("Week", "Machine"))
+    """Whether this is the sample, unchanged. Whether a changed copy came from it is known from its recorded source only."""
+    return isinstance(table, pd.DataFrame) and table.reset_index(drop=True).equals(sample_table())
 
 
 def shared_table_source(state: Mapping[str, Any], name: str) -> str:
@@ -41,18 +40,21 @@ def _held(state: Mapping[str, Any]) -> dict[str, pd.DataFrame]:
 
 
 def _remove_sample() -> None:
-    """Take the sample out of the shared tables. A table of the user that stands in one of them stays."""
-    kept = {key: table for key, table in _held(st.session_state).items() if not is_sample(table)}
+    """Take the sample out of the shared tables. A table that is not known to be the sample stays, and the user is told."""
+    held = _held(st.session_state)
+    shared = held.pop(SHARED_TABLE_KEYS[0], None)  # Its source is recorded as the sample, so it goes also when it was changed.
+    kept = {key: table for key, table in held.items() if not is_sample(table) and (shared is None or not table.equals(shared))}
     activate_dataset(st.session_state, pd.DataFrame(), source="", status="")
     for key, table in kept.items():
         st.session_state[key] = table
+    st.session_state[_STAYED] = [_PLACES[key] for key in kept]
 
 
 def steps_done(state: Mapping[str, Any]) -> dict[str, bool]:
     table = state.get(SHARED_TABLE_KEYS[0])
     has_table = isinstance(table, pd.DataFrame) and not table.empty
     return {
-        "Import your own table": has_table and str(state.get("shoir_data_status") or "").upper() not in {"DEMO", "SIMULATED"} and not is_sample(table),
+        "Import your own table": has_table and str(state.get("shoir_data_status") or "").upper() not in {"DEMO", "SIMULATED"},
         "Open a second tool": len(state.get("shoir_recent_modules") or []) > 1,
     }
 
@@ -67,6 +69,9 @@ def render_first_steps(allowed_modules: Sequence[str]) -> None:
         if remove.button("Remove sample data", key="first_steps_remove_sample", use_container_width=True):
             _remove_sample()
             st.rerun()
+    if stayed := st.session_state.pop(_STAYED, None):
+        st.info(f"The sample data is removed. The table in {', '.join(stayed)} is not the same as the sample, so it was kept. "
+                "Remove it there if you made it from the sample.")
     if kept.get("hidden"):
         return
     # A step that was done once stays done, also after the next sign-in.
@@ -82,11 +87,14 @@ def render_first_steps(allowed_modules: Sequence[str]) -> None:
         for step, is_done in done.items():
             st.markdown(f"{'✅ Done' if is_done else '⬜ To do'}: **{step}**. {help_text[step]}")
         st.caption("Your work is saved while you go on. The line at the top of the page shows the last save, or why it failed.")
+        held = _held(st.session_state)
+        if held and not using_sample:
+            st.caption(f"Sample data is not offered now, because there is already a table in {', '.join(_PLACES[key] for key in held)}.")
         bring, sample, skip = st.columns(3)
         if IMPORT_TOOL in allowed_modules and bring.button("Import a table", type="primary", key="first_steps_import", use_container_width=True):
             from shoir_application_shell import open_module
             open_module(IMPORT_TOOL)
-        if sample.button("Try with sample data", key="first_steps_sample", use_container_width=True, disabled=bool(_held(st.session_state)),
+        if sample.button("Try with sample data", key="first_steps_sample", use_container_width=True, disabled=bool(held),
                          help="Loads a small table with invented numbers. It never replaces a table of yours."):
             activate_dataset(st.session_state, sample_table(), source=SAMPLE_SOURCE, status="DEMO", source_key="sample")
             st.rerun()

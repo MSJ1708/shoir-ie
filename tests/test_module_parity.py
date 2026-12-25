@@ -148,3 +148,18 @@ def test_a_table_that_the_editor_rewrites_still_follows_its_source():
     at.session_state["figure"] = 2
     at.run()
     assert not at.exception and at.session_state[parity_keys(SHADOW)["data"]]["Mixed"].tolist() == ["a", 2]
+
+
+def test_a_file_named_like_the_data_hub_is_not_replaced_by_the_hub():
+    import streamlit as st
+
+    import shoir_module_parity as parity
+    keys = parity_keys("Quality Engineering & Reliability")
+    st.session_state.clear()
+    own = pd.DataFrame({"Hours": [1, 2]})
+    parity._store_copy(keys, own, "Shared Data Hub export.csv")
+    st.session_state["universal_active_dataset"] = pd.DataFrame({"Hours": [9]})
+    assert parity._newer_source("Quality Engineering & Reliability", keys) is None
+    parity._store_copy(keys, own, "Shared Data Hub")
+    assert parity._newer_source("Quality Engineering & Reliability", keys)[0]["Hours"].tolist() == [9]
+    st.session_state.clear()
