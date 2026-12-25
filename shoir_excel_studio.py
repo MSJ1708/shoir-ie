@@ -1196,7 +1196,7 @@ def _field_intelligence_rows(df: pd.DataFrame, sheet: str, split: SheetSeries | 
             else "Clock time" if (
                 pd.api.types.is_string_dtype(series)
                 and float(
-                    series.dropna().astype("string").str.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?").mean()
+                    series.dropna().astype("string").str.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?").astype(bool).mean()
                 ) >= 0.75
             )
             else "Text"
@@ -2463,7 +2463,7 @@ def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
             if indicator is None and not series.empty:
                 sample = series.head(5000)
                 for label, regex in rules:
-                    hits = int(sample.map(lambda v: bool(regex.fullmatch(v))).sum())
+                    hits = int(sample.map(lambda v: bool(regex.fullmatch(v))).astype(bool).sum())
                     if hits >= max(2, int(len(sample) * 0.10)):
                         indicator = label
                         match_count = int(round(hits / max(1, len(sample)) * len(series)))
@@ -4004,7 +4004,7 @@ def _excel_security_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any
         for col in frame.columns:
             values = frame[col].dropna().astype(str).head(5000)
             for label, pattern in _EXCEL_SECRET_PATTERNS:
-                hits = int(values.map(lambda value: bool(pattern.search(value))).sum())
+                hits = int(values.map(lambda value: bool(pattern.search(value))).astype(bool).sum())
                 if hits:
                     results.append({
                         "Sheet": sheet,

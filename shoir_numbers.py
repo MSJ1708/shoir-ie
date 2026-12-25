@@ -89,7 +89,7 @@ def plain_numbers(values: pd.Series, style: str | None = None) -> pd.Series:
     ``style`` comes from ``comma_styles``. Without it, the column is read as if it were the whole file.
     """
     style = style or comma_styles(values.to_frame())[0]
-    everything = values.astype("string").str.strip()
+    everything = values.astype("string").str.strip().str.replace(r"^([-+])\s+(?=[\d.])", r"\1", regex=True)  # - 1,5 is -1.5.
     text = everything.where(values.map(lambda v: isinstance(v, str)).astype(bool))
     if style == DECIMAL:
         fits = _fits(text, _DECIMAL_COMMA) | _fits(text, _POINT_GROUPED)
@@ -115,6 +115,10 @@ def comma_notes(table: pd.DataFrame, styles: list[str], result: pd.DataFrame | N
         name = str(table.columns[i])
         marked = text[_fits(text, _GROUPED) | _fits(text, _DECIMAL_COMMA)]  # Never an entry such as "about 1,5" as the example.
         grouped = text[_fits(text, _POINT_GROUPED)]
+        if style != UNCLEAR:  # The example shows a number that was read, so an entry that cannot be read is no example.
+            marked, grouped = (some[pd.to_numeric(plain_numbers(some, style), errors="coerce").notna()] for some in (marked, grouped))
+            if not len(marked):
+                continue
         if style == UNCLEAR:
             example = str((marked if len(marked) else grouped).iloc[0])[:40]
             notes.append(f"{name}: '{example}' {LEFT_AS_TEXT} "

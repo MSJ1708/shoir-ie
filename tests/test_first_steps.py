@@ -161,3 +161,32 @@ def test_a_blank_studio_keeps_the_label_of_the_sample():
     at.session_state[key] = at.session_state[key].assign(Machine="Lathe")
     at.button(key="first_steps_remove_sample").click().run()
     assert SAMPLE_WARNING in [w.value for w in at.warning]
+
+
+def test_the_sample_is_not_copied_into_a_tools_own_tables():
+    from shoir_first_steps import SAMPLE_SOURCE
+    from shoir_module_parity import _store_copy, parity_keys
+
+    module = "Industrial Sustainability & LCA"
+
+    def page():
+        from shoir_module_parity import render_universal_module_parity
+        render_universal_module_parity("Industrial Sustainability & LCA", phase="results")
+
+    from industrial_platform import MODULE_TABLE_KEYS
+    target = MODULE_TABLE_KEYS[module][0]
+    for source, blocked in ((f"Shared Data Hub · {SAMPLE_SOURCE}", True), ("mine.csv", False)):
+        at = AppTest.from_function(page, default_timeout=60)
+        table = pd.DataFrame({"Demand": [1.0, 2.0]})
+        state = {}
+        import streamlit as st
+        st.session_state.clear()
+        _store_copy(parity_keys(module), table, source)
+        state = dict(st.session_state.items())
+        st.session_state.clear()
+        for key, value in state.items():
+            at.session_state[key] = value
+        at.session_state[target] = pd.DataFrame({"Demand": [5.0]})
+        at.run()
+        assert not at.exception
+        assert next(b for b in at.button if "native inputs" in b.label).disabled is blocked

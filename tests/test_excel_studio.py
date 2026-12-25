@@ -1,3 +1,4 @@
+import pytest
 import io
 
 import pandas as pd
@@ -150,3 +151,11 @@ def test_excel_studio_relationship_integrity_reports_shared_key_match():
     assert rows[0]["Matched distinct values"] == 1
     assert rows[0]["A unmatched values"] == 1
     assert rows[0]["B unmatched values"] == 1
+
+
+@pytest.mark.parametrize("empty", ["", "n/a", "-"])
+def test_a_column_without_any_entry_does_not_stop_the_import(empty):
+    from shoir_excel_studio import process_uploaded_workbook
+    file = ("Machine;Remark;Hours\n" + "".join(f"M{i};{empty};{i}\n" for i in range(1, 21))).encode()
+    table = next(iter(process_uploaded_workbook(file, "t.csv")["cleaned_sheets"].values()))
+    assert table.iloc[:, -1].tolist() == list(range(1, 21))

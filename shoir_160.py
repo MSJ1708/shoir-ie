@@ -446,6 +446,7 @@ def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.Data
         out.columns=cols
     if original_cols != list(out.columns):
         audit.append({"action":"Normalize headers","changed":len(original_cols)})
+    given=out.reset_index(drop=True)  # Before numbers among text become text: the cell 12.5 has one meaning, the text "12.5" says how the file is written.
     for col in out.select_dtypes(include=["object","string"]).columns:
         before=out[col].copy()
         out[col]=out[col].astype("string").str.replace(r"\s+"," ",regex=True).str.strip()
@@ -455,16 +456,16 @@ def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.Data
     repeated=duplicated_rows(out)
     if repeated.any():
         # Equal rows can be separate observations, so they go only when the user asks for it.
-        if remove_repeats: out=out[~repeated].reset_index(drop=True)
+        if remove_repeats: out,given=out[~repeated].reset_index(drop=True),given[~repeated].reset_index(drop=True)
         audit.append({"action":"Remove exact duplicates" if remove_repeats else "Repeated rows kept","changed":int(repeated.sum()) if remove_repeats else 0,"rule":f"{int(repeated.sum())} row(s) repeat an earlier row exactly"})
     codes=[i for i in range(out.shape[1]) if out.iloc[:,i].astype("string").str.strip().str.fullmatch(r"0\d+").fillna(False).any()]
     # Currency signs and accounting negatives are taken off before the numbers are looked at.
-    bare=out.copy(deep=True); bare.columns=range(out.shape[1])
+    bare=given.copy(deep=True); bare.columns=range(out.shape[1])
     for i in bare.columns:
         if i in codes or pd.api.types.is_numeric_dtype(bare[i]): continue
         entries=[v.strip() for v in bare[i] if isinstance(v,str) and v.strip()]
         drop=r"[$€£﷼]|SAR|USD|EUR|GBP|AED"+("|%" if entries and all(v.endswith("%") for v in entries) else "")  # Among plain numbers, 45% could be 45 or 0.45.
-        bare[i]=bare[i].map(lambda v,drop=drop: re.sub(r"^\(\s*(.*?)\s*\)$",r"-\1",re.sub(drop,"",v).strip()) if isinstance(v,str) else v)
+        bare[i]=bare[i].map(lambda v,drop=drop: re.sub(r"^\(\s*(.*?)\s*\)$",r"-\1",re.sub(r"\s+"," ",re.sub(drop,"",v)).strip()) if isinstance(v,str) else v)
     bare.columns=out.columns
     styles=comma_styles(bare,codes)
     for position,col in enumerate(list(out.columns)):

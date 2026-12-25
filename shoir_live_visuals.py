@@ -886,7 +886,7 @@ def _holds_dates(values: pd.Series) -> bool:
         return True
     if pd.api.types.is_numeric_dtype(values):
         return False
-    return bool(values.dropna().head(30).astype(str).str.match(_DATE_TEXT).mean() >= 0.5)
+    return bool(values.dropna().head(30).astype(str).str.match(_DATE_TEXT).astype(bool).mean() >= 0.5)
 
 
 def _read_dates(text: pd.Series, day_first: bool) -> pd.Series:

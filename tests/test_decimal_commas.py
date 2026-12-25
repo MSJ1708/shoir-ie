@@ -176,3 +176,31 @@ def test_an_entry_that_is_no_number_never_stops_an_import(first, rest, number):
     for read in (studio, clean_dataset(table)[0]["Hours"], coerce_numeric_columns(table)["Hours"]):
         assert read.iloc[1:].tolist() == [number] * 59
         assert pd.isna(read.iloc[0]), "blank, never guessed"
+
+
+@pytest.mark.parametrize("first, rest, meant, number", [
+    ("- 1,5", "2,5", -1.5, 2.5), ("-$ 1,5", "2,5", -1.5, 2.5), ("$ - 1,5", "2,5", -1.5, 2.5), ("+ 1,5", "2,5", 1.5, 2.5),
+    ("-$ 1,250", "1,250", -1250, 1250), ("- 1.250", "2,5", -1250, 2.5),
+])
+def test_a_space_after_the_sign_is_part_of_the_number(first, rest, meant, number):
+    from research_statistics import coerce_numeric_columns
+    from shoir_160 import clean_dataset
+    from shoir_excel_studio import process_uploaded_workbook
+    entries = [first] + [rest] * 59
+    file = ("Machine;Hours\n" + "".join(f"M;{entry}\n" for entry in entries)).encode()
+    studio = next(iter(process_uploaded_workbook(file, "t.csv")["cleaned_sheets"].values())).iloc[:, 1]
+    table = pd.DataFrame({"Hours": entries})
+    reads = [studio, clean_dataset(table)[0]["Hours"]]
+    if "$" not in first:  # Research data keeps currency signs as text, so that entry is blank there.
+        reads.append(coerce_numeric_columns(table)["Hours"])
+    for read in reads:
+        assert read.tolist() == [meant] + [number] * 59
+
+
+def test_a_number_cell_does_not_say_how_the_texts_beside_it_are_written():
+    """12.5 is a number cell of the sheet. Only the text "12.5" would show that this file writes decimal points."""
+    from shoir_160 import clean_dataset
+    amounts = [12.5, 300, "1,250"]
+    table, audit = clean_dataset(pd.DataFrame({"Hours": ["1,5", "2,5", "3,5"], "Amount": pd.Series(amounts, dtype=object)}))
+    assert [str(v) for v in table["Amount"]] == ["12.5", "300", "1,250"]
+    assert any("Amount" in step.get("rule", "") and "two ways" in step["rule"] for step in audit)
