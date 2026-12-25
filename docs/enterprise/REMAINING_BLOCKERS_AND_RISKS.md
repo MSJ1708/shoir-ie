@@ -12,7 +12,7 @@ Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER
 | R2-19: PostgreSQL connectors now check the server certificate by default | Customer-visible behaviour | Confirm; customers with a mismatched certificate must write `sslmode=require` |
 | Load the AutoMode mod; decide whether to keep the plugin | Tool and usage choice | Restart Claude Code; `claude plugin disable automode@automode` removes it |
 | Deploy the edge function and apply migrations | Production change | Review the diff; test on a disposable project; approve |
-| SEC-33: owner contact and admin rows in public source | Credential rotation | Rotate the admin credential; decide on removing the rows |
+| SEC-33 | Account step | With the owner; details are kept outside this repository |
 | ARC-07: default backend is the live project | Changes how production starts | Approve an explicit setting |
 | QA-N7: accounts with no end date | Business rule | Decide: open, closed or fixed end date |
 | Legacy Research Pack accounts keep Enterprise until expiry; which dependencies the pack may open | Commercial | Decide |

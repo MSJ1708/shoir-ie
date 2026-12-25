@@ -40,7 +40,7 @@ Server side (Supabase): 18 migration files; RLS is on for every public table wit
 | Plan or price tampering | Plan comes from the server at sign-in; browser values ignored | plan tests | Owner decisions open (MOD entries) |
 | Formula injection in exports | `shoir_safe_export` | export tests | Streamlit's own table download does not neutralise formulas |
 | Credential stuffing | Per-account and per-address limit in edge function | Deno tests | Not deployed |
-| Public repository exposes contacts | none | SEC-33 | Owner must rotate the admin credential |
+| Set-up data in the source | Removed from the code (b3259393) | SEC-33 | One step with the owner |
 | Uploaded payment proof image | none yet | DEP-01 | Pillow advisory has no fixed release |
 
 ## Entries from the gap register
@@ -79,7 +79,7 @@ Server side (Supabase): 18 migration files; RLS is on for every public table wit
 | SEC-30 | Medium | TEST_PASSED | Sign-in limit per account | Anyone could lock a named account by entering wrong passwords. |
 | SEC-31 | Medium | TEST_PASSED | Mapping and engine save messages | "Mappings saved" ignored the save result. |
 | SEC-32 | Low | TEST_PASSED | app.py admin approval | The expiry date was written into the e-mail column. |
-| SEC-33 | Low | BLOCKED | app.py start-up rows | The owner's contact e-mail and administrator rows are in public source code; history suggests that an administrator password was once commit |
+| SEC-33 | High | BLOCKED | app.py start-up rows | See ENTERPRISE_GAP_REGISTER.csv |
 | SEC-34 | Low | TEST_PASSED | payment_proofs/ | Receipts stayed on disk and the folder was not ignored by git. |
 | SEC-35 | Low | IMPLEMENTED | Edge function sign-in timing | The time taken showed whether a user name exists. |
 | SEC-36 | Low | IMPLEMENTED | Edge function CORS | Any website could call the service from a browser. |

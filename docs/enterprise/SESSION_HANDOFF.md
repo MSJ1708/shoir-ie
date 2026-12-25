@@ -154,7 +154,7 @@ none was started.
 
 1. Deploy the edge function (R2-14, R2-16, SEC-15, SEC-20, SEC-23, SEC-41) and apply migrations, including any nullable-ROI
    migration for R2-29.
-2. Rotate the admin credential (SEC-33); Pillow advisory (DEP-01); the legacy "Research Pack" rule (R2-14, BLOCKED: do not
+2. Pillow advisory (DEP-01); the legacy "Research Pack" rule (R2-14, BLOCKED: do not
    implement until the owner decides).
 3. Confirm that PostgreSQL connectors verify certificates by default (R2-19).
 4. Decide R2-25: should "Keep what is on this screen" replace the version in use?
