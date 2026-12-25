@@ -1122,7 +1122,7 @@ def render_application_shell(
     with st.sidebar:
         st.markdown("## SHOIR-IE")
         st.caption("Industrial Engineering Decision Platform")
-        st.markdown(f"{_badge('CONNECTED', 'good')} {_badge(str(tier), 'info')}", unsafe_allow_html=True)
+        st.markdown(f"{_badge('SIGNED IN', 'good')} {_badge(str(tier), 'info')}", unsafe_allow_html=True)
         st.markdown("---")
 
         section = st.radio(

@@ -28,3 +28,15 @@ def test_a_profile_without_measurements_can_be_saved_with_blank_numbers(tmp_path
     finally:
         shoir_160._db = original
     assert row == (None, None)
+
+
+def test_no_connector_claims_more_than_a_stand_in_was_used():
+    import shoir_enterprise_layer as ent
+
+    assert set(ent.CONNECTOR_EVIDENCE) == set(ent.CONNECTOR_PROTOCOLS)
+    # No provider sandbox and no customer system was ever used, so C3 and C4 would be false.
+    assert set(ent.CONNECTOR_EVIDENCE.values()) <= {"C0", "C1", "C2"}
+    assert "real SAP system" in ent.connector_readiness("sap", "ODATA") and "C1" in ent.connector_readiness("sap", "ODATA")
+    assert ent.connector_readiness("X", "carrier pigeon").endswith(ent.CONNECTOR_LEVELS["C0"][1:])
+    for system in ("SAP", "SQL"):
+        assert "connected" not in ent.connector_readiness(system, "SQL").lower()

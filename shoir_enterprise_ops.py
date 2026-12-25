@@ -618,7 +618,7 @@ def render_connectivity_extension() -> None:
     from shoir_enterprise_layer import (
         connector_health_frame, connector_run_frame, connector_schedule_frame,
         test_connector_profile, schedule_connector_sync, run_due_connector_syncs,
-        validate_connector_profile, fetch_connector_sample,
+        connector_readiness, validate_connector_profile, fetch_connector_sample,
     )
 
     username = st.session_state.get("current_user", "unknown")
@@ -653,6 +653,7 @@ def render_connectivity_extension() -> None:
             protocols = ["REST","ODATA","HTTPS","SQL","JDBC","MQTT","OPC-UA"]
             default_protocol = defaults.get(system_type, "REST")
             protocol = st.selectbox("Protocol / adapter", protocols, index=protocols.index(default_protocol), key="conn_wizard_protocol")
+            st.caption(connector_readiness(system_type, protocol))
             name = st.text_input("Connection name", value=f"{system_type} connection", key="conn_wizard_name")
         with right:
             endpoint = st.text_input("Endpoint / DSN", placeholder="https://… | postgresql://… | mqtts://… | opc.tcp://…", key="conn_wizard_endpoint")

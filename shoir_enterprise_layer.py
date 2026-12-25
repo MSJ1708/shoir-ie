@@ -1130,6 +1130,28 @@ CONNECTOR_PROTOCOLS = {
     "OPC-UA": "OPC-UA industrial endpoint",
 }
 
+CONNECTOR_LEVELS = {
+    "C0": "Named only. Nothing was built for it.",
+    "C1": "Written with its safety rules, but never exchanged data in a test.",
+    "C2": "Tested against a stand-in, not against a real provider.",
+    "C3": "Tested in the provider's own test environment.",
+    "C4": "Accepted in a customer's live environment.",
+}
+# The level that the tests in this repository prove for each transport. Raise one only with the evidence named in
+# docs/enterprise/API_ERP_MES_READINESS.md. C0 to C2 are never called connected or ready for production.
+CONNECTOR_EVIDENCE = {"REST": "C2", "ODATA": "C1", "HTTPS": "C2", "SQL": "C2", "JDBC": "C0", "MQTT": "C1", "OPC-UA": "C1"}
+_NAMED_PRODUCTS = {"SAP", "ORACLE", "WMS", "MES", "ERP"}
+
+
+def connector_readiness(system_type: str, protocol: str) -> str:
+    """One plain sentence on how far a connector has been proven."""
+    system, transport = str(system_type).strip().upper(), str(protocol).strip().upper()
+    level = CONNECTOR_EVIDENCE.get(transport, "C0")
+    text = f"{transport} is at level {level}: {CONNECTOR_LEVELS[level][0].lower()}{CONNECTOR_LEVELS[level][1:]}"
+    if system in _NAMED_PRODUCTS:
+        text += f" Nothing here was tested with a real {system} system."
+    return text
+
 
 def _connector_target(protocol: str, endpoint: str) -> tuple[str, int]:
     """Return the host and port a connector secret would be sent to."""
