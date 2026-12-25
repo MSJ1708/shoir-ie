@@ -156,3 +156,12 @@ def test_a_table_that_is_cleaned_already_gives_the_same_catalogue(raw):
     assert out["table_catalog"] == catalog and list(out["table_datasets"]) == list(tables)
     for name, frame in tables.items():
         pd.testing.assert_frame_equal(out["table_datasets"][name], frame)
+
+
+def test_one_decimal_value_does_not_hide_the_numbers_of_people():
+    for odd in (0.5, 12345.75, float("inf")):
+        found = studio._privacy_scan({"S": pd.DataFrame({"Ref": [1012345678.0 + n for n in range(60)] + [odd]})})
+        assert [row["Estimated matches"] for row in found] == [60], odd
+    assert studio._privacy_scan({"S": pd.DataFrame({"Ref": ["1012345678.0"] * 5})})
+    csv = "Ref,Qty\n" + "".join(f"05{n:08d},1\n" for n in range(60)) + "0.5,1\n"
+    assert [row["Field"] for row in studio.process_uploaded_workbook(csv.encode(), "a.csv", make_files=False)["privacy_scan"]] == ["Ref"]

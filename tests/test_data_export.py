@@ -205,7 +205,7 @@ def test_workbooks_series_and_lists_under_a_reserved_name_are_named(folder):
     assert {"trial_book", "download_s", "uploaded_list", "uploaded_deep"} <= {entry["item"] for entry in manifest["left_out"]}
 
 
-@pytest.mark.parametrize("value", ["postgresql://reader:made-up@db.example.com/x", {"Authorization": "Bearer made-up-token-01"}, "host=db password=made-up", "AccountKey=made-up", "postgresql://reader:made/up@db.example.com/x"])
+@pytest.mark.parametrize("value", ["postgresql://reader:made-up@db.example.com/x", {"Authorization": "Bearer made-up-token-01"}, "host=db password=made-up", "AccountKey=made-up", "Basic dXNlcjpwYXNz", "password=nonesuch", "postgresql://reader:made/up@db.example.com/x"])
 def test_an_address_with_a_password_or_a_token_is_pointed_out(folder, value):
     assert any("workspace.json" in line for line in build_export("tenant-a", session(notes_of_mine=value))[1]["may_hold_secrets"])
-    assert build_export("tenant-a", session(notes_of_mine="https://api.example.com:8443/users/@me Basic training course, Bearer capacity, sk-learn-version-1, secret = none"))[1]["may_hold_secrets"] == []
+    assert build_export("tenant-a", session(notes_of_mine="https://api.example.com:8443/users/@me Basic training course 2026, Basic information, Bearer capacity, sk-learn-version-1, secret = none"))[1]["may_hold_secrets"] == []

@@ -1026,6 +1026,8 @@ def redact_connector_endpoint(endpoint: str) -> str:
     that is part of the path, as in some webhook addresses, or that looks like a user name cannot be recognised.
     """
     value = str(endpoint or "").strip().removesuffix(ADDRESS_SHORTENED)
+    if not value.strip("\"' "):
+        return ""
     quoted = re.fullmatch(r"""(["'])(.*)\1""", value, re.S)
     kept = _kept_address(quoted[2].strip() if quoted else value)
     whole = kept in (value, ADDRESS_NOT_KEPT) and value == str(endpoint or "").strip()
@@ -1494,6 +1496,10 @@ _TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "total
 _PAGE_COUNT_KEYS = {"totalpages", "pagecount", "numpages", "pages", "lastpage"}
 _BEFORE_KEYS = {"page", "pagenumber", "pageindex", "currentpage", "offset", "skip", "startindex", "startat", "start", "from"}
 _TROUBLE_KEYS = {"truncated", "istruncated", "error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
+_HARMLESS_KEYS = {
+    "self", "href", "links", "url", "path", "firstpageurl", "lastpageurl", "firsturl", "lasturl", "object", "startcursor", "endcursor", "requestid",
+    "traceid", "correlationid", "timestamp", "servertime", "apiversion",
+}
 _LAST_PAGE_KEYS = {"done", "last", "islast", "islastpage"}
 _WRAPPER_KEYS = _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {
     "meta", "metadata", "links", "pagination", "paging", "pageinfo", "info", "page", "pages", "totalpages", "pagenumber", "pagesize",
@@ -1530,7 +1536,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
                 marks["unclear"] = True
             else:
                 marks["totals"].append((name, stated))
-        elif item is None or item in ("", []) or item == {}:
+        elif item is None or item in ("", []) or item == {} or name == "jsonapi":  # The last one only names the format.
             pass
         elif name in {"previous", "prev", "hasprevious", "hasprev", "hasprevpage", "haspreviouspage", "previouspage", "prevpage"}:
             marks["more"] |= bool(item)  # Earlier records are missing.
@@ -1538,15 +1544,21 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
             marks["more"] |= number > 1
         elif name in _BEFORE_KEYS and number is not None:
             marks["more"] |= number > 1
-            marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"}  # Counted from 0 or 1?
+            # Counted from 0 or 1? "from: 1, to: 5" counts from 1.
+            marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"} and not (name == "from" and "to" in value)
+        elif name == "numberofelements" and number is not None:
+            marks["totals"].append((name, number))
         elif isinstance(item, dict):
             if depth < 5:
                 inner = _page_marks(item, depth + 1)
                 marks = {**{mark: marks[mark] or inner[mark] for mark in ("more", "end", "unclear")}, "totals": marks["totals"] + inner["totals"]}
         elif isinstance(item, list):
             marks["unclear"] |= name in _TROUBLE_KEYS
-        elif not (name.startswith("odata") or name in {"self", "href", "links"} or (name in {"success", "ok"} and item is True)
-                  or (name in {"limit", "size", "pagesize", "perpage", "numberofelements"} and number is not None)
+            marks["more"] |= any(isinstance(part, dict) and str(part.get("rel")).lower() == "next" for part in item)
+        elif not ((str(key).lower().startswith(("@", "odata.", "__")) and "error" not in name) or name in _HARMLESS_KEYS
+                  or (name in {"first", "last"} and isinstance(item, str)) or (name in {"to", "took"} and number is not None)
+                  or (name == "number" and number == 0) or (name == "code" and number in (0, 200)) or (name == "message" and str(item).lower() in {"ok", "success"}) or (name in {"success", "ok"} and item is True)
+                  or (name in {"limit", "size", "pagesize", "perpage"} and number is not None)
                   or (name in {"truncated", "istruncated", "partial", "timedout", "incompleteresults", "error", "errors"} and item is False)
                   or (name == "status" and str(item).lower() in {"ok", "success", "succeeded", "complete", "completed", "200", "true"})):
             marks["unclear"] = True
@@ -1624,13 +1636,17 @@ def _records_in(payload: Any, link_header: str = "", address: str = "") -> tuple
     else:
         # A plain "count" can be the size of this page. OData version 4 must send a link when more rows follow. A list alone
         # proves nothing: many services cut it at their page size without a word.
-        counted = any(name != "count" and total == len(rows) for name, total in marks["totals"])
+        counted = any(name not in {"count", "numberofelements"} and total == len(rows) for name, total in marks["totals"])
         whole = True if (marks["end"] or counted or odata) and not marks["unclear"] and not part_asked else None
     return [row if isinstance(row, dict) else {"value": row} for row in rows], whole, beside
 
 
 _DRIVER_ERRORS = (
-    (r"translate host name|name or service not known|nodename nor servname|getaddrinfo|resolve", "The name of the server was not found."),
+    (r"statement timeout|canceling statement", "The query took too long. Read fewer rows or ask for a smaller table."),
+    (r"too many (?:connections|clients)", "The server has no free connection. Try again later."),
+    (r"out of memory", "The server ran out of memory for this query."),
+    (r"(?:function|operator) .*does not exist", "The query uses a function, or compares two kinds of values, that the server does not know."),
+    (r"translate host name|name or service not known|nodename nor servname|getaddrinfo|resolve (?:the )?host", "The name of the server was not found."),
     (r"password authentication|authentication failed|not authori[sz]ed|bad user ?name|access denied|login failed|no password supplied|role .* does not exist",
      "The server refused the user name or the password."),
     (r"database .* does not exist", "The server has no database of that name."),
@@ -1644,7 +1660,7 @@ _DRIVER_ERRORS = (
 def _error_text(exc: Exception) -> str:
     """What went wrong, in fixed words. The text of a driver can repeat a part of the address, with the password in it."""
     text = str(exc)[:2000]
-    missing = re.search(r"\b(column|relation|table) \"?([A-Za-z_][\w.]{0,60})\"? does not exist", text)
+    missing = re.search(r"\b(column|relation|table) \"?([^\W\d][\w.]{0,60})\"? does not exist", text)
     if missing:
         return f"{type(exc).__name__}: There is no {'column' if missing[1] == 'column' else 'table'} \"{missing[2]}\"."
     return f"{type(exc).__name__}: " + next(

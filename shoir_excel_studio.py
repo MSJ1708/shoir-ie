@@ -2275,11 +2275,13 @@ def _normalised_duplicate_candidates(df: pd.DataFrame, sheet: str) -> list[dict[
     return rows
 
 
-def _can_be_an_identifier(series: pd.Series) -> bool:
-    """Dates and numbers with decimals look like phone numbers when they are written out, but they are not."""
+def _written_out(series: pd.Series) -> list[str]:
+    """The values as text, without dates and numbers with decimals: written out, those look like phone numbers."""
     if pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_timedelta64_dtype(series) or pd.api.types.is_bool_dtype(series):
-        return False
-    return not pd.api.types.is_float_dtype(series) or bool((series % 1 == 0).all())
+        return []
+    if pd.api.types.is_float_dtype(series):  # One decimal value must not hide a column of numbers that identify people.
+        series = series[(series % 1 == 0) & (series.abs() < 1e15)].astype("int64")
+    return [re.sub(r"(?<=\d{8})\.0+$", "", text.strip()) for text in series.astype(str)]
 
 
 def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
@@ -2307,10 +2309,9 @@ def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
                     indicator = label
                     break
             match_count = 0
-            if indicator is None and not series.empty and _can_be_an_identifier(series):
+            if indicator is None and not series.empty:
                 # Each different text is looked at once, and only one that can match: with "@", or a digit or "+" in front.
-                whole = series.astype("Int64") if pd.api.types.is_float_dtype(series) and series.abs().max() < 1e15 else series  # 966501234567.0
-                texts = Counter(text for text in map(str.strip, whole.astype(str)) if "@" in text or text[:1] == "+" or text[:1].isdigit())
+                texts = Counter(text for text in _written_out(series) if "@" in text or text[:1] == "+" or text[:1].isdigit())
                 for label, regex in rules:
                     hits = sum(times for text, times in texts.items() if regex.fullmatch(text))
                     if hits >= min(100, max(2, int(len(series) * 0.10))):  # 100 people count, also in a long column.

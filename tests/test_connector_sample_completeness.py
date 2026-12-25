@@ -24,6 +24,12 @@ WHOLE = [
     {"@odata.context": "$metadata#Orders", "value": ROWS}, {"@odata.count": 5, "value": ROWS}, {"d": {"__count": "5", "results": ROWS}},
     {"hits": {"total": {"value": 5}, "hits": ROWS}}, {"data": {"orders": {"nodes": ROWS, "pageInfo": {"hasNextPage": False}}}},
     {"data": ROWS, "total": 5}, {"items": ROWS, "hasMore": False}, {"results": ROWS, "next": None, "count": 5},
+    {"data": {"orders": {"nodes": ROWS, "pageInfo": {"hasNextPage": False, "startCursor": "a", "endCursor": "b"}}}},
+    {"jsonapi": {"version": "1.0"}, "data": ROWS, "links": {"first": "x", "last": "x", "next": None}},
+    {"_embedded": {"orders": ROWS}, "_links": {"self": {"href": "x"}, "first": {"href": "x"}}, "page": {"size": 20, "totalElements": 5, "totalPages": 1, "number": 0}},
+    {"current_page": 1, "data": ROWS, "from": 1, "to": 5, "last_page": 1, "path": "x", "first_page_url": "x", "next_page_url": None, "per_page": 15, "total": 5},
+    {"object": "list", "url": "/v1/orders", "has_more": False, "data": ROWS}, {"took": 3, "timestamp": "x", "requestId": "y", "code": 0, "message": "OK", "data": ROWS, "total": 5},
+    {"@odata.context": "x", "@Microsoft.Dynamics.CRM.totalrecordcount": -1, "@com.sap.x": "y", "value": ROWS},
     {"totalSize": 5, "done": True, "records": ROWS}, {"data": ROWS, "meta": {"pagination": {"next": None}}},
 ]
 NOT_SAID = [
@@ -110,7 +116,9 @@ def test_an_order_with_its_lines_is_one_record(read):
     {"data": ROWS, "from": 101, "total": 5}, {"data": ROWS, "pageIndex": 3, "next": None}, {"data": ROWS, "page": 2.0, "next": None},
     {"data": ROWS, "page": "2 of 3", "next": None}, {"data": ROWS, "remaining": 4, "next": None}, {"code": 500, "message": "fail", "data": ROWS, "total": 5},
     {"data": {"type": "SO", "total": 5, "items": ROWS}}, {"detail": "Not authorised"},
-    {"data": ROWS, "offset": 100, "total": 5}, {"orders": {"1": ROWS[0], "2": ROWS[1]}}, {"columns": ["a"], "rows": [[1], [2]]}, {"data": None}, {"data": "a,b"},
+    {"@odata.context": "x", "@odata.error": "timeout", "value": ROWS}, {"data": ROWS, "numberOfElements": 9, "next": None},
+    {"data": ROWS, "links": [{"rel": "next", "href": "x"}], "hasMore": False}, {"data": ROWS, "from": 1, "next": None},
+    {"data": ROWS, "page": {"number": 1}, "next": None}, {"data": ROWS, "offset": 100, "total": 5}, {"orders": {"1": ROWS[0], "2": ROWS[1]}}, {"columns": ["a"], "rows": [[1], [2]]}, {"data": None}, {"data": "a,b"},
 ])
 def test_no_answer_is_called_complete_without_proof(read, payload):
     assert read(payload)["complete"] is False
@@ -204,6 +212,8 @@ def test_an_error_text_does_not_repeat_the_password():
 @pytest.mark.parametrize("text, words", [
     ('could not translate host name "x" to address', "name of the server was not found"), ('FATAL: password authentication failed for user "x"', "refused the user name"),
     ("connection timed out", "did not answer"), ('column "token" does not exist', 'no column "token"'), ("SSL error: certificate verify failed", "certificate"),
+    ("canceling statement due to statement timeout", "took too long"), ("could not resolve column reference", "No more is shown"), ("sorry, too many clients already", "no free connection"),
+    ("operator does not exist: text = integer", "two kinds of values"), ('relation "طلبات" does not exist', "no table"),
 ])
 def test_a_common_error_of_a_server_is_explained(text, words):
     assert words in ent._error_text(RuntimeError(text))
@@ -234,3 +244,10 @@ def test_an_address_that_was_kept_without_its_secret_is_not_sent(monkeypatch, tm
     monkeypatch.setattr(ent.connector_guard, "guarded_get", lambda *_, **__: pytest.fail("sent"))
     result = ent.test_connector_profile("tenant-a", "Plant", "REST", "REST", "https://api.example.com/x?sig=***")
     assert result["status"] == "Configuration Error" and "without its secret" in result["detail"]
+
+
+def test_a_long_address_is_not_cut_into_another_one():
+    from shoir_160 import connector_profile
+
+    assert connector_profile("Plant", "REST", "https://api.example.com/" + "a" * 400 + "?sig=MARK", "owner")["endpoint"] == GONE
+    assert ent.redact_connector_endpoint('""') == ""

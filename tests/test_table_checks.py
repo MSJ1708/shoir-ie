@@ -82,7 +82,7 @@ def test_repeated_rows_count_the_same_in_a_large_table():
 def test_a_large_table_with_lists_is_checked_quickly():
     import time
 
-    for value in (lambda number: [number], lambda number: (number, [number])):
+    for value in (lambda number: [number], lambda number: ([number],)):
         table = pd.DataFrame({"x": [value(number) for number in [*range(40_000), 7]]})
         begun = time.perf_counter()
         assert int(duplicated_rows(table).sum()) == 1 and time.perf_counter() - begun < 5

@@ -10,7 +10,8 @@
   CHANGES REQUIRED (fifteenth round, 8 medium and 7 low). The fixes in b33cd993: CHANGES REQUIRED
   (sixteenth round: 2 high, 4 medium, 3 low; V11-57 to V11-59). 510a6ca8 (V11-56): APPROVED WITH NOTES. da32722d: CHANGES REQUIRED (seventeenth round,
   1 high, 2 medium, 5 low). 9f321b6e: CHANGES REQUIRED (eighteenth round, 1 high, 3 medium, 5 low).
-  The fixes of that round and e13afd52 (Excel import) need a review before they are accepted
+  e13afd52 (Excel import) and 447efd35: APPROVED WITH
+  NOTES (nineteenth round, 2 medium, 4 low). The commits after 447efd35 need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

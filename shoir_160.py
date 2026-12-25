@@ -32,7 +32,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
-from shoir_enterprise_layer import redact_connector_endpoint
+from shoir_enterprise_layer import ADDRESS_NOT_KEPT, redact_connector_endpoint
 from shoir_records import connect_records
 from shoir_lineage import data_context
 
@@ -587,7 +587,9 @@ def connector_profile(name: str,system_type: str,endpoint: str,owner: str,secret
     check=connector_validation(name,system_type,endpoint)
     # A warning (for example the wrong URL scheme) means the address is not in the expected form.
     format_ok=bool(check.get("valid")) and not check.get("warnings")
-    return {"connector_id":_safe_id("CON160"),"name":str(name)[:120],"system_type":str(system_type)[:80],"endpoint":redact_connector_endpoint(endpoint)[:300],
+    kept=redact_connector_endpoint(endpoint)
+    kept=kept if len(kept)<=300 else ADDRESS_NOT_KEPT  # Cut off, it would be another address.
+    return {"connector_id":_safe_id("CON160"),"name":str(name)[:120],"system_type":str(system_type)[:80],"endpoint":kept,
             "status":"Address format checked; not contacted" if format_ok else "Needs Review","format_ok":format_ok,"latency_ms":None,"error_rate":None,
             "data_freshness_sec":None,"secret_ref":"reference-only","owner":owner,"last_checked":_now(),"validation":check}
 
