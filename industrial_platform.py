@@ -11,6 +11,7 @@ and return explicit diagnostics rather than inventing data.
 """
 from __future__ import annotations
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import io, json, math, os, re, sqlite3, hashlib, heapq, time, html
 from datetime import datetime, timedelta, timezone
 from itertools import product
@@ -1379,7 +1380,7 @@ def render_module(module: str, tier: str, username: str):
                     st.success(f"{n:,} relationship(s) persisted.")
                     st.rerun()
                 except Exception as exc: st.error(f"Relationship save blocked: {plain_reason(exc)}")
-            st.dataframe(persisted_rel.head(500),use_container_width=True,hide_index=True)
+            show_first(persisted_rel, 500, use_container_width=True,hide_index=True)
         with tabs[2]:
             rels=load_entity_relationships()
             if rels.empty:

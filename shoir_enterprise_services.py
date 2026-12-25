@@ -9,6 +9,7 @@ provenance around the existing application state.
 from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import hashlib
 import io
 import json
@@ -565,7 +566,7 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                 if twin.empty:
                     st.info("No telemetry state is currently available for replay.")
                 else:
-                    st.dataframe(twin.head(100), use_container_width=True, hide_index=True)
+                    show_first(twin, 100, use_container_width=True, hide_index=True)
                     z_threshold = st.number_input("Anomaly alert z-score threshold", 1.0, 6.0, 3.0, 0.1, key=f"twin_z_threshold_{hash(module)&0xffff:04x}")
                     split = choose_split(twin, f"twin_series_{hash(module)&0xffff:04x}", reading="Value")
                     anomalies = detect_twin_anomalies(twin, z_threshold, split)
@@ -574,7 +575,7 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                         flagged = anomalies[anomalies["Alert"] == "Investigate"]
                         st.metric("Telemetry observations flagged", f"{len(flagged):,}")
                         if not flagged.empty:
-                            st.dataframe(flagged.head(100), use_container_width=True, hide_index=True)
+                            show_first(flagged, 100, use_container_width=True, hide_index=True)
                         if (anomalies["Alert"] == "Series not identified").any():
                             st.warning("The readings were not judged: say above which column names the machines.")
                         not_judged = int(anomalies["Alert"].isin(["No reading", "Not enough readings"]).sum())
@@ -650,7 +651,7 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
                     st.markdown("##### 🌱 Sustainability / economics evidence linked to decision")
                     for key, frame in linked:
                         st.caption(f"Source: {key}")
-                        st.dataframe(frame.head(100), use_container_width=True, hide_index=True)
+                        show_first(frame, 100, use_container_width=True, hide_index=True)
 
             if module in {"Team Workspaces & RBAC","Enterprise Integration & Collaboration","Engineering Decision Center"}:
                 st.markdown("##### 👥 Comments, mentions and assignments")

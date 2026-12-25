@@ -532,7 +532,10 @@ def _make_figure(df: pd.DataFrame, chart: str, x: str | None, y: str | None, z: 
             hovertext=nodes, hoverinfo="text", name="Nodes",
             marker=dict(size=16),
         )
-        fig.update_layout(title=title or "Engineering Network Map", xaxis=dict(showgrid=False, showticklabels=False), yaxis=dict(showgrid=False, showticklabels=False))
+        shown = title or "Engineering Network Map"
+        if len(edges) > 500:
+            shown += f" (first 500 of {len(edges):,} links)"
+        fig.update_layout(title=shown, xaxis=dict(showgrid=False, showticklabels=False), yaxis=dict(showgrid=False, showticklabels=False))
         return fig
 
     if chart == "3D Scatter" and len(numeric) >= 3:

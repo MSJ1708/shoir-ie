@@ -11,6 +11,7 @@ module provides a consistent cross-module data/evidence contract around them.
 from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import hashlib
 import html
 import io
@@ -944,7 +945,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     c5.metric("Readiness", summary["Readiness"])
 
     if not result_df.empty:
-        st.dataframe(result_df.head(500), use_container_width=True, hide_index=True)
+        show_first(result_df, 500, use_container_width=True, hide_index=True)
     else:
         st.info("No tabular result has been produced yet. Import data above or run the module's own calculation to populate this surface.")
 

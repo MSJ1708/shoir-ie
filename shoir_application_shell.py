@@ -8,6 +8,7 @@ It deliberately reuses existing specialist modules instead of replacing them.
 from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import hashlib
 import html
 import json
@@ -1423,7 +1424,7 @@ def render_data_catalog(username: str, tier: str) -> None:
             c2.metric("Columns", f"{len(active.columns):,}")
             c3.metric("Readiness", f"{ready['score']:.0f}%")
             c4.metric("State", infer_provenance())
-            st.dataframe(active.head(250), use_container_width=True, hide_index=True)
+            show_first(active, 250, use_container_width=True, hide_index=True)
     with st.expander("Dataset details", expanded=False):
         st.markdown(f"**Source key:** `{source_key or 'none'}`")
         st.markdown(f"**Source:** `{st.session_state.get('shoir_data_source', 'not declared')}`")

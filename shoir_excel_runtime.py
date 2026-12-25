@@ -24,6 +24,7 @@ import pandas as pd
 import streamlit as st
 
 from shoir_lineage import activate_dataset, release
+from shoir_table_view import show_first
 from shoir_series_identity import identify
 
 MAX_UPLOAD_BYTES = 75 * 1024 * 1024
@@ -482,7 +483,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
             f"{selected} · {len(df):,} rows × {len(df.columns):,} fields · "
             f"{profiles.get(selected, {}).get('Readiness', '—')}"
         )
-        st.dataframe(df.head(2000), use_container_width=True, hide_index=True)
+        show_first(df, 2000, use_container_width=True, hide_index=True)
 
     with tabs[2]:
         review_frame = pd.DataFrame(result.get("review_register", []))

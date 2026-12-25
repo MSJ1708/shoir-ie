@@ -23,6 +23,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from shoir_table_checks import duplicated_rows
+from shoir_table_view import show_first
 from shoir_records import connect_records
 
 from industrial_experience import (
@@ -470,7 +471,7 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
             chart = px.histogram(data, x=metric, nbins=20, title=f"Data distribution · {metric}")
             chart.update_layout(height=300, margin=dict(l=10, r=10, t=55, b=10))
             st.plotly_chart(chart, use_container_width=True, config={"displayModeBar": False})
-        st.dataframe(data.head(1000), use_container_width=True, hide_index=True)
+        show_first(data, 1000, use_container_width=True, hide_index=True)
 
     with tabs[2]:
         st.markdown("#### Scenario Laboratory")

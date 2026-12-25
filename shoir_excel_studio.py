@@ -8,6 +8,7 @@ archive and an auditable record of every automatic transformation.
 from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import hashlib
 import math
 import io
@@ -699,7 +700,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
         sheet = st.selectbox("Clean sheet", list(cleaned), key="excel_studio_sheet")
         df = cleaned[sheet]
         st.session_state["excel_studio_visual_df"] = df.copy(deep=True)
-        st.dataframe(df.head(1000), use_container_width=True, hide_index=True)
+        show_first(df, 1000, use_container_width=True, hide_index=True)
         a, b = st.columns(2)
         with a:
             if st.button("↻ Re-run cleaning", key="excel_studio_reclean", use_container_width=True):
@@ -1922,7 +1923,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
         st.session_state["excel_studio_visual_df"] = df.copy(deep=True)
         profile = profiles[sheet]
         st.caption(f"{sheet} · {len(df):,} rows × {len(df.columns):,} fields · {profile.get('Readiness','—')} · schema {profile.get('Schema fingerprint','—')}")
-        st.dataframe(df.head(1500), use_container_width=True, hide_index=True)
+        show_first(df, 1500, use_container_width=True, hide_index=True)
         sheet_reviews = [x for x in result.get("review_register", []) if x.get("Sheet") == sheet]
         if sheet_reviews:
             st.markdown("#### Review flags for this sheet")
@@ -2461,12 +2462,11 @@ def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
                     break
             match_count = 0
             if indicator is None and not series.empty:
-                sample = series.head(5000)
                 for label, regex in rules:
-                    hits = int(sample.map(lambda v: bool(regex.fullmatch(v))).astype(bool).sum())
-                    if hits >= max(2, int(len(sample) * 0.10)):
+                    hits = int(series.map(lambda v: bool(regex.fullmatch(v))).astype(bool).sum())
+                    if hits >= max(2, int(len(series) * 0.10)):
                         indicator = label
-                        match_count = int(round(hits / max(1, len(sample)) * len(series)))
+                        match_count = hits
                         break
             if indicator:
                 results.append({
@@ -3761,7 +3761,7 @@ def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any],
             worked["view"] = {(sheet, tuple(picked)): (series_preview(frame, picked), choice_notes(frame, picked), label.remaining)}
         groups, notes, still = worked["view"][(sheet, tuple(picked))]
         st.markdown(f"Preview: {len(groups):,} group(s)" + (f" by {', '.join(map(str, picked))}" if picked else ", the whole sheet"))
-        st.dataframe(groups.head(100), use_container_width=True, hide_index=True)
+        show_first(groups, 100, use_container_width=True, hide_index=True)
         for note in notes:
             st.caption(note)
         confirmed = False
@@ -4002,7 +4002,7 @@ def _excel_security_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any
     results: list[dict[str, Any]] = []
     for sheet, frame in cleaned.items():
         for col in frame.columns:
-            values = frame[col].dropna().astype(str).head(5000)
+            values = frame[col].dropna().astype(str)
             for label, pattern in _EXCEL_SECRET_PATTERNS:
                 hits = int(values.map(lambda value: bool(pattern.search(value))).astype(bool).sum())
                 if hits:
@@ -4201,7 +4201,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
             labels = catalog["Dataset ID"].tolist()
             chosen = st.selectbox("Open table", labels, key="excel_studio_table_choice")
             if chosen in result.get("table_datasets", {}):
-                st.dataframe(result["table_datasets"][chosen].head(1000), use_container_width=True, hide_index=True)
+                show_first(result["table_datasets"][chosen], 1000, use_container_width=True, hide_index=True)
                 if st.button("Make this the active dataset", key="excel_studio_activate_table", use_container_width=True):
                     result["active_table_id"] = chosen
                     result["active_table_df"] = result["table_datasets"][chosen].copy(deep=True)
@@ -4506,7 +4506,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
             st.dataframe(dataset_frame, use_container_width=True, hide_index=True)
         if frames:
             chosen = st.selectbox("Preview discovered dataset", list(frames), index=list(frames).index(chosen_key) if chosen_key in frames else 0, key="excel_studio_structure_dataset")
-            st.dataframe(frames[chosen].head(1500), use_container_width=True, hide_index=True)
+            show_first(frames[chosen], 1500, use_container_width=True, hide_index=True)
             result["active_table_id"] = chosen
             result["active_table_df"] = frames[chosen].copy(deep=True)
             if st.button("Set as active", key="excel_studio_structure_activate", type="primary"):
@@ -4669,7 +4669,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
             target = "" if field == "All" else field
             preview = _excel_remediation_preview(active, action, target)
             st.write(f"Preview: {len(active):,} → {len(preview):,} rows")
-            st.dataframe(preview.head(250), use_container_width=True, hide_index=True)
+            show_first(preview, 250, use_container_width=True, hide_index=True)
             approve = st.checkbox("I reviewed the preview and approve this transformation", key="excel_studio_remediation_approval")
             if st.button("Apply approved transformation", key="excel_studio_apply_remediation_v2", type="primary", disabled=not approve):
                 if chosen_key in result.get("table_datasets", {}):

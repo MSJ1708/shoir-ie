@@ -10,6 +10,7 @@ decision -> implementation -> outcome.
 from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import ast
 import hashlib
 import io
@@ -931,7 +932,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
         semantic = st.session_state.get("industrial_workbook_semantic_map", {})
         node_df, edge_df = build_dependency_graph(workbook, formulas, semantic)
         st.markdown("#### Dependency graph")
-        st.dataframe(edge_df.head(500), use_container_width=True, hide_index=True)
+        show_first(edge_df, 500, use_container_width=True, hide_index=True)
         st.caption(f"{len(node_df):,} dependency nodes · {len(edge_df):,} relationships")
         st.markdown("#### Explain this number")
         sheet = st.selectbox("Sheet", list(workbook), key="adoption_explain_sheet")

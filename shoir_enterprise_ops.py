@@ -22,6 +22,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_forecasting import names_each_row, series_key, shown_name
+from shoir_table_view import show_first
 from shoir_records import connect_records
 from shoir_safe_export import safe_csv
 from shoir_table_editor import keeping_editor
@@ -724,7 +725,7 @@ def render_connectivity_extension() -> None:
                 (st.caption if sample.get("complete") else st.warning)(str(sample.get("detail", "")))
                 frame = sample.get("frame")
                 if isinstance(frame, pd.DataFrame) and not frame.empty:
-                    st.dataframe(frame.head(100), use_container_width=True, hide_index=True)
+                    show_first(frame, 100, use_container_width=True, hide_index=True)
                     if len(frame) > 100:
                         st.caption(f"Showing the first 100 of {len(frame):,} rows.")
                     st.json(sample.get("schema_mapping", {}))
@@ -1207,9 +1208,8 @@ def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = No
             old = pd.to_numeric(previous[col], errors="coerce").dropna()
             new = pd.to_numeric(series, errors="coerce").dropna()
             if len(old) >= 10 and len(new) >= 10 and old.std(ddof=1) > 0 and new.std(ddof=1) > 0:
-                old_sample = old.sample(min(2000, len(old)), random_state=42)
-                new_sample = new.sample(min(2000, len(new)), random_state=42)
-                drift = float((new_sample.mean() - old_sample.mean()) / max(abs(old_sample.mean()), 1e-9) * 100)
+                # A change in percent has no meaning when the earlier mean is zero.
+                drift = float((new.mean() - old.mean()) / abs(old.mean()) * 100) if old.mean() else np.nan
         rows.append({
             "Column": name,
             "Type": str(series.dtype),
@@ -1263,7 +1263,10 @@ def _extract_upload_text(uploaded: Any) -> str:
             chunks = []
             for sheet in book.sheet_names[:10]:
                 frame = pd.read_excel(io.BytesIO(raw), sheet_name=sheet)
-                chunks.append(f"## {sheet}\n{frame.head(100).to_csv(index=False)}")
+                left_out = f"[Only the first 100 of {len(frame):,} rows are included.]\n" if len(frame) > 100 else ""
+                chunks.append(f"## {sheet}\n{left_out}{frame.head(100).to_csv(index=False)}")
+            if len(book.sheet_names) > 10:
+                chunks.append(f"[Only the first 10 of {len(book.sheet_names)} sheets are included.]")
             return "\n".join(chunks)
         except Exception:
             return ""
@@ -1271,7 +1274,8 @@ def _extract_upload_text(uploaded: Any) -> str:
         try:
             from pypdf import PdfReader
             reader = PdfReader(io.BytesIO(raw))
-            return "\n".join((page.extract_text() or "") for page in reader.pages[:30])
+            text = "\n".join((page.extract_text() or "") for page in reader.pages[:30])
+            return text + (f"\n[Only the first 30 of {len(reader.pages)} pages are included.]" if len(reader.pages) > 30 else "")
         except Exception:
             return ""
     if name.endswith(".docx"):
@@ -2000,7 +2004,7 @@ def render_geospatial_extension(username: str = "unknown") -> None:
     if skipped:
         st.warning("Left out because the latitude or longitude is missing or invalid: " + ", ".join(skipped) + ".")
     st.session_state["geospatial_network_routes_df"] = routes
-    st.dataframe(routes.head(100), use_container_width=True, hide_index=True)
+    show_first(routes, 100, use_container_width=True, hide_index=True)
     st.caption("Cost = straight-line distance × tons per year × rate. Road distance is longer. Each row serves the whole market from one facility, so the rows are alternatives and do not add up to a network cost.")
     if not routes.empty and routes["Scenario Freight Cost"].notna().any():
         st.plotly_chart(px.scatter(routes.dropna(subset=["Scenario Freight Cost"]), x="Distance km", y="Scenario Freight Cost", size="Demand tons/yr", hover_data=["Origin","Destination"], title="Geospatial Route / Cost Surface"), use_container_width=True)

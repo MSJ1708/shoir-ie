@@ -21,6 +21,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
 from shoir_table_checks import table_quality
+from shoir_table_view import show_first
 from shoir_tier_capabilities import tier_allows
 
 from shoir_performance import as_frame as _perf_as_frame, quick_readiness, sample_for_plot
@@ -496,7 +497,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                 fig = guaranteed_figure(df, f"{module} · Universal Quick Analyze")
                 if fig is not None:
                     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False, "responsive": True})
-                st.dataframe(df.head(500), use_container_width=True, hide_index=True)
+                show_first(df, 500, use_container_width=True, hide_index=True)
                 if st.button("📝 Record analysis snapshot", key="uie_record_analysis_" + hashlib.sha1(module.encode()).hexdigest()[:8]):
                     record_action("analysis_snapshot", {"module": module, "source": choice, "readiness": ready}, username)
                     st.success("Analysis snapshot added to the Industrial Black Box.")

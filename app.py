@@ -1,4 +1,5 @@
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import streamlit as st
 from shoir_first_steps import render_first_steps
 from shoir_table_editor import keeping_editor
@@ -3674,7 +3675,7 @@ elif selected_module == "Evidence Degradation & Decision-Readiness Lab":
             st.line_chart(curve.set_index("readiness_score")[["mean_regret"]])
 
             st.markdown("#### Experimental observations")
-            st.dataframe(holdout.head(100), use_container_width=True, hide_index=True)
+            show_first(holdout, 100, use_container_width=True, hide_index=True)
             st.caption(
                 "This visualization describes the observed relationship. It does not declare a scientifically valid threshold until the planned statistical analysis and robustness checks are complete."
             )
@@ -8403,7 +8404,7 @@ else:
 
             result_df = saved_run.get("result", pd.DataFrame())
             if isinstance(result_df, pd.DataFrame) and not result_df.empty:
-                st.dataframe(result_df.head(500), use_container_width=True, hide_index=True)
+                show_first(result_df, 500, use_container_width=True, hide_index=True)
             explanation = str(saved_run.get("explanation", ""))
             if explanation:
                 st.markdown("### 🧩 Explanation")
@@ -8413,7 +8414,7 @@ else:
             comparison_meta = saved_run.get("comparison_meta", {}) or {}
             if isinstance(comparison, pd.DataFrame) and not comparison.empty and comparison_meta.get("mode") != "unavailable":
                 st.markdown("### 🔄 Scenario comparison")
-                st.dataframe(comparison.head(500), use_container_width=True, hide_index=True)
+                show_first(comparison, 500, use_container_width=True, hide_index=True)
 
             figure_json = st.session_state.get("copilot_orchestrator_figure_json")
             if isinstance(figure_json, str) and figure_json:

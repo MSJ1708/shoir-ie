@@ -6,6 +6,7 @@ surfaces for engineering modules without replacing their specialist logic.
 from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import gzip
 import hashlib
 import html
@@ -1135,12 +1136,12 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
         if record["input_df"].empty and record["input_rows"]:
             st.info("The input snapshot was omitted or could not be decoded; the schema and hash remain available.")
         elif not record["input_df"].empty:
-            st.dataframe(apply_display_labels(record["input_df"], record["profile"]).head(300), use_container_width=True, hide_index=True)
+            show_first(apply_display_labels(record["input_df"], record["profile"]), 300, use_container_width=True, hide_index=True)
         st.markdown("**Saved calculated results**")
         if record["result_df"].empty:
             st.info("This record has no tabular result snapshot.")
         else:
-            st.dataframe(apply_display_labels(record["result_df"], record["profile"]).head(500), use_container_width=True, hide_index=True)
+            show_first(apply_display_labels(record["result_df"], record["profile"]), 500, use_container_width=True, hide_index=True)
         if record["metrics"]:
             with st.expander("Saved KPI summary", expanded=False):
                 st.json(record["metrics"])

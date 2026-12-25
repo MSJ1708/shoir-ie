@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from shoir_enterprise_ops import detected_series_columns, is_series_column, series_label
+from shoir_table_view import show_first
 from shoir_forecasting import series_key, shown_name
 from shoir_series_choice import series_candidates
 
@@ -445,7 +446,7 @@ def show_groups(df: pd.DataFrame, columns: Sequence[Any], expanded: bool = False
 
     with st.expander("Groups that are compared", expanded=expanded):
         groups = preview(df, columns)
-        st.dataframe(groups.head(100), use_container_width=True, hide_index=True)
+        show_first(groups, 100, use_container_width=True, hide_index=True)
         if len(groups) > 100:
             st.caption(f"The first 100 of {len(groups):,} groups are shown.")
         for note in choice_notes(df, columns):

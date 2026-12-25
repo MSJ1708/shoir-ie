@@ -23,6 +23,7 @@ from scipy.optimize import linprog
 import pulp
 
 from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series, series_rows_message, set_aside_by_user, usable_rows_of_series
+from shoir_table_view import show_first
 from shoir_optimization import pareto_mask, solve_quadratic_program
 from shoir_safe_export import safe_csv
 
@@ -841,7 +842,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
         if st.session_state.get("experiment_engine_mc_summary"):
             st.json(st.session_state["experiment_engine_mc_summary"])
         if isinstance(st.session_state.get("experiment_engine_mc_samples"), pd.DataFrame):
-            st.dataframe(st.session_state["experiment_engine_mc_samples"].head(200), use_container_width=True, hide_index=True)
+            show_first(st.session_state["experiment_engine_mc_samples"], 200, use_container_width=True, hide_index=True)
             _df_download(st.session_state["experiment_engine_mc_samples"], "shoir_ie_monte_carlo_samples.csv")
 
     with tabs[2]:
@@ -867,7 +868,7 @@ def render_experiment_engine(tier: str, username: str) -> None:
         if st.session_state.get("experiment_engine_bootstrap_summary"):
             st.json(st.session_state["experiment_engine_bootstrap_summary"])
         if isinstance(st.session_state.get("experiment_engine_bootstrap_df"), pd.DataFrame):
-            st.dataframe(st.session_state["experiment_engine_bootstrap_df"].head(250), use_container_width=True, hide_index=True)
+            show_first(st.session_state["experiment_engine_bootstrap_df"], 250, use_container_width=True, hide_index=True)
             _df_download(st.session_state["experiment_engine_bootstrap_df"], "shoir_ie_bootstrap_distribution.csv")
 
     with tabs[3]:

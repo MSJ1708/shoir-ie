@@ -18,6 +18,7 @@ import streamlit as st
 
 from industrial_experience import FEATURES_60, ensure_experience_db, feature_stats, log_copilot_action
 from shoir_page_access import require_sign_in, require_tier
+from shoir_table_view import show_first
 from research_quality import (
     audit_code, bootstrap_mean_ci, fit_surrogate, hypothesis_test,
     peer_review_diagnostics, reproducibility_manifest, shock_matrix,
@@ -139,7 +140,7 @@ with tabs[2]:
         st.session_state.rq_shocks=out
     if st.session_state.get("rq_shocks") is not None:
         out=st.session_state.rq_shocks
-        st.dataframe(out.head(100),use_container_width=True,hide_index=True)
+        show_first(out, 100, use_container_width=True,hide_index=True)
         summary=out.groupby("Scenario",as_index=False).agg({"Demand":"mean","Capacity":"mean","Cost":"mean"})
         st.plotly_chart(px.scatter(summary,x="Demand",y="Capacity",size="Cost",color="Scenario",title="Shock response surface"),use_container_width=True)
 

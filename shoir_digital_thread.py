@@ -20,6 +20,7 @@ import zipfile
 from datetime import datetime, timezone
 from typing import Any, Iterable
 from shoir_records import connect_records
+from shoir_table_view import show_first
 
 import numpy as np
 import pandas as pd
@@ -857,7 +858,7 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
             st.success(f"✅ All {len(THREAD_TYPES)} canonical entity layers are represented in this project.")
 
         if raw_nodes:
-            st.dataframe(nodes.head(300), use_container_width=True, hide_index=True)
+            show_first(nodes, 300, use_container_width=True, hide_index=True)
 
     with tabs[1]:
         node_type_filter = st.multiselect("Thread layers", THREAD_TYPES, default=THREAD_TYPES, key="global_thread_layers")
