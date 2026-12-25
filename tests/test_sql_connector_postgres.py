@@ -58,3 +58,10 @@ def test_a_function_that_deletes_is_stopped_by_the_database(orders):
 def test_a_query_that_does_not_end_is_stopped(orders):
     result = sample("SELECT pg_sleep(30)", timeout=1.0)
     assert result["status"] == "Read Error" and "QueryCanceled" in result["detail"]
+
+
+def test_a_limit_that_cuts_the_rows_is_named_and_an_exact_fit_is_not(orders):
+    cut = sample("SELECT order_no FROM connector_orders", limit=499)
+    assert cut["records"] == 499 and cut["complete"] is False and "more rows" in cut["detail"]
+    exact = sample("SELECT order_no FROM connector_orders", limit=500)
+    assert exact["records"] == 500 and exact["complete"] is True and "more rows" not in exact["detail"]

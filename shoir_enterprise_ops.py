@@ -721,10 +721,12 @@ def render_connectivity_extension() -> None:
                 st.session_state["connector_sample_result"] = result
             sample = st.session_state.get("connector_sample_result")
             if isinstance(sample, dict):
-                st.caption(str(sample.get("detail", "")))
+                (st.caption if sample.get("complete") else st.warning)(str(sample.get("detail", "")))
                 frame = sample.get("frame")
                 if isinstance(frame, pd.DataFrame) and not frame.empty:
                     st.dataframe(frame.head(100), use_container_width=True, hide_index=True)
+                    if len(frame) > 100:
+                        st.caption(f"Showing the first 100 of {len(frame):,} rows.")
                     st.json(sample.get("schema_mapping", {}))
                     st.session_state["connector_sample_df"] = frame.copy(deep=True)
     if health.empty:

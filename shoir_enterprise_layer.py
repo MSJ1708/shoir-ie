@@ -1414,6 +1414,28 @@ def _safe_read_sql_query(query: str) -> bool:
     return not bool(re.search(r"\b(insert|update|delete|drop|alter|create|truncate|attach|detach|pragma|vacuum|grant|revoke)\b", normalized))
 
 
+def _records_in(payload: Any) -> tuple[list[Any], bool]:
+    """The records in a JSON answer, and whether the source says that more pages follow."""
+    if isinstance(payload, list):
+        return payload, False
+    if not isinstance(payload, dict):
+        raise ValueError("Response body is not JSON object/array data.")
+    inner = payload.get("d")  # OData version 2 wraps everything in "d".
+    if isinstance(inner, list):
+        return inner, False
+    source = inner if isinstance(inner, dict) else payload
+    more = any(source.get(key) for key in ("@odata.nextLink", "odata.nextLink", "__next", "next", "next_page", "nextPageToken", "has_more"))
+    if isinstance(source.get("links"), dict):
+        more = more or bool(source["links"].get("next"))
+    odata = any(str(key).startswith(("@odata.", "odata.")) for key in source)
+    # "value" is a list in OData. Elsewhere it can be one reading of a sensor, so it counts only when it holds records.
+    value = source.get("value")
+    for rows in (source.get("data"), source.get("results"), value if odata or (isinstance(value, list) and value and isinstance(value[0], dict)) else None):
+        if isinstance(rows, list):
+            return rows, more
+    return [source], False
+
+
 def fetch_connector_sample(
     username: str,
     connector_id: str,
@@ -1432,6 +1454,7 @@ def fetch_connector_sample(
     frame = pd.DataFrame()
     detail = ""
     status = "Configuration Error"
+    complete = False
     if proto in {"REST", "ODATA", "HTTPS"}:
         try:
             response = connector_guard.guarded_get(
@@ -1439,18 +1462,15 @@ def fetch_connector_sample(
             if not 200 <= response.status < 300:
                 raise ValueError(f"The endpoint returned HTTP {response.status}.")
             payload = response.json()
-            if isinstance(payload, list):
-                frame = pd.json_normalize(payload).head(limit)
-            elif isinstance(payload, dict):
-                rows = payload.get("data") if isinstance(payload.get("data"), list) else payload.get("results")
-                if isinstance(rows, list):
-                    frame = pd.json_normalize(rows).head(limit)
-                else:
-                    frame = pd.DataFrame([payload]).head(limit)
-            else:
-                raise ValueError("Response body is not JSON object/array data.")
+            rows, more_pages = _records_in(payload)
+            received, frame = len(rows), pd.json_normalize(rows).head(limit)
             status = "Healthy"
             detail = f"Fetched {len(frame):,} record(s) from the REST endpoint."
+            if received > limit:
+                detail += f" The answer held {received:,}; the rest was left out because of the sample limit."
+            if more_pages:
+                detail += " The source has more pages. Only the first page was read."
+            complete = received <= limit and not more_pages
         except Exception as exc:
             detail = str(exc)[:300] if isinstance(exc, ValueError) else f"The endpoint could not be read ({type(exc).__name__})."
             status = "Offline" if isinstance(exc, connector_guard.CONNECTION_ERRORS) else "Read Error"
@@ -1458,7 +1478,7 @@ def fetch_connector_sample(
         if not _safe_read_sql_query(query):
             detail = "Only a single read-only SELECT/WITH query is allowed for connector samples."
         else:
-            bounded_query = "SELECT * FROM (" + str(query).strip().rstrip(";") + f") AS shoir_sample LIMIT {limit}"
+            bounded_query = "SELECT * FROM (" + str(query).strip().rstrip(";") + f") AS shoir_sample LIMIT {limit + 1}"
             try:
                 conn = connector_guard.connect_postgres_read_only(endpoint, timeout=timeout)
                 try:
@@ -1468,7 +1488,11 @@ def fetch_connector_sample(
                 finally:
                     conn.close()
                 status = "Healthy"
+                complete = len(frame) <= limit
+                frame = frame.head(limit)
                 detail = f"Fetched {len(frame):,} record(s) from the SQL source."
+                if not complete:
+                    detail += " The source has more rows. They were left out because of the sample limit."
             except Exception as exc:
                 detail = f"{type(exc).__name__}: {str(exc)[:300]}"
                 status = "Read Error"
@@ -1479,12 +1503,13 @@ def fetch_connector_sample(
     artifact_id = ""
     if status == "Healthy" and not frame.empty:
         artifact_id = persist_dataframe_artifact(username, "Industrial Connectivity Hub", "connector_sample_"+connector_id, frame, workspace, limit)
-        record_artifact(username, "connector_schema_mapping", connector_id, {"connector_id":connector_id, "mapping":mapping, "columns":[str(x) for x in frame.columns], "artifact_id":artifact_id}, workspace)
+        record_artifact(username, "connector_schema_mapping", connector_id, {"connector_id":connector_id, "mapping":mapping, "columns":[str(x) for x in frame.columns], "artifact_id":artifact_id, "complete":complete}, workspace)
     _record_connector_run(username, connector_id, "sample_read", status, (finished-started).total_seconds()*1000.0, detail, len(frame), started, finished, workspace)
     return {
         "status": status,
         "detail": detail,
         "records": int(len(frame)),
+        "complete": complete,
         "artifact_id": artifact_id,
         "schema_mapping": mapping,
         "frame": frame,
