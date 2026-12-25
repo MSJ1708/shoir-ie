@@ -100,3 +100,18 @@ Remote. No plugin was added and no model call was made for the check. ECC stays 
 - Its model ladder names `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5`; it does not route to Opus 5.6 or Fable
   by itself. Nothing was changed in it.
 
+## Check made in the unattended portion (2026-12-24, 22:22 UTC)
+
+Read from the session transcript (one model name per request) and the session record; no extra model call.
+
+| Period (UTC) | Model that served the main session | Requests |
+|---|---|---:|
+| 16:17 to 17:03 | the configured model | 71 |
+| 17:49 to 20:56 | a smaller model | 392 |
+| 20:57 to 22:22 | the configured model | 107 |
+
+- Agents of this session: 123 requests on the largest model, 9 on the middle one, 7 on the smallest. All review rounds ran on an agent with the largest model.
+- `last_served_model` now equals the configured model. Nothing was changed to bring that about, and the cause is not known.
+- The switch to the smaller model fits the model ids that are written into the plugin (`hooks/lib/authority.ts`, `hooks/lib/effortless.ts`). A
+  lasting correction needs a change of its source in the owner's marketplace. No installed copy was edited.
+- The effort that was really applied is not observable; the session is set to medium.

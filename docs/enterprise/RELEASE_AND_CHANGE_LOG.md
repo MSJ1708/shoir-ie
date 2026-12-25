@@ -18,9 +18,30 @@ Dated 2026-12-23. All work is on branch `claude/fervent-carson-02vil5`, pushed t
 The V11.4 portion of 2026-12-24 is on `claude/friendly-ritchie-2x5tdv`, which contains the branch above. Its rows are V11-01 to
 V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V11-08 and V11-10 to V11-14; 871e8e9a adds the series chooser and e1f0fc69 corrects it after an independent review that refuted the first records (V11-15 narrowed, still open); 0aebfdfe places the monitoring check on the IoT Telemetry tab (V11-17); V11-16 is open.
 
+| Commit (V11.4, unattended portion) | Change |
+|---|---|
+| 22a83f60, 5083a0ea, d8f9e858 | Series isolation from the readings themselves; choice and preview of the groups in the Excel studio, control charts and twin alerts |
+| 5601fc27 | Plain error messages; `requirements-tested.txt` |
+| b7684887, 5e04f5f9, 66d2c7c0 | Corrections after the second, third and fourth independent review; menu on phones |
+| 6069951e | ShadowShift: no money without a labor cost, incomplete logs refused; one OEE example for all engines |
+| 1f079240 | Design and open panels stay after the first click |
+| 2cb89d3c, e628613d | ShadowShift without invented facts; the data panel follows the result of its module |
+| d602f6d4 | Imports keep repeated rows and name what could not be read; own site replaces the sample site; worked workflows |
+| b664c44f, 326b0ee4, 96438c28 | Every typed change stays in 28 tables; decimal commas are read by column, doubtful columns stay text; Engineering Decision Center opens; four unreachable screens removed |
+| 975577d5, 96438c28 | First steps for new users in place of a button that loaded nothing; sample data stays apart from the user's tables and keeps its label in copies |
+| faadfde4 | Buttons are never saved with a workspace, also after a field was emptied; no save when only a button changed |
+| 2dadd31d, 631c8582, a08ed308 | Files with an empty column or an odd entry are imported; a sign followed by a space is read; sample data cannot go into a tool's own tables |
+
 ## Changes customers will see (owner to confirm before release)
 
 - Control charts show limits for each machine, from the moving range, in time order. Limits differ from before.
+- Outliers, anomalies and control limits are not shown while a column holds the readings apart and nobody has said whether it names machines. The user chooses the column or confirms one series. Results saved earlier are checked again.
+- ShadowShift shows "n/a" and not "SAR 0" without a labor cost, and refuses an event log with missing minutes or people.
+- On a phone the menu starts closed.
+- Imports keep repeated rows, name entries that could not be read, and read 1,5 as one and a half. Files with decimal commas that were
+  imported before must be imported again: their numbers may be ten or a hundred times too high.
+- What is typed into a table stays, also the second and later changes.
+- New users see two first steps, which they can skip.
 - The digital-twin check needs 10 readings of a series before it judges it, and says when it cannot judge.
 - A forecast table that holds several products, sites or assets over the same dates is refused with an explanation.
 - A forecast table with an unrecognised text column whose values take turns in time (rigs A and B on alternate days) is refused unless the user chooses one value or sets the column aside. A text column that follows from the date (a season) or is free text is not refused.

@@ -23,4 +23,6 @@ Providers named in the privacy policy: Streamlit, Supabase, Anthropic, an e-mail
 
 ## Onboarding and renewal
 
+New users see two first steps (import a table, open a second tool). Both are read from the workspace. They can load a small sample that is labelled as invented and can be removed, and they can skip the steps for good (`shoir_first_steps.py`). Not tried by real new users.
+
 Plans: Starter $29, Mid-Tier Pro $79, Professional $129, Enterprise $199, Enterprise Plus $399; Research Pack +$30 as an add-on. Sign-up and renewal go through manual payment approval. Licence and trial codes are created but never redeemed (open owner decision). A forgotten password needs support (the edge function can change a password only with the current one).

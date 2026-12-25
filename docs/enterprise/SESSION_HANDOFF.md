@@ -1,46 +1,23 @@
 # Session handoff
 
-## Execution state: V11.4, unattended portion (2026-12-24). Read this first
+## Execution state: V11.4, unattended portion (2026-12-24 and 25). Read this first
 
-- **Branch:** `claude/friendly-ritchie-2x5tdv`. Last code commit `e5737101` (fixes after the second review of the series
-  chooser), pushed. Not merged, no pull request, no deployment, no production migration, no change to customer data.
-- **Evidence for e5737101:** full suite 2,742 passed, 5 skipped, 0 failed (two parallel halves); PostgreSQL files 3, 1 and 1
-  passed on a fresh disposable `shoir_test`; ruff clean; 17 of 17 breaks of the new code caught by a test; of 36 new tests 25
-  fail on `fa4cfcf2` and 11 are guards that already passed. No real-browser check of these changes.
-- **Independent review of e5737101** (Opus, read-only; its rules did not let it run code): changes required, 11 findings. **All
-  11 were then reproduced by running the committed code:**
-  - N1 products that change with the calendar (rig A in January, B in February; one rig per year) are forecast as one series.
-  - N2 five interleaved rigs over 12 rows are forecast as one, with an untrue note ("nearly every value is different").
-  - N3 "Lead Time" and "Downtime" are offered as the time column, and the first becomes the default.
-  - N4 the monitoring choice stays empty when a table with several machines arrives: the machines are pooled, no warning.
-  - N5 a column set aside for one table stays set aside for the next table, without a word.
-  - N6 an older forecast is relabelled with whatever KPI is selected now.
-  - N7 numeric codes that alternate, a name that alternates with blanks, and two blocks: forecast with no note.
-  - N8 whole-number readings under "Fan" (10 different in 12 rows) are taken as fan names, so the fault is not assessed.
-  - N9 "Machine ID", "Site" and "Plant" with one reading each are compared with one another.
-  - N10 the Excel note on series too short to check counts rows, not readings.
-  - N11 "Pump A" and "pump a" are two series.
-- **In progress:** an Opus builder agent is fixing N1 to N11, with tests that fail before the fix, in the working tree. The work
-  is **not committed until it has been checked**. If this container is lost, start again from the list above.
-- **Exact next actions:** (1) check the builder's work (both halves of the suite, PostgreSQL files, ruff, breaks of the new code,
-  new tests failing on `e5737101`), commit, push. (2) Independent review of that commit by an agent that can run code
-  (`shoir-13-independent-qa`; AutoMode's reviewer may only run `git diff` and `git status`). (3) V11-15 for the Excel studio: the
-  user's own choice of the series column and a preview of the groups, for the outlier review, profile, quality register and field
-  table (`shoir_excel_studio.py`: `_quality_review_register`, `_enhanced_profile_dataframe`, `_field_intelligence_rows`,
-  `_excel_extended_outlier_findings`, refreshed by `_excel_refresh_governance`; the screen in use is `_excel_render_v2`), then the
-  control chart (`shoir_live_visuals.py`, about line 971) and the twin alerts (`shoir_enterprise_services.py`, about line 345).
-  (4) V11-16: the import failure still shows an exception name ("Import failed safely: ValueError: ..."). (5) Go through every
-  open row of `PROMPT_REQUIREMENTS_TRACEABILITY.csv`. (6) Final acceptance on the final commit.
-- **Controlling text not at hand:** the V11.4 master prompt and annex are not in the repository and were lost from this session
-  when its context was compacted. Until they are attached again, requirements are worked from the traceability register.
-- **AutoMode, checked without extra model calls:** routing is on and its records agree with the session record. The main session is
-  configured for Opus 5.6 but served by **Sonnet 5.5** (367 requests at high effort, 2 at medium, 17 at max); worker agents ran on
-  Opus 5.6 (62 requests). Cause: AutoMode 0.12.0 has the ids `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5` written
-  into its ladder (`hooks/lib/authority.ts`, line 16), and no setting or environment switch changes them. A lasting fix is a change to
-  the plugin's source in the owner's AutoMode marketplace; the synced copy in this container was not edited. The plugin reports that
-  the effort actually applied cannot be observed.
-- **Needs the owner's authorisation:** merging, deployment, production migrations, admin credentials, and a change to the AutoMode
-  plugin in the marketplace.
+- **Branch:** `claude/friendly-ritchie-2x5tdv`, last code commit `a08ed308` (tree `0f6821795778`), pushed. Not merged, no pull request, no
+  deployment, no production migration, no change to customer data.
+- **Evidence:** 3,185 passed, 5 skipped, 0 failed (1,758 and 1,427). Details and older runs: TEST_EVIDENCE_INDEX.md.
+- **Independent review:** a08ed308 APPROVED WITH NOTES (fourteenth round, two low notes, recorded as known limits)
+- **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
+  before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
+  `shoir_excel_runtime.py`; `_excel_render_v2` is older.
+- **Not done:** the 8 requirements that are NOT_STARTED and the 76 that are PARTIAL in `PROMPT_REQUIREMENTS_TRACEABILITY.csv`;
+  ARC-05 (the rest), ARC-08. Overall completion must not be claimed.
+- **Needs the owner:** merging, deployment, production migrations, the edge function (SEC-15/20/23/35/36/37/41, R2-16), SEC-33,
+  ARC-07, QA-N7, MOD-20, R2-14, and a change to the AutoMode plugin.
+- **Controlling text not at hand:** the V11.4 master prompt and annex are not in the repository. Until they are attached again,
+  requirements are worked from the traceability register.
+- **AutoMode:** the main session was served by the configured model from 16:17 to 17:03, by a smaller model from 17:49 to 20:56 and by the configured model
+  again from 20:57 (UTC), from the session transcript. Nothing was changed in the plugin; the cause of the return is not known. See
+  MODEL_ROUTING_AND_AUTOMODE_EVIDENCE.md.
 
 ## Latest: V11.4, second portion (2026-12-24)
 
