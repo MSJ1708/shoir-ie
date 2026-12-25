@@ -12,7 +12,7 @@ import pandas as pd
 import numpy as np
 
 from shoir_safe_export import chart_text, excel_writer
-from shoir_numbers import has_decimal_commas, plain_numbers
+from shoir_numbers import comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_search import method_note, recommend
 from shoir_tier_capabilities import MODULE_REQUIREMENTS
@@ -149,14 +149,16 @@ def _looks_like_identifier(col: str, series: pd.Series) -> bool:
     if sample.empty: return False
     return _norm(col) in {"id","sku","code","zip","zipcode","postalcode","partnumber","empid","employeeid"} or float(sample.str.match(r"^0\d+$").mean()) > .25
 
+def _comma_styles(df: pd.DataFrame) -> list[str]:
+    return comma_styles(df,[i for i,c in enumerate(df.columns) if _looks_like_identifier(c,df.iloc[:,i])])
+
 def excel_value(df: pd.DataFrame, columns: Optional[Sequence[str]]=None) -> pd.DataFrame:
     out=df.copy(deep=True); cols=list(columns) if columns else _string_columns(out)
-    decimal_commas=any(has_decimal_commas(out[c]) for c in cols if c in out.columns)
+    styles=_comma_styles(out)
     for c in cols:
         if c not in out.columns or _looks_like_identifier(c,out[c]): continue
-        cleaned=plain_numbers(out[c],decimal_commas)
-        numeric=pd.to_numeric(cleaned,errors="coerce")
-        nonblank=cleaned.notna() & (cleaned!="")
+        numeric=pd.to_numeric(plain_numbers(out[c],styles[list(out.columns).index(c)]),errors="coerce")
+        nonblank=out[c].notna() & (out[c].astype("string").str.strip()!="").fillna(False)
         if int(nonblank.sum()) and bool(numeric[nonblank].notna().all()):
             out[c]=numeric
     return out
@@ -182,6 +184,7 @@ def auto_clean_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame,list]:
     repeated=int(duplicated_rows(out).sum())
     if repeated: audit.append({"function":"REPEATED ROWS","details":f"{repeated} row(s) repeat an earlier row exactly and were kept"})
     before_cols=out.copy(deep=True); out=excel_value(out)
+    for note in comma_notes(before_cols,_comma_styles(before_cols)): audit.append({"function":"COMMAS","details":note})
     if not out.equals(before_cols): audit.append({"function":"VALUE","details":"Converted consistently numeric text columns"})
     return out,audit
 

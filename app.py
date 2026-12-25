@@ -4762,6 +4762,8 @@ if selected_module == "Statistical Hypothesis Testing":
                 df = None
 
             if df is not None and not df.empty:
+                for note in df.attrs.get("comma_notes", []):
+                    st.warning(note)
                 if detected_header_row > 0:
                     st.success(
                         f"✅ Detected the table header on source row {detected_header_row + 1} "

@@ -578,9 +578,8 @@ def _import_number(
         if default is None:
             raise ValueError(f"{field} is required.")
         return float(default)
-    raw = plain_number(value)
     try:
-        number = float(raw)
+        number = float(plain_number(value))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be a valid number; received {value!r}.") from exc
     if not math.isfinite(number):

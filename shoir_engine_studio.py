@@ -1275,6 +1275,8 @@ def render_decision_center_studio(tier: str, username: str) -> None:
         st.json(card)
         _json_download(st.session_state["decision_governed_card"], "shoir_ie_decision_package.json")
 
+    saved_card = st.session_state.get("decision_governed_card")
+    card = saved_card if isinstance(saved_card, dict) else {}  # Nothing to follow up before a decision is saved.
     decision_id = str(card.get("decision_id") or "").strip()
     if decision_id:
         st.markdown("### 🔄 Decision-to-Value Loop")

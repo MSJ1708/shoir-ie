@@ -24,7 +24,7 @@ from itertools import islice
 
 from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
 from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, outlier_count as _potential_outlier_count, preview as series_preview
-from shoir_numbers import has_decimal_commas, plain_numbers
+from shoir_numbers import comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -178,7 +178,7 @@ def _is_identifier(name: str, series: pd.Series) -> bool:
     return leading_zero_rate >= 0.20
 
 
-DECIMAL_COMMAS = "Decimal commas read"
+COMMAS_READ = "Commas in numbers"
 EXCEL_ERRORS = "Handle Excel errors"
 REPEATS_KEPT = "Repeated rows kept"
 VALUES_NOT_READ = "Values left blank"
@@ -196,20 +196,12 @@ def _values_not_read(before: pd.Series, after: pd.Series) -> str:
     return f"{len(rows):,} value(s) could not be read like the rest of the column and are now blank: {shown}{more}."
 
 
-def _read_as_decimal(before: pd.Series, after: pd.Series) -> str:
-    """The first entry whose comma was read as a decimal sign, with what it became."""
-    for text, value in zip(before, after):
-        if isinstance(text, str) and "," in text and pd.notna(value):
-            return f"'{text.strip()[:40]}' is {float(value):g}"
-    return ""
-
-
 def import_notes(audit: Iterable[Any]) -> list[str]:
     """What the user must know before using a cleaned table: values that were lost and rows that repeat."""
     notes = []
     for step in audit or []:
         action, details = (step.get("Action"), str(step.get("Details") or "")) if isinstance(step, dict) else (None, "")
-        if action in {VALUES_NOT_READ, REPEATS_KEPT, DECIMAL_COMMAS, EXCEL_ERRORS}:
+        if action in {VALUES_NOT_READ, REPEATS_KEPT, COMMAS_READ, EXCEL_ERRORS}:
             notes.append(details)
         elif action == "Remove duplicate rows":  # A table that was cleaned and saved by an earlier version.
             notes.append(f"{details} An earlier version did this. If the rows were separate observations, import the file again.")
@@ -268,11 +260,10 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
         audit.append({"Action": REPEATS_KEPT, "Details": f"{repeated:,} row(s) repeat an earlier row exactly. They were kept, because they can be separate observations. Remove them if they are not."})
 
     type_counts: dict[str, int] = {}
-    commas = {col: has_decimal_commas(out[col]) for col in out.columns if not _is_identifier(str(col), out[col])}
-    for col in list(out.columns):
-        converted, inferred = _coerce_series(out[col], str(col), any(commas.values()))
-        if any(commas.values()) and inferred in {"Number", "Percentage"} and (example := _read_as_decimal(out[col], converted)):
-            audit.append({"Action": DECIMAL_COMMAS, "Details": f"{col}: the comma was read as a decimal sign: {example}."})
+    styles = comma_styles(out, [i for i, col in enumerate(out.columns) if _is_identifier(str(col), out.iloc[:, i])])
+    audit.extend({"Action": COMMAS_READ, "Details": note} for note in comma_notes(out, styles))
+    for position, col in enumerate(list(out.columns)):
+        converted, inferred = _coerce_series(out[col], str(col), styles[position])
         lost = _values_not_read(out[col], converted)
         if lost:
             audit.append({"Action": VALUES_NOT_READ, "Details": f"{col}: {lost}"})
@@ -2077,7 +2068,7 @@ def _enhanced_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.DataF
     raise ValueError("Only .xlsx, .xlsm and .csv files are supported.")
 
 
-def _coerce_series(series: pd.Series, name: str, decimal_commas: bool = False) -> tuple[pd.Series, str]:
+def _coerce_series(series: pd.Series, name: str, style: str | None = None) -> tuple[pd.Series, str]:
     s = series.copy()
     if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
         s = s.map(lambda v: _normalise_text(v) if isinstance(v, str) else v)
@@ -2089,10 +2080,10 @@ def _coerce_series(series: pd.Series, name: str, decimal_commas: bool = False) -
         return s.astype("string"), "Identifier / text"
 
     bare = s.map(lambda v: re.sub(r"[$€£]", "", v).strip() if isinstance(v, str) else v)
-    normal = plain_numbers(bare, decimal_commas)
+    normal = plain_numbers(bare, style)
     percent_rate = float(nonblank.str.endswith("%").mean())
     if percent_rate >= 0.75:
-        pct = pd.to_numeric(plain_numbers(bare.map(lambda v: v.rstrip("% ") if isinstance(v, str) else v), decimal_commas), errors="coerce")
+        pct = pd.to_numeric(plain_numbers(bare.map(lambda v: v.rstrip("% ") if isinstance(v, str) else v), style), errors="coerce")
         if float(pct.notna().mean()) >= 0.94:
             return pct / 100.0, "Percentage"
 
@@ -2339,9 +2330,10 @@ def _final_clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
     cleaned, audit = _enhanced_clean_dataframe(df)
     # Tight numeric inference after sentinel normalization: values such as
     # ["10", "-"] should become [10, NA] rather than remaining text.
+    unclear = [step["Details"] for step in audit if step.get("Action") == COMMAS_READ and "left as text" in step["Details"]]
     for col in list(cleaned.columns):
         series = cleaned[col]
-        if _is_identifier(str(col), series) or pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+        if any(note.startswith(f"{col}: '") for note in unclear) or _is_identifier(str(col), series) or pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
             continue
         numeric = pd.to_numeric(series, errors="coerce")
         non_null = int(series.notna().sum())

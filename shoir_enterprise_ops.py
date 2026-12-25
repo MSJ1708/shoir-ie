@@ -24,6 +24,7 @@ import streamlit as st
 from shoir_forecasting import names_each_row, series_key, shown_name
 from shoir_records import connect_records
 from shoir_safe_export import safe_csv
+from shoir_table_editor import keeping_editor
 
 
 def _now() -> str:
@@ -1081,14 +1082,14 @@ def render_research_extension(username: str) -> None:
         pcols[2].metric("Replications", proto.get("replications", "—"))
         pcols[3].metric("Protocol lock", "Locked" if proto.get("protocol_locked") else "Draft")
     with st.expander("📚 Citations & supplementary evidence", expanded=False):
-        citations = st.data_editor(
+        citations = keeping_editor(
             st.session_state.setdefault(
                 "research_citations_df",
                 pd.DataFrame({"Citation": [""], "Role": ["Background"], "DOI / URL": [""], "Notes": [""]}),
             ),
             num_rows="dynamic", use_container_width=True, key="research_citations_editor",
         )
-        files = st.data_editor(
+        files = keeping_editor(
             st.session_state.setdefault(
                 "research_supplementary_df",
                 pd.DataFrame({"File": ["results.csv", "figures/", "protocol.json"], "Purpose": ["Results", "Figures", "Protocol"]}),

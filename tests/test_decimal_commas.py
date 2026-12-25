@@ -1,8 +1,6 @@
 """1,5 is one and a half and 1,250 is twelve hundred and fifty. No import may turn one into the other without a word."""
 from __future__ import annotations
 
-import io
-
 import pandas as pd
 import pytest
 
@@ -33,25 +31,81 @@ def test_a_number_that_was_never_text_keeps_its_value():
     assert pd.to_numeric(plain_numbers(pd.Series([1.234, "1,5"], dtype=object))).tolist() == [1.234, 1.5]
 
 
-CSV = "Machine;Hours;Load\nA;1,5;12,500\nB;2,5;13,250\nC;3,5;14,125\nD;4,5;15,750\n"
+# (columns of one file, how each is to be read; text means left as it was)
+FILES = [
+    # 1.250 beside 1,5: the column with 20.5 shows that points are decimal signs here.
+    ({"Hours": ["1,5", "2,5", "3,5"], "Weight": ["1.250", "2.500", "3.125"], "Temp": ["20.5", "21.25", "19.75"]},
+     {"Hours": [1.5, 2.5, 3.5], "Weight": [1.25, 2.5, 3.125], "Temp": [20.5, 21.25, 19.75]}),
+    # Nothing shows what the point means: 1250 or 1.25.
+    ({"Hours": ["1,5", "2,5", "3,5"], "Weight": ["1.250", "2.500", "3.125"]},
+     {"Hours": [1.5, 2.5, 3.5], "Weight": ["1.250", "2.500", "3.125"]}),
+    # 12,500 can be 12500 or 12.5 here. It is not guessed.
+    ({"Hours": ["1,5", "2,5", "3,5"], "Load": ["12,500", "13,250", "14,125"]},
+     {"Hours": [1.5, 2.5, 3.5], "Load": ["12,500", "13,250", "14,125"]}),
+    # 1,250,000 can only be grouped, whatever the other column holds.
+    ({"Score": ["1,5", "2,5", "3,5"], "Revenue": ["1,250,000", "13,250", "9,800"]},
+     {"Score": [1.5, 2.5, 3.5], "Revenue": [1250000, 13250, 9800]}),
+    ({"Cost": ["1,250.50", "2,000", "3,100"], "Bins": ["12,500", "13,250", "14,125"]},
+     {"Cost": [1250.5, 2000, 3100], "Bins": [12500, 13250, 14125]}),
+]
 
 
-def test_the_workbook_studio_reads_and_reports_them():
-    from shoir_excel_studio import clean_dataframe, import_notes
-    cleaned, audit = clean_dataframe(pd.read_csv(io.StringIO(CSV), sep=";", dtype=str))
-    assert cleaned["Hours"].tolist() == [1.5, 2.5, 3.5, 4.5]
-    assert cleaned["Load"].tolist() == [12.5, 13.25, 14.125, 15.75], "the other column shows which country's numbers these are"
-    assert any("'1,5' is 1.5" in note for note in import_notes(audit))
+def _studio(table):
+    from shoir_excel_studio import clean_dataframe
+    return clean_dataframe(table)[0]
 
 
-def test_the_other_importers_read_them():
-    from research_statistics import coerce_numeric_columns
+def _operating_system(table):
     from shoir_160 import clean_dataset
-    from shoir_upgrade import excel_value
-    table = pd.read_csv(io.StringIO(CSV), sep=";", dtype=str)
-    assert clean_dataset(table)[0]["Load"].tolist() == [12.5, 13.25, 14.125, 15.75]
-    assert excel_value(table)["Hours"].tolist() == [1.5, 2.5, 3.5, 4.5]
-    assert coerce_numeric_columns(table)["Hours"].tolist() == [1.5, 2.5, 3.5, 4.5]
+    return clean_dataset(table)[0]
+
+
+def _copilot(table):
+    from shoir_upgrade import clean_dataframe
+    return clean_dataframe(table)[0]
+
+
+def _research(table):
+    from research_statistics import coerce_numeric_columns
+    return coerce_numeric_columns(table)
+
+
+@pytest.mark.parametrize("read", [_studio, _operating_system, _copilot, _research])
+@pytest.mark.parametrize("columns,meant", FILES)
+def test_every_importer_reads_a_file_in_the_same_way(read, columns, meant):
+    result = read(pd.DataFrame(columns))
+    assert {name: result[name].tolist() for name in meant} == meant
+
+
+def test_the_user_is_told_how_commas_were_read():
+    from shoir_excel_studio import clean_dataframe, import_notes
+    def notes(columns):
+        return " ".join(import_notes(clean_dataframe(pd.DataFrame(columns))[1]))
+    unclear = notes(FILES[2][0])
+    assert "'1,5' is 1.5" in unclear and "Load: '12,500' can be read in two ways" in unclear
+    assert "'1.250' can be read in two ways" in notes(FILES[1][0])
+    assert "'1,250' in Units is 1250" in notes({"Units": ["1,250", "2,500", "3,125"]})
+    assert notes({"Cost": ["1,250.50", "2,000.00", "3,100.75"]}) == ""  # It has one meaning only.
+
+
+def test_the_other_importers_tell_it_too():
+    from research_statistics import read_research_upload
+    from shoir_160 import clean_dataset
+    from shoir_upgrade import clean_dataframe
+    table = pd.DataFrame(FILES[2][0])
+    assert any("two ways" in step["rule"] for step in clean_dataset(table)[1])
+    assert any("two ways" in step["details"] for step in clean_dataframe(table)[1])
+    upload = "Group;Hours\nA;1\n".replace(";", ",").encode() + b'B,"2,5"\nC,"3,5"\n'
+    assert any("'2,5' is 2.5" in note for note in read_research_upload(upload, "t.csv")[0].attrs["comma_notes"])
+
+
+def test_rows_for_a_tool_are_read_by_column_and_refused_when_unclear():
+    from shoir_tool_file_intake import map_uploaded_table
+    target = {"format": "csv_numbers"}
+    assert map_uploaded_table(pd.DataFrame({"T": ["1,500", "2,25", "3,125"]}), target, {"value": "T"}) == "1.5, 2.25, 3.125"
+    assert map_uploaded_table(pd.DataFrame({"T": ["1,500", "2,000,000"]}), target, {"value": "T"}) == "1500, 2000000"
+    with pytest.raises(ValueError, match="Row 1: '12,500' in 'Load' can be read in two ways"):
+        map_uploaded_table(pd.DataFrame(FILES[2][0]), target, {"value": "Load"})
 
 
 def test_codes_and_mixed_percentages_are_not_changed():

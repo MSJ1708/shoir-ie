@@ -13,7 +13,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
-from shoir_numbers import plain_numbers
+from shoir_numbers import comma_notes, comma_styles, plain_numbers
 
 
 _HEADER_KEYWORDS = {
@@ -91,14 +91,16 @@ def normalize_column_names(columns: Iterable[object]) -> list[str]:
 def coerce_numeric_columns(df: pd.DataFrame, threshold: float = 0.85) -> pd.DataFrame:
     """Convert mostly-numeric object columns to numeric while preserving labels."""
     out = df.copy()
-    for col in out.columns:
+    styles = comma_styles(df)
+    out.attrs["comma_notes"] = comma_notes(df, styles)
+    for position, col in enumerate(out.columns):
         if pd.api.types.is_numeric_dtype(out[col]):
             continue
         s = out[col]
         nonblank = s.notna() & s.astype(str).str.strip().ne("")
         if nonblank.sum() == 0:
             continue
-        cleaned = plain_numbers(s.map(lambda v: v.replace("%", "").strip() if isinstance(v, str) else v))
+        cleaned = plain_numbers(s.map(lambda v: v.replace("%", "").strip() if isinstance(v, str) else v), styles[position])
         converted = pd.to_numeric(cleaned, errors="coerce")
         ratio = converted[nonblank].notna().mean()
         if ratio >= threshold:

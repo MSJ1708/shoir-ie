@@ -3121,7 +3121,7 @@ elif selected == "Advanced Planning & Scheduling":
     tab1,tab2,tab3 = st.tabs(["Orders","Constraints","Schedule"])
     with tab1:
         st.caption("ProcessingMin is the time for the whole order, not for one piece. SetupMin is added to it.")
-        orders=st.data_editor(st.session_state.get("wb_orders",pd.DataFrame({
+        orders=keeping_editor(st.session_state.get("wb_orders",pd.DataFrame({
             "Order":["WO-001","WO-002","WO-003","WO-004"],
             "Product":["P-100","P-200","P-100","P-300"],
             "Qty":[100,200,150,120],

@@ -16,7 +16,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 import streamlit as st
-from shoir_numbers import plain_number
+from shoir_numbers import comma_notes, comma_styles, plain_numbers
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_UPLOAD_ROWS = 10_000
@@ -436,7 +436,7 @@ def _convert_field_value(value: Any, value_type: str, field_name: str, row_numbe
         return None
     if value_type == "number":
         try:
-            number = float(plain_number(cleaned))
+            number = float(str(cleaned).strip())
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Row {row_number}: '{field_name}' must be numeric; received {cleaned!r}.") from exc
         if not math.isfinite(number):
@@ -463,6 +463,18 @@ def _convert_field_value(value: Any, value_type: str, field_name: str, row_numbe
     return str(cleaned).strip() if not isinstance(cleaned, (int, float, bool)) else cleaned
 
 
+def _number_column(frame: pd.DataFrame, column: str) -> pd.Series:
+    """A column with its numbers written as 1250.5. An entry that can be read in two ways is refused."""
+    position = [str(name) for name in frame.columns].index(str(column))
+    given = frame.iloc[:, position]
+    ready = plain_numbers(given, comma_styles(frame)[position])
+    unread = (given.notna() & ready.isna()).tolist()
+    if any(unread):
+        row = unread.index(True)
+        raise ValueError(f"Row {row + 1}: {given.iloc[row]!r} in '{column}' can be read in two ways. Write the numbers of this file without thousands separators and with a decimal point.")
+    return ready
+
+
 def map_uploaded_table(
     frame: pd.DataFrame,
     target: Mapping[str, Any],
@@ -482,7 +494,7 @@ def map_uploaded_table(
                 if field.get("required"):
                     raise ValueError(f"Map a source column to required field '{field['label']}'.")
                 continue
-            source = frame[source_column]
+            source = _number_column(frame, source_column)
             nonblank = source.notna() & source.astype(str).str.strip().ne("")
             numeric = pd.to_numeric(source[nonblank], errors="coerce")
             if numeric.isna().any():
@@ -514,7 +526,7 @@ def map_uploaded_table(
         if not column or column not in frame.columns:
             raise ValueError("Select the numeric source column to import.")
         values: list[float | int] = []
-        for index, raw_value in enumerate(frame[column].tolist(), start=1):
+        for index, raw_value in enumerate(_number_column(frame, column).tolist(), start=1):
             cleaned = _safe_json_value(raw_value)
             if cleaned is None or (isinstance(cleaned, str) and not cleaned.strip()):
                 continue
@@ -528,6 +540,8 @@ def map_uploaded_table(
     if fields:
         mapping = column_mapping or {}
         records: list[dict[str, Any]] = []
+        numbers = {column: _number_column(frame, column) for field in fields
+                   if field.get("value_type") in {"number", "integer"} and (column := mapping.get(str(field["name"]))) in frame.columns}
         for row_index, (_, row) in enumerate(frame.iterrows(), start=1):
             record: dict[str, Any] = {}
             for field in fields:
@@ -540,7 +554,7 @@ def map_uploaded_table(
                 if source_column not in frame.columns:
                     raise ValueError(f"Mapped source column '{source_column}' is not in the uploaded table.")
                 converted = _convert_field_value(
-                    row[source_column],
+                    numbers[source_column].iloc[row_index - 1] if field.get("value_type") in {"number", "integer"} else row[source_column],
                     str(field.get("value_type", "string")),
                     field_name,
                     row_index,
@@ -624,6 +638,8 @@ def render_tool_file_intake(tool_id: str) -> None:
         )
         with st.expander("Preview uploaded data", expanded=True):
             st.dataframe(frame.head(8), use_container_width=True, hide_index=True)
+            for note in comma_notes(frame, comma_styles(frame)):
+                st.info(note)
             st.caption(f"Showing the first {min(8, len(frame)):,} of {len(frame):,} rows. Imported rows are not yet treated as validated operational evidence.")
 
         target_labels = [str(item["label"]) for item in targets]

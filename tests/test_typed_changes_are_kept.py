@@ -147,3 +147,39 @@ def test_a_change_typed_right_after_the_module_renewed_its_table_stays():
     for row, value in ((0, 999.0), (1, 888.0)):
         browser.type(editor, row, "Hours", value)
     assert at.session_state[data]["Hours"].tolist() == [999.0, 888.0, 7.0]
+
+
+def test_the_results_part_shows_the_table_that_the_module_has_just_renewed():
+    def page():
+        import pandas as pd
+        import streamlit as st
+        from shoir_module_parity import render_universal_module_parity
+        module = "Quality Engineering & Reliability"
+        render_universal_module_parity(module, phase="prepare")
+        st.session_state["quality_df"] = pd.DataFrame({"Hours": [st.session_state.get("hours", 5.0)] * 3})
+        render_universal_module_parity(module, phase="results")
+
+    at = AppTest.from_function(page, default_timeout=60).run().run()
+    at.session_state["hours"] = 77.0
+    at.run()
+    shown = [frame.value for frame in at.dataframe if "Hours" in frame.value.columns]
+    assert any(77.0 in frame["Hours"].tolist() for frame in shown)
+
+
+def test_the_orders_of_the_workbench_keep_three_changes():
+    at = AppTest.from_file(str(ROOT / "pages" / "Industrial_Engineering_Workbench.py"), default_timeout=120)
+    at.session_state["authenticated"], at.session_state["current_user"] = True, "synthetic-user"
+    at.session_state["user_tier"], at.session_state["user_role"] = "Enterprise Plus Tier ($399)", "User"
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
+    at.run()
+    menu = at.selectbox(key="workbench_module_selector")
+    menu.select(next(option for option in menu.options if option.endswith("· Advanced Planning & Scheduling"))).run()
+    browser = Browser(at)
+    for row, value in ((0, 701), (1, 702), (0, 703)):
+        browser.type("wb_orders_editor", row, "Qty", value)
+    assert at.session_state["wb_orders"]["Qty"].tolist() == [703, 702, 150, 120]
+
+
+def test_the_decision_center_opens_before_a_decision_is_saved():
+    at = _module("Engineering Decision Center")
+    assert not at.error, [e.value for e in at.error]
