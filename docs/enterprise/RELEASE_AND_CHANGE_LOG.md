@@ -45,7 +45,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | da32722d | Fixes after the sixteenth review (V11-57 to V11-59, and more cases of V11-46 to V11-53) |
 | 9f321b6e | Fixes after the seventeenth review: what is kept of an address, proof of completeness, references that can be found |
 | e13afd52 | Excel import takes half the time; five replaced copies of the import function removed (ARC-05); no false phone numbers (V11-55, V11-60) |
-| the code commit after e13afd52 | Fixes after the eighteenth review: an address that lost a part is marked and never used again; an answer is complete only when every field in it is understood (V11-47, V11-58) |
+| 447efd35 | Fixes after the eighteenth review: an address that lost a part is marked and never used again; an answer is complete only when every field in it is understood (V11-47, V11-58) |
 
 ## Changes customers will see (owner to confirm before release)
 
