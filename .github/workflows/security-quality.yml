@@ -5,6 +5,8 @@ on:
     branches: ["main", "feature/**"]
   pull_request:
     branches: ["main", "feat/shoir-100-tools-integration-20261025"]
+  schedule:
+    - cron: "17 4 * * 1"  # Every Monday: a new advisory can concern code that did not change.
 
 permissions:
   contents: read
@@ -39,7 +41,9 @@ jobs:
           python - <<'PY'
           from pathlib import Path
           import re
-          roots = [Path("app.py"), Path("industrial_platform.py"), Path("industrial_experience.py")]
+          import subprocess
+          listed = subprocess.check_output(["git", "ls-files", "*.py"], text=True).splitlines()
+          roots = [Path(name) for name in listed if not name.startswith("tests/")]
           patterns = [
               re.compile(r'(?i)(api[_-]?key|secret|password)\s*=\s*["\'][^"\']{12,}["\']'),
           ]

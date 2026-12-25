@@ -26,6 +26,20 @@ STATES = {
     "EXTERNAL_CONFIGURATION_REQUIRED": "Needs an outside service",
 }
 
+# Annex I2. A person could be hurt if someone acts on a wrong result of these. No module sends a command to a machine.
+SAFETY_RELEVANT = {
+    "AGV Fleet Dispatcher", "Fully Automated Emergency Response & Humanitarian Disaster Logistics System",
+    "Human Factors & Ergonomics (NIOSH)", "IoT Digital Twin", "Live Industrial Digital Twin", "Predictive Maintenance Digital Twin",
+    "Predictive Maintenance Hub", "Quality Control, Six Sigma & Reliability", "Quality Engineering & Reliability",
+    "🔌 Edge-Connected IoT Digital Twin Bridge", "FMEA Manager", "Weibull Reliability Analyzer", "Preventive Maintenance Planner",
+    "Reliability-Centered Maintenance Assistant", "Ergonomics Assessment Toolkit", "Job Safety and Hazard Register",
+    "Maintenance Backlog Optimizer", "Safety Incident Trend Analyzer",
+}
+
+
+def criticality(name: str) -> str:
+    return "Safety-relevant advice" if name in SAFETY_RELEVANT else "Advice"
+
 
 def catalogue_categories() -> dict[str, str]:
     """Categories of app modules, read from the MODULE_CATALOG literal in app.py without starting the app."""
@@ -48,7 +62,7 @@ def rows() -> list[dict[str, str]]:
         result.append({
             "id": f"M{number:03d}", "kind": "App module", "name": name, "category": categories.get(name, ""),
             "minimum_plan": plan, "opens_in": "Main menu", "state": "Implemented; not validated on site",
-            "needs": NEEDS.get(name, ""), "remaining_gap": "",
+            "criticality": criticality(name), "needs": NEEDS.get(name, ""), "remaining_gap": "",
             **{f"opens with {label}": "yes" if tier_allows(label, plan) else "no" for label in PLANS},
         })
     for tool in TOOL_TARGETS:
@@ -57,7 +71,7 @@ def rows() -> list[dict[str, str]]:
         result.append({
             "id": tool_id, "kind": "Workbench tool", "name": str(tool["canonical_name"]), "category": str(tool["workbench"]),
             "minimum_plan": tool_required_plan(tool_id), "opens_in": module or str(tool["existing_module_or_route"]),
-            "state": STATES[str(tool["implementation_status"])], "needs": "",
+            "state": STATES[str(tool["implementation_status"])], "criticality": criticality(str(tool["canonical_name"])), "needs": "",
             "remaining_gap": str(tool["remaining_gap"]),
             **{f"opens with {label}": "yes" if tier_opens_tool(label, tool_id) else "no" for label in PLANS},
         })

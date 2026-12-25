@@ -35,3 +35,17 @@ None are set. Before promising any to customers (which needs the owner's approva
 PYTHONPATH=. python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal
 pip-audit -r requirements.txt
 ```
+
+## Criticality and safe failure (Annex I2)
+
+The class of each module is in the column `criticality` of `MODULE_REGISTRY_AND_ENTITLEMENT_MATRIX.csv`.
+
+| Part | Class | If it fails | May it lag? | Can it act on a plant? |
+|---|---|---|---|---|
+| Modules marked "Safety-relevant advice" (18) | A person could be hurt if a wrong result is followed | They give a message and no number when input is missing | No: check the time of the reading before use | No |
+| Other modules | Advice for planning, quality or cost | The user keeps the source file | Yes | No |
+| Sign-in and saved workspaces | Business-critical | No sign-in, no saving; the app says so | No | No |
+| Connectors | Workflow | Read-only. The last imported table stays, with its time | Yes, shown as imported data | No |
+| AI replies | Advice, optional | Built-in replies | Yes | No |
+
+A plant must keep its own alarms, interlocks and safety systems. They must never depend on this app. How long an outage or a data loss is tolerable is a business decision that the owner has not made.
