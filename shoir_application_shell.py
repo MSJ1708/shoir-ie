@@ -226,6 +226,8 @@ def _first_dataframe() -> tuple[pd.DataFrame, str]:
             return value, key
 
     for key, value in sorted(st.session_state.items(), key=lambda item: str(item[0])):  # Streamlit's own order is random.
+        if str(key).startswith(("_", "shoir_")):  # The page's own lists, such as the menu, are no data of the user.
+            continue
         if isinstance(value, pd.DataFrame) and not value.empty:
             return value, str(key)
         if isinstance(value, Mapping):
@@ -996,7 +998,7 @@ def render_data_hub(username: str, tier: str) -> None:
         st.info("No shared dataset yet. Upload an industrial workbook above or open Industrial Workbook to start from a built-in engineering template.")
 
 
-def render_industrial_home(username: str, tier: str) -> None:
+def render_industrial_home(username: str, tier: str, allowed_modules: Sequence[str] = ()) -> None:
     """Calm first-run landing page with an explicit engineering workflow guide."""
     username_safe = html.escape(str(username or "Engineer"))
     st.markdown(
@@ -1009,6 +1011,8 @@ def render_industrial_home(username: str, tier: str) -> None:
 """,
         unsafe_allow_html=True,
     )
+    from shoir_first_steps import render_first_steps
+    render_first_steps(allowed_modules)
 
     steps = [
         ("01", "Load data", "Upload Excel/CSV and let Shoir-IE clean, structure and connect the active table."),
@@ -1856,7 +1860,7 @@ def render_shell_surface(surface: str, username: str, tier: str, module: str, al
         st.markdown("### Next steps")
         st.write("Use **Home** for the workspace overview, **Workbench** for the complete set of modules allowed by your plan, or select a section that matches the task you want to perform.")
     elif surface == "home":
-        render_industrial_home(username, tier)
+        render_industrial_home(username, tier, allowed_modules)
     elif surface == "catalog":
         render_data_catalog(username, tier)
     elif surface == "runs":

@@ -1,5 +1,6 @@
 from shoir_plain_errors import plain_reason
 import streamlit as st
+from shoir_first_steps import render_first_steps
 from shoir_table_editor import keeping_editor
 
 # Session keys owned by widgets must be cleared only before those widgets are
@@ -1505,10 +1506,6 @@ if "trial_otp_sent" not in st.session_state:
     st.session_state.trial_otp_sent = False
 if "selected_nav" not in st.session_state:
     st.session_state.selected_nav = "Dashboard"
-if "sample_data_loaded" not in st.session_state:
-    st.session_state.sample_data_loaded = False
-if "onboarded" not in st.session_state:
-    st.session_state.onboarded = False
 if "show_qr" not in st.session_state:
     st.session_state.show_qr = False
 
@@ -8299,18 +8296,7 @@ else:
     # that predates that restriction.
     st.markdown(f"Active User: **{html.escape(st.session_state.current_user)}** | Tier: <span class='blue-metric'>{html.escape(st.session_state.user_tier)}</span>", unsafe_allow_html=True)
     
-    # =====================================================================
-    # VALUE BOOSTER 3: ACCELERATED "AHA!" MOMENTS (GUIDED ONBOARDING)
-    # =====================================================================
-    with st.expander("✨ New to the platform? Get started instantly with 1-Click", expanded=not st.session_state.sample_data_loaded):
-        col_onb1, col_onb2 = st.columns([3, 1])
-        with col_onb1:
-            st.write("Skip manual formatting. Load a pre-configured multi-warehouse routing model to see instant solver outputs and cost-reduction estimates.")
-        with col_onb2:
-            if st.button("Run 1-Click Sample Optimization", type="primary"):
-                st.session_state.sample_data_loaded = True
-                st.session_state.onboarded = True
-                st.success("Sample dataset loaded successfully! Review your results below.")
+    render_first_steps(allowed_modules)
 
     mod = selected_module
     
@@ -9029,7 +9015,7 @@ elif mod == "MILP Solvers":
     with milp_tab3:
         st.subheader("📊 Results")
         
-        if st.session_state.get("milp_show_results") or st.session_state.get("sample_data_loaded", False):
+        if st.session_state.get("milp_show_results"):
             is_valid, msg = validate_network_inputs(cust_df.to_dict('records'), st.session_state.warehouses_list)
             if not is_valid:
                 st.error(f"Validation Error: {msg}")
