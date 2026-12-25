@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 from shoir_facility_layout import _flow_matrix, _slp_frame, _matrix, _slp_heatmap_values
 
@@ -368,3 +369,47 @@ def test_a_selected_file_is_imported_once(tmp_path, monkeypatch):
     assert not at.exception and not at.error and len(calls) == 1
     assert any("Imported 2 department(s) and 1 connection(s)" in s.value for s in at.success)
     assert not any("sample site" in i.value for i in at.info)
+
+
+def test_another_workspace_gets_neither_the_departments_nor_the_import_message(tmp_path, monkeypatch):
+    import io
+    from streamlit.testing.v1 import AppTest
+    facility = _use_temporary_facility_database(tmp_path, monkeypatch)
+
+    def page():
+        import streamlit as st
+        import shoir_facility_layout
+        st.session_state["authenticated"], st.session_state["current_user"] = True, "tester"
+        shoir_facility_layout.render_facility_layout("Enterprise", "tester")
+
+    book = io.BytesIO()
+    with pd.ExcelWriter(book) as writer:
+        for name, frame in _site().items():
+            frame.to_excel(writer, sheet_name=name, index=False)
+    at = AppTest.from_function(page, default_timeout=60)
+    at.session_state["shoir_workspace_name"] = "first"
+    at.run().file_uploader(key="fl_import").upload("site.xlsx", book.getvalue(), "application/octet-stream").run()
+    assert any("The sample site was replaced." in s.value for s in at.success)
+    at.session_state["shoir_workspace_name"] = "second"  # The file stays selected.
+    at.run()
+    assert not at.exception and not any("Imported" in s.value for s in at.success)
+    assert "Mine" not in facility._load_departments("tester", "second")["name"].tolist()
+    assert facility._load_departments("tester", "first")["name"].tolist() == ["Mine", "Yours"]
+
+
+def test_a_department_added_in_another_tab_during_the_import_is_not_deleted(tmp_path, monkeypatch):
+    facility = _use_temporary_facility_database(tmp_path, monkeypatch)
+    monkeypatch.setattr(facility.st, "session_state", {})
+    facility._seed_or_migrate("tester", "site")
+    looked = facility._is_untouched_sample
+
+    def then_another_tab_adds_one(*site):
+        answer = looked(*site)
+        monkeypatch.setattr(facility, "_is_untouched_sample", looked)
+        facility._save_departments("tester", "site", [{"id": "N9", "name": "From the other tab", "x": 1, "y": 1, "area_sqm": 77}])
+        return answer
+
+    monkeypatch.setattr(facility, "_is_untouched_sample", then_another_tab_adds_one)
+    with pytest.raises(ValueError, match="Nothing was imported"):
+        facility._import_data(_site(), "tester", "site")
+    assert {"D1", "D6", "N9"} <= set(facility._load_departments("tester", "site")["id"])

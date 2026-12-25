@@ -369,7 +369,7 @@ def test_the_form_shows_what_was_entered_and_not_the_zeros_of_an_untouched_form(
 
 
 def test_a_date_with_the_year_first_is_read_with_any_time():
-    log = clean_event_frame(_events().assign(**{"Observed at": ["2026-04-03 10:30", "2026/04/03 09:08:07"]}))
+    log = clean_event_frame(_events().assign(**{"Observed at": ["2026-04-03 10.30", "2026/04/03 09:08:07"]}))
     assert log["Observed at"].tolist() == ["2026-04-03T10:30:00+00:00", "2026-04-03T09:08:07+00:00"]
 
 

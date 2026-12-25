@@ -30,6 +30,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_numbers import has_decimal_commas, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_enterprise_layer import redact_connector_endpoint
 from shoir_records import connect_records
@@ -451,6 +452,7 @@ def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.Data
         changed=int((before.astype("string") != out[col]).fillna(False).sum())
         if changed: audit.append({"action":f"Trim/normalize {col}","changed":changed})
     out=out.reset_index(drop=True)
+    decimal_commas=any(has_decimal_commas(out[c]) for c in out.select_dtypes(include=["object","string"]).columns)
     repeated=duplicated_rows(out)
     if repeated.any():
         # Equal rows can be separate observations, so they go only when the user asks for it.
@@ -462,19 +464,16 @@ def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.Data
             if not filled.any(): continue
             # Conservative numeric coercion: separators, currency signs and
             # accounting negatives are accepted, identifiers are left alone.
-            normalized=(
-                text.str.replace(r"[$€£﷼]|SAR|USD|EUR|GBP|AED", "", regex=True)
-                .str.replace(r"(?<=\d),(?=\d)", "", regex=True)
-                .str.strip()
-                .str.replace(r"^\((.*)\)$", r"-\1", regex=True)
-                .str.replace("%", "", regex=False)
-                .str.strip()
-            )
+            if text.str.fullmatch(r"0\d+").fillna(False).any(): continue  # Codes such as 001 lose their zeros as numbers.
+            drop=r"[$€£﷼]|SAR|USD|EUR|GBP|AED"+("|%" if text[filled].str.endswith("%").all() else "")  # Among plain numbers, 45% could be 45 or 0.45.
+            bare=out[col].map(lambda v: re.sub(drop,"",v).strip() if isinstance(v,str) else v)
+            bare=bare.map(lambda v: re.sub(r"^\(\s*(.*?)\s*\)$",r"-\1",v) if isinstance(v,str) else v)
+            normalized=plain_numbers(bare,decimal_commas)
             converted=pd.to_numeric(normalized,errors="coerce")
             looks_numeric=bool(re.search(r"[-+]?\d", normalized[filled].iloc[0]))
             if float(converted[filled].notna().mean()) >= 0.98 and looks_numeric:
                 out[col]=converted
-                audit.append({"action":f"Parse numeric values in {col}","changed":int(converted.notna().sum()),"rule":"safe numeric normalization"})
+                audit.append({"action":f"Parse numeric values in {col}","changed":int(converted.notna().sum()),"rule":"commas read as decimal signs" if decimal_commas else "safe numeric normalization"})
                 lost=text[filled & converted.isna()]
                 if len(lost): audit.append({"action":f"Values left blank in {col}","changed":len(lost),"rule":"could not be read as numbers: "+", ".join(f"'{v[:40]}' in data row {k+1}" for k,v in lost.head(5).items())})
     return out,audit

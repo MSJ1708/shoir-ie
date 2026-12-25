@@ -20,6 +20,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_safe_export import excel_writer, safe_csv
+from shoir_numbers import plain_number
 
 
 DB_PATH = "enterprise_full_workspace.db"
@@ -77,6 +78,17 @@ def _is_untouched_sample(departments: Any, flows: Any) -> bool:
     place, link = ("id", "name", "x", "y", "area_sqm"), ("flow_id", "from_id", "to_id", "loads_day", "distance_m", "relationship", "reason", "transport")
     sample = [{**r, "transport": "Forklift"} for r in _default_flows()]
     return rows(departments, place) == rows(_default_departments(), place) and rows(flows, link) == rows(sample, link)
+
+
+def _stored_site(conn: sqlite3.Connection, owner: str, workspace: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The active departments and the connections of a workspace."""
+    found = []
+    for table, fields in (("facility_departments", ("dept_id", "name", "x", "y", "area_sqm")),
+                          ("facility_flows", ("flow_id", "from_id", "to_id", "loads_day", "distance_m", "relationship", "reason", "transport"))):
+        active = " AND active=1" if table == "facility_departments" else ""
+        rows = conn.execute(f"SELECT {','.join(fields)} FROM {table} WHERE owner=? AND workspace=?{active}", (owner, workspace)).fetchall()
+        found.append([dict(zip(("id", *fields[1:]) if active else fields, row)) for row in rows])
+    return found[0], found[1]
 
 
 def ensure_facility_schema() -> None:
@@ -177,7 +189,8 @@ def _seed_or_migrate(owner: str, workspace: str) -> tuple[pd.DataFrame, pd.DataF
         started = conn.execute("SELECT 1 FROM facility_departments WHERE owner=? AND workspace=? LIMIT 1", (owner, workspace)).fetchone()
     if not started:
         legacy = st.session_state.get("facility_depts")
-        own = isinstance(legacy, list) and bool(legacy)
+        # Departments shown for another account or workspace belong there.
+        own = isinstance(legacy, list) and bool(legacy) and st.session_state.get("facility_depts_of") in (None, [owner, workspace])
         _save_departments(owner, workspace, legacy if own else _default_departments())
         depts = _load_departments(owner, workspace)
         # Sample connections belong to the sample departments only, never to the user's own.
@@ -199,6 +212,7 @@ def _seed_or_migrate(owner: str, workspace: str) -> tuple[pd.DataFrame, pd.DataF
                 conn.commit()
             flows = _load_flows(owner, workspace)
     st.session_state["facility_depts"] = depts.to_dict("records")
+    st.session_state["facility_depts_of"] = [owner, workspace]
     st.session_state["facility_flows_df"] = flows.copy(deep=True)
     return depts, flows
 
@@ -564,7 +578,7 @@ def _import_number(
         if default is None:
             raise ValueError(f"{field} is required.")
         return float(default)
-    raw = str(value).strip().replace(",", "")
+    raw = plain_number(value)
     try:
         number = float(raw)
     except (TypeError, ValueError) as exc:
@@ -845,6 +859,10 @@ def _import_data(
 
     with _db() as conn:
         if drop_sample:
+            # Looked at again with the file locked: another tab may have changed the site since.
+            conn.execute("BEGIN IMMEDIATE")
+            if not _is_untouched_sample(*_stored_site(conn, owner, workspace)):
+                raise ValueError("The site was changed while the file was being read. Nothing was imported. Import it again.")
             conn.execute("DELETE FROM facility_flows WHERE owner=? AND workspace=?", (owner, workspace))
             conn.execute("DELETE FROM facility_departments WHERE owner=? AND workspace=?", (owner, workspace))
         for row in department_rows:
@@ -1147,13 +1165,17 @@ def render_facility_layout(tier: str, username: str) -> None:
         # The file stays selected after an import. It is brought in once, not on every run.
         this_file=None if upload is None else hashlib.sha256(upload.getvalue()).hexdigest()
         if upload is None: st.session_state.pop("facility_import_done",None)
-        if imported and imported.get("file")==this_file: st.success(imported["message"])
+        if imported and imported.get("file")==this_file:
+            if imported.get("place")==[owner,workspace]: st.success(imported["message"])
+            else: st.info("The selected file was imported in another workspace. To import it here too, remove it from the box and choose it again.")
         if upload is not None and not (imported and imported.get("file")==this_file):
             try:
                 frames=_file_to_frames(upload)
+                was_sample=_is_untouched_sample(depts.to_dict("records"),flows.to_dict("records"))
                 dep_count,flow_count=_import_data(frames,owner,workspace)
+                replaced=" The sample site was replaced." if was_sample and not ({d["id"] for d in _default_departments()}<=set(_load_departments(owner,workspace)["id"]) and {f["flow_id"] for f in _default_flows()}<=set(_load_flows(owner,workspace)["flow_id"])) else ""
                 if dep_count or flow_count:
-                    st.session_state["facility_import_done"]={"file":this_file,"message":f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace. To import the same file again, remove it from the box first."}
+                    st.session_state["facility_import_done"]={"file":this_file,"place":[owner,workspace],"message":f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace.{replaced} To import the same file again, remove it from the box first."}
                     st.rerun()
                 st.error("No recognizable department or flow table was found. Use Department columns ID, Name, X, Y, Area and flow columns From_ID, To_ID, Loads_Day, Distance_M, Relationship.")
             except Exception as exc:

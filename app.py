@@ -1,5 +1,6 @@
 from shoir_plain_errors import plain_reason
 import streamlit as st
+from shoir_table_editor import keeping_editor
 
 # Session keys owned by widgets must be cleared only before those widgets are
 # instantiated in a rerun. Logout handlers mark the reset and rerun to this point.
@@ -3104,7 +3105,7 @@ elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine
         st.markdown("List each field and the mathematical structure you want to borrow from it.")
 
         domain_df = st.session_state['ucmie_domains_registry']
-        edited_domains = st.data_editor(domain_df, num_rows="dynamic", use_container_width=True, key="ucmie_domain_editor_v10")
+        edited_domains = keeping_editor(domain_df, num_rows="dynamic", use_container_width=True, key="ucmie_domain_editor_v10")
         st.session_state['ucmie_domains_registry'] = edited_domains
 
         with st.form("inject_domain_form_v10"):
@@ -4131,7 +4132,7 @@ elif selected_module == "Advanced Regression Analysis":
                 del st.session_state.reg_dataset
                 st.rerun()
 
-        st.session_state.reg_dataset = st.data_editor(
+        st.session_state.reg_dataset = keeping_editor(
             st.session_state.reg_dataset,
             num_rows="dynamic",
             use_container_width=True,
@@ -4360,7 +4361,7 @@ elif selected_module == "Literature & Citation Matrix":
                 st.rerun()
 
         # Fully interactive data editor supporting dynamic row additions, deletions, and edits
-        st.session_state.lit_matrix_df = st.data_editor(
+        st.session_state.lit_matrix_df = keeping_editor(
             st.session_state.lit_matrix_df, 
             num_rows="dynamic", 
             use_container_width=True,
@@ -9327,7 +9328,7 @@ elif mod == "Slotting & Gantt":
                 slot_df_input[_slot_column] = None
         for _slot_column in ("Pallets", "Velocity (picks/wk)"):
             slot_df_input[_slot_column] = pd.to_numeric(slot_df_input[_slot_column], errors="coerce")
-        slot_df = st.data_editor(
+        slot_df = keeping_editor(
             slot_df_input,
             use_container_width=True,
             num_rows="dynamic",
@@ -9403,7 +9404,7 @@ elif mod == "Slotting & Gantt":
             ]
 
         gantt_input_df = pd.DataFrame(st.session_state.gantt_data)
-        edited_gantt = st.data_editor(
+        edited_gantt = keeping_editor(
             gantt_input_df,
             use_container_width=True,
             num_rows="dynamic",

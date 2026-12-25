@@ -33,6 +33,7 @@ from industrial_experience import (
     transition_decision,
 )
 from shoir_safe_export import safe_csv
+from shoir_table_editor import keeping_editor
 
 
 COMMAND_ACTIONS = [
@@ -476,7 +477,7 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         study_id = st.session_state.get("unified_study_id") or "SESSION"
         if "unified_scenarios" not in st.session_state:
             st.session_state["unified_scenarios"] = pd.DataFrame(STARTER_SCENARIOS)
-        scenarios = st.data_editor(st.session_state["unified_scenarios"], num_rows="dynamic", use_container_width=True, hide_index=True, key="ui_scenarios")
+        scenarios = keeping_editor(st.session_state["unified_scenarios"], num_rows="dynamic", use_container_width=True, hide_index=True, key="ui_scenarios")
         st.session_state["unified_scenarios"] = scenarios
         st.session_state["unified_scenario_count"] = int(scenarios["Scenario"].nunique()) if "Scenario" in scenarios.columns else 0
         if st.button("💾 Save Scenario Set", type="primary", use_container_width=True, key="ui_save_scenarios"):

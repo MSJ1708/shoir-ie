@@ -18,7 +18,6 @@ import json
 import re
 import time
 import zipfile
-from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -53,6 +52,7 @@ from industrial_experience import (
 )
 from shoir_lineage import activate_dataset, release, table_fingerprint
 from shoir_safe_export import safe_csv
+from shoir_table_editor import has_typed_changes, keeping_editor
 
 LARGE_TABLE_ROWS = 50_000
 
@@ -332,13 +332,12 @@ def _hub_table() -> pd.DataFrame | None:
 
 
 def _has_typed_changes(module: str) -> bool:
-    """Whether the user changed the table in the panel since it was last drawn."""
-    typed = st.session_state.get(f"module_parity_editor_{module_token(module)}")
-    return isinstance(typed, Mapping) and any(typed.get(part) for part in ("edited_rows", "added_rows", "deleted_rows"))
+    """Whether the table in the panel holds changes that the user typed."""
+    return has_typed_changes(f"module_parity_editor_{module_token(module)}")
 
 
-def _follow_the_source(module: str, keys: dict[str, str]) -> None:
-    """Renew a table that was copied here from a result of the module or from the Data Hub, once that source shows something else.
+def _newer_source(module: str, keys: dict[str, str]) -> tuple[pd.DataFrame, str, str] | None:
+    """The table, source and sheet to show in place of a copy from a result of the module or from the Data Hub, once that source shows something else.
 
     Only a copy that nobody changed is renewed, and from the same kind of source: what the user edited, cleaned or
     imported here stays. A source that is not in the workspace, such as one too large to be saved, says nothing new.
@@ -346,7 +345,7 @@ def _follow_the_source(module: str, keys: dict[str, str]) -> None:
     meta, data, original = (st.session_state.get(keys[k]) for k in ("meta", "data", "original"))
     source = str(meta.get("source", "")) if isinstance(meta, dict) else ""
     if not isinstance(data, pd.DataFrame) or data.empty or not isinstance(original, pd.DataFrame):
-        return
+        return None
     if source == _FROM_HUB:
         source_key, now = "universal_active_dataset", _hub_table()
         name, sheet = _FROM_HUB, str(st.session_state.get("shoir_active_workbook_sheet", ""))
@@ -355,19 +354,15 @@ def _follow_the_source(module: str, keys: dict[str, str]) -> None:
         now = found[1] if found else None
         name, sheet = f"{_FROM_MODULE}{found[0]}" if found else source, ""
     else:
-        return
+        return None
     if source_key not in st.session_state or (now is not None and now.equals(original)):
-        return
+        return None
     if _has_typed_changes(module) or not data.equals(original):
-        return
-    if now is None:
-        _store_copy(keys, pd.DataFrame(), "No dataset imported yet")
-    else:
-        _store_copy(keys, now, name, sheet)
+        return None
+    return (pd.DataFrame(), "No dataset imported yet", "") if now is None else (now, name, sheet)
 
 
 def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
-    _follow_the_source(module, keys)
     if isinstance(st.session_state.get(keys["data"]), pd.DataFrame) and not st.session_state[keys["data"]].empty:
         return
 
@@ -383,8 +378,11 @@ def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
         _store_copy(keys, found[1], f"{_FROM_MODULE}{found[0]}")
 
 
-def _init_state(module: str) -> dict[str, str]:
+def _init_state(module: str, *, renew: bool = True) -> dict[str, str]:
+    """``renew`` only before the table is drawn. Behind a table on the screen, the change typed next would be lost."""
     keys = parity_keys(module)
+    if renew and (newer := _newer_source(module, keys)):
+        _store_copy(keys, *newer)
     if keys["data"] not in st.session_state:
         st.session_state[keys["data"]] = pd.DataFrame()
         st.session_state[keys["original"]] = pd.DataFrame()
@@ -647,7 +645,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
         if not isinstance(st.session_state.get(keys["results"]), dict):
             st.session_state[keys["results"]] = summarize_module_dataframe(df)
     else:
-        edited = st.data_editor(
+        edited = keeping_editor(
             df,
             num_rows="dynamic",
             use_container_width=True,
@@ -723,6 +721,8 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     df = st.session_state.get(keys["data"], pd.DataFrame())
     if not isinstance(df, pd.DataFrame):
         df = _as_frame(df)
+    if newer := _newer_source(module, keys):
+        df = newer[0]  # The module has just renewed it. The panel above follows on the next run.
 
     # Optional native-input bridge: after the specialized module has rendered,
     # its schema-specific DataFrames exist and can safely receive the canonical
@@ -1100,7 +1100,7 @@ def render_universal_module_parity(module: str, *, phase: str = "prepare") -> No
     if not module:
         return
 
-    keys = _init_state(module)
+    keys = _init_state(module, renew=phase == "prepare")
 
     if phase == "prepare":
         _render_prepare(module, keys)

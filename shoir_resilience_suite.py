@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import Bounds, LinearConstraint, milp
 from shoir_safe_export import safe_csv
+from shoir_table_editor import keeping_editor
 
 
 GLOBAL_SUPPLY = "Autonomous Global Supply Chain & Resilient Logistics Network"
@@ -875,7 +876,7 @@ def _get_editor(st: Any, module: str, name: str, frame: pd.DataFrame) -> pd.Data
     if not isinstance(existing, pd.DataFrame):
         existing = frame.copy(deep=True)
         st.session_state[state_key] = existing
-    edited = st.data_editor(existing, key=widget_key, num_rows="dynamic", hide_index=True, use_container_width=True)
+    edited = keeping_editor(existing, key=widget_key, num_rows="dynamic", hide_index=True, use_container_width=True)
     st.session_state[state_key] = edited.copy(deep=True)
     return edited.copy(deep=True)
 

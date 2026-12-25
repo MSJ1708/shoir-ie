@@ -24,6 +24,7 @@ from itertools import islice
 
 from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
 from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, outlier_count as _potential_outlier_count, preview as series_preview
+from shoir_numbers import has_decimal_commas, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -177,64 +178,8 @@ def _is_identifier(name: str, series: pd.Series) -> bool:
     return leading_zero_rate >= 0.20
 
 
-def _coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, str]:
-    s = series.copy()
-    if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
-        s = s.map(lambda v: _normalise_text(v) if isinstance(v, str) else v)
-        s = s.replace(list(ERROR_TOKENS), pd.NA)
-
-    nonblank = s.dropna().astype(str).str.strip()
-    if nonblank.empty:
-        return s, "Empty / unknown"
-
-    if _is_identifier(name, s):
-        return s.astype("string"), "Identifier / text"
-
-    normal = (
-        s.astype("string")
-        .str.replace(",", "", regex=False)
-        .str.replace("$", "", regex=False)
-        .str.replace("€", "", regex=False)
-        .str.replace("£", "", regex=False)
-    )
-
-    percent_rate = float(nonblank.str.endswith("%").mean())
-    if percent_rate >= 0.75:
-        pct = pd.to_numeric(normal.str.rstrip("%"), errors="coerce")
-        if float(pct.notna().mean()) >= 0.94:
-            return pct / 100.0, "Percentage"
-
-    compact_name = re.sub(r"[^a-z0-9]+", "", name.lower())
-    name_tokens = set(re.findall(r"[a-z0-9]+", name.lower()))
-    has_date_name = bool(name_tokens & DATE_HINTS)
-    date_signal = float(nonblank.str.contains(r"[-/:]|[A-Za-z]{3,}", regex=True).mean()) >= 0.60
-
-    numeric = pd.to_numeric(normal, errors="coerce")
-    numeric_rate = float(numeric.notna().mean()) if len(s) else 0.0
-
-    # Parse dates only when the data itself looks date-like. This prevents
-    # numeric durations/counts in columns named "Lead Time", "Cycle Time", etc.
-    # from being silently converted into timestamps.
-    if (has_date_name or date_signal) and (date_signal or numeric_rate < 0.85):
-        parsed_date = pd.to_datetime(s, errors="coerce")
-        date_rate = float(parsed_date.notna().mean()) if len(s) else 0.0
-        if date_rate >= 0.94:
-            return parsed_date, "Date / time"
-
-    if numeric_rate >= 0.94:
-        return numeric, "Number"
-
-    lowered = nonblank.str.lower()
-    if len(lowered) >= 5 and float(lowered.isin(BOOL_VALUES).mean()) >= 0.95:
-        mapping = {
-            "true": True, "false": False, "yes": True, "no": False,
-            "y": True, "n": False, "active": True, "inactive": False,
-        }
-        return lowered.map(mapping).astype("boolean"), "Boolean"
-
-    return s.astype("string"), "Text"
-
-
+DECIMAL_COMMAS = "Decimal commas read"
+EXCEL_ERRORS = "Handle Excel errors"
 REPEATS_KEPT = "Repeated rows kept"
 VALUES_NOT_READ = "Values left blank"
 
@@ -251,12 +196,20 @@ def _values_not_read(before: pd.Series, after: pd.Series) -> str:
     return f"{len(rows):,} value(s) could not be read like the rest of the column and are now blank: {shown}{more}."
 
 
+def _read_as_decimal(before: pd.Series, after: pd.Series) -> str:
+    """The first entry whose comma was read as a decimal sign, with what it became."""
+    for text, value in zip(before, after):
+        if isinstance(text, str) and "," in text and pd.notna(value):
+            return f"'{text.strip()[:40]}' is {float(value):g}"
+    return ""
+
+
 def import_notes(audit: Iterable[Any]) -> list[str]:
     """What the user must know before using a cleaned table: values that were lost and rows that repeat."""
     notes = []
     for step in audit or []:
         action, details = (step.get("Action"), str(step.get("Details") or "")) if isinstance(step, dict) else (None, "")
-        if action in {VALUES_NOT_READ, REPEATS_KEPT}:
+        if action in {VALUES_NOT_READ, REPEATS_KEPT, DECIMAL_COMMAS, EXCEL_ERRORS}:
             notes.append(details)
         elif action == "Remove duplicate rows":  # A table that was cleaned and saved by an earlier version.
             notes.append(f"{details} An earlier version did this. If the rows were separate observations, import the file again.")
@@ -295,7 +248,7 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
         out[col] = out[col].replace(list(ERROR_TOKENS), pd.NA)
         error_count += int(before.astype(str).isin(ERROR_TOKENS).sum())
     if error_count:
-        audit.append({"Action": "Handle Excel errors", "Details": f"Replaced {error_count:,} standard Excel error token(s) with blanks."})
+        audit.append({"Action": EXCEL_ERRORS, "Details": f"Replaced {error_count:,} standard Excel error token(s) with blanks."})
 
     if len(out.columns) >= 2:
         first_col = str(out.columns[0])
@@ -315,8 +268,11 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
         audit.append({"Action": REPEATS_KEPT, "Details": f"{repeated:,} row(s) repeat an earlier row exactly. They were kept, because they can be separate observations. Remove them if they are not."})
 
     type_counts: dict[str, int] = {}
+    commas = {col: has_decimal_commas(out[col]) for col in out.columns if not _is_identifier(str(col), out[col])}
     for col in list(out.columns):
-        converted, inferred = _coerce_series(out[col], str(col))
+        converted, inferred = _coerce_series(out[col], str(col), any(commas.values()))
+        if any(commas.values()) and inferred in {"Number", "Percentage"} and (example := _read_as_decimal(out[col], converted)):
+            audit.append({"Action": DECIMAL_COMMAS, "Details": f"{col}: the comma was read as a decimal sign: {example}."})
         lost = _values_not_read(out[col], converted)
         if lost:
             audit.append({"Action": VALUES_NOT_READ, "Details": f"{col}: {lost}"})
@@ -901,7 +857,7 @@ def _normalise_accounting_numbers(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
             if not isinstance(value, str):
                 return value
             text = _normalise_text(value).strip()
-            m = re.fullmatch(r"\(([-+]?\d[\d,]*(?:\.\d+)?)\)", text)
+            m = re.fullmatch(r"[$€£]?\s*\(\s*[$€£]?\s*(\d[\d,.]*)\s*\)", text)
             if not m:
                 return value
             changed += 1
@@ -2121,7 +2077,7 @@ def _enhanced_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.DataF
     raise ValueError("Only .xlsx, .xlsm and .csv files are supported.")
 
 
-def _enhanced_coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, str]:
+def _coerce_series(series: pd.Series, name: str, decimal_commas: bool = False) -> tuple[pd.Series, str]:
     s = series.copy()
     if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
         s = s.map(lambda v: _normalise_text(v) if isinstance(v, str) else v)
@@ -2132,16 +2088,11 @@ def _enhanced_coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, st
     if _is_identifier(name, s):
         return s.astype("string"), "Identifier / text"
 
-    normal = (
-        s.astype("string")
-        .str.replace("$", "", regex=False)
-        .str.replace("€", "", regex=False)
-        .str.replace("£", "", regex=False)
-        .str.replace(",", "", regex=False)
-    )
+    bare = s.map(lambda v: re.sub(r"[$€£]", "", v).strip() if isinstance(v, str) else v)
+    normal = plain_numbers(bare, decimal_commas)
     percent_rate = float(nonblank.str.endswith("%").mean())
     if percent_rate >= 0.75:
-        pct = pd.to_numeric(normal.str.rstrip("%"), errors="coerce")
+        pct = pd.to_numeric(plain_numbers(bare.map(lambda v: v.rstrip("% ") if isinstance(v, str) else v), decimal_commas), errors="coerce")
         if float(pct.notna().mean()) >= 0.94:
             return pct / 100.0, "Percentage"
 
@@ -2174,20 +2125,6 @@ def _enhanced_coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, st
             "y": True, "n": False, "active": True, "inactive": False,
         }
         return lowered.map(mapping).astype("boolean"), "Boolean"
-
-    # Conservative European decimal support: only activate when the majority
-    # of values clearly use dot thousands + comma decimals.
-    eu_pattern = nonblank.str.fullmatch(r"-?\d{1,3}(?:\.\d{3})+,\d+")
-    if float(eu_pattern.mean()) >= 0.75:
-        converted = pd.to_numeric(
-            nonblank.str.replace(".", "", regex=False).str.replace(",", ".", regex=False),
-            errors="coerce",
-        )
-        if float(converted.notna().mean()) >= 0.94:
-            aligned = pd.Series(pd.NA, index=s.index, dtype="Float64")
-            for idx, value in converted.items():
-                aligned.loc[idx] = value
-            return aligned, "Number"
 
     return s.astype("string"), "Text"
 
@@ -2302,7 +2239,6 @@ def _rebuild_excel_result(result: dict[str, Any]) -> dict[str, Any]:
 
 _BASE_PROCESS_UPGRADED = process_uploaded_workbook
 _read_raw_workbook = _enhanced_read_raw_workbook
-_coerce_series = _enhanced_coerce_series
 
 
 def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:

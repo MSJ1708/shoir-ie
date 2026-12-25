@@ -16,6 +16,7 @@ from typing import Any
 import pandas as pd
 
 from shoir_safe_export import excel_writer
+from shoir_table_editor import keeping_editor
 
 FORMULA_VERSION = "capacity-recovery/1.0.0"
 REQUIRED_COLUMNS = ("Line", "PlannedMin", "DowntimeMin", "IdealCycleSec", "TotalCount", "GoodCount")
@@ -378,7 +379,7 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
         st.session_state["capacity_recovery_source_name"] = "synthetic-demo.csv"
         st.session_state["capacity_recovery_source_type"] = "synthetic demonstration data"
 
-    edited = st.data_editor(
+    edited = keeping_editor(
         st.session_state["capacity_recovery_events"],
         num_rows="dynamic",
         use_container_width=True,

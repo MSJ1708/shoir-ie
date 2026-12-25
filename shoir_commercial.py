@@ -41,6 +41,7 @@ from industrial_experience import (
     verification_snapshot,
 )
 from shoir_safe_export import safe_csv
+from shoir_table_editor import keeping_editor
 
 LIFECYCLE = ["Draft", "Data Validated", "Analysis", "Peer Review", "Decision", "Approved", "Implemented", "Verified", "Closed"]
 MARKET_READINESS_40 = [
@@ -270,7 +271,7 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
             akey="ce_assumptions_"+slug
             if akey not in st.session_state:
                 st.session_state[akey]=pd.DataFrame(DEFAULT_ASSUMPTIONS)
-            assumptions=st.data_editor(st.session_state[akey],num_rows="dynamic",use_container_width=True,hide_index=True,key="ce_assumptions_editor_"+slug)
+            assumptions=keeping_editor(st.session_state[akey],num_rows="dynamic",use_container_width=True,hide_index=True,key="ce_assumptions_editor_"+slug)
             st.session_state[akey]=assumptions
             st.markdown("**Unit compatibility check**")
             unit = st.selectbox("Select displayed unit", list(UNIT_MAP.keys()), key="ce_unit_"+slug)

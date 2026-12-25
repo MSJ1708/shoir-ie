@@ -12,6 +12,7 @@ import pandas as pd
 import numpy as np
 
 from shoir_safe_export import chart_text, excel_writer
+from shoir_numbers import has_decimal_commas, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_search import method_note, recommend
 from shoir_tier_capabilities import MODULE_REQUIREMENTS
@@ -150,9 +151,10 @@ def _looks_like_identifier(col: str, series: pd.Series) -> bool:
 
 def excel_value(df: pd.DataFrame, columns: Optional[Sequence[str]]=None) -> pd.DataFrame:
     out=df.copy(deep=True); cols=list(columns) if columns else _string_columns(out)
+    decimal_commas=any(has_decimal_commas(out[c]) for c in cols if c in out.columns)
     for c in cols:
         if c not in out.columns or _looks_like_identifier(c,out[c]): continue
-        cleaned=out[c].astype("string").str.strip().str.replace(",","",regex=False)
+        cleaned=plain_numbers(out[c],decimal_commas)
         numeric=pd.to_numeric(cleaned,errors="coerce")
         nonblank=cleaned.notna() & (cleaned!="")
         if int(nonblank.sum()) and bool(numeric[nonblank].notna().all()):

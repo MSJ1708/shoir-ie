@@ -35,6 +35,7 @@ from shoir_ergonomics import calculate_rnle_lifting_index
 from shoir_remaining_tool_engines import get_tool_example_json, run_additional_tool
 from shoir_tool_file_intake import render_tool_file_intake
 from shoir_safe_export import safe_csv
+from shoir_table_editor import keeping_editor
 
 _ADDITIONAL_TOOL_IDS = {"T006", "T020", "T060", "T074", "T080", "T094", "T096", "T097", "T098", "T099"}
 from industrial_platform_excellence import (
@@ -3085,7 +3086,7 @@ elif selected == "Industrial Data Model & Digital Thread":
     st.subheader("🔗 Industrial Digital Thread")
     tab1,tab2,tab3 = st.tabs(["Entities","Relationships","Impact Analysis"])
     with tab1:
-        entities=st.data_editor(st.session_state.get("wb_entities",pd.DataFrame({
+        entities=keeping_editor(st.session_state.get("wb_entities",pd.DataFrame({
             "ID":["FAC-001","MCH-001","SKU-001","SUP-001"],
             "Name":["Riyadh DC","CNC-01","SKU-A","Supplier A"],
             "Type":["Facility","Machine","SKU","Supplier"],
@@ -3097,7 +3098,7 @@ elif selected == "Industrial Data Model & Digital Thread":
             count=upsert_entities(entities.rename(columns={"ID":"EntityID"}),"IndustrialEntity","EntityID")
             st.success(f"Synchronized {count:,} entities into the shared digital-thread store.")
     with tab2:
-        rel=st.data_editor(st.session_state.get("wb_relationships",pd.DataFrame({
+        rel=keeping_editor(st.session_state.get("wb_relationships",pd.DataFrame({
             "From":["FAC-001","FAC-001","MCH-001"],
             "Relationship":["contains","ships","produces"],
             "To":["MCH-001","SKU-001","SKU-001"],
@@ -3265,7 +3266,7 @@ elif selected == "Industrial Simulation Lab":
 
 elif selected == "3D Factory Designer":
     st.subheader("🧱 3D Factory Engineering")
-    layout=st.data_editor(st.session_state.get("wb_layout",pd.DataFrame({
+    layout=keeping_editor(st.session_state.get("wb_layout",pd.DataFrame({
         "Asset":["CNC-01","Assembly-01","Packing-01","WIP"],
         "Type":["Machine","Station","Station","Storage"],
         "X":[0,5,11,3],"Y":[0,2,2,5],"Z":[0,0,0,0],

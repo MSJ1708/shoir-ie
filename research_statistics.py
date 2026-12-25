@@ -13,6 +13,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
+from shoir_numbers import plain_numbers
 
 
 _HEADER_KEYWORDS = {
@@ -97,12 +98,7 @@ def coerce_numeric_columns(df: pd.DataFrame, threshold: float = 0.85) -> pd.Data
         nonblank = s.notna() & s.astype(str).str.strip().ne("")
         if nonblank.sum() == 0:
             continue
-        cleaned = (
-            s.astype(str)
-            .str.strip()
-            .str.replace(",", "", regex=False)
-            .str.replace("%", "", regex=False)
-        )
+        cleaned = plain_numbers(s.map(lambda v: v.replace("%", "").strip() if isinstance(v, str) else v))
         converted = pd.to_numeric(cleaned, errors="coerce")
         ratio = converted[nonblank].notna().mean()
         if ratio >= threshold:

@@ -46,6 +46,7 @@ from shoir_connector_guard import CONNECTION_ERRORS, ConnectorBlocked, guarded_g
 from industrial_platform_excellence import capability_extended, emissions_table, gage_rr_extended, numeric_readings, pareto_frontier_v2, read_schedule_orders, reliability_summary
 from shoir_tier_capabilities import normalize_tier, tier_allows  # noqa: F401 - other modules import these from here.
 from shoir_workspace_rbac import list_workspace_members, save_workspace_members, WORKSPACE_ROLES
+from shoir_table_editor import keeping_editor
 
 PLATFORM_CATALOG = [
     {"tier":"Starter","category":"AI & Automation","name":"Excel Data Cleaning & Import",
@@ -1324,7 +1325,7 @@ def render_module(module: str, tier: str, username: str):
             entity_type=st.selectbox("Entity type",["Product","SKU","Customer","Supplier","Facility","Machine","Employee","Material","Route","Operation","Order","Process","Quality","Maintenance","Energy","Cost","Scenario","Decision","Outcome"],key="thread_entity_type_v2")
             id_col=st.text_input("Identity column","ID",key="thread_id_col_v2")
             default_entity=pd.DataFrame({"ID":["FAC-001","MCH-001","WO-001"],"name":["Riyadh DC","CNC-01","WO-001"],"status":["Active","Active","Released"],"owner":["Operations","Maintenance","Production"],"capacity":[1000,80,100],"unit":["units/day","units/hour","units"]})
-            df=st.data_editor(st.session_state.setdefault("thread_df",default_entity),num_rows="dynamic",use_container_width=True,hide_index=True,key="thread_editor_v2")
+            df=keeping_editor(st.session_state.setdefault("thread_df",default_entity),num_rows="dynamic",use_container_width=True,hide_index=True,key="thread_editor_v2")
             st.session_state["thread_df"]=df.copy(deep=True)
             q=data_quality_report(df)
             m1,m2,m3,m4=st.columns(4)
@@ -1345,7 +1346,7 @@ def render_module(module: str, tier: str, username: str):
                 entity_frame=pd.read_sql("SELECT entity_id,entity_type,name FROM industrial_entities ORDER BY entity_type,name",con)
             entity_ids=entity_frame["entity_id"].astype(str).tolist() if not entity_frame.empty else ["Facility:FAC-001","Machine:MCH-001"]
             default_rel=pd.DataFrame({"From":[entity_ids[0]],"Relationship":["contains"],"To":[entity_ids[1] if len(entity_ids)>1 else entity_ids[0]],"Evidence":["User-entered relationship"]})
-            rel=st.data_editor(st.session_state.setdefault("thread_rel",default_rel),num_rows="dynamic",use_container_width=True,hide_index=True,key="thread_rel_editor_v2")
+            rel=keeping_editor(st.session_state.setdefault("thread_rel",default_rel),num_rows="dynamic",use_container_width=True,hide_index=True,key="thread_rel_editor_v2")
             st.session_state["thread_rel"]=rel.copy(deep=True)
             persisted_rel=load_entity_relationships()
             a,b,c2=st.columns(3); a.metric("Registered entities",f"{len(entity_ids):,}"); b.metric("Persisted links",f"{len(persisted_rel):,}"); c2.metric("Relation types",f"{persisted_rel['Relationship'].nunique() if not persisted_rel.empty else 0:,}")
@@ -1441,7 +1442,7 @@ def render_module(module: str, tier: str, username: str):
                 pass
         with tabs[1]:
             wo_default=pd.DataFrame({"Work Order":["WO-001","WO-002"],"Product":["P-100","P-200"],"Quantity":[1000,600],"Due Date":[str(datetime.now()+timedelta(days=1)),str(datetime.now()+timedelta(days=2))],"Status":["Released","Released"],"Machine":["M-01","M-02"],"Operator":["",""]})
-            wo=st.data_editor(st.session_state.setdefault("mes_wo_df",wo_default),num_rows="dynamic",use_container_width=True,hide_index=True,key="mes_wo_editor_v2")
+            wo=keeping_editor(st.session_state.setdefault("mes_wo_df",wo_default),num_rows="dynamic",use_container_width=True,hide_index=True,key="mes_wo_editor_v2")
             st.session_state["mes_wo_df"]=wo.copy(deep=True)
             left,right=st.columns([1,1])
             with left:
@@ -1504,7 +1505,7 @@ def render_module(module: str, tier: str, username: str):
             st.dataframe(events,use_container_width=True,hide_index=True)
         with tabs[3]:
             oe_default=pd.DataFrame({"PlannedMin":[480],"DowntimeMin":[45],"IdealCycleSec":[30],"TotalCount":[800],"GoodCount":[760]})
-            oe=st.data_editor(st.session_state.setdefault("mes_oee_df",oe_default),num_rows="dynamic",use_container_width=True,hide_index=True,key="mes_oee_editor_v2")
+            oe=keeping_editor(st.session_state.setdefault("mes_oee_df",oe_default),num_rows="dynamic",use_container_width=True,hide_index=True,key="mes_oee_editor_v2")
             st.session_state["mes_oee_df"]=oe.copy(deep=True)
             if st.button("📊 Calculate OEE",type="primary",use_container_width=True,key="mes_oee_run_v2"):
                 try: st.session_state["mes_oee_result"]=oee_from_events(oe)
@@ -1682,7 +1683,7 @@ def render_module(module: str, tier: str, username: str):
         st.subheader("⚖️ Multi-Objective Optimization & Pareto Studio")
         tabs_mo=st.tabs(["📈 Pareto Explorer","🧮 LP / Nonlinear / Robust / Stochastic"])
         with tabs_mo[0]:
-            df=st.data_editor(
+            df=keeping_editor(
                 st.session_state.setdefault("multiobj_df",pd.DataFrame({
                     "Scenario":["A","B","C","D"],"Cost":[100,90,130,110],"Carbon":[80,120,60,75],
                     "Service":[94,97,99,96],"Risk":[12,20,8,15]
@@ -1711,7 +1712,7 @@ def render_module(module: str, tier: str, username: str):
             vars_=[str(v) for v in obj["Variable"].tolist()]
             scen_df=st.session_state.setdefault("optimization_scenarios_df",pd.DataFrame({"Scenario":["Base","Demand Surge","Supply Shock"],"Probability":[0.6,0.25,0.15],"X1":[10,13,15],"X2":[12,15,18],"X3":[8,10,14]}))
             if method in {"Robust LP","Stochastic LP"}:
-                scen_df=st.data_editor(scen_df,num_rows="dynamic",use_container_width=True,key="optimization_scenario_editor")
+                scen_df=keeping_editor(scen_df,num_rows="dynamic",use_container_width=True,key="optimization_scenario_editor")
                 st.session_state["optimization_scenarios_df"]=scen_df.copy(deep=True)
             risk=st.slider("Risk aversion (stochastic only)",0.0,3.0,0.5,0.1,key="optimization_risk_aversion")
             if st.button("🚀 Solve Optimization Model",type="primary",use_container_width=True,key="optimization_engine_run"):
@@ -1945,7 +1946,7 @@ def render_module(module: str, tier: str, username: str):
                 })
             )
         default_validation = st.session_state["validation_df"]
-        validation_df = st.data_editor(
+        validation_df = keeping_editor(
             default_validation,
             num_rows="dynamic",
             use_container_width=True,
@@ -1963,7 +1964,7 @@ def render_module(module: str, tier: str, username: str):
                 "Maximum":[1000000.0],
             }),
         )
-        ranges_df = st.data_editor(
+        ranges_df = keeping_editor(
             default_ranges,
             num_rows="dynamic",
             use_container_width=True,

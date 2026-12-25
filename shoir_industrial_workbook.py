@@ -35,6 +35,7 @@ import plotly.express as px
 from shoir_table_checks import duplicated_rows
 from shoir_records import connect_records
 from shoir_safe_export import excel_writer, safe_csv
+from shoir_table_editor import keeping_editor
 
 DB_PATH = "enterprise_full_workspace.db"
 WORKBOOK_STATE_KEY = "industrial_workbook"
@@ -1511,7 +1512,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
 
     with tabs[0]:
         st.caption(f"{current_sheet} · {len(current):,} rows × {len(current.columns):,} columns")
-        edited=st.data_editor(current,num_rows="dynamic",use_container_width=True,hide_index=True,key=f"industrial_workbook_editor_{_slug(current_sheet)}")
+        edited=keeping_editor(current,num_rows="dynamic",use_container_width=True,hide_index=True,key=f"industrial_workbook_editor_{_slug(current_sheet)}")
         if not edited.equals(current):
             st.session_state["industrial_workbook_undo"].append({k:v.copy(deep=True) for k,v in wb.items()}); st.session_state["industrial_workbook_redo"].clear(); wb[current_sheet]=edited.copy(deep=True)
         f1,f2,f3=st.columns([1,4,1]); formula_cell=f1.text_input("Cell",value="E2",key="industrial_workbook_formula_cell")

@@ -34,6 +34,7 @@ from shoir_module_customization import (
     get_module_profile,
 )
 from shoir_safe_export import safe_csv
+from shoir_table_editor import keeping_editor
 
 try:
     from durable_account_store import (
@@ -2313,7 +2314,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
         previous_scenarios = st.session_state.get(scenario_editor_key)
         if not isinstance(previous_scenarios, pd.DataFrame):
             st.session_state[scenario_editor_key] = scenario_defaults.copy(deep=True)
-        scenarios = st.data_editor(
+        scenarios = keeping_editor(
             st.session_state[scenario_editor_key],
             num_rows="dynamic",
             use_container_width=True,
@@ -3454,7 +3455,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
         else:
             st.session_state[data_key] = _starter_data(module)
 
-    df = st.data_editor(
+    df = keeping_editor(
         st.session_state[data_key],
         num_rows="dynamic",
         use_container_width=True,

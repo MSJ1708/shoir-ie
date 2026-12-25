@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
+from shoir_table_editor import keeping_editor
 
 
 def full_factorial_design(factors: Mapping[str, Sequence[Any]]) -> pd.DataFrame:
@@ -480,7 +481,7 @@ def render_experiment_engine(module: str, username: str, protocol: Mapping[str, 
 
         if "experiment_doe_design" in st.session_state:
             st.markdown("#### Editable run sheet")
-            design = st.data_editor(st.session_state["experiment_doe_design"], num_rows="dynamic", use_container_width=True, key="experiment_doe_results_editor")
+            design = keeping_editor(st.session_state["experiment_doe_design"], num_rows="dynamic", use_container_width=True, key="experiment_doe_results_editor")
             st.session_state["experiment_doe_design"] = design.copy(deep=True)
             if response_col != "(none)" and response_col in st.session_state.get("experiment_engine_data", _experiment_source_df(module)).columns:
                 st.caption("The selected response column is reference data only; the generated DOE run sheet remains editable so you can paste measured results.")

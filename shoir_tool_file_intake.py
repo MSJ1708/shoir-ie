@@ -16,6 +16,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 import streamlit as st
+from shoir_numbers import plain_number
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_UPLOAD_ROWS = 10_000
@@ -435,7 +436,7 @@ def _convert_field_value(value: Any, value_type: str, field_name: str, row_numbe
         return None
     if value_type == "number":
         try:
-            number = float(str(cleaned).replace(",", "").strip())
+            number = float(plain_number(cleaned))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Row {row_number}: '{field_name}' must be numeric; received {cleaned!r}.") from exc
         if not math.isfinite(number):

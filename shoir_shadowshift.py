@@ -282,6 +282,7 @@ def _time_stamp(value: Any) -> str:
     dates = [(int(found[1]), int(found[2])) for found in _DAY_OR_MONTH.finditer(text)]
     if not _WITH_A_YEAR.search(text + " ") or (re.fullmatch(r"[-+]?[\d.,]+", text) and not dates) or any(max(d) <= 12 and d[0] != d[1] for d in dates):
         return ""
+    text = re.sub(r"^(\d{4}-\d{2}-\d{2}[ T]\d{1,2})\.(\d{2})$", r"\1:\2", text)  # 2026-04-03 10.30
     parsed = pd.to_datetime(text, utc=True, errors="coerce")
     return parsed.isoformat(timespec="seconds") if pd.notna(parsed) else ""
 
