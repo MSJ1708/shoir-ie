@@ -48,7 +48,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 447efd35 | Fixes after the eighteenth review: an address that lost a part is marked and never used again; an answer is complete only when every field in it is understood (V11-47, V11-58) |
 | 90974211 | Screens that need only the tables of a file no longer wait for the finished workbook (V11-55) |
 | 76ed1b52 | Draft implementation method with a rehearsal on made-up data, and questions for entering another country (V11A-12.19, 6.5, 11.3) |
-| the code commit after 76ed1b52 | The notes of the nineteenth review: one decimal no longer hides numbers of people, more complete answers are recognised, clearer server errors |
+| 2db76ad8 | The notes of the nineteenth review: one decimal no longer hides numbers of people, more complete answers are recognised, clearer server errors |
+| the code commit after 2db76ad8 | The twentieth review: the rehearsal really goes back after a wrong save; fewer answers are called complete without proof |
 
 ## Changes customers will see (owner to confirm before release)
 

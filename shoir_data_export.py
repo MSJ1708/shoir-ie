@@ -54,7 +54,7 @@ Keep the file in a safe place.
 
 
 _SECRET_TEXT = re.compile(
-    r"://[^/\s:@\"]{0,100}:[^/\s@\"*]{1,200}@|(?<!http)(?<!https)://[^\s:@\"]{0,100}:[^\s@\"*]{1,200}@|\bBearer (?=[\w.~+/-]*[0-9=])[\w.~+/=-]{8}|\bBasic (?=[\w+/]*(?:[a-z][A-Z]|=))[\w+/=]{8}|\bsk-(?=[\w-]*[0-9][\w-]*[0-9])[\w-]{16}"
+    r"://[^/\s:@\"]{0,100}:[^/\s@\"*]{1,200}@|(?<!http)(?<!https)://[^\s:@\"]{0,100}:[^\s@\"*]{1,200}@|\bBearer (?=[\w.~+/-]*[0-9=])[\w.~+/=-]{8}|\bBearer eyJ|\bBasic (?=[\w+/]*(?:[a-z][A-Z][\w+/]*[a-z][A-Z]|=))[\w+/=]{8}|\bsk-(?=[\w-]*[0-9][\w-]*[0-9])[\w-]{16}"
     r"|(?i:password|passwd|pwd|account_?key|api[_-]?key|secret|token)(?:\\?[\"'])?\s?[=:]\s?(?:\\?[\"'])?(?!(?:none|null|true|false)\b)[^\s\"'\\&*,;}]{4}")
 _TOO_LARGE = "Larger than the export limit. Download it from its own module."
 

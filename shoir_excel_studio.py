@@ -2281,7 +2281,7 @@ def _written_out(series: pd.Series) -> list[str]:
         return []
     if pd.api.types.is_float_dtype(series):  # One decimal value must not hide a column of numbers that identify people.
         series = series[(series % 1 == 0) & (series.abs() < 1e15)].astype("int64")
-    return [re.sub(r"(?<=\d{8})\.0+$", "", text.strip()) for text in series.astype(str)]
+    return [re.sub(r"(?<=\d{8})\.0$", "", text.strip()) for text in series.astype(str)]
 
 
 def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:

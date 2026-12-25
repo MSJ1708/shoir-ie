@@ -118,6 +118,9 @@ def test_an_order_with_its_lines_is_one_record(read):
     {"data": {"type": "SO", "total": 5, "items": ROWS}}, {"detail": "Not authorised"},
     {"@odata.context": "x", "@odata.error": "timeout", "value": ROWS}, {"data": ROWS, "numberOfElements": 9, "next": None},
     {"data": ROWS, "links": [{"rel": "next", "href": "x"}], "hasMore": False}, {"data": ROWS, "from": 1, "next": None},
+    {"@odata.context": "x", "@Microsoft.Dynamics.CRM.morerecords": True, "value": ROWS}, {"@odata.context": "x", "@truncated": True, "value": ROWS},
+    {"data": ROWS, "__more": 4, "next": None}, {"data": ROWS, "from": 1, "to": 900, "next": None}, {"data": ROWS, "numberOfElements": 3, "next": None},
+    {"data": ROWS, "links": [{"rel": ["next"]}], "next": None}, {"data": ROWS, "link": [{"relation": "next"}], "next": None},
     {"data": ROWS, "page": {"number": 1}, "next": None}, {"data": ROWS, "offset": 100, "total": 5}, {"orders": {"1": ROWS[0], "2": ROWS[1]}}, {"columns": ["a"], "rows": [[1], [2]]}, {"data": None}, {"data": "a,b"},
 ])
 def test_no_answer_is_called_complete_without_proof(read, payload):
@@ -212,7 +215,8 @@ def test_an_error_text_does_not_repeat_the_password():
 @pytest.mark.parametrize("text, words", [
     ('could not translate host name "x" to address', "name of the server was not found"), ('FATAL: password authentication failed for user "x"', "refused the user name"),
     ("connection timed out", "did not answer"), ('column "token" does not exist', 'no column "token"'), ("SSL error: certificate verify failed", "certificate"),
-    ("canceling statement due to statement timeout", "took too long"), ("could not resolve column reference", "No more is shown"), ("sorry, too many clients already", "no free connection"),
+    ("canceling statement due to statement timeout", "took too long"), ("could not resolve column reference", "No more is shown"), ("canceling statement due to user request", "was stopped"), ('relation "my table" does not exist', 'no table "my table"'),
+    ("Temporary failure in name resolution", "not found"), ("sorry, too many clients already", "no free connection"),
     ("operator does not exist: text = integer", "two kinds of values"), ('relation "طلبات" does not exist', "no table"),
 ])
 def test_a_common_error_of_a_server_is_explained(text, words):

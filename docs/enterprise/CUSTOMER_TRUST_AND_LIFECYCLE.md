@@ -73,7 +73,7 @@ without the founder is **not** possible yet. "Customer" always means a named per
 | 7 | Security, privacy, purchasing | The procurement answers | Signed terms, list of personal data | Lead | Customer legal and IT | No open question. Needs a lawyer on both sides |
 | 8 | Plan and changes | Stages 1 to 7 | Dates, owners, how a change is agreed | Lead | Sponsor | Written down and accepted |
 | 9 | Data check and trial import | A full copy of the data | Cleaned table, list of repeats and gaps | Data owner | Process owner | Every notice of the import is decided |
-| 10 | Accounts | List of users | One account each, right plan | Lead | IT owner | Each user signed in. No organisation, role or site rights exist in the app |
+| 10 | Accounts | List of users | One account each, right plan | Lead | IT owner | Each user signed in. The app has member lists with roles, but they do not decide who sees which data: each account sees only its own |
 | 11 | Set-up | Mapping from stage 6 | Working tables and saved workspace | Lead | Process owner | It is there again after signing in anew |
 | 12 | Check of the calculation | An example worked out by hand | Comparison | Customer engineer | Process owner | The results agree, or the difference is explained |
 | 13 | Acceptance test | Agreed list of tasks | Signed list | Users | Sponsor | Each task done by a user, not by the lead |
@@ -90,8 +90,11 @@ without the founder is **not** possible yet. "Customer" always means a named per
 **Change plan:** what changes for each group and when they hear it, one task-based training for each role, a weekly question to users, and a
 list of worries with an owner. **Use is measured by** how many named users finished the agreed task in the week; the app has no such report.
 
-**Rehearsal:** `tests/test_implementation_rehearsal.py` runs stages 9, 11, 12, 13, 15 and 17 and the exit with a made-up customer. It does
-not rehearse people, contracts, training, accounts or connectors.
+**Rehearsal:** `tests/test_implementation_rehearsal.py` runs the software part of stages 6, 9, 11, 12, 15, 17 and 18 with a made-up customer and a local
+file. It does not rehearse people, contracts, training, the acceptance test by users (13), sign-in, the account service or connectors.
+
+**The way back** is slow: a save replaces the one before it, and the app cannot load an export as a whole. Take the full export (Edit Account >
+Your data) before every go-live. Each table is then imported again from its CSV file; settings are typed in again by hand.
 
 ## Entering another country (Annex 6.5, 11.2 and 11.3)
 

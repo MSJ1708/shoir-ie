@@ -1490,7 +1490,7 @@ def _safe_read_sql_query(query: str) -> bool:
 
 _NEXT_PAGE_KEYS = {
     "odatanextlink", "next", "nextpage", "nextpagetoken", "nextpageurl", "nexttoken", "nextcursor", "nextrecordsurl", "nextlink",
-    "nexturl", "nextoffset", "hasmore", "hasnext", "hasnextpage", "morerecords", "continuationtoken",
+    "nexturl", "nextoffset", "hasmore", "hasnext", "hasnextpage", "morerecords", "continuationtoken", "more",
 }
 _TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "totalrecords", "totalresults", "totalelements", "totalitems"}
 _PAGE_COUNT_KEYS = {"totalpages", "pagecount", "numpages", "pages", "lastpage"}
@@ -1526,6 +1526,9 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
     marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "totals": []}
     for key, item in value.items():
         name, number = "odatacount" if key == "__count" else _plain_key(key), _whole_number(item)
+        note = str(key).lower().startswith(("@", "odata.", "__"))
+        if note and not name.startswith("odata"):
+            name = _plain_key(str(key).rpartition(".")[2])  # "@Microsoft.Dynamics.CRM.morerecords"
         if name in _NEXT_PAGE_KEYS:
             marks["more" if item else "end"] = True
         elif name in _LAST_PAGE_KEYS and isinstance(item, bool):
@@ -1546,7 +1549,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
             marks["more"] |= number > 1
             # Counted from 0 or 1? "from: 1, to: 5" counts from 1.
             marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"} and not (name == "from" and "to" in value)
-        elif name == "numberofelements" and number is not None:
+        elif name in {"numberofelements", "to"} and number is not None:
             marks["totals"].append((name, number))
         elif isinstance(item, dict):
             if depth < 5:
@@ -1554,9 +1557,9 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
                 marks = {**{mark: marks[mark] or inner[mark] for mark in ("more", "end", "unclear")}, "totals": marks["totals"] + inner["totals"]}
         elif isinstance(item, list):
             marks["unclear"] |= name in _TROUBLE_KEYS
-            marks["more"] |= any(isinstance(part, dict) and str(part.get("rel")).lower() == "next" for part in item)
-        elif not ((str(key).lower().startswith(("@", "odata.", "__")) and "error" not in name) or name in _HARMLESS_KEYS
-                  or (name in {"first", "last"} and isinstance(item, str)) or (name in {"to", "took"} and number is not None)
+            marks["more"] |= any(isinstance(part, dict) and re.search(r"\bnext\b", f"{part.get('rel')} {part.get('relation')}", re.I) for part in item)
+        elif not ((note and "error" not in name and name not in _TROUBLE_KEYS) or name in _HARMLESS_KEYS
+                  or (name in {"first", "last"} and isinstance(item, str)) or (name == "took" and number is not None)
                   or (name == "number" and number == 0) or (name == "code" and number in (0, 200)) or (name == "message" and str(item).lower() in {"ok", "success"}) or (name in {"success", "ok"} and item is True)
                   or (name in {"limit", "size", "pagesize", "perpage"} and number is not None)
                   or (name in {"truncated", "istruncated", "partial", "timedout", "incompleteresults", "error", "errors"} and item is False)
@@ -1636,17 +1639,19 @@ def _records_in(payload: Any, link_header: str = "", address: str = "") -> tuple
     else:
         # A plain "count" can be the size of this page. OData version 4 must send a link when more rows follow. A list alone
         # proves nothing: many services cut it at their page size without a word.
-        counted = any(name not in {"count", "numberofelements"} and total == len(rows) for name, total in marks["totals"])
-        whole = True if (marks["end"] or counted or odata) and not marks["unclear"] and not part_asked else None
+        counted = any(name not in {"count", "numberofelements", "to"} and total == len(rows) for name, total in marks["totals"])
+        denied = any(name == "numberofelements" and total != len(rows) for name, total in marks["totals"])
+        whole = True if (marks["end"] or counted or odata) and not denied and not marks["unclear"] and not part_asked else None
     return [row if isinstance(row, dict) else {"value": row} for row in rows], whole, beside
 
 
 _DRIVER_ERRORS = (
-    (r"statement timeout|canceling statement", "The query took too long. Read fewer rows or ask for a smaller table."),
+    (r"statement timeout", "The query took too long. Read fewer rows or ask for a smaller table."),
+    (r"canceling statement", "The query was stopped on the server."),
     (r"too many (?:connections|clients)", "The server has no free connection. Try again later."),
     (r"out of memory", "The server ran out of memory for this query."),
     (r"(?:function|operator) .*does not exist", "The query uses a function, or compares two kinds of values, that the server does not know."),
-    (r"translate host name|name or service not known|nodename nor servname|getaddrinfo|resolve (?:the )?host", "The name of the server was not found."),
+    (r"translate host name|name or service not known|nodename nor servname|getaddrinfo|name resolution|resolve (?:the )?host", "The name of the server was not found."),
     (r"password authentication|authentication failed|not authori[sz]ed|bad user ?name|access denied|login failed|no password supplied|role .* does not exist",
      "The server refused the user name or the password."),
     (r"database .* does not exist", "The server has no database of that name."),
@@ -1660,9 +1665,9 @@ _DRIVER_ERRORS = (
 def _error_text(exc: Exception) -> str:
     """What went wrong, in fixed words. The text of a driver can repeat a part of the address, with the password in it."""
     text = str(exc)[:2000]
-    missing = re.search(r"\b(column|relation|table) \"?([^\W\d][\w.]{0,60})\"? does not exist", text)
+    missing = re.search(r"\b(column|relation|table|schema) (?:\"([^\"@:/]{1,60})\"|([^\W\d][\w.]{0,60})) does not exist", text)
     if missing:
-        return f"{type(exc).__name__}: There is no {'column' if missing[1] == 'column' else 'table'} \"{missing[2]}\"."
+        return f"{type(exc).__name__}: There is no {'table' if missing[1] == 'relation' else missing[1]} \"{missing[2] or missing[3]}\"."
     return f"{type(exc).__name__}: " + next(
         (words for pattern, words in _DRIVER_ERRORS if re.search(pattern, text, re.I)), "No more is shown, because the error text can hold a part of the address.")
 
