@@ -619,7 +619,7 @@ def render_connectivity_extension() -> None:
     from shoir_enterprise_layer import (
         connector_health_frame, connector_run_frame, connector_schedule_frame,
         test_connector_profile, schedule_connector_sync, run_due_connector_syncs,
-        connector_readiness, validate_connector_profile, fetch_connector_sample,
+        connector_readiness, validate_connector_profile, fetch_connector_sample, redact_connector_endpoint,
     )
 
     username = st.session_state.get("current_user", "unknown")
@@ -653,9 +653,9 @@ def render_connectivity_extension() -> None:
             defaults = {"SAP":"ODATA","ORACLE":"REST","WMS":"REST","MES":"REST","ERP":"REST","REST":"REST","SQL":"SQL","MQTT":"MQTT","OPC-UA":"OPC-UA"}
             protocols = ["REST","ODATA","HTTPS","SQL","JDBC","MQTT","OPC-UA"]
             default_protocol = defaults.get(system_type, "REST")
-            protocol = st.selectbox("Protocol / adapter", protocols, index=protocols.index(default_protocol), key="conn_wizard_protocol")
+            protocol = st.selectbox("Protocol / adapter", protocols, index=protocols.index(default_protocol), key=f"conn_wizard_protocol_{system_type}")
             st.caption(connector_readiness(system_type, protocol))
-            name = st.text_input("Connection name", value=f"{system_type} connection", key="conn_wizard_name")
+            name = st.text_input("Connection name", value=f"{system_type} connection", key=f"conn_wizard_name_{system_type}")
         with right:
             endpoint = st.text_input("Endpoint / DSN", placeholder="https://… | postgresql://… | mqtts://… | opc.tcp://…", key="conn_wizard_endpoint")
             secret_ref = st.text_input("Secret reference (optional)", placeholder="env:SHOIR_CONNECTOR_<NAME>_TOKEN", type="password", key="conn_wizard_secret_ref", help="Name of a token your administrator registered for this endpoint and your account. The secret value is never shown or saved.")
@@ -674,7 +674,7 @@ def render_connectivity_extension() -> None:
                     st.warning("Enter an endpoint before testing.")
                 else:
                     result = test_connector_profile(username, name, system_type, protocol, endpoint, secret_ref, workspace, float(timeout))
-                    st.session_state["connector_last_test"] = result
+                    st.session_state["connector_last_test"] = {**result, "tested": [protocol, redact_connector_endpoint(endpoint)]}
                     st.rerun()
         with c2:
             interval = st.number_input("Sync interval (minutes)", 1, 10080, 60, 5, key="conn_wizard_interval")
@@ -688,6 +688,7 @@ def render_connectivity_extension() -> None:
                     sid = schedule_connector_sync(username, connector_id, int(interval), workspace, bool(enabled))
                     st.success(f"Synchronization schedule saved · {sid}")
 
+    st.caption("The address and the reference typed here are not saved. After a test the connection is kept without its password.")
     last = st.session_state.get("connector_last_test")
     if isinstance(last, dict):
         st.markdown("**Last connector test:** " + str(last.get("status", "Unknown")) + " · " + f"{float(last.get('latency_ms', 0.0)):.1f} ms · " + str(last.get("detail", "")))
@@ -711,7 +712,7 @@ def render_connectivity_extension() -> None:
         st.dataframe(due_result, use_container_width=True, hide_index=True)
 
     last_test = st.session_state.get("connector_last_test") or {}
-    if last_test.get("connector_id") and str(last_test.get("status")) == "Healthy" and str(protocol).upper() in {"REST","ODATA","HTTPS","SQL","JDBC"}:
+    if last_test.get("connector_id") and str(last_test.get("status")) == "Healthy" and last_test.get("tested") == [protocol, redact_connector_endpoint(endpoint)] and str(protocol).upper() in {"REST","ODATA","HTTPS","SQL","JDBC"}:
         with st.expander("📥 Pull bounded sample + map canonical fields", expanded=False):
             sample_query = ""
             if str(protocol).upper() in {"SQL","JDBC"}:
@@ -739,8 +740,6 @@ def render_connectivity_extension() -> None:
         if not runs.empty:
             st.markdown("#### Connector Test / Sync History")
             st.dataframe(runs, use_container_width=True, hide_index=True)
-
-    _render_universal_viz("Industrial Connectivity Hub", "connectivity_health_df")
 
 # ---------------------------------------------------------------------------
 # Enterprise Security
@@ -1206,8 +1205,8 @@ def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = No
             old = pd.to_numeric(previous[col], errors="coerce").dropna()
             new = pd.to_numeric(series, errors="coerce").dropna()
             if len(old) >= 10 and len(new) >= 10 and old.std(ddof=1) > 0 and new.std(ddof=1) > 0:
-                # A change in percent has no meaning when the earlier mean is zero, or only not zero by rounding.
-                drift = float((new.mean() - old.mean()) / abs(old.mean()) * 100) if abs(old.mean()) > 1e-9 * old.abs().max() else np.nan
+                # A change in percent has no meaning when the earlier values cancel out to almost zero.
+                drift = float((new.mean() - old.mean()) / abs(old.mean()) * 100) if abs(old.mean()) > 1e-3 * old.abs().mean() else np.nan
         rows.append({
             "Column": name,
             "Type": str(series.dtype),

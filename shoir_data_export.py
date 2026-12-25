@@ -21,7 +21,7 @@ import workspace_persistence as store
 from shoir_lineage import release
 from shoir_records import SNAPSHOT_PREFIX, export_records, read_table
 from shoir_safe_export import safe_csv
-from workspace_snapshot import build_snapshot, is_secret
+from workspace_snapshot import build_snapshot, is_secret, is_widget_event
 
 FORMAT = "shoir-ie-export-1"
 MAX_BYTES = 150_000_000
@@ -31,6 +31,7 @@ _ACCOUNT_FIELDS = {"username": "current_user", "email": "user_email", "plan": "u
 NEVER_INCLUDED = (
     "Your password. It is stored only as a hash and cannot be read back.",
     "Sign-in sessions, and the tokens and secrets that the app itself uses.",
+    "The state of buttons and form fields that the app does not save.",
     "The original files you uploaded. The app keeps the tables it read from them, not the files.",
     "Payment receipts, subscription requests, your activity log, team members and referrals. Ask the administrator for these.",
 )
@@ -52,6 +53,7 @@ Keep the file in a safe place.
 """
 
 
+_SECRET_TEXT = re.compile(r"://[^/\s:@\"]{0,100}:[^/\s@\"*]{1,200}@|\bBearer [\w.~+/-]{8}")
 _TOO_LARGE = "Larger than the export limit. Download it from its own module."
 
 
@@ -103,22 +105,33 @@ def _tables(session_state: MutableMapping[str, Any]) -> list[tuple[str, pd.DataF
 def _not_saved_tables(session_state: MutableMapping[str, Any]) -> list[str]:
     """Tables under a name that the app keeps for itself, such as "payment_...". They can hold another person's data."""
     return [str(key) for key, value in session_state.items()
-            if isinstance(value, pd.DataFrame) and store._excluded(str(key)) and not str(key).startswith("_")]
+            if _table_bytes(value) is not None and store._excluded(str(key)) and not str(key).startswith("_")]
+
+
+def _table_bytes(value: Any) -> int | None:
+    """The size of a table, or of the tables directly inside a workbook or list. None when there is no table."""
+    if isinstance(value, (pd.DataFrame, pd.Series)):
+        frame = value.to_frame() if isinstance(value, pd.Series) else value
+        return int(frame.memory_usage(index=True).sum()) + _text_length(frame)
+    if is_widget_event(value) or not isinstance(value, (dict, list, tuple)):
+        return None
+    sizes = [_table_bytes(item) for item in (value.values() if isinstance(value, dict) else value) if isinstance(item, (pd.DataFrame, pd.Series))]
+    return sum(sizes) if sizes else None
 
 
 def build_export(username: str, session_state: MutableMapping[str, Any], max_bytes: int = MAX_BYTES) -> tuple[bytes, dict[str, Any]]:
     """Return ``(zip_bytes, manifest)`` for one account. Raises ``ValueError`` when no account is signed in."""
     if not username or username == "Guest Visitor" or username != session_state.get("current_user"):
         raise ValueError("Sign in to export your data.")
-    left_out: dict[str, str] = {}
+    left_out: dict[tuple[str, str], str] = {}  # By folder and name: a table and a record can have the same name.
     files: list[dict[str, Any]] = []
     look_at: list[str] = []
     taken: set[str] = set()
     target = io.BytesIO()
     if session_state.get(store.RESTORE_FAILED):
-        left_out["Your saved workspace"] = "It could not be opened. This file holds only what was on the screen."
+        left_out["", "Your saved workspace"] = "It could not be opened. This file holds only what was on the screen."
     for key in _not_saved_tables(session_state):
-        left_out[key] = "The app uses names like this for itself and does not save them. Download it from its own module."
+        left_out["tables", key] = "The app uses names like this for itself and does not save them. Download it from its own module."
 
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         def write(path: str, content: bytes, **details: Any) -> None:
@@ -137,10 +150,10 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
                     raise MemoryError
                 content = _csv_bytes(frame, room())
             except MemoryError:
-                left_out[name] = _TOO_LARGE
+                left_out[folder, name] = _TOO_LARGE
                 return
             except Exception:
-                left_out[name] = "Could not be written as a CSV file. Look in workspace.json."
+                left_out[folder, name] = "Could not be written as a CSV file. Look in workspace.json."
                 return
             write(_file_name(folder, name, taken), content, item=name, rows=len(frame), columns=frame.shape[1])
             look_at.extend(f"{name}: {column}" for column in frame.columns if is_secret(column, "text"))
@@ -149,11 +162,13 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
         stored = {SNAPSHOT_PREFIX + table: item for table, item in records.items()}
         kept = session_state.get(store.UNREAD_ITEMS) or {}
         # A table becomes about twice as long as text. One that cannot fit is not turned into text first and then dropped.
-        long = [str(key) for key, value in session_state.items() if isinstance(value, pd.DataFrame) and not store._excluded(str(key))
-                and 2 * (int(value.memory_usage(index=True).sum()) + _text_length(value)) > max_bytes // 2]
+        long = [str(key) for key, value in session_state.items() if not store._excluded(str(key))
+                and 2 * (_table_bytes(value) or 0) > max_bytes // 2]
         workspace, too_large, unsupported, secret = build_snapshot(
             session_state, lambda key: store._excluded(key) or key in long, max_bytes // 2, {**stored, **kept})
         write("workspace.json", workspace.encode("utf-8"))
+        if _SECRET_TEXT.search(workspace):
+            look_at.append("workspace.json: a text that looks like an address with a password, or a token")
         del workspace
 
         for name, frame in _tables(session_state):
@@ -162,25 +177,26 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
             try:
                 columns, rows = read_table(item, room())
             except ValueError:
-                left_out[table] = "Larger than the export limit, or damaged."
+                left_out["records", table] = "Larger than the export limit, or damaged."
             else:
                 add_table("records", table, pd.DataFrame(rows, columns=columns, dtype=object))
         for key in store.earlier_version_names(session_state):
             try:
                 table, frame, _ = store.open_earlier_version(session_state, key)
             except ValueError:
-                left_out[key] = "An earlier version that is damaged."
+                left_out["earlier_versions", key] = "An earlier version that is damaged."
             else:
                 add_table("earlier_versions", table, frame)
 
-        in_csv = {entry.get("item") for entry in files}
-        for key in (*long, *too_large, *records_too_large):
-            name = str(key).removeprefix(SNAPSHOT_PREFIX)
-            left_out.setdefault(name, "Too large for workspace.json. It is in the file as a CSV file." if name in in_csv else _TOO_LARGE)
+        in_csv = {(entry["path"].partition("/")[0], entry["item"]) for entry in files if "item" in entry}
+        for key in (*long, *too_large, *(SNAPSHOT_PREFIX + table for table in records_too_large)):
+            place = ("records", str(key).removeprefix(SNAPSHOT_PREFIX)) if str(key).startswith(SNAPSHOT_PREFIX) else ("tables", str(key))
+            as_csv = place in in_csv or any(folder == place[0] and str(name).startswith(f"{place[1]} - ") for folder, name in in_csv)
+            left_out.setdefault(place, "Too large for workspace.json. It is in the file as CSV." if as_csv else _TOO_LARGE)
         for key in unsupported:
-            left_out.setdefault(key, "A kind of value that cannot be written to a file.")
+            left_out.setdefault(("values", key), "A kind of value that cannot be written to a file.")
         for key in secret:
-            left_out.setdefault(key, "Its name suggests a password or key.")
+            left_out.setdefault(("values", key), "Its name suggests a password or key.")
 
         account = {name: str(session_state.get(key) or "") for name, key in _ACCOUNT_FIELDS.items()}
         write("account.json", json.dumps(account, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -190,7 +206,7 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
             "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "app_release": release(),
             "files": files,
-            "left_out": [{"item": key, "reason": reason} for key, reason in left_out.items()],
+            "left_out": [{"item": name, "kind": folder.replace("_", " "), "reason": reason} for (folder, name), reason in left_out.items()],
             "may_hold_secrets": look_at,
             "never_included": list(NEVER_INCLUDED),
         }
@@ -239,7 +255,7 @@ def render_data_export() -> None:
                        key="shoir_shell_download_data_export")
     if manifest["left_out"]:
         st.warning("Not in the file:")
-        st.dataframe(pd.DataFrame(manifest["left_out"]).rename(columns={"item": "Item", "reason": "Why"}), hide_index=True)
+        st.dataframe(pd.DataFrame(manifest["left_out"]).rename(columns={"item": "Item", "kind": "Kind", "reason": "Why"}), hide_index=True)
     if manifest["may_hold_secrets"]:
         st.warning("These columns are in the file as you entered them, and their names suggest passwords or keys: "
                    + ", ".join(manifest["may_hold_secrets"][:20]) + ". Keep the file in a safe place.")

@@ -439,7 +439,7 @@ def upsert_canonical_entity(
 ) -> str:
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
-    safe_secret_ref = str(secret_ref or "")[:300]
+    safe_secret_ref = connector_guard.secret_reference_name(secret_ref)
     eid = canonical_entity_id(username, workspace, entity_type, name, source)
     payload_json, content_hash = _canonical_json(state or {})
     stamp = now_iso()
@@ -997,9 +997,13 @@ def redact_connector_endpoint(endpoint: str) -> str:
         return _DSN_SECRET.sub(r"\1***", value)
     try:
         from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        # A password can hold "/", "#" or "?", which end the address part for urlsplit, so it goes first.
+        web = value.lower().startswith(("http://", "https://"))
+        if not web:
+            value = re.sub(r"^([a-z][\w+.-]*://)([^:/@\s]*):.*@", r"\1\2@", value, flags=re.I | re.S)
         parts = urlsplit(value)
         userinfo = ""
-        if parts.username:
+        if parts.username and not web:  # For a web address the user name is often itself a token.
             userinfo = parts.username
         host = parts.hostname or ""
         if parts.port:
@@ -1010,7 +1014,7 @@ def redact_connector_endpoint(endpoint: str) -> str:
         query = [(k, "***" if k.lower() in blocked else v) for k, v in parse_qsl(parts.query, keep_blank_values=True)]
         return urlunsplit((parts.scheme, host, parts.path, urlencode(query, safe="*"), ""))
     except Exception:
-        return _DSN_SECRET.sub(r"\1***", value)
+        return _DSN_SECRET.sub(r"\1***", re.sub(r"://.*@", "://", value, flags=re.S))
 
 def record_connector_health(
     username: str,
@@ -1029,7 +1033,7 @@ def record_connector_health(
     cid = "CONN-" + hashlib.sha256((wid + "|" + name + "|" + system_type + "|" + protocol).encode()).hexdigest()[:14].upper()
     stamp = now_iso()
     safe_endpoint = redact_connector_endpoint(endpoint)
-    safe_secret_ref = str(secret_ref or "")[:300]
+    safe_secret_ref = connector_guard.secret_reference_name(secret_ref)
     params = (
         cid, wid, name, system_type, protocol, safe_endpoint, status, latency_ms,
         detail, stamp, username, safe_secret_ref,
@@ -1420,6 +1424,7 @@ _NEXT_PAGE_KEYS = {
     "nexturl", "nextoffset", "hasmore", "hasnext", "hasnextpage", "morerecords", "continuationtoken",
 }
 _TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "totalrecords", "totalresults", "totalelements", "totalitems"}
+_TROUBLE_KEYS = {"error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
 _LAST_PAGE_KEYS = {"done", "last", "islast", "islastpage"}
 _WRAPPER_KEYS = _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {
     "meta", "metadata", "links", "pagination", "paging", "pageinfo", "info", "page", "pages", "totalpages", "pagenumber", "pagesize",
@@ -1435,65 +1440,99 @@ def _plain_key(key: Any) -> str:
 
 def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
     """What an answer says about its own size, also inside "meta" or "pagination". Records are in lists and not read."""
-    marks: dict[str, Any] = {"more": False, "end": False, "totals": []}
+    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "totals": []}
     for key, item in value.items():
-        name = _plain_key(key)
+        name = "odatacount" if key == "__count" else _plain_key(key)
         if name in _NEXT_PAGE_KEYS:
             marks["more" if item else "end"] = True
         elif name in _LAST_PAGE_KEYS and isinstance(item, bool):
             marks["end" if item else "more"] = True
-        elif name in _TOTAL_KEYS and not isinstance(item, (bool, dict, list)) and re.fullmatch(r"\d+", str(item)):
-            marks["totals"].append((name, int(item)))
-        if isinstance(item, dict) and name not in _NEXT_PAGE_KEYS and depth < 3:
+        elif name in _TOTAL_KEYS and item is not None and not isinstance(item, (bool, list)):
+            stated = str(item.get("value") if isinstance(item, dict) else item).replace(",", "").strip()
+            if stated.isdigit():
+                marks["totals"].append((name, int(stated)))
+            else:
+                marks["unclear"] = True
+        elif name in _TROUBLE_KEYS and item:
+            marks["unclear"] = True
+        if isinstance(item, dict) and name not in _NEXT_PAGE_KEYS | _TOTAL_KEYS and depth < 5:
             inner = _page_marks(item, depth + 1)
-            marks = {"more": marks["more"] or inner["more"], "end": marks["end"] or inner["end"], "totals": marks["totals"] + inner["totals"]}
+            marks = {**{name: marks[name] or inner[name] for name in ("more", "end", "unclear")}, "totals": marks["totals"] + inner["totals"]}
     return marks
 
 
-def _record_list(source: dict[str, Any], depth: int = 0) -> list[Any] | None:
-    """The list that holds the records, or None when the object is itself one record."""
+def _record_list(source: dict[str, Any], depth: int = 0) -> tuple[list[Any] | None, list[str]]:
+    """The list that holds the records, or None when the object is itself one record, and the fields beside the list."""
     odata = any(str(key).startswith(("@odata.", "odata.")) for key in source)
-    empty = None
+    others = [str(key) for key in source if _plain_key(key) not in _WRAPPER_KEYS]
+    empty: tuple[list[Any] | None, list[str]] = (None, [])
     for key in ("d", "data", "results", "value", "_embedded"):
-        rows = source.get(key)
-        if isinstance(rows, dict) and depth < 3 and key != "value":
-            rows = _record_list(rows, depth + 1)
+        rows, beside = source.get(key), [name for name in others if name != key and source[name] != []]
+        if isinstance(rows, dict) and depth < 5 and key != "value":
+            rows, inner = _record_list(rows, depth + 1)
+            beside = beside + inner
         # "value" is a list in OData. Elsewhere it can be one reading of a sensor, so it counts only when it holds records.
         if isinstance(rows, list) and (key != "value" or odata or (rows and isinstance(rows[0], dict))):
             if rows:
-                return rows
-            empty = rows
-    # Any other name, such as "items" or "orders", counts when the rest of the object only describes the answer. An order
-    # with its lines also holds a list, but it is one record.
-    lists = [item for key, item in source.items() if _plain_key(key) not in _WRAPPER_KEYS and isinstance(item, list)]
-    others = [key for key, item in source.items() if _plain_key(key) not in _WRAPPER_KEYS and not isinstance(item, list)]
-    if empty is None and len(lists) == 1 and not others and all(isinstance(row, dict) for row in lists[0]):
-        return lists[0]
+                return rows, beside
+            empty = (rows, beside)
+    # Any other name, such as "items", "orders" or "response", counts when the rest of the object only describes the answer.
+    # An order with its lines also holds a list, but it is one record.
+    if empty[0] is None and len(others) == 1:
+        inside = source[others[0]]
+        if isinstance(inside, list) and all(isinstance(row, dict) for row in inside):
+            return inside, []
+        if isinstance(inside, dict) and depth < 5:
+            return _record_list(inside, depth + 1)
     return empty
 
 
-def _records_in(payload: Any, link_header: str = "") -> tuple[list[Any], bool | None]:
-    """The records in a JSON answer, and whether they are all: yes, no, or None when the source does not say."""
+def _holds_records(value: Any, depth: int = 0) -> bool:
+    if isinstance(value, dict):
+        return depth < 8 and any(_holds_records(item, depth + 1) for item in value.values())
+    return isinstance(value, list) and any(isinstance(row, dict) for row in value)
+
+
+def _records_in(payload: Any, link_header: str = "", address: str = "") -> tuple[list[Any], bool | None, list[str]]:
+    """The records in a JSON answer; whether they are all: yes, no, or None when the source does not say; and the fields of
+    the answer that stand beside the records and are not in them."""
     linked = bool(re.search(r"rel\s*=\s*[\"']?[^\"';,]*\bnext\b", str(link_header or ""), re.I))
+    # Someone who asks for "?$top=5" gets five records and no word about the rest.
+    part_asked = bool(re.search(r"[?&]\$?(top|limit|first|count|size|max\w*|rows|skip|offset|start|page\w*|per_?page|cursor)=", str(address or ""), re.I))
     if isinstance(payload, list):
-        return payload, not linked
-    if not isinstance(payload, dict):
+        rows, beside, marks = payload, [], {"more": False, "end": False, "unclear": False, "totals": []}
+        odata = False
+    elif isinstance(payload, dict):
+        rows, beside = _record_list(payload)
+        described = all(_plain_key(key) in _WRAPPER_KEYS for key in payload)  # {"machine": "M1", "errors": 3} is a record.
+        if payload and not rows and (rows is not None or described) and any(payload.get(key) for key in ("error", "errors", "Error")):
+            raise ValueError("The endpoint answered with an error message instead of records.")
+        marks = _page_marks(payload)
+        if rows is None and payload:
+            # One record. Records inside it, or a stated total, can mean a layout that is not known here.
+            return [payload], None if linked or _holds_records(payload) or marks["totals"] else True, []
+        rows = rows or []
+        odata = "value" in payload and any(str(key).startswith(("@odata.", "odata.")) for key in payload)
+    else:
         raise ValueError("Response body is not JSON object/array data.")
-    rows = _record_list(payload)
-    described = all(_plain_key(key) in _WRAPPER_KEYS for key in payload)  # {"machine": "M1", "errors": 3} is a record.
-    if not rows and (rows is not None or described) and any(payload.get(key) for key in ("error", "errors", "Error")):
-        raise ValueError("The endpoint answered with an error message instead of records.")
-    marks = _page_marks(payload)
-    if rows is None:
-        # One record. Lists of records inside it, or a stated total, can mean a layout that is not known here.
-        nested = any(isinstance(item, list) and item and isinstance(item[0], dict) for item in payload.values())
-        return [payload], None if linked or nested or marks["totals"] else True
     if linked or marks["more"] or any(total > len(rows) for _, total in marks["totals"]):
-        return rows, False
-    # A plain "count" can be the size of this page. OData must send a link when more rows follow.
-    counted = any(name != "count" and total == len(rows) for name, total in marks["totals"])
-    odata = "d" in payload or any(str(key).startswith(("@odata.", "odata.")) for key in payload)
-    return rows, True if marks["end"] or counted or odata else None
+        whole: bool | None = False
+    else:
+        # A plain "count" can be the size of this page. OData version 4 must send a link when more rows follow. A list alone
+        # proves nothing: many services cut it at their page size without a word.
+        counted = any(name != "count" and total == len(rows) for name, total in marks["totals"])
+        whole = True if (marks["end"] or counted or odata) and not marks["unclear"] and not part_asked else None
+    return [row if isinstance(row, dict) else {"value": row} for row in rows], whole, beside
+
+
+def _without_password(text: str, endpoint: str) -> str:
+    """An error text of the database driver can repeat a part of the address."""
+    found = re.search(r"://[^:/@\s]*:(.*)@", str(endpoint or ""), re.S)
+    if "@" in text and "://" in text:
+        text = re.sub(r"://\S*@", "://", text)
+    for piece in re.split(r"[/#?@:\s]", found.group(1)) if found else []:
+        text = text.replace(piece, "***") if len(piece) > 2 else text
+    return text
 
 
 def fetch_connector_sample(
@@ -1522,7 +1561,7 @@ def fetch_connector_sample(
             if not 200 <= response.status < 300:
                 raise ValueError(f"The endpoint returned HTTP {response.status}.")
             payload = response.json()
-            rows, whole = _records_in(payload, getattr(response, "link", ""))
+            rows, whole, beside = _records_in(payload, getattr(response, "link", ""), endpoint)
             received, frame = len(rows), pd.json_normalize(rows).head(limit)
             status = "Healthy"
             detail = f"Fetched {len(frame):,} record(s) from the REST endpoint."
@@ -1532,6 +1571,8 @@ def fetch_connector_sample(
                 detail += " The source has more pages. Only the first page was read."
             elif whole is None:
                 detail += " The source does not say whether these are all its records."
+            if beside:
+                detail += f" These fields of the answer are not in the table: {', '.join(beside[:8])}{' and more' if len(beside) > 8 else ''}."
             complete = received <= limit and whole is True
         except Exception as exc:
             detail = str(exc)[:300] if isinstance(exc, ValueError) else f"The endpoint could not be read ({type(exc).__name__})."
@@ -1556,7 +1597,7 @@ def fetch_connector_sample(
                 if not complete:
                     detail += " The source has more rows. They were left out because of the sample limit."
             except Exception as exc:
-                detail = f"{type(exc).__name__}: {str(exc)[:300]}"
+                detail = f"{type(exc).__name__}: {_without_password(str(exc), endpoint)[:300]}"
                 status = "Read Error"
     else:
         detail = "Sample reads are currently supported for REST/ODATA/HTTPS and SQL/JDBC adapters."

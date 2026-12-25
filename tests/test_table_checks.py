@@ -77,3 +77,12 @@ def test_repeated_rows_count_the_same_in_a_large_table():
 
     table = pd.DataFrame({"x": [number // 2 for number in range(60_000)]})
     assert quick_readiness(table)["score"] == data_readiness(table)["score"] == 50.0 and quick_readiness(table)["ready"] is False
+
+
+def test_a_large_table_with_lists_is_checked_quickly():
+    import time
+
+    table = pd.DataFrame({"x": [[number // 2] for number in range(50_000)], "y": 1})
+    begun = time.perf_counter()
+    assert int(duplicated_rows(table).sum()) == 25_000 and time.perf_counter() - begun < 5
+    assert duplicated_rows(pd.DataFrame({"x": [(1, [2]), (1, [2])]})).tolist() == [False, True]

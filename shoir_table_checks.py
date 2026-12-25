@@ -10,14 +10,21 @@ def duplicated_rows(frame: pd.DataFrame) -> pd.Series:
     ``DataFrame.duplicated`` raises ``TypeError`` when a cell holds a list or a
     dict, as in records loaded from JSON. Those columns are compared as text.
     """
+    # Looked at first, because pandas can take minutes to find out for itself.
+    listed = [position for position, dtype in enumerate(frame.dtypes)
+              if dtype == object and any(kind.__hash__ is None for kind in set(map(type, frame.iloc[:, position])))]
+    comparable = _as_text(frame, listed) if listed else frame
     try:
-        return frame.duplicated()
-    except TypeError:
-        comparable = frame.copy(deep=False)
-        for position, dtype in enumerate(frame.dtypes):
-            if dtype == object:
-                comparable.isetitem(position, frame.iloc[:, position].map(repr))
         return comparable.duplicated()
+    except TypeError:  # A tuple that holds a list.
+        return _as_text(frame, [position for position, dtype in enumerate(frame.dtypes) if dtype == object]).duplicated()
+
+
+def _as_text(frame: pd.DataFrame, positions: list[int]) -> pd.DataFrame:
+    comparable = frame.copy(deep=False)
+    for position in positions:
+        comparable.isetitem(position, frame.iloc[:, position].map(repr))
+    return comparable
 
 
 def different_values(values: pd.Series, dropna: bool = True) -> int:

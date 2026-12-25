@@ -2,12 +2,13 @@
 
 ## Execution state: V11.4, unattended portion (2026-12-24 and 25). Read this first
 
-- **Branch:** `claude/friendly-ritchie-2x5tdv`, last code commit `72c0c9a4` (tree `57b79a666040`), pushed. Not merged, no pull request, no
+- **Branch:** `claude/friendly-ritchie-2x5tdv`, last code commit: the newest one named in RELEASE_AND_CHANGE_LOG.md, pushed. Not merged, no pull request, no
   deployment, no production migration, no change to customer data.
 - **Evidence:** e244fdc9: 3,207 passed, 12 skipped, 0 failed (1,759 and 1,448). 72c0c9a4: 3,284 passed, 13 skipped, 0 failed. Later
   commits count as proven only when TEST_EVIDENCE_INDEX.md has a row for them.
 - **Independent review:** a08ed308 APPROVED WITH NOTES (fourteenth round). The commits from b3259393 to 72c0c9a4:
-  CHANGES REQUIRED (fifteenth round, 8 medium and 7 low). The fixes are V11-46 to V11-55; they need their own review before they are accepted
+  CHANGES REQUIRED (fifteenth round, 8 medium and 7 low). The fixes in b33cd993: CHANGES REQUIRED
+  (sixteenth round: 2 high, 4 medium, 3 low; V11-57 to V11-59). The fixes of that round and 510a6ca8 (V11-56) need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

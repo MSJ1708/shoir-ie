@@ -81,7 +81,8 @@ def test_a_hundred_personal_values_are_reported_in_a_long_column():
 def test_no_drift_in_percent_when_the_earlier_mean_is_only_rounding():
     old, new = pd.DataFrame({"x": [-0.1, 0.1 + 1e-17, -0.3, 0.1, 0.2] * 4}), pd.DataFrame({"x": [1.0, 2.0] * 10})
     old.iloc[0, 0] += 1e-16
-    assert pd.isna(ops.infer_data_intelligence(new, old).set_index("Column").loc["x", "Drift % vs prior"])
+    for earlier in (old, pd.DataFrame({"x": [-1.0, 1.0000001] * 10})):
+        assert pd.isna(ops.infer_data_intelligence(new, earlier).set_index("Column").loc["x", "Drift % vs prior"])
 
 
 def test_named_row_labels_are_in_the_report():

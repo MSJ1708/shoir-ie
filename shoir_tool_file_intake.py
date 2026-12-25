@@ -641,7 +641,7 @@ def render_tool_file_intake(tool_id: str) -> None:
             show_first(frame, 8, use_container_width=True, hide_index=True)
             for note in comma_notes(frame, comma_styles(frame)):
                 st.info(note)
-            st.caption(f"Showing the first {min(8, len(frame)):,} of {len(frame):,} rows. Imported rows are not yet treated as validated operational evidence.")
+            st.caption("Imported rows are not yet treated as validated operational evidence.")
 
         target_labels = [str(item["label"]) for item in targets]
         target_by_label = {str(item["label"]): item for item in targets}

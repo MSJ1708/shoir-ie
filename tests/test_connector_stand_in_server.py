@@ -20,6 +20,7 @@ HOST = "api.example.com"
 ROWS = [{"Order": number, "Qty": 10 * number} for number in range(1, 6)]
 ANSWERS = {
     "/orders": (200, {}, ROWS),
+    "/counted": (200, {}, {"data": ROWS, "total": 5}),
     "/paged": (200, {"Link": '</paged?page=2>; rel="next"'}, ROWS),
     "/odata/Orders": (200, {}, {"@odata.context": "$metadata#Orders", "value": ROWS}),
     "/odata/Many": (200, {}, {"@odata.context": "$metadata#Orders", "value": ROWS, "@odata.nextLink": "Many?$skip=5"}),
@@ -78,7 +79,7 @@ def sample(server, path, protocol="REST", host=HOST, **options):
 
 
 @pytest.mark.parametrize("path, protocol, whole", [
-    ("/orders", "REST", True), ("/orders", "HTTPS", True), ("/paged", "REST", False), ("/odata/Orders", "ODATA", True), ("/odata/Many", "ODATA", False),
+    ("/orders", "REST", False), ("/orders", "HTTPS", False), ("/counted", "REST", True), ("/paged", "REST", False), ("/odata/Orders", "ODATA", True), ("/odata/Many", "ODATA", False),
 ])
 def test_records_are_read_and_a_first_page_is_named(server, path, protocol, whole):
     result = sample(server, path, protocol)

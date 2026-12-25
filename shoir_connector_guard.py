@@ -258,6 +258,12 @@ def query_isolated_tables(
 
 # --- Server-side secrets ----------------------------------------------------
 
+def secret_reference_name(reference: str) -> str:
+    """The reference when it is one, otherwise nothing. People paste the token itself, and that must not be stored."""
+    value = str(reference or "").strip()
+    return value if _SECRET_REFERENCE.fullmatch(value) else ""
+
+
 def resolve_connector_secret(reference: str, *, username: str, host: str, port: int) -> str:
     """Return a connector token only for its named owner and its approved host.
 

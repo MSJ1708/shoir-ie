@@ -169,8 +169,9 @@ def fields_of(pack: str = "") -> dict[str, Field]:
     return {name: Field(item.entity, item.meaning, item.words + tuple(chosen.words.get(name, ())), item.unit) for name, item in merged.items()}
 
 
-# In "Downtime per day" or "Downtime last day" the day is the period, not the unit of the values.
-_PERIOD_WORDS = {"per", "by", "last", "each", "every", "this", "previous", "next", "a", "an", "of", "in", "for"}
+# In "Downtime per day", "Downtime/day" or "Downtime last day" the day is the period, not the unit of the values. So a loose
+# last word is a unit only directly after the name of the field, or after one of these words.
+_BEFORE_UNIT = {"in", "total", "time", "duration", "average", "avg", "mean"}
 
 
 def _unit_key(text: str) -> str:
@@ -178,12 +179,25 @@ def _unit_key(text: str) -> str:
     return text if re.match(r"m[Ww]", text) and "W" in text else text.lower()
 
 
+def _as_number(value: Any) -> Any:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bool, np.bool_, complex, np.complexfloating, np.timedelta64)) or not isinstance(value, Number):
+        return None
+    try:
+        return float(value)
+    except (OverflowError, ValueError):
+        return None
+
+
 def numbers_in(values: pd.Series) -> pd.Series:
     """The values as finite numbers. Dates, durations and true/false are not numbers and become blank."""
     if values.dtype.kind in "mMb" or isinstance(values.dtype, (pd.DatetimeTZDtype, pd.PeriodDtype)):
         return pd.Series(float("nan"), index=values.index)
+    if values.dtype.kind == "c":
+        return pd.Series(float("nan"), index=values.index)
     if values.dtype.kind == "O":
-        values = values.map(lambda value: value if isinstance(value, (str, Number)) and not isinstance(value, (bool, np.bool_, np.timedelta64)) else None)
+        values = values.map(_as_number)
     found = pd.to_numeric(values, errors="coerce").astype("float64")
     return found.where(np.isfinite(found))
 
@@ -200,14 +214,18 @@ def match_column(name: Any, pack: str = "") -> Match:
     tokens, fields = _tokens(text), fields_of(pack)
     unit, words = _unit_key(bracket), re.findall(r"[^\W_]+", text)
     last = _unit_key(words[-1]) if words else ""
-    period = len(words) > 1 and words[-2].lower() in _PERIOD_WORDS
-    if not bracket and not period and len(tokens) > 1 and last in _UNITS:
+    alone = not bracket and "/" not in text and last in _UNITS and (len(words) < 2 or _unit_key(words[-2]) not in _UNITS)
+    if alone and len(tokens) > 1:
         before = _best(tokens[:-1], fields)
+        if not before:
+            alone = words[-2].lower() not in {"per", "by", "each", "every", "of", "over"}  # "Machine kWh", but not "Emissions per kWh".
+        elif tokens[-2] not in _BEFORE_UNIT | {_tokens(word)[-1] for word in fields[before[0]].words}:
+            before, alone = None, False
         # "Stock min" is a minimum, not minutes, so a loose last word is a unit only when it suits the field.
         if before and fields[before[0]].unit and _UNITS[last][1] == _UNITS[fields[before[0]].unit.lower()][1]:
             tokens, unit = tokens[:-1], last
     best = _best(tokens, fields)
-    if best and not bracket and not unit and not period and last in _UNITS and fields[best[0]].unit and _UNITS[last][1] == _UNITS[fields[best[0]].unit.lower()][1]:
+    if best and alone and not unit and fields[best[0]].unit and _UNITS[last][1] == _UNITS[fields[best[0]].unit.lower()][1]:
         unit = last  # A column named only "kWh".
     if not best:
         return Match(UNMAPPED, 0.0, bracket)

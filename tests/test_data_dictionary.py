@@ -154,14 +154,16 @@ def test_the_screen_shows_the_pack_measure_and_keeps_it_on_the_next_run():
 
 
 @pytest.mark.parametrize("column", ["Downtime per day", "Downtime by day", "Downtime last day", "Downtime per hour", "Labor hours per day",
-                                    "Downtime each day", "Power mW", "Energy (mWh)", "Energy mWh", "Power (mW)"])
+                                    "Downtime each day", "Labor hours/day", "Labor hours day", "Downtime/day",
+                                    "Downtime during day", "Downtime current day", "Downtime per working day", "Downtime per 8 h", "Downtime over 24 h", "Emissions per kWh", "Power mW", "Energy (mWh)", "Energy mWh", "Power (mW)"])
 def test_a_period_or_a_thousandth_is_not_taken_for_the_unit(column):
     table, mapping = dictionary.to_canonical(pd.DataFrame({column: [2.0]}))
     assert list(table.columns) == [column], mapping.to_dict("records")
 
 
 def test_mega_units_are_still_converted():
-    for column, expected in (("Energy (MWh)", 2000.0), ("Energy MWh", 2000.0), ("Power (MW)", 2000.0), ("Downtime (h)", 120.0), ("Downtime hours", 120.0)):
+    for column, expected in (("Energy (MWh)", 2000.0), ("Energy MWh", 2000.0), ("Power (MW)", 2000.0), ("Downtime (h)", 120.0), ("Downtime hours", 120.0),
+                             ("Downtime in h", 120.0), ("Downtime_in_min", 2.0), ("Energy in kWh", 2.0), ("Lead time in days", 2.0), ("Machine kWh", 2.0)):
         table, _ = dictionary.to_canonical(pd.DataFrame({column: [2.0]}))
         assert table.iloc[0, 1] == pytest.approx(expected), column
 
@@ -173,6 +175,11 @@ def test_mega_units_are_still_converted():
 def test_values_that_are_not_numbers_become_blank_and_are_counted(values):
     table, mapping = dictionary.to_canonical(pd.DataFrame({"Downtime (h)": values}))
     assert table.iloc[:, 1].isna().all() and "2 values could not be read" in mapping["Rule"].iloc[0]
+
+
+def test_numbers_without_a_finite_value_are_blank():
+    assert dictionary.numbers_in(pd.Series([10**400, 1 + 2j, "3", 4], dtype=object)).tolist()[2:] == [3.0, 4.0]
+    assert dictionary.numbers_in(pd.Series([10**400, 1 + 2j, "1e400"], dtype=object)).isna().all() and dictionary.numbers_in(pd.Series([1 + 2j])).isna().all()
 
 
 def test_a_measure_needs_finite_numbers_and_no_row_with_more_outage_than_time():

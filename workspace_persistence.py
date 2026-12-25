@@ -121,6 +121,9 @@ _PREFIX_EXCLUDE = (
     "copilot_chat_tool_",
     "uploaded_",
     "_workspace_",
+    # An address typed here can hold a password, and people paste tokens. The tested connection is kept in the records.
+    "conn_wizard_",
+    "conn_token",
     # Stored beside the session values; see shoir_records.
     SNAPSHOT_PREFIX,
     # Recomputed from the module's data.

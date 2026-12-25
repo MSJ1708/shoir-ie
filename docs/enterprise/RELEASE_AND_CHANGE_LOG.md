@@ -41,7 +41,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | a3b378f1 | Connector samples hold every record and say when they are a part (V11-44) |
 | 72c0c9a4 | No silent cuts in tables, scans and documents (V11-45) |
 | b33cd993 | Fixes after the fifteenth review (V11-46 to V11-54) |
-| the commit after it | Failures can be found by a reference; server figures for the administrator (V11-56) |
+| 510a6ca8 | Failures can be found by a reference; server figures for the administrator (V11-56) |
+| the code commit after c5e26300 | Fixes after the sixteenth review (V11-57 to V11-59, and more cases of V11-46 to V11-53) |
 
 ## Changes customers will see (owner to confirm before release)
 

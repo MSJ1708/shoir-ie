@@ -14,18 +14,22 @@ ROWS = [{"Order": number, "Qty": 10 * number} for number in range(1, 6)]
 def read(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
-    def run(payload, protocol="REST", limit=1000, link=""):
+    def run(payload, protocol="REST", limit=1000, link="", query=""):
         monkeypatch.setattr(ent.connector_guard, "guarded_get", lambda *_, **__: SimpleNamespace(status=200, json=lambda: payload, link=link))
-        return ent.fetch_connector_sample("tenant-a", "CONN-1", protocol, "https://api.example.com/orders", limit=limit)
+        return ent.fetch_connector_sample("tenant-a", "CONN-1", protocol, "https://api.example.com/orders" + query, limit=limit)
     return run
 
 
 WHOLE = [
-    ROWS, {"@odata.context": "$metadata#Orders", "value": ROWS}, {"d": {"results": ROWS}}, {"d": ROWS}, {"@odata.count": 5, "value": ROWS},
+    {"@odata.context": "$metadata#Orders", "value": ROWS}, {"@odata.count": 5, "value": ROWS}, {"d": {"__count": "5", "results": ROWS}},
+    {"hits": {"total": {"value": 5}, "hits": ROWS}}, {"data": {"orders": {"nodes": ROWS, "pageInfo": {"hasNextPage": False}}}},
     {"data": ROWS, "total": 5}, {"items": ROWS, "hasMore": False}, {"results": ROWS, "next": None, "count": 5},
     {"totalSize": 5, "done": True, "records": ROWS}, {"data": ROWS, "meta": {"pagination": {"next": None}}},
 ]
 NOT_SAID = [
+    ROWS, {"d": {"results": ROWS}}, {"d": ROWS}, {"response": {"items": ROWS}}, {"result": {"records": ROWS}}, {"feed": {"entry": ROWS}},
+    {"QueryResponse": {"Customer": ROWS}}, {"data": {"orders": {"nodes": ROWS}}}, {"data": ROWS, "errors": ["timeout"], "hasMore": False},
+    {"data": ROWS, "total": "about 5", "hasMore": False},
     {"data": ROWS}, {"results": ROWS}, {"value": ROWS}, {"items": ROWS}, {"orders": ROWS}, {"data": {"items": ROWS}}, {"_embedded": {"orders": ROWS}},
     {"type": "FeatureCollection", "features": ROWS}, {"data": [], "results": ROWS}, {"count": 5, "data": ROWS},
 ]
@@ -46,6 +50,7 @@ def test_every_known_layout_gives_one_row_for_each_record(read, payload, whole):
     {"data": ROWS, "meta": {"pagination": {"next": "x"}}}, {"data": ROWS, "pagination": {"has_more": True}}, {"items": ROWS, "hasMore": True},
     {"data": ROWS, "next_cursor": "x"}, {"data": ROWS, "paging": {"next": "x"}}, {"results": ROWS, "info": {"next": "x"}},
     {"_embedded": {"orders": ROWS}, "_links": {"next": {"href": "x"}}}, {"d": ROWS, "next": "x"}, {"content": ROWS, "last": False},
+    {"hits": {"total": {"value": 900}, "hits": ROWS}}, {"data": ROWS, "total": "1,234", "hasMore": False},
     {"@odata.count": 900, "value": ROWS}, {"d": {"__count": "900", "results": ROWS}}, {"data": ROWS, "total": 900}, {"count": 900, "results": ROWS},
     {"totalSize": 900, "done": False, "nextRecordsUrl": "x", "records": ROWS},
 ])
@@ -58,7 +63,7 @@ def test_a_limit_that_cuts_the_answer_is_named(read):
     result = read(ROWS, limit=3)
     assert result["records"] == 3 and result["complete"] is False
     assert "held 5" in result["detail"] and "left out" in result["detail"]
-    assert read(ROWS, limit=5)["complete"] is True
+    assert read({"data": ROWS, "total": 5}, limit=5)["complete"] is True
 
 
 def test_one_object_and_an_empty_answer_stay_what_they_are(read):
@@ -75,7 +80,7 @@ def test_a_failed_read_is_never_complete(read):
 def test_a_next_page_in_the_link_header_is_seen(read):
     header = '<https://api.example.com/orders?page=2>; rel="next", <https://api.example.com/orders?page=9>; rel="last"'
     assert read(ROWS, link=header)["complete"] is False and read({"data": ROWS, "total": 5}, link=header)["complete"] is False
-    assert read(ROWS, link='<https://api.example.com/orders?page=1>; rel="prev"')["complete"] is True
+    assert read({"data": ROWS, "total": 5}, link='<https://api.example.com/orders?page=1>; rel="prev"')["complete"] is True
 
 
 def test_the_link_header_reaches_the_answer(monkeypatch):
@@ -96,3 +101,45 @@ def test_an_order_with_its_lines_is_one_record(read):
     result = read({"order_id": 7, "lines": ROWS})
     assert result["records"] == 1 and result["complete"] is False and "does not say" in result["detail"]
     assert read({"machine": "M1", "errors": 3})["frame"]["errors"].tolist() == [3]
+
+
+@pytest.mark.parametrize("query", ["?$top=5", "?limit=5", "?a=1&per_page=5", "?pageSize=5", "?offset=0"])
+def test_a_part_that_was_asked_for_is_not_called_all(read, query):
+    assert read({"@odata.context": "x", "value": ROWS}, query=query)["complete"] is False
+
+
+def test_fields_beside_the_records_are_named(read):
+    result = read({"machine": "M1", "data": ROWS})
+    assert result["records"] == 5 and "not in the table: machine" in result["detail"]
+
+
+def test_plain_values_two_lists_and_an_empty_answer(read):
+    assert read({"data": [1, 2, 3]})["frame"]["value"].tolist() == [1, 2, 3]
+    two = read({"_embedded": {"orders": ROWS, "customers": ROWS}})
+    assert two["records"] == 1 and two["complete"] is False
+    empty = read({})
+    assert empty["records"] == 0 and empty["complete"] is False
+
+
+@pytest.mark.parametrize("endpoint, kept", [
+    ("postgresql://reader:MARK@db.example.com:5432/plant", "postgresql://reader@db.example.com:5432/plant"),
+    ("postgresql://reader:MARK/1#a?b@db.example.com/plant", "postgresql://reader@db.example.com/plant"),
+    ("postgresql://reader:12/MARK@db.example.com/plant", "postgresql://reader@db.example.com/plant"),
+    ("https://MARK@api.example.com/x", "https://api.example.com/x"), ("https://u:MARK@api.example.com/x?token=MARK", "https://api.example.com/x?token=***"),
+    ("https://u:MARK/1@api.example.com/x", None), ("https://api.example.com/users/@me", "https://api.example.com/users/@me"),
+])
+def test_an_address_is_kept_without_its_password(endpoint, kept):
+    stored = ent.redact_connector_endpoint(endpoint)
+    assert "MARK" not in stored and (kept is None or stored == kept)
+
+
+def test_only_a_reference_is_stored_and_never_a_pasted_token(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for typed, stored in (("eyJ-pasted-token", ""), ("env:SHOIR_CONNECTOR_PLANT_TOKEN", "env:SHOIR_CONNECTOR_PLANT_TOKEN")):
+        ent.test_connector_profile("tenant-a", "Plant", "REST", "REST", "https://api.example.com", typed)
+        assert ent.connector_health_frame("tenant-a")["secret_ref"].tolist() == [stored]
+
+
+def test_an_error_text_does_not_repeat_the_password():
+    address = "postgresql://reader:MARK/1@db.example.com/plant"
+    assert "MARK" not in ent._without_password(f'invalid port number: "MARK" in {address}', address)
