@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
+from shoir_operations import failure_text
 import streamlit as st
 from shoir_data_dictionary import map_columns
 from shoir_table_checks import different_values, duplicated_rows
@@ -3102,14 +3103,14 @@ def render_enterprise_integration_surface(module: str, username: str, tier: str)
             "remaining enterprise capabilities are still available."
         )
         with st.expander("Enterprise layer diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Enterprise layer", exc))
 
     try:
         _render_enterprise_visual_evidence(str(module), str(username or "unknown"), workspace)
     except Exception as exc:
         st.info("Enterprise evidence graphs are temporarily unavailable; native results remain available.")
         with st.expander("Evidence graph diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Evidence graph", exc))
 
 
 def persist_dataframe_artifact(

@@ -26,6 +26,7 @@ import secrets
 import string
 from urllib.parse import quote, urlencode
 import pandas as pd
+from shoir_operations import failure_text
 import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
@@ -283,7 +284,7 @@ def _shoir_module_stop():
         except Exception as exc:
             st.warning("Universal Module Studio could not render the results surface; the native module remains available.")
             with st.expander("Module parity diagnostic"):
-                st.code(f"{type(exc).__name__}: {exc}")
+                st.code(failure_text("Module parity", exc))
     # Shell and settings pages can stop before the module workspace exists, but
     # their account and workspace data follows the same saver.
     save_and_report(globals().get("_workspace_ribbon"))
@@ -324,7 +325,7 @@ def _render_post_module_layers(module: str) -> None:
             "The domain workspace remains active."
         )
         with st.expander("Module context diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Module context", exc))
 
 # =====================================================================
 # PAGE CONFIGURATION & CUSTOM CSS (Professional Styling & Hover Zoom)
@@ -2839,7 +2840,7 @@ if (
     except Exception as exc:
         st.warning("Universal Module Studio could not render the preparation surface; the selected module remains available.")
         with st.expander("Module parity diagnostic"):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Module parity", exc))
 
 # =====================================================================
 # COMMERCIAL ENGINEERING EXPERIENCE LAYER
@@ -6836,7 +6837,7 @@ if selected_module in ["Facility Layout & Warehousing", "Facility Layout, Materi
     except Exception as exc:
         st.error("Facility Layout encountered a recoverable rendering issue.")
         with st.expander("Facility Layout diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Facility Layout", exc))
     _shoir_module_stop()
 
 # ==============================================================================
@@ -8005,7 +8006,7 @@ if selected_module in ["Enterprise Integration & Collaboration", "Enterprise Int
     except Exception as exc:
         st.error("Enterprise Integration & Collaboration encountered a recoverable rendering issue.")
         with st.expander("Enterprise Integration diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Enterprise Integration", exc))
     _shoir_module_stop()
 
 def render_data_editor(df, key_name):
@@ -8753,7 +8754,7 @@ else:
     except Exception as exc:
         st.warning("Shared enterprise integration surface is temporarily unavailable; native module results remain available.")
         with st.expander("Enterprise integration diagnostic"):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Enterprise integration", exc))
 
     # New unified Industrial Operating System renders as a first-class platform workspace.
     if mod == "Venture Studio":
@@ -8762,7 +8763,7 @@ else:
         except Exception as exc:
             st.error("Venture Studio encountered a recoverable rendering issue. Your existing engineering workspace remains available.")
             with st.expander("Technical diagnostic"):
-                st.code(f"{type(exc).__name__}: {exc}")
+                st.code(failure_text("Venture Studio", exc))
         _shoir_module_stop()
     elif mod == "Industrial Operating System":
         if platform_tier_allows(tier_val, "Enterprise"):
@@ -8774,7 +8775,7 @@ else:
                 # from a future unexpected renderer failure and preserves a diagnostic for support.
                 st.error("The Industrial Operating System encountered a recoverable rendering issue. Your workspace data was not discarded.")
                 with st.expander("Technical diagnostic"):
-                    st.code(f"{type(exc).__name__}: {exc}")
+                    st.code(failure_text("Industrial Operating System", exc))
         else:
             st.warning("Industrial Operating System requires the Enterprise tier.")
     # Global Project + Digital Thread is cross-module and therefore uses its
@@ -8785,7 +8786,7 @@ else:
         except Exception as exc:
             st.error("The Global Project & Digital Thread encountered a recoverable rendering issue.")
             with st.expander("Technical diagnostic"):
-                st.code(f"{type(exc).__name__}: {exc}")
+                st.code(failure_text("Global Project & Digital Thread", exc))
     # New unified industrial platform modules render through the existing service layer.
     elif mod in {x["name"] for x in PLATFORM_CATALOG}:
         try:
@@ -8793,7 +8794,7 @@ else:
         except Exception as exc:
             st.error(f"{mod} encountered a recoverable rendering issue. The rest of Shoir-IE remains available.")
             with st.expander("Technical diagnostic"):
-                st.code(f"{type(exc).__name__}: {exc}")
+                st.code(failure_text("Platform module", exc))
 
     # =========================================================
 # CARBON ACCOUNTING
@@ -10150,6 +10151,8 @@ if mod == "Admin Panel":
         st.error("Access Denied: The Admin Panel is exclusively restricted to administrator 'sho'.")
     else:
         st.success("Welcome, Administrator sho! Full administrative controls unlocked.")
+        from shoir_operations import render_operations_panel
+        render_operations_panel()
 
         def _shoir_force_admin_relogin() -> None:
             # A stale server token must never be retried from a cached admin panel.
@@ -10877,7 +10880,7 @@ if (
     except Exception as exc:
         st.warning("Universal Module Studio could not render the results surface; the module's native results remain available.")
         with st.expander("Module parity diagnostic"):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Module parity", exc))
 
 if (
     st.session_state.get("authenticated")
@@ -10892,7 +10895,7 @@ if (
     except Exception as exc:
         st.warning("Enterprise capability layer encountered a recoverable issue; the native module remains available.")
         with st.expander("Enterprise layer diagnostic"):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Enterprise layer", exc))
 
 # Universal Industrial Engine — one calm adoption layer around every module.
 # It consumes the same discovered tables as parity/visualization and never
@@ -10920,7 +10923,7 @@ if (
     except Exception as exc:
         st.warning("Universal Industrial Engine is temporarily unavailable; native module results remain available.")
         with st.expander("Universal Engine diagnostic"):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Universal Engine", exc))
 
 # Capture module calculations and parity edits after the selected module has rendered.
 save_and_report(_workspace_ribbon)

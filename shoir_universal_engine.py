@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from shoir_operations import failure_text
 import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
@@ -607,7 +608,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
             except Exception as exc:
                 st.warning("Industrial Engineering OS layer is temporarily unavailable; native and universal analysis remain available.")
                 with st.expander("IE Operating System diagnostic", expanded=False):
-                    st.code(f"{type(exc).__name__}: {exc}")
+                    st.code(failure_text("IE Operating System", exc))
 
 def render_universal_engine_surface(module: str, tier: str = "Starter Tier", username: str = "unknown") -> None:
     _render_ui(str(module), str(tier), str(username))

@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from shoir_operations import failure_text
 import plotly.graph_objects as go
 import streamlit as st
 from shoir_table_checks import different_values, duplicated_rows
@@ -960,7 +961,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     except Exception as exc:
         st.warning("Live Visualization Studio is temporarily unavailable; tabular results remain available.")
         with st.expander("Visualization diagnostic"):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Visualization", exc))
 
     figure_json = st.session_state.get(f"liveviz_last_figure_json_{token}")
     figure: go.Figure | None = None

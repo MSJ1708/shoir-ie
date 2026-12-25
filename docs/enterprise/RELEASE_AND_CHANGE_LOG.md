@@ -40,6 +40,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | c705e408 | Safety class for each module; SECURITY.md; weekly dependency scan (starts after a merge) |
 | a3b378f1 | Connector samples hold every record and say when they are a part (V11-44) |
 | 72c0c9a4 | No silent cuts in tables, scans and documents (V11-45) |
+| b33cd993 | Fixes after the fifteenth review (V11-46 to V11-54) |
+| the commit after it | Failures can be found by a reference; server figures for the administrator (V11-56) |
 
 ## Changes customers will see (owner to confirm before release)
 

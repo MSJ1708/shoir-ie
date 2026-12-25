@@ -1,6 +1,6 @@
 # Operations, incident and recovery runbook (proposal)
 
-Dated 2026-12-23. This is a proposal for the owner. **It describes no measured service level.** No monitoring or alerting exists. A restore drill exists for a disposable server (below). No recovery point or time was measured for the live project, so none is stated.
+Dated 2026-12-23. This is a proposal for the owner. **It describes no measured service level.** No alerting exists and nothing outside the server watches it. The app counts failures and service calls itself (see "Finding a failure"). A restore drill exists for a disposable server (below). No recovery point or time was measured for the live project, so none is stated.
 
 ## Service level objectives
 
@@ -14,6 +14,16 @@ None are set. Before promising any to customers (which needs the owner's approva
 4. **Recover:** see below.
 5. **Tell:** the privacy policy and local law decide who must be told and when. Counsel decides; this document does not.
 6. **Review:** add a test that fails without the fix, record it in the gap register.
+
+## Finding a failure
+
+- A customer who sees an error on a screen that failed also sees "Reference for support". Search the server log for that reference. The line
+  (`shoir.operations`) names the release, the place, the kind of error and the lines of code. It never holds the error text, a user name or a value.
+  The same failure is logged once a minute at most; "(repeated)" after a reference means that its line is an earlier one with the same place.
+- Admin Panel, "Server health since the last restart": calls to the account service (answered, refused, failed, median and 95% time) and failures.
+  Many refused `login` calls can be password guessing; failed calls mean that the service is down or slow.
+- Not covered: time when the app is down, the database behind the account service, backups, memory, and errors that a screen handles with its own
+  message. There is no alarm. An outside check of the address `/_stcore/health` needs a place to run, which the owner chooses.
 
 ## Backup and restore
 

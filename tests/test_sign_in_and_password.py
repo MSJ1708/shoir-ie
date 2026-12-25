@@ -224,6 +224,7 @@ def test_only_the_role_from_the_account_service_opens_the_admin_panel(edge, monk
     at.run()
     text = " ".join(item.value for item in [*at.subheader, *at.title, *at.header, *at.markdown])
     assert ("Registered Enterprise Users" in text) is opens
+    assert ("Server health since the last restart" in [item.label for item in at.expander]) is opens
 
 
 def test_the_shared_file_holds_no_administrator_password_or_address(edge, monkeypatch, tmp_path):

@@ -212,6 +212,13 @@ def _edge_headers() -> dict[str, str]:
 
 
 def _edge_call(action: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    from shoir_operations import timed_call
+
+    with timed_call(action) as result:
+        return _send_to_edge(action, payload, result)
+
+
+def _send_to_edge(action: str, payload: Optional[dict[str, Any]], result: dict[str, str]) -> dict[str, Any]:
     import requests
     body = dict(payload or {})
     body["action"] = action
@@ -227,8 +234,10 @@ def _edge_call(action: str, payload: Optional[dict[str, Any]] = None) -> dict[st
         data = {"error": resp.text[:500]}
     # Expiry is an expected authentication state, not a transport failure.
     if data.get("error") == "SUBSCRIPTION_EXPIRED":
+        result["outcome"] = "refused"
         return data
     if resp.status_code >= 400 or data.get("error"):
+        result["outcome"] = "failed" if resp.status_code >= 500 else "refused"
         raise EdgeError(str(data.get("error") or f"Supabase persistence request failed ({resp.status_code})"), resp.status_code)
     return data
 
