@@ -62,6 +62,7 @@ def record_failure(place: str, exc: BaseException) -> str:
         where, now = _where(exc), time.monotonic()
         kind = (str(place)[:80], type(exc).__name__, where[-1] if where else "")
         with _figures.lock:
+            said = kind
             if kind not in _figures.failures and len(_figures.failures) >= _MAX_KINDS:
                 kind = _OTHER
             _figures.failures[kind] += 1
@@ -69,12 +70,12 @@ def record_failure(place: str, exc: BaseException) -> str:
             count = _figures.failures[kind]
             # A screen that fails on every click must not fill the log.
             logged_at, logged_as = _figures.logged.get(kind, (0.0, ""))
-            if logged_as and now - logged_at < _LOG_EVERY_SECONDS:
+            if logged_as and now - logged_at < (_LOG_EVERY_SECONDS if kind != _OTHER else 1.0):  # "Other" holds different failures.
                 return logged_as  # The reference must be one that can be found in the log.
             _figures.logged[kind] = (now, reference)
         _log.error("%s", json.dumps({
             "logger": "shoir.operations", "event": "failure", "reference": reference, "time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-            "release": release(), "place": kind[0], "error": kind[1], "code": where, "count_since_start": count,
+            "release": release(), "place": said[0], "error": said[1], "code": where, "count_since_start": count,
         }))
     except Exception:  # Recording a failure must never cause another one.
         pass

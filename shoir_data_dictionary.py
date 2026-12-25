@@ -219,7 +219,7 @@ def match_column(name: Any, pack: str = "") -> Match:
         before = _best(tokens[:-1], fields)
         if not before:
             alone = words[-2].lower() not in {"per", "by", "each", "every", "of", "over"}  # "Machine kWh", but not "Emissions per kWh".
-        elif last in {"day", "hour", "minute"} and tokens[-2] != "in":
+        elif last in {"day", "hour", "minute"} and tokens[-2] != "in" and (last == "day" or tokens[-2] not in {_tokens(word)[-1] for word in fields[before[0]].words}):
             before, alone = None, False  # "Downtime average day" can be the downtime of an average day.
         elif tokens[-2] not in _BEFORE_UNIT | {_tokens(word)[-1] for word in fields[before[0]].words}:
             before, alone = None, False

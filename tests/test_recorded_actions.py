@@ -112,4 +112,4 @@ def test_the_collaboration_screen_stores_an_address_without_its_password():
     next(field for field in at.text_input if field.label == "Endpoint / DSN").input("host=db user=reader password=hunter2")
     next(button for button in at.button if "Register connector" in button.label).click().run()
     assert not at.exception
-    assert query("SELECT endpoint FROM workspace_connectors") == [("host=db user=reader password=***",)]
+    assert query("SELECT endpoint FROM workspace_connectors") == [("host=db user=reader password=*** (shortened)",)]

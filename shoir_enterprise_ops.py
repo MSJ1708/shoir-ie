@@ -686,10 +686,13 @@ def render_connectivity_extension() -> None:
                 if not connector_id:
                     st.warning("Test the connection first so a connector ID exists.")
                 else:
-                    sid = schedule_connector_sync(username, connector_id, int(interval), workspace, bool(enabled))
-                    st.success(f"Synchronization schedule saved · {sid}")
+                    try:
+                        sid = schedule_connector_sync(username, connector_id, int(interval), workspace, bool(enabled))
+                        st.success(f"Synchronization schedule saved · {sid}")
+                    except ValueError as exc:
+                        st.warning(str(exc))
 
-    st.caption("The address and the reference typed here are not saved. After a test the connection is kept with its server and path only: no password, and no values that could be a key. Do not use an address whose path is itself a secret.")
+    st.caption("The address and the reference typed here are not saved. After a test the connection is kept with its server and path only: no password, and no values that could be a key. A connection that needs a password in its address cannot run on a schedule. Do not use an address whose path is itself a secret.")
     last = st.session_state.get("connector_last_test")
     if isinstance(last, dict):
         st.markdown("**Last connector test:** " + str(last.get("status", "Unknown")) + " · " + f"{float(last.get('latency_ms', 0.0)):.1f} ms · " + str(last.get("detail", "")))

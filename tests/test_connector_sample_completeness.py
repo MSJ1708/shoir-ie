@@ -106,6 +106,10 @@ def test_an_order_with_its_lines_is_one_record(read):
 @pytest.mark.parametrize("payload", [
     {"data": ROWS, "total": 5, "totalPages": 3}, {"data": ROWS, "page": 1, "totalPages": 9, "next": None}, {"data": ROWS, "truncated": True, "next": None},
     {"data": ROWS, "success": False, "next": None}, {"data": ROWS, "status": "partial", "next": None}, {"data": ROWS, "page": 2, "hasMore": False},
+    {"data": ROWS, "hasPrevious": True, "next": None}, {"data": ROWS, "previous": "x", "next": None}, {"data": ROWS, "start": 100, "total": 5},
+    {"data": ROWS, "from": 101, "total": 5}, {"data": ROWS, "pageIndex": 3, "next": None}, {"data": ROWS, "page": 2.0, "next": None},
+    {"data": ROWS, "page": "2 of 3", "next": None}, {"data": ROWS, "remaining": 4, "next": None}, {"code": 500, "message": "fail", "data": ROWS, "total": 5},
+    {"data": {"type": "SO", "total": 5, "items": ROWS}}, {"detail": "Not authorised"},
     {"data": ROWS, "offset": 100, "total": 5}, {"orders": {"1": ROWS[0], "2": ROWS[1]}}, {"columns": ["a"], "rows": [[1], [2]]}, {"data": None}, {"data": "a,b"},
 ])
 def test_no_answer_is_called_complete_without_proof(read, payload):
@@ -115,6 +119,16 @@ def test_no_answer_is_called_complete_without_proof(read, payload):
 def test_the_header_of_an_order_does_not_disappear_without_a_word(read):
     detail = read({"type": "sales", "status": "open", "version": 3, "total": 5, "items": ROWS})["detail"]
     assert "not in the table: type, status, version" in detail
+    detail = read({"metadata": {"plant": "P1"}, "etag": "x", "page": 1, "total": 5, "items": ROWS})["detail"]
+    assert "not in the table: metadata, etag, page" in detail
+
+
+def test_an_answer_that_the_server_calls_a_part_is_not_complete(read, monkeypatch):
+    assert read({"data": ROWS, "total": 5})["complete"] is True
+    answer = SimpleNamespace(status=206, link="", json=lambda: {"data": ROWS, "total": 5})
+    monkeypatch.setattr(ent.connector_guard, "guarded_get", lambda *_, **__: answer)
+    result = ent.fetch_connector_sample("tenant-a", "c", "REST", "https://api.example.com/orders")
+    assert result["status"] == "Healthy" and result["complete"] is False
 
 
 @pytest.mark.parametrize("query", ["?%24top=5", "?take=5", "?page[size]=5", "?anything=5", "?$filter=a", "?$top=5", "?limit=5", "?a=1&per_page=5", "?pageSize=5", "?offset=0"])
@@ -135,27 +149,43 @@ def test_plain_values_two_lists_and_an_empty_answer(read):
     assert empty["records"] == 0 and empty["complete"] is False
 
 
+GONE, SHORT = "(address not kept)", " (shortened)"
+
+
 @pytest.mark.parametrize("endpoint, kept", [
-    ("postgresql://reader:MARK@db.example.com:5432/plant", "postgresql://reader@db.example.com:5432/plant"),
-    ("postgresql://reader:MARK/1#a?b@db.example.com/plant", "postgresql://reader@db.example.com/plant"),
-    ("postgresql://reader:12/MARK@db.example.com/plant", "postgresql://reader@db.example.com/plant"),
-    ("https://MARK@api.example.com/x", "https://api.example.com/x"), ("https://u:MARK@api.example.com/x?token=MARK", "https://api.example.com/x?token=***"),
-    ("https://u:MARK/1@api.example.com/x", None), ("https://u:12/MARK@api.example.com/x", None),
-    ("https://api.example.com/x?sig=MARK&$top=5&subscription-key=MARK&code=MARK&auth=MARK&refresh_token=MARK",
-     "https://api.example.com/x?sig=***&$top=5&subscription-key=***&code=***&auth=***&refresh_token=***"),
-    ("https://api.example.com/x?MARK", "https://api.example.com/x?***"), ("https://api.example.com/x#MARK", "https://api.example.com/x"),
-    ("reader:MARK@db.example.com/x", "(address not kept)"), ("jdbc:postgresql://u:MARK@h/x", "jdbc:postgresql://u@h/x"),
-    ("jdbc:sqlserver://h;user=u;password=MARK", "jdbc:sqlserver://h"), ("jdbc:oracle:thin:u/MARK@h", "(address not kept)"),
-    ("'postgresql://u:MARK@h/x'", "postgresql://u@h/x"), ("DATABASE_URL=postgresql://u:MARK@h/x", "(address not kept)"),
-    ("postgresql:/u:MARK@h/x", "(address not kept)"), ("postgresql://u:MARK", "(address not kept)"), ("Server=db;Pwd=a MARK;Database=x", "Server=db;Pwd=***;Database=x"),
-    ("host=db password='a\\' MARK' user=u", "host=db password=*** user=u"), ("host=db sslpassword=MARK", "host=db sslpassword=***"),
-    ("postgresql://u@h/x?sslmode=require&password=MARK", "postgresql://u@h/x?sslmode=require&password=***"),
-    ("opc.tcp://plc-1.example.com:4840/line", "opc.tcp://plc-1.example.com:4840/line"), ("mqtts://u:MARK@[::1]:8883", "mqtts://u@[::1]:8883"),
-    ("plc-01:4840", "plc-01:4840"), ("https://api.example.com/users/@me", "https://api.example.com/users/@me"),
+    ("postgresql://reader:MARK@db.example.com:5432/plant", "postgresql://reader@db.example.com:5432/plant" + SHORT),
+    ("postgresql://reader:MARK/1#a?b@db.example.com/plant", GONE), ("postgresql://reader:12/MARK@db.example.com/plant", GONE),
+    ("https://u:MARK/1@api.example.com/x", GONE), ("https://u:12/MARK/@api.example.com/x", GONE), ("postgresql://MARK9:@h/x", "postgresql://MARK9@h/x" + SHORT),
+    ("https://MARK@api.example.com/x", "https://api.example.com/x" + SHORT), ("mqtts://MARK@h:8883", "mqtts://h:8883" + SHORT), ("mongodb://MARK@h", "mongodb://h" + SHORT),
+    ("https://u:MARK@api.example.com/x?token=MARK", "https://api.example.com/x?token=***" + SHORT),
+    ("https://api.example.com/x?sig=MARK&$top=5&subscription-key=MARK&code=123456&auth=MARK&limit=MARK&MARK=1&user=MARK-0123456789-0123456789-0123456789",
+     "https://api.example.com/x?sig=***&$top=5&subscription-key=***&code=***&auth=***&limit=***&MARK=1&user=***" + SHORT),
+    ("https://api.example.com/x?MARK", "https://api.example.com/x?***" + SHORT), ("https://api.example.com/x#MARK", "https://api.example.com/x" + SHORT),
+    ("https://api.example.com/x?MARK4711=1", "https://api.example.com/x?***" + SHORT),
+    ("reader:MARK@db.example.com/x", GONE), ("jdbc:postgresql://u:MARK@h/x", "jdbc:postgresql://u@h/x" + SHORT),
+    ("jdbc:sqlserver://h;user=u;password=MARK", "jdbc:sqlserver://h" + SHORT), ("jdbc:oracle:thin:u/MARK@h", GONE),
+    ("'postgresql://u:MARK@h/x'", "postgresql://u@h/x" + SHORT), ("DATABASE_URL=postgresql://u:MARK@h/x", GONE),
+    ("postgresql:/u:MARK@h/x", GONE), ("postgresql://u:MARK", GONE), ("Server=db;Pwd=a MARK;Database=x", "Server=db;Pwd=***;Database=x" + SHORT),
+    ('Server=db;Password="a;User=MARK"', "Server=db;Password=***" + SHORT), ("host=u:MARK", "host=***" + SHORT),
+    ("host=db password='a\\' MARK' user=u", "host=db password=*** user=u" + SHORT),
+    ("sk-MARK", GONE), ("eyJhbGci.eyJzdWIi.MARK", GONE), ("MARK", GONE),
+    ("https://api.example.com:8443/users/me@other.example", GONE), ("postgresql://db.example.com/x?application_name=a@other.example", GONE),
+    ("https://api.example.com/x%40other.example", GONE), ("https://sap.example.com/API;x=0002/X", GONE),
 ])
-def test_an_address_is_kept_without_its_password(endpoint, kept):
+def test_an_address_is_kept_without_its_password_and_never_used_again(endpoint, kept):
     stored = ent.redact_connector_endpoint(endpoint)
-    assert "MARK" not in stored and (kept is None or stored == kept)
+    assert stored == kept and ent.redact_connector_endpoint(stored) == stored and not ent.connector_address_is_whole(stored)
+    assert "MARK" not in stored.replace("MARK=1", "").replace("MARK9", ""), "a name of a setting, and a user of a database, are kept"
+
+
+@pytest.mark.parametrize("endpoint", [
+    "https://api.example.com:8443/v1/orders?$top=5&$select=id,qty&plant=1000&date=2026-01-05", "https://sap.example.com/API;v=0002/X?sap-client=100",
+    "https://api.example.com/Orders(1)/Lines", "https://h./x", "https://österreich.example/x", "postgresql://reader@db.example.com/plant?sslmode=require",
+    "jdbc:oracle:thin:@h:1521:ORCL", "opc.tcp://plc-1.example.com:4840/line", "mqtts://[::1]:8883", "plc-01:4840", "db.example.com/x",
+    "Server=db\\SQL1;Database=x", "host=db port=5432 dbname=x user=reader",
+])
+def test_an_ordinary_address_stays_whole(endpoint):
+    assert ent.redact_connector_endpoint(endpoint) == endpoint and ent.connector_address_is_whole(endpoint)
 
 
 def test_only_a_reference_is_stored_and_never_a_pasted_token(monkeypatch, tmp_path):
@@ -167,9 +197,36 @@ def test_only_a_reference_is_stored_and_never_a_pasted_token(monkeypatch, tmp_pa
 
 def test_an_error_text_does_not_repeat_the_password():
     address = "postgresql://reader:MARK/1@db.example.com/plant"
-    for text in (f"could not parse {address}", 'invalid port number: "MARK"', "missing password=MARK"):
-        assert ent._error_text(ValueError(text)) == "ValueError"
-    assert ent._error_text(ValueError('column "qty" does not exist')) == 'ValueError: column "qty" does not exist'
+    for text in (f"could not parse {address}", 'invalid port number: "MARK"', "missing password=MARK", "Failed to parse 'u:MARK'"):
+        assert "MARK" not in ent._error_text(ValueError(text))
+
+
+@pytest.mark.parametrize("text, words", [
+    ('could not translate host name "x" to address', "name of the server was not found"), ('FATAL: password authentication failed for user "x"', "refused the user name"),
+    ("connection timed out", "did not answer"), ('column "token" does not exist', 'no column "token"'), ("SSL error: certificate verify failed", "certificate"),
+])
+def test_a_common_error_of_a_server_is_explained(text, words):
+    assert words in ent._error_text(RuntimeError(text))
+
+
+@pytest.mark.parametrize("protocol, endpoint", [
+    ("REST", "https://api.example.com/users/me@other.example"), ("REST", "https://u:PW@api.example.com/x"), ("REST", "https://api.example.com/x?sig=PW"),
+    ("SQL", "postgresql://u:PW@db.example.com/x"), ("MQTT", "mqtts://u:PW@h.example.com:8883"), ("REST", "https://api.example.com/x"),
+])
+def test_only_a_whole_address_can_run_on_a_schedule(monkeypatch, tmp_path, protocol, endpoint):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ent, "check_rest_connector", lambda *_: ("Healthy", 1.0, "ok"))
+    for name in ("_connector_sql_test", "_connector_mqtt_test"):
+        monkeypatch.setattr(ent, name, lambda *_: ("Healthy", 1.0, "ok", 0))
+    tested = ent.test_connector_profile("tenant-a", "Plant", protocol, protocol, endpoint)
+    assert tested["status"] == "Healthy"
+    if endpoint == "https://api.example.com/x":
+        assert ent.schedule_connector_sync("tenant-a", tested["connector_id"], 60)
+        return
+    with pytest.raises(ValueError, match="cannot run on a schedule"):
+        ent.schedule_connector_sync("tenant-a", tested["connector_id"], 60)
+    kept = ent.connector_health_frame("tenant-a")["endpoint"].iloc[0]
+    assert ent.test_connector_profile("tenant-a", "Plant", protocol, protocol, kept)["status"] == "Configuration Error"
 
 
 def test_an_address_that_was_kept_without_its_secret_is_not_sent(monkeypatch, tmp_path):

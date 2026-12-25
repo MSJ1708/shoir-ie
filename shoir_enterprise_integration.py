@@ -12,7 +12,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
-from shoir_enterprise_layer import redact_connector_endpoint
+from shoir_enterprise_layer import connector_address_is_whole, redact_connector_endpoint
 from shoir_lineage import activate_dataset, table_fingerprint
 from shoir_records import connect_records
 
@@ -202,6 +202,8 @@ def _validate_endpoint(endpoint: str) -> tuple[str, str]:
     endpoint = str(endpoint or "").strip()
     if not endpoint:
         return "Configuration needed", "Add an endpoint or connection descriptor."
+    if not connector_address_is_whole(endpoint):
+        return "Review", "The address was kept without its secret or unclear parts. It is a note, not an address that can be used."
     if endpoint.lower().startswith(("postgresql://","postgres://","https://","http://","mqtt://","opc.tcp://")):
         return "Validation-ready", "Address format is structurally recognized. Live connectivity is not claimed until a provisioned connector reports success."
     if endpoint.startswith("/") or endpoint.lower().startswith(("server=","host=","dsn=")):

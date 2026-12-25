@@ -984,61 +984,101 @@ def build_control_tower_health(state: Mapping[str, Mapping[str, Any]]) -> pd.Dat
 
 
 ADDRESS_NOT_KEPT = "(address not kept)"
-_HOST = re.compile(r"(?:\[[0-9a-fA-F:.]{2,45}\]|[A-Za-z0-9](?:[\w-]{0,62})(?:\.[\w-]{1,63})*)(?::[0-9]{1,5})?")
-# Only values under these names are kept. Any other name can hold a secret: sig, code, auth, subscription-key and so on.
-_KEPT_SETTINGS = {
-    "host", "hostaddr", "port", "dbname", "database", "server", "data source", "datasource", "initial catalog", "driver", "dsn", "user", "username",
-    "user id", "uid", "sslmode", "encrypt", "application_name", "$top", "$skip", "$select", "$orderby", "$format", "$count", "$expand", "limit", "offset",
-    "page", "per_page", "page_size", "pagesize", "format", "api-version", "sort", "order",
+ADDRESS_NOT_USABLE = (
+    "The address was kept without its secret or unclear parts, so it cannot be used without you. Enter it and test the connection yourself.")
+ADDRESS_SHORTENED = " (shortened)"  # Follows an address that is not the whole address that was typed.
+_LABEL = r"[^\W_](?:[\w-]{0,62})"
+_HOST = re.compile(rf"(?:\[[0-9a-fA-F:.]{{2,45}}\]|{_LABEL}(?:\.{_LABEL})*\.?)(?::[0-9]{{1,5}})?")
+_PATH = re.compile(r"(?:[\w./~+,'()$:=*!-]|%(?!40|2[fF]|3[fFbB]|23)[0-9a-fA-F]{2}|;(?:v|mo|o)=[\w.]{1,12}(?=[/;]|$))*")
+_USER = re.compile(r"[A-Za-z_][\w.-]{0,30}")
+_NUMBER_SETTINGS = {"$top", "$skip", "limit", "offset", "page", "per_page", "page_size", "pagesize", "port", "sap-client"}
+_WORD_SETTINGS = {
+    "dbname", "database", "initial catalog", "databasename", "driver", "dsn", "sslmode", "encrypt", "application_name", "$select", "$orderby", "$format", "$count",
+    "$expand", "format", "api-version", "sort", "order", "sap-language",
 }
+_USER_SETTINGS = {"user", "username", "user id", "uid"}
+_HOST_SETTINGS = {"host", "hostaddr", "server", "data source", "datasource", "addr", "address"}
+_SECRET_NAME = re.compile(r"pass|pwd|pin|code|key|token|secret|sig|auth|otp|cred|session|sas", re.I)
 
 
-def _kept_setting(name: str, value: str) -> str:
-    return value if name.strip().lower() in _KEPT_SETTINGS and re.fullmatch(r"[\w .,:\\/()+-]{0,120}", value) else "***"
+def _kept_setting(name: str, text: str) -> str:
+    """The value of a setting when it cannot be a secret, otherwise "***"."""
+    from urllib.parse import unquote_plus
+
+    name, value = unquote_plus(name).strip().lower(), unquote_plus(text).strip()
+    if name in _NUMBER_SETTINGS:
+        kept = re.fullmatch(r"[0-9]{1,9}", value)
+    elif name in _WORD_SETTINGS:
+        kept = re.fullmatch(r"[\w .,/{}()-]{0,80}", value)
+    elif name in _USER_SETTINGS:
+        kept = _USER.fullmatch(value)
+    elif name in _HOST_SETTINGS:
+        kept = re.fullmatch(rf"(?:tcp:)?{_LABEL}(?:\.{_LABEL})*(?:\\[\w$]{{1,30}})?(?:,[0-9]{{1,5}})?", value)
+    else:  # A plant number or a date, but not a PIN.
+        kept = not _SECRET_NAME.search(name) and re.fullmatch(r"[0-9]{1,6}|[0-9]{4}-[0-9]{2}-[0-9]{2}|true|false", value)
+    return text if kept else "***"
 
 
 def redact_connector_endpoint(endpoint: str) -> str:
     """The address with only the parts that are known not to be a secret. Text that is no plain address is not kept.
 
-    A secret that is part of the path itself, as in some webhook addresses, cannot be told from an ordinary path.
+    An address that lost a part ends with "(shortened)", so that nobody takes it, or uses it, for the whole address. A secret
+    that is part of the path, as in some webhook addresses, or that looks like a user name cannot be recognised.
     """
-    from urllib.parse import parse_qsl, urlencode
+    value = str(endpoint or "").strip().removesuffix(ADDRESS_SHORTENED)
+    quoted = re.fullmatch(r"""(["'])(.*)\1""", value, re.S)
+    kept = _kept_address(quoted[2].strip() if quoted else value)
+    whole = kept in (value, ADDRESS_NOT_KEPT) and value == str(endpoint or "").strip()
+    return kept if whole or not value else kept + ADDRESS_SHORTENED
 
-    value = str(endpoint or "").strip().strip("\"'").strip()
-    if not value:
-        return ""
-    address = re.fullmatch(r"((?:jdbc:)?([a-z][a-z0-9+.-]*)://)(.*)", value, re.I | re.S)
+
+def connector_address_is_whole(kept: str) -> bool:
+    """False for an address that lost a part when it was kept. It can lead to another server or page, so it is never used."""
+    text = str(kept or "").strip()
+    return bool(text) and "***" not in text and not text.endswith(ADDRESS_SHORTENED) and text != ADDRESS_NOT_KEPT
+
+
+def _kept_address(value: str) -> str:
+    if not value or re.fullmatch(rf"jdbc:oracle:thin:@(?://)?{_HOST.pattern}(?:[:/][\w.]{{1,40}})?", value, re.I):
+        return value
+    address = re.fullmatch(r"((?:jdbc:)?([a-z][a-z0-9+.-]*)://)([^/?#;]*)([^?#]*)(\?[^#]*)?(#.*)?", value, re.I | re.S)
     if address:
-        start, scheme, rest = address.groups()
-        web, user = scheme.lower() in {"http", "https"}, ""
-        front = re.split(r"[/?#]", rest, maxsplit=1)[0]
-        # A password can hold "/", "#" or "?". In a web address "@" is also an ordinary character of a path: /users/@me.
-        if "@" in rest and (not web or "@" in front or (":" in front and re.search(r"[^/]@", rest.split("?")[0]))):
-            login, _, rest = rest.rpartition("@") if not web or "@" not in front else (front.rpartition("@")[0], "@", front.rpartition("@")[2] + rest[len(front):])
-            name = login.partition(":")[0]
-            # In a web address the user name is often itself a token.
-            user = name + "@" if not web and re.fullmatch(r"[\w.-]{1,63}", name) else ""
-        rest = re.split(r"[;#]", rest, maxsplit=1)[0]
-        place, asked, query = rest.partition("?")
-        host, slash, path = place.partition("/")
-        if not _HOST.fullmatch(host):
+        start, scheme, front, path, query, _ = address.groups()
+        login, _, host = front.rpartition("@")
+        # "@" after the server is part of a password with "/" in it, or of a path. The two cannot be told apart.
+        if not _HOST.fullmatch(host) or "@" in path + (query or ""):
             return ADDRESS_NOT_KEPT
-        parts = [part for part in query.split("&") if part]
-        settings = parse_qsl("&".join(part for part in parts if "=" in part), keep_blank_values=True)
-        kept = urlencode([(name, _kept_setting(name, text)) for name, text in settings], safe="*$,:/")
-        if any("=" not in part for part in parts):  # "?abc" can be a token.
-            kept = f"{kept}&***" if kept else "***"
-        return start + user + host + slash + path + (asked + kept if kept else "")
+        name, _, password = login.partition(":")
+        database = scheme.lower().startswith(("postgres", "mysql", "mariadb", "mssql", "sqlserver", "oracle"))
+        # Without a password beside it, and in a web address always, the user name is often itself a token.
+        user = name + "@" if _USER.fullmatch(name) and scheme.lower() not in {"http", "https"} and (password or database) else ""
+        if path.startswith(";"):
+            path = ""
+        elif not _PATH.fullmatch(path):
+            return ADDRESS_NOT_KEPT
+        settings = [_kept_pair(part) for part in (query or "")[1:].split("&") if part]
+        return start + user + host + path + ("?" + "&".join(settings) if settings else "")
     if "://" in value:
         return ADDRESS_NOT_KEPT
     if "=" in value:  # A list of settings, such as "host=db user=u password=p" or "Server=db;Pwd=p".
+        if value.count('"') % 2:
+            return ADDRESS_NOT_KEPT
         if ";" in value:
-            pairs, join = [part.partition("=")[::2] for part in value.split(";") if "=" in part], ";"
+            pairs, join = re.findall(r"""([^=;]+)=("(?:[^"]|"")*"|'(?:[^']|'')*'|[^;]*)""", value), ";"
         else:
             pairs, join = re.findall(r"""([\w$.-]+)\s*=\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s'"]\S*)""", value), " "
-        return join.join(f"{name.strip()}={_kept_setting(name, text.strip())}" for name, text in pairs) or ADDRESS_NOT_KEPT
-    place = value.partition("/")
-    return value if _HOST.fullmatch(place[0]) and re.fullmatch(r"[\w./-]*", place[2]) else ADDRESS_NOT_KEPT
+        return join.join(_kept_pair(f"{name.strip()}={text.strip()}") for name, text in pairs) or ADDRESS_NOT_KEPT
+    host, slash, path = value.partition("/")
+    # A token pasted alone looks like the name of a server, so a server needs a port, or a name such as "db.example.com".
+    server = _HOST.fullmatch(host) and (re.search(r":[0-9]{1,5}$", host) or re.fullmatch(r"localhost|[0-9.]{7,15}|(?:[a-z0-9-]{1,30}\.){1,5}[a-z]{2,12}", host))
+    return value if server and _PATH.fullmatch(slash + path) else ADDRESS_NOT_KEPT
+
+
+def _kept_pair(part: str) -> str:
+    name, equals, text = part.partition("=")
+    if not equals or not re.fullmatch(r"[A-Za-z$_](?:[\w. $-]|%24|%5[bBdD]){0,30}", name) or re.search(r"\d{3}", name):
+        return "***"  # "?abc" can be a token, and so can the name in "?abc=1".
+    return f"{name}={_kept_setting(name, text)}"
 
 
 def record_connector_health(
@@ -1373,8 +1413,8 @@ def test_connector_profile(
     pr = str(protocol).strip().upper()
     secret, refusal = "", ""
     try:
-        if "***" in endpoint or endpoint == ADDRESS_NOT_KEPT:
-            raise connector_guard.ConnectorBlocked("The address was kept without its secret parts, so it cannot be used again. Enter it and test the connection.")
+        if not connector_address_is_whole(endpoint):
+            raise connector_guard.ConnectorBlocked(ADDRESS_NOT_USABLE)
         secret = _connector_secret(username, pr, endpoint, secret_ref)
     except connector_guard.ConnectorBlocked as exc:
         refusal = str(exc)
@@ -1452,10 +1492,8 @@ _NEXT_PAGE_KEYS = {
 }
 _TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "totalrecords", "totalresults", "totalelements", "totalitems"}
 _PAGE_COUNT_KEYS = {"totalpages", "pagecount", "numpages", "pages", "lastpage"}
-_BEFORE_KEYS = {"page", "pagenumber", "currentpage", "offset", "skip", "startindex", "startat"}
+_BEFORE_KEYS = {"page", "pagenumber", "pageindex", "currentpage", "offset", "skip", "startindex", "startat", "start", "from"}
 _TROUBLE_KEYS = {"truncated", "istruncated", "error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
-# These describe an answer, but they can also be fields of a record that holds the list, so they are named.
-_MAYBE_DATA_KEYS = {"type", "kind", "status", "version", "message", "code", "timestamp", "crs", "bbox", "url", "size", "start", "info", "warnings"}
 _LAST_PAGE_KEYS = {"done", "last", "islast", "islastpage"}
 _WRAPPER_KEYS = _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {
     "meta", "metadata", "links", "pagination", "paging", "pageinfo", "info", "page", "pages", "totalpages", "pagenumber", "pagesize",
@@ -1469,40 +1507,64 @@ def _plain_key(key: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(key).lower())
 
 
+def _whole_number(item: Any) -> int | None:
+    stated = re.fullmatch(r"([0-9]+)(?:\.0+)?", str(item).replace(",", "").strip())
+    return int(stated.group(1)) if stated and not isinstance(item, bool) else None
+
+
 def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
-    """What an answer says about its own size, also inside "meta" or "pagination". Records are in lists and not read."""
+    """What an answer says about its own size, also inside "meta" or "pagination". Records are in lists and not read.
+
+    A field that is not known here makes it unclear: it can say "remaining: 4" in words that nobody foresaw.
+    """
     marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "totals": []}
     for key, item in value.items():
-        name = "odatacount" if key == "__count" else _plain_key(key)
+        name, number = "odatacount" if key == "__count" else _plain_key(key), _whole_number(item)
         if name in _NEXT_PAGE_KEYS:
             marks["more" if item else "end"] = True
         elif name in _LAST_PAGE_KEYS and isinstance(item, bool):
             marks["end" if item else "more"] = True
         elif name in _TOTAL_KEYS and item is not None and not isinstance(item, (bool, list)):
-            stated = str(item.get("value") if isinstance(item, dict) else item).replace(",", "").strip()
-            if stated.isdigit():
-                marks["totals"].append((name, int(stated)))
-            else:
+            stated = _whole_number(item.get("value")) if isinstance(item, dict) else number
+            if stated is None:
                 marks["unclear"] = True
-        elif name in _PAGE_COUNT_KEYS and str(item).isdigit() and int(item) > 1:
-            marks["more"] = True
-        elif name in _BEFORE_KEYS and str(item).isdigit() and int(item) > (1 if "page" in name else 0):
-            marks["more"] = True  # Earlier records are missing.
-        elif (name in _TROUBLE_KEYS and item) or (name in {"success", "ok"} and item in (False, 0, "false")):
+            else:
+                marks["totals"].append((name, stated))
+        elif item is None or item in ("", []) or item == {}:
+            pass
+        elif name in {"previous", "prev", "hasprevious", "hasprev", "hasprevpage", "haspreviouspage", "previouspage", "prevpage"}:
+            marks["more"] |= bool(item)  # Earlier records are missing.
+        elif name in _PAGE_COUNT_KEYS and number is not None:
+            marks["more"] |= number > 1
+        elif name in _BEFORE_KEYS and number is not None:
+            marks["more"] |= number > 1
+            marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"}  # Counted from 0 or 1?
+        elif isinstance(item, dict):
+            if depth < 5:
+                inner = _page_marks(item, depth + 1)
+                marks = {**{mark: marks[mark] or inner[mark] for mark in ("more", "end", "unclear")}, "totals": marks["totals"] + inner["totals"]}
+        elif isinstance(item, list):
+            marks["unclear"] |= name in _TROUBLE_KEYS
+        elif not (name.startswith("odata") or name in {"self", "href", "links"} or (name in {"success", "ok"} and item is True)
+                  or (name in {"limit", "size", "pagesize", "perpage", "numberofelements"} and number is not None)
+                  or (name in {"truncated", "istruncated", "partial", "timedout", "incompleteresults", "error", "errors"} and item is False)
+                  or (name == "status" and str(item).lower() in {"ok", "success", "succeeded", "complete", "completed", "200", "true"})):
             marks["unclear"] = True
-        elif name == "status" and not isinstance(item, (dict, list)) and str(item).lower() not in {"ok", "success", "succeeded", "complete", "completed", "200", "true", "none"}:
-            marks["unclear"] = True
-        if isinstance(item, dict) and name not in _NEXT_PAGE_KEYS | _TOTAL_KEYS and depth < 5:
-            inner = _page_marks(item, depth + 1)
-            marks = {**{name: marks[name] or inner[name] for name in ("more", "end", "unclear")}, "totals": marks["totals"] + inner["totals"]}
     return marks
+
+
+def _tells_more_than_pages(name: str, item: Any) -> bool:
+    if item is None or item in ("", []) or item == {} or name in _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {"success", "ok", "self", "href", "links"}:
+        return False
+    return not name.startswith("odata") and (_page_marks(item)["unclear"] if isinstance(item, dict) else True)
 
 
 def _record_list(source: dict[str, Any], depth: int = 0) -> tuple[list[Any] | None, list[str]]:
     """The list that holds the records, or None when the object is itself one record, and the fields beside the list."""
     odata = any(str(key).startswith(("@odata.", "odata.")) for key in source)
     others = [str(key) for key in source if _plain_key(key) not in _WRAPPER_KEYS]
-    told = [str(key) for key, item in source.items() if _plain_key(key) in _MAYBE_DATA_KEYS and item not in (None, "", [], {})]
+    # Such a field can also belong to a record that holds the list, so it is named, unless it only counts or links the pages.
+    told = [str(key) for key, item in source.items() if _plain_key(key) in _WRAPPER_KEYS and _tells_more_than_pages(_plain_key(key), item)]
     empty: tuple[list[Any] | None, list[str]] = (None, [])
     for key in ("d", "data", "results", "value", "_embedded"):
         rows, beside = source.get(key), [name for name in others if name != key and source[name] != []] + told
@@ -1529,7 +1591,7 @@ def _record_list(source: dict[str, Any], depth: int = 0) -> tuple[list[Any] | No
 def _is_plain_record(payload: dict[str, Any]) -> bool:
     """One object with values only. Anything nested can be records in a layout that is not known here."""
     simple = all(not isinstance(item, dict) and not (isinstance(item, list) and any(isinstance(part, (dict, list)) for part in item)) for item in payload.values())
-    return simple and any(_plain_key(key) not in _WRAPPER_KEYS | {"d", "data", "results", "value", "embedded"} for key in payload)
+    return simple and any(_plain_key(key) not in _WRAPPER_KEYS | {"detail", "details", "title", "description", "instance", "reason", "fault", "d", "data", "results", "value", "embedded"} for key in payload)
 
 
 def _records_in(payload: Any, link_header: str = "", address: str = "") -> tuple[list[Any], bool | None, list[str]]:
@@ -1567,10 +1629,26 @@ def _records_in(payload: Any, link_header: str = "", address: str = "") -> tuple
     return [row if isinstance(row, dict) else {"value": row} for row in rows], whole, beside
 
 
+_DRIVER_ERRORS = (
+    (r"translate host name|name or service not known|nodename nor servname|getaddrinfo|resolve", "The name of the server was not found."),
+    (r"password authentication|authentication failed|not authori[sz]ed|bad user ?name|access denied|login failed|no password supplied|role .* does not exist",
+     "The server refused the user name or the password."),
+    (r"database .* does not exist", "The server has no database of that name."),
+    (r"certificate|ssl|tls", "The secure connection failed. Check the certificate settings of the server."),
+    (r"timed? ?out|connection refused|unreachable|no route", "The server did not answer. Check the address, the port and the firewall."),
+    (r"permission denied", "The user of this connection may not read this table."),
+    (r"syntax error", "The server did not understand the query. Check how it is written."),
+)
+
+
 def _error_text(exc: Exception) -> str:
-    """The error of a driver, without its text when that could repeat a part of the address."""
-    text = str(exc)[:300]
-    return type(exc).__name__ if re.search(r"://|@|passw|pwd|secret|token|dsn|connection option|port number|host name", text, re.I) else f"{type(exc).__name__}: {text}"
+    """What went wrong, in fixed words. The text of a driver can repeat a part of the address, with the password in it."""
+    text = str(exc)[:2000]
+    missing = re.search(r"\b(column|relation|table) \"?([A-Za-z_][\w.]{0,60})\"? does not exist", text)
+    if missing:
+        return f"{type(exc).__name__}: There is no {'column' if missing[1] == 'column' else 'table'} \"{missing[2]}\"."
+    return f"{type(exc).__name__}: " + next(
+        (words for pattern, words in _DRIVER_ERRORS if re.search(pattern, text, re.I)), "No more is shown, because the error text can hold a part of the address.")
 
 
 def fetch_connector_sample(
@@ -1600,6 +1678,8 @@ def fetch_connector_sample(
                 raise ValueError(f"The endpoint returned HTTP {response.status}.")
             payload = response.json()
             rows, whole, beside = _records_in(payload, getattr(response, "link", ""), endpoint)
+            if response.status == 206 and whole:
+                whole = None  # The server calls its own answer a part.
             received, frame = len(rows), pd.json_normalize(rows).head(limit)
             status = "Healthy"
             detail = f"Fetched {len(frame):,} record(s) from the REST endpoint."
@@ -1666,6 +1746,10 @@ def schedule_connector_sync(
     """Persist connector synchronization cadence; execution is handled by the job backend."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
+    known = connector_health_frame(username, workspace)
+    if enabled and not known.empty and not all(
+            map(connector_address_is_whole, known.loc[known["connector_id"].astype(str) == str(connector_id), "endpoint"].astype(str))):
+        raise ValueError("This connection cannot run on a schedule. " + ADDRESS_NOT_USABLE)
     schedule_id = "CSCH-" + uuid.uuid4().hex[:12].upper()
     interval = max(1, int(interval_minutes))
     now = datetime.now(timezone.utc)

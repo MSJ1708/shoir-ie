@@ -84,3 +84,13 @@ def _page():
     from shoir_operations import render_operations_panel
 
     render_operations_panel()
+
+
+def test_failures_beyond_the_limit_are_told_apart(monkeypatch, caplog):
+    monkeypatch.setattr(operations, "_figures", operations._Figures())
+    monkeypatch.setattr(operations, "_MAX_KINDS", 1)
+    clock = iter(range(0, 100, 2))
+    monkeypatch.setattr(operations.time, "monotonic", lambda: next(clock))
+    references = [operations.record_failure(place, ValueError("x")) for place in ("a", "b", "c")]
+    assert len(set(references)) == 3
+    assert [json.loads(record.getMessage())["place"] for record in caplog.records] == ["a", "b", "c"]

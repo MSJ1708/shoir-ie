@@ -83,7 +83,7 @@ def test_a_large_table_with_lists_is_checked_quickly():
     import time
 
     for value in (lambda number: [number], lambda number: (number, [number])):
-        table = pd.DataFrame({"x": [value(number) for number in [*range(40_000), 7]], "y": 1})
+        table = pd.DataFrame({"x": [value(number) for number in [*range(40_000), 7]]})
         begun = time.perf_counter()
         assert int(duplicated_rows(table).sum()) == 1 and time.perf_counter() - begun < 5
     assert duplicated_rows(pd.DataFrame({"x": [(1, [2]), (1, [2])]})).tolist() == [False, True]

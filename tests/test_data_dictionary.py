@@ -163,7 +163,7 @@ def test_a_period_or_a_thousandth_is_not_taken_for_the_unit(column):
 
 def test_mega_units_are_still_converted():
     for column, expected in (("Energy (MWh)", 2000.0), ("Energy MWh", 2000.0), ("Power (MW)", 2000.0), ("Downtime (h)", 120.0), ("Downtime hours", 120.0),
-                             ("Downtime in h", 120.0), ("Downtime_in_min", 2.0), ("Energy in kWh", 2.0), ("Lead time in days", 2.0), ("Machine kWh", 2.0), ("Energy consumption MWh", 2000.0), ("Downtime planned min", 2.0)):
+                             ("Downtime in h", 120.0), ("Downtime_in_min", 2.0), ("Energy in kWh", 2.0), ("Lead time in days", 2.0), ("Machine kWh", 2.0), ("Downtime hour", 120.0), ("Labor hour", 2.0), ("Cycle time minute", 120.0), ("Energy consumption MWh", 2000.0), ("Downtime planned min", 2.0)):
         table, _ = dictionary.to_canonical(pd.DataFrame({column: [2.0]}))
         assert table.iloc[0, 1] == pytest.approx(expected), column
 
