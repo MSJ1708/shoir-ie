@@ -34,6 +34,7 @@ from shoir_module_customization import (
     get_module_profile,
 )
 from shoir_safe_export import safe_csv
+from shoir_first_steps import SAMPLE_WARNING, is_sample
 from shoir_table_editor import keeping_editor
 
 try:
@@ -3455,6 +3456,8 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
         else:
             st.session_state[data_key] = _starter_data(module)
 
+    if is_sample(st.session_state[data_key]):
+        st.warning(SAMPLE_WARNING)
     df = keeping_editor(
         st.session_state[data_key],
         num_rows="dynamic",

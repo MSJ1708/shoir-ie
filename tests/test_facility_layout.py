@@ -413,3 +413,18 @@ def test_a_department_added_in_another_tab_during_the_import_is_not_deleted(tmp_
     with pytest.raises(ValueError, match="Nothing was imported"):
         facility._import_data(_site(), "tester", "site")
     assert {"D1", "D6", "N9"} <= set(facility._load_departments("tester", "site")["id"])
+
+
+def test_the_facility_import_says_how_commas_were_read(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    facility = _use_temporary_facility_database(tmp_path, monkeypatch)
+    monkeypatch.setattr(facility.st, "session_state", {})
+
+    def read(area, x):
+        rows = "".join(f'D{i},Hall {i},"{x}",0,"{area}"\n' for i in range(1, 6)) .encode()
+        return facility._file_to_frames(SimpleNamespace(name="s.csv", getvalue=lambda: b"ID,Name,X,Y,Area\n" + rows))
+
+    clear = read("1,250", "3")
+    assert any("'1,250' in Area is 1250" in note for frame in clear.values() for note in frame.attrs["notes"])
+    with pytest.raises(ValueError, match="can be read in two ways"):
+        facility._import_data(read("1,250", "1,5"), "tester", "site")

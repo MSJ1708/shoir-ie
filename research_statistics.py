@@ -13,7 +13,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
-from shoir_numbers import comma_notes, comma_styles, plain_numbers
+from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
 
 
 _HEADER_KEYWORDS = {
@@ -91,8 +91,10 @@ def normalize_column_names(columns: Iterable[object]) -> list[str]:
 def coerce_numeric_columns(df: pd.DataFrame, threshold: float = 0.85) -> pd.DataFrame:
     """Convert mostly-numeric object columns to numeric while preserving labels."""
     out = df.copy()
-    styles = comma_styles(df)
-    out.attrs["comma_notes"] = comma_notes(df, styles)
+    if not out.columns.is_unique:
+        out.columns = normalize_column_names(out.columns)
+    bare = out.map(lambda v: v.replace("%", "").strip() if isinstance(v, str) else v)
+    styles, blanked = comma_styles(bare), []
     for position, col in enumerate(out.columns):
         if pd.api.types.is_numeric_dtype(out[col]):
             continue
@@ -100,8 +102,9 @@ def coerce_numeric_columns(df: pd.DataFrame, threshold: float = 0.85) -> pd.Data
         nonblank = s.notna() & s.astype(str).str.strip().ne("")
         if nonblank.sum() == 0:
             continue
-        cleaned = plain_numbers(s.map(lambda v: v.replace("%", "").strip() if isinstance(v, str) else v), styles[position])
-        converted = pd.to_numeric(cleaned, errors="coerce")
+        if styles[position] == UNCLEAR:
+            continue
+        converted = pd.to_numeric(plain_numbers(bare.iloc[:, position], styles[position]), errors="coerce")
         ratio = converted[nonblank].notna().mean()
         if ratio >= threshold:
             # Keep percentages as proportions when every non-null value looks like a %.
@@ -110,6 +113,11 @@ def coerce_numeric_columns(df: pd.DataFrame, threshold: float = 0.85) -> pd.Data
             if percent_like:
                 converted = converted / 100.0
             out[col] = converted
+            lost = s[nonblank & converted.isna()]
+            if len(lost):
+                blanked.append(f"{col}: {len(lost)} entr{'y' if len(lost) == 1 else 'ies'} could not be read as numbers and were left blank: "
+                               + ", ".join(f"'{str(v)[:40]}'" for v in lost.head(5)) + ".")
+    out.attrs["comma_notes"] = comma_notes(bare, styles, out) + blanked
     return out
 
 

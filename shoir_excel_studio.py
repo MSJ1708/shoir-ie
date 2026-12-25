@@ -24,7 +24,7 @@ from itertools import islice
 
 from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
 from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, outlier_count as _potential_outlier_count, preview as series_preview
-from shoir_numbers import comma_notes, comma_styles, plain_numbers
+from shoir_numbers import LEFT_AS_TEXT, UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
 
@@ -261,7 +261,7 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
 
     type_counts: dict[str, int] = {}
     styles = comma_styles(out, [i for i, col in enumerate(out.columns) if _is_identifier(str(col), out.iloc[:, i])])
-    audit.extend({"Action": COMMAS_READ, "Details": note} for note in comma_notes(out, styles))
+    before = out.copy(deep=True)
     for position, col in enumerate(list(out.columns)):
         converted, inferred = _coerce_series(out[col], str(col), styles[position])
         lost = _values_not_read(out[col], converted)
@@ -269,6 +269,7 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
             audit.append({"Action": VALUES_NOT_READ, "Details": f"{col}: {lost}"})
         out[col] = converted
         type_counts[inferred] = type_counts.get(inferred, 0) + 1
+    audit.extend({"Action": COMMAS_READ, "Details": note} for note in comma_notes(before, styles, out))
     audit.append({
         "Action": "Infer data types",
         "Details": "; ".join(f"{k}: {v}" for k, v in sorted(type_counts.items())),
@@ -2079,6 +2080,8 @@ def _coerce_series(series: pd.Series, name: str, style: str | None = None) -> tu
     if _is_identifier(name, s):
         return s.astype("string"), "Identifier / text"
 
+    if style == UNCLEAR:
+        return s.astype("string"), "Text"
     bare = s.map(lambda v: re.sub(r"[$€£]", "", v).strip() if isinstance(v, str) else v)
     normal = plain_numbers(bare, style)
     percent_rate = float(nonblank.str.endswith("%").mean())
@@ -2330,7 +2333,7 @@ def _final_clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
     cleaned, audit = _enhanced_clean_dataframe(df)
     # Tight numeric inference after sentinel normalization: values such as
     # ["10", "-"] should become [10, NA] rather than remaining text.
-    unclear = [step["Details"] for step in audit if step.get("Action") == COMMAS_READ and "left as text" in step["Details"]]
+    unclear = [step["Details"] for step in audit if step.get("Action") == COMMAS_READ and LEFT_AS_TEXT in step["Details"]]
     for col in list(cleaned.columns):
         series = cleaned[col]
         if any(note.startswith(f"{col}: '") for note in unclear) or _is_identifier(str(col), series) or pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):

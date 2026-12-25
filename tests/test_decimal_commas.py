@@ -47,6 +47,11 @@ FILES = [
      {"Score": [1.5, 2.5, 3.5], "Revenue": [1250000, 13250, 9800]}),
     ({"Cost": ["1,250.50", "2,000", "3,100"], "Bins": ["12,500", "13,250", "14,125"]},
      {"Cost": [1250.5, 2000, 3100], "Bins": [12500, 13250, 14125]}),
+    # In W the comma says that 1.250 is 1250, in T the point is a decimal sign. W is not guessed.
+    ({"W": ["1.250", "2,5", "3.125", "4,5"], "T": ["20.5", "21.5", "22.5", "23.5"]},
+     {"W": ["1.250", "2,5", "3.125", "4,5"], "T": [20.5, 21.5, 22.5, 23.5]}),
+    # One odd entry in a column of decimal points: the column stays as it was, nothing is blanked.
+    ({"Rate": ["2.5"] * 19 + ["1,5"]}, {"Rate": ["2.5"] * 19 + ["1,5"]}),
 ]
 
 
@@ -86,6 +91,39 @@ def test_the_user_is_told_how_commas_were_read():
     assert "'1.250' can be read in two ways" in notes(FILES[1][0])
     assert "'1,250' in Units is 1250" in notes({"Units": ["1,250", "2,500", "3,125"]})
     assert notes({"Cost": ["1,250.50", "2,000.00", "3,100.75"]}) == ""  # It has one meaning only.
+
+
+@pytest.mark.parametrize("amounts", [["SAR 1,250", "SAR 2,500", "SAR 3,125"], ["(1,250)", "(2,500)", "3,125"], [10, 20, "1,250"]])
+def test_doubtful_amounts_with_a_currency_a_bracket_or_among_numbers_stay_text(amounts):
+    from shoir_160 import clean_dataset
+    table, audit = clean_dataset(pd.DataFrame({"Hours": ["1,5", "2,5", "3,5"], "Amount": pd.Series(amounts, dtype=object)}))
+    assert table["Hours"].tolist() == [1.5, 2.5, 3.5]
+    assert [str(v) for v in table["Amount"]] == [str(v) for v in amounts]
+    assert any("Amount" in step["rule"] and "two ways" in step["rule"] for step in audit if "rule" in step)
+
+
+def test_nothing_is_said_about_a_reading_that_did_not_happen():
+    from research_statistics import coerce_numeric_columns
+    from shoir_upgrade import clean_dataframe
+    table = pd.DataFrame({"Price": ["$1,5", "$2,5", "$3,5"]})
+    assert clean_dataframe(table)[0]["Price"].tolist() == ["$1,5", "$2,5", "$3,5"]
+    assert not any(step["function"] == "COMMAS" for step in clean_dataframe(table)[1])
+    assert coerce_numeric_columns(table).attrs["comma_notes"] == []
+
+
+def test_research_data_names_what_it_leaves_blank():
+    from research_statistics import coerce_numeric_columns
+    result = coerce_numeric_columns(pd.DataFrame({"Hours": ["1"] * 9 + ["about 7"]}))
+    assert pd.isna(result["Hours"].iloc[9])
+    assert any("'about 7'" in note for note in result.attrs["comma_notes"])
+
+
+def test_columns_with_the_same_name_are_read():
+    from research_statistics import coerce_numeric_columns
+    from shoir_upgrade import clean_dataframe
+    table = pd.DataFrame([["1,5", "7"], ["2,5", "8"]], columns=["Hours", "Hours"])
+    assert clean_dataframe(table)[0]["Hours (2)"].tolist() == [7, 8]
+    assert coerce_numeric_columns(table).iloc[:, 0].tolist() == [1.5, 2.5]
 
 
 def test_the_other_importers_tell_it_too():

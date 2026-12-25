@@ -464,7 +464,7 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
     raw = upload.getvalue()
     name = str(upload.name)
     try:
-        from shoir_excel_studio import VALUES_NOT_READ, process_uploaded_workbook
+        from shoir_excel_studio import COMMAS_READ, VALUES_NOT_READ, process_uploaded_workbook
     except ModuleNotFoundError as exc:
         # Fall back only when the optional processor module itself is absent.
         # A broken processor or missing transitive dependency must be visible.
@@ -478,6 +478,7 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
             for step in steps:
                 if step.get("Action") == VALUES_NOT_READ:
                     raise ValueError(f"{sheet}, {step['Details']} Correct the file and import it again.")
+        notes = {str(sheet): [step["Details"] for step in steps if step.get("Action") == COMMAS_READ] for sheet, steps in (result.get("audits") or {}).items()}
         sheets = result.get("cleaned_sheets") or result.get("raw_sheets") or {}
         frames = {
             str(k): v.copy(deep=True)
@@ -489,6 +490,8 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
                 f"The workbook processor returned no non-empty worksheets for {name!r}. "
                 "Check the file's sheets and headers, then try importing it again."
             )
+        for sheet, frame in frames.items():
+            frame.attrs["notes"] = notes.get(sheet, [])
         return frames
 
     lower = name.lower()
@@ -579,7 +582,11 @@ def _import_number(
             raise ValueError(f"{field} is required.")
         return float(default)
     try:
-        number = float(plain_number(value))
+        written = plain_number(value)
+    except ValueError as exc:
+        raise ValueError(f"{field}: {exc}") from exc
+    try:
+        number = float(written)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be a valid number; received {value!r}.") from exc
     if not math.isfinite(number):
@@ -1165,7 +1172,9 @@ def render_facility_layout(tier: str, username: str) -> None:
         this_file=None if upload is None else hashlib.sha256(upload.getvalue()).hexdigest()
         if upload is None: st.session_state.pop("facility_import_done",None)
         if imported and imported.get("file")==this_file:
-            if imported.get("place")==[owner,workspace]: st.success(imported["message"])
+            if imported.get("place")==[owner,workspace]:
+                st.success(imported["message"])
+                for note in imported.get("notes",[]): st.info(note)
             else: st.info("The selected file was imported in another workspace. To import it here too, remove it from the box and choose it again.")
         if upload is not None and not (imported and imported.get("file")==this_file):
             try:
@@ -1174,7 +1183,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                 dep_count,flow_count=_import_data(frames,owner,workspace)
                 replaced=" The sample site was replaced." if was_sample and not ({d["id"] for d in _default_departments()}<=set(_load_departments(owner,workspace)["id"]) and {f["flow_id"] for f in _default_flows()}<=set(_load_flows(owner,workspace)["flow_id"])) else ""
                 if dep_count or flow_count:
-                    st.session_state["facility_import_done"]={"file":this_file,"place":[owner,workspace],"message":f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace.{replaced} To import the same file again, remove it from the box first."}
+                    st.session_state["facility_import_done"]={"notes":[n for f in frames.values() for n in f.attrs.get("notes",[])],"file":this_file,"place":[owner,workspace],"message":f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace.{replaced} To import the same file again, remove it from the box first."}
                     st.rerun()
                 st.error("No recognizable department or flow table was found. Use Department columns ID, Name, X, Y, Area and flow columns From_ID, To_ID, Loads_Day, Distance_M, Relationship.")
             except Exception as exc:

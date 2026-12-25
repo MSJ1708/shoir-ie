@@ -52,29 +52,59 @@ def test_sample_data_is_labelled_and_is_not_a_step_done():
     assert len(table) == 16 and at.session_state["shoir_data_status"] == "DEMO"
     assert any("invented" in w.value for w in at.warning)
     assert any("To do" in m.value and "Import your own table" in m.value for m in at.markdown)
+    at.session_state["data_platform_latest_df"] = pd.DataFrame({"Line": ["mine"]})  # Uploaded in another tool meanwhile.
     at.button(key="first_steps_remove_sample").click().run()
     assert at.session_state["universal_active_dataset"].empty and not at.warning
+    assert at.session_state["data_platform_latest_df"]["Line"].tolist() == ["mine"], "only the sample goes"
 
 
-def test_sample_data_never_replaces_a_table_of_the_user():
+@pytest.mark.parametrize("place", ["universal_active_dataset", "excel_studio_visual_df", "data_platform_latest_df", "unified_data",
+                                   "industrial_workbook_current_df"])
+def test_sample_data_never_replaces_a_table_of_the_user(place):
     at = _page()
-    own = pd.DataFrame({"Hours": [1, 2]})
-    at.session_state["universal_active_dataset"], at.session_state["shoir_data_source"] = own, "mine.csv"
+    at.session_state[place] = pd.DataFrame({"Hours": [1, 2]})
     at.run()
     assert at.button(key="first_steps_sample").disabled
-    assert any("Done" in m.value and "Import your own table" in m.value for m in at.markdown)
+
+
+def test_a_copy_of_the_sample_in_a_module_keeps_its_label():
+    from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING
+    from shoir_module_parity import parity_keys
+
+    def page():
+        from shoir_first_steps import render_first_steps
+        from shoir_module_parity import render_universal_module_parity
+        render_first_steps([])
+        render_universal_module_parity("Quality Engineering & Reliability", phase="prepare")
+
+    at = AppTest.from_function(page, default_timeout=60).run()
+    at.button(key="first_steps_sample").click().run()
+    keys = parity_keys("Quality Engineering & Reliability")
+    changed = at.session_state[keys["data"]].copy()
+    changed.loc[0, "Stops"] = 99  # The user changes one cell. The copy then no longer follows the shared table.
+    at.session_state[keys["data"]] = changed
+    at.button(key="first_steps_remove_sample").click().run()
+    assert len(at.session_state[keys["data"]]) == 16
+    assert SAMPLE_SOURCE in at.session_state[keys["meta"]]["source"]
+    assert SAMPLE_WARNING in [w.value for w in at.warning]
+
+
+def test_demo_data_is_not_an_import_of_the_user():
+    from shoir_first_steps import steps_done
+    state = {"universal_active_dataset": pd.DataFrame({"Line": [1]}), "shoir_data_source": "Deterministic Venture Demo · seed 2026", "shoir_data_status": "DEMO"}
+    assert not steps_done(state)["Import your own table"]
+    assert steps_done({**state, "shoir_data_source": "mine.csv", "shoir_data_status": "IMPORTED"})["Import your own table"]
 
 
 def test_a_step_done_once_stays_done_and_the_box_goes_when_all_are_done():
     at = _page()
     at.session_state["universal_active_dataset"], at.session_state["shoir_data_source"] = pd.DataFrame({"Hours": [1]}), "mine.csv"
-    at.session_state["shoir_recent_modules"] = ["A", "B"]
     at.run()
-    assert at.expander[0].label == "First steps: 2 of 3 done"
+    assert at.expander[0].label == "First steps: 1 of 2 done"
     at.session_state["universal_active_dataset"] = pd.DataFrame()
     at.run()
-    assert at.expander[0].label == "First steps: 2 of 3 done"
-    at.session_state["_workspace_save_status"] = {"state": "saved", "last_saved_at": "2026-01-05T10:00:00+00:00"}
+    assert at.expander[0].label == "First steps: 1 of 2 done"
+    at.session_state["shoir_recent_modules"] = ["A", "B"]
     at.run()
     assert not at.expander
 

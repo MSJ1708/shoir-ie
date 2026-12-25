@@ -30,7 +30,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from shoir_numbers import comma_notes, comma_styles, plain_numbers
+from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_enterprise_layer import redact_connector_endpoint
 from shoir_records import connect_records
@@ -458,19 +458,23 @@ def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.Data
         if remove_repeats: out=out[~repeated].reset_index(drop=True)
         audit.append({"action":"Remove exact duplicates" if remove_repeats else "Repeated rows kept","changed":int(repeated.sum()) if remove_repeats else 0,"rule":f"{int(repeated.sum())} row(s) repeat an earlier row exactly"})
     codes=[i for i in range(out.shape[1]) if out.iloc[:,i].astype("string").str.strip().str.fullmatch(r"0\d+").fillna(False).any()]
-    styles=comma_styles(out,codes)
-    audit.extend({"action":"Commas in numbers","changed":0,"rule":note} for note in comma_notes(out,styles))
+    # Currency signs and accounting negatives are taken off before the numbers are looked at.
+    bare=out.copy(deep=True); bare.columns=range(out.shape[1])
+    for i in bare.columns:
+        if i in codes or pd.api.types.is_numeric_dtype(bare[i]): continue
+        entries=[v.strip() for v in bare[i] if isinstance(v,str) and v.strip()]
+        drop=r"[$€£﷼]|SAR|USD|EUR|GBP|AED"+("|%" if entries and all(v.endswith("%") for v in entries) else "")  # Among plain numbers, 45% could be 45 or 0.45.
+        bare[i]=bare[i].map(lambda v,drop=drop: re.sub(r"^\(\s*(.*?)\s*\)$",r"-\1",re.sub(drop,"",v).strip()) if isinstance(v,str) else v)
+    bare.columns=out.columns
+    styles=comma_styles(bare,codes)
     for position,col in enumerate(list(out.columns)):
         if out[col].dtype==object or str(out[col].dtype).startswith("string"):
             text=out[col].astype("string").str.strip(); filled=text.fillna("")!=""
             if not filled.any(): continue
             # Conservative numeric coercion: separators, currency signs and
             # accounting negatives are accepted, identifiers are left alone.
-            if position in codes: continue  # Codes such as 001 lose their zeros as numbers.
-            drop=r"[$€£﷼]|SAR|USD|EUR|GBP|AED"+("|%" if text[filled].str.endswith("%").all() else "")  # Among plain numbers, 45% could be 45 or 0.45.
-            bare=out[col].map(lambda v: re.sub(drop,"",v).strip() if isinstance(v,str) else v)
-            bare=bare.map(lambda v: re.sub(r"^\(\s*(.*?)\s*\)$",r"-\1",v) if isinstance(v,str) else v)
-            normalized=plain_numbers(bare,styles[position])
+            if position in codes or styles[position]==UNCLEAR: continue  # Codes such as 001 lose their zeros as numbers.
+            normalized=plain_numbers(bare.iloc[:,position],styles[position])
             converted=pd.to_numeric(normalized,errors="coerce")
             looks_numeric=bool(re.search(r"\d", text[filled].iloc[0]))
             if float(converted[filled].notna().mean()) >= 0.98 and looks_numeric:
@@ -478,6 +482,7 @@ def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.Data
                 audit.append({"action":f"Parse numeric values in {col}","changed":int(converted.notna().sum()),"rule":"safe numeric normalization"})
                 lost=text[filled & converted.isna()]
                 if len(lost): audit.append({"action":f"Values left blank in {col}","changed":len(lost),"rule":"could not be read as numbers: "+", ".join(f"'{v[:40]}' in data row {k+1}" for k,v in lost.head(5).items())})
+    audit.extend({"action":"Commas in numbers","changed":0,"rule":note} for note in comma_notes(bare,styles,out))
     return out,audit
 
 def dataset_contract(df: pd.DataFrame, name: str, required_fields: Sequence[str]=()) -> dict[str,Any]:

@@ -52,6 +52,7 @@ from industrial_experience import (
 )
 from shoir_lineage import activate_dataset, release, table_fingerprint
 from shoir_safe_export import safe_csv
+from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING, is_sample, shared_table_source
 from shoir_table_editor import has_typed_changes, keeping_editor
 
 LARGE_TABLE_ROWS = 50_000
@@ -346,9 +347,9 @@ def _newer_source(module: str, keys: dict[str, str]) -> tuple[pd.DataFrame, str,
     source = str(meta.get("source", "")) if isinstance(meta, dict) else ""
     if not isinstance(data, pd.DataFrame) or data.empty or not isinstance(original, pd.DataFrame):
         return None
-    if source == _FROM_HUB:
+    if source.startswith(_FROM_HUB):
         source_key, now = "universal_active_dataset", _hub_table()
-        name, sheet = _FROM_HUB, str(st.session_state.get("shoir_active_workbook_sheet", ""))
+        name, sheet = shared_table_source(st.session_state, _FROM_HUB), str(st.session_state.get("shoir_active_workbook_sheet", ""))
     elif source.startswith(_FROM_MODULE):
         source_key, found = source.removeprefix(_FROM_MODULE), _module_table(module)
         now = found[1] if found else None
@@ -371,7 +372,7 @@ def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
     # rather than presenting a disconnected empty state or requiring another upload.
     shared = _hub_table()
     if shared is not None:
-        _store_copy(keys, shared, _FROM_HUB, str(st.session_state.get("shoir_active_workbook_sheet", "")))
+        _store_copy(keys, shared, shared_table_source(st.session_state, _FROM_HUB), str(st.session_state.get("shoir_active_workbook_sheet", "")))
         return
     found = _module_table(module)
     if found:
@@ -714,6 +715,8 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
     source = meta.get("source", "No source recorded") if isinstance(meta, dict) else "No source recorded"
     sheet = meta.get("source_sheet", "") if isinstance(meta, dict) else ""
     st.caption(f"Source: {source}{(' · ' + sheet) if sheet else ''} · Changes are captured by the workspace autosave.")
+    if SAMPLE_SOURCE in str(source) or is_sample(df):
+        st.warning(SAMPLE_WARNING)
 
 
 def _render_results(module: str, keys: dict[str, str]) -> None:

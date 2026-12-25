@@ -7,6 +7,7 @@ A column is read by its own entries. The rest of the file can only make it doubt
 from __future__ import annotations
 
 from collections.abc import Collection
+from numbers import Number
 
 import pandas as pd
 
@@ -22,6 +23,7 @@ _WHOLE = _SIGN + r"\d+"
 DECIMAL, THOUSANDS, UNCLEAR, PLAIN = "decimal", "thousands", "unclear", "plain"
 _ASSUMED = "thousands, as nothing speaks against it"
 _POINTS = "points that could group"
+LEFT_AS_TEXT = "can be read in two ways in this file, so the column was left as text."
 _MOSTLY = 0.85  # From this share of numbers on, a column counts as a column of numbers.
 
 
@@ -51,17 +53,23 @@ def _own_style(text: pd.Series) -> tuple[str, bool]:
     return (_POINTS if _fits(text, _EITHER_POINT).any() else PLAIN), False
 
 
-def _is_numbers(text: pd.Series) -> bool:
-    given = text.dropna()
-    known = [_fits(given, p) for p in (_GROUPED, _DECIMAL_COMMA, _DECIMAL_POINT, _POINT_GROUPED, _WHOLE)]
-    return bool(len(given)) and float(pd.concat(known, axis=1).any(axis=1).mean()) >= _MOSTLY
+def _is_numbers(values: pd.Series, text: pd.Series) -> bool:
+    """Whether nearly all entries are numbers, as text or as numbers of the sheet."""
+    given = values.notna() & ~values.map(lambda v: isinstance(v, str) and not v.strip()).astype(bool)
+    known = pd.concat([_fits(text, p) for p in (_GROUPED, _DECIMAL_COMMA, _DECIMAL_POINT, _POINT_GROUPED, _WHOLE)], axis=1).any(axis=1)
+    native = values.map(lambda v: isinstance(v, Number) and not isinstance(v, bool)).astype(bool)
+    return bool(given.any()) and float((known | native)[given].mean()) >= _MOSTLY
 
 
 def comma_styles(table: pd.DataFrame, skip: Collection[int] = ()) -> list[str]:
-    """How each column of a file is to be read, by position. Pass the positions of codes and names as ``skip``."""
-    texts = {i: _texts(table.iloc[:, i]) for i in range(table.shape[1]) if i not in skip}
+    """How each column of a file is to be read, by position. Pass the positions of codes and names as ``skip``.
+
+    Give the entries as they will be converted: "SAR 1,250" is no number yet and would not be seen.
+    """
+    columns = {i: table.iloc[:, i].reset_index(drop=True) for i in range(table.shape[1]) if i not in skip}
+    texts = {i: _texts(values) for i, values in columns.items()}
     own = {i: _own_style(text) for i, text in texts.items()}
-    numbers = {i for i, text in texts.items() if own[i] != (PLAIN, False) and _is_numbers(text)}
+    numbers = {i for i, text in texts.items() if own[i] != (PLAIN, False) and _is_numbers(columns[i], text)}
     decimal_commas = any(own[i][0] == DECIMAL for i in numbers)
     decimal_points = any(own[i][1] for i in numbers)
     found = []
@@ -69,6 +77,8 @@ def comma_styles(table: pd.DataFrame, skip: Collection[int] = ()) -> list[str]:
         style = own.get(i, (PLAIN, False))[0]
         if decimal_commas and (style == _ASSUMED or (style == _POINTS and not decimal_points)):
             style = UNCLEAR
+        elif style == DECIMAL and decimal_points and _fits(texts[i], _EITHER_POINT).any():
+            style = UNCLEAR  # 1.250 beside 2,5 groups thousands, but another column shows that points are decimal signs.
         found.append(PLAIN if style == _POINTS else style)
     return found
 
@@ -89,34 +99,40 @@ def plain_numbers(values: pd.Series, style: str | None = None) -> pd.Series:
     return everything.mask(_fits(text, _GROUPED), text.str.replace(",", "", regex=False))
 
 
-def comma_notes(table: pd.DataFrame, styles: list[str]) -> list[str]:
-    """What the user must know about how the numbers of a file were read."""
+def comma_notes(table: pd.DataFrame, styles: list[str], result: pd.DataFrame | None = None) -> list[str]:
+    """What the user must know about how the numbers of a file were read.
+
+    With ``result``, the table after conversion, nothing is said about a column that did not become numbers.
+    """
     notes, assumed = [], []
     for i, style in enumerate(styles):
-        if style not in (DECIMAL, UNCLEAR, _ASSUMED):
+        values = table.iloc[:, i].reset_index(drop=True)
+        text = _texts(values)
+        if style not in (DECIMAL, UNCLEAR, _ASSUMED) or not _is_numbers(values, text):
             continue
-        text = _texts(table.iloc[:, i])
-        if not _is_numbers(text):
+        if style != UNCLEAR and result is not None and not pd.api.types.is_numeric_dtype(result.iloc[:, i]):
             continue
-        marked = text[text.str.contains(",", regex=False).fillna(False).astype(bool)]
-        example = str((marked if len(marked) else text[_fits(text, _POINT_GROUPED)]).iloc[0])[:40]
         name = str(table.columns[i])
+        marked = text[text.str.contains(",", regex=False).fillna(False).astype(bool)]
+        grouped = text[_fits(text, _POINT_GROUPED)]
         if style == UNCLEAR:
-            notes.append(f"{name}: '{example}' can be read in two ways in this file, so the column was left as text. "
+            example = str((marked if len(marked) else grouped).iloc[0])[:40]
+            notes.append(f"{name}: '{example}' {LEFT_AS_TEXT} "
                          "Write its numbers without thousands separators and with a decimal point, and import the file again.")
+            continue
+        examples = [str(v)[:40] for v in [*marked.head(1), *(grouped.head(1) if style == DECIMAL else [])]]
+        read = " and ".join(f"'{v}' is {float(plain_numbers(pd.Series([v]), style).iloc[0]):.12g}" for v in examples)
+        if style == DECIMAL:
+            notes.append(f"{name}: the comma was read as a decimal sign: {read}.")
         else:
-            value = float(plain_numbers(pd.Series([example]), style).iloc[0])
-            if style == DECIMAL:
-                notes.append(f"{name}: the comma was read as a decimal sign: '{example}' is {value:.12g}.")
-            else:
-                assumed.append(f"'{example}' in {name} is {value:.12g}")
+            assumed.append(read.replace(" is ", f" in {name} is ", 1))
     if assumed:
-        notes.append("Commas were read as thousands separators: " + ", ".join(assumed[:3]) + (f" and {len(assumed) - 3} more columns" if len(assumed) > 3 else "") + ".")
+        notes.append("Commas were read as thousands separators: " + ", ".join(assumed[:3]) + (f" and in {len(assumed) - 3} more columns" if len(assumed) > 3 else "") + ".")
     return notes
 
 
 def plain_number(value: object) -> str:
-    """One number on its own as text. 1,250 alone can be two numbers, so it is not read."""
-    if isinstance(value, str) and _fits(pd.Series([value.strip()], dtype="string"), _EITHER_COMMA).any():
-        raise ValueError(f"{value.strip()!r} can be read in two ways. Write it without a comma.")
+    """One number on its own as text. 1,250 or 1.250 alone can be two numbers, so it is not read."""
+    if isinstance(value, str) and _fits(pd.Series([value.strip()], dtype="string"), f"{_EITHER_COMMA}|{_EITHER_POINT}").any():
+        raise ValueError(f"{value.strip()!r} can be read in two ways. Write the number without a separator for thousands and with a decimal point.")
     return str(plain_numbers(pd.Series([value if isinstance(value, str) else str(value)])).iloc[0])

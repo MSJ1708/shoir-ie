@@ -12,7 +12,7 @@ import pandas as pd
 import numpy as np
 
 from shoir_safe_export import chart_text, excel_writer
-from shoir_numbers import comma_notes, comma_styles, plain_numbers
+from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_search import method_note, recommend
 from shoir_tier_capabilities import MODULE_REQUIREMENTS
@@ -157,7 +157,9 @@ def excel_value(df: pd.DataFrame, columns: Optional[Sequence[str]]=None) -> pd.D
     styles=_comma_styles(out)
     for c in cols:
         if c not in out.columns or _looks_like_identifier(c,out[c]): continue
-        numeric=pd.to_numeric(plain_numbers(out[c],styles[list(out.columns).index(c)]),errors="coerce")
+        style=styles[list(out.columns).index(c)]
+        if style==UNCLEAR: continue
+        numeric=pd.to_numeric(plain_numbers(out[c],style),errors="coerce")
         nonblank=out[c].notna() & (out[c].astype("string").str.strip()!="").fillna(False)
         if int(nonblank.sum()) and bool(numeric[nonblank].notna().all()):
             out[c]=numeric
@@ -175,6 +177,10 @@ def auto_clean_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame,list]:
     out=df.copy(deep=True); audit=[]
     old_cols=list(out.columns); out.columns=[str(c).strip() for c in out.columns]
     if old_cols != list(out.columns): audit.append({"function":"CLEAN","details":"Normalized column names"})
+    if not out.columns.is_unique:
+        seen={}; names=[]
+        for c in out.columns: seen[c]=seen.get(c,0)+1; names.append(c if seen[c]==1 else f"{c} ({seen[c]})")
+        out.columns=names; audit.append({"function":"CLEAN","details":"Numbered columns that had the same name"})
     before=out.copy(deep=True)
     out=excel_clean(out); out=excel_trim(out)
     if not out.equals(before): audit.append({"function":"CLEAN/TRIM","details":"Removed control characters and normalized whitespace"})
@@ -184,7 +190,7 @@ def auto_clean_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame,list]:
     repeated=int(duplicated_rows(out).sum())
     if repeated: audit.append({"function":"REPEATED ROWS","details":f"{repeated} row(s) repeat an earlier row exactly and were kept"})
     before_cols=out.copy(deep=True); out=excel_value(out)
-    for note in comma_notes(before_cols,_comma_styles(before_cols)): audit.append({"function":"COMMAS","details":note})
+    for note in comma_notes(before_cols,_comma_styles(before_cols),out): audit.append({"function":"COMMAS","details":note})
     if not out.equals(before_cols): audit.append({"function":"VALUE","details":"Converted consistently numeric text columns"})
     return out,audit
 

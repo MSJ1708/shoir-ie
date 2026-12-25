@@ -28,6 +28,7 @@ import streamlit as st
 from industrial_experience import ensure_experience_db
 from shoir_value_evidence import render_value_evidence_engine
 from shoir_safe_export import safe_csv
+from shoir_first_steps import steps_done
 
 DB_PATH = "enterprise_full_workspace.db"
 PILOT_STAGES = ["Discovery", "Baseline", "Pilot Setup", "Deployment", "Measurement", "Customer Feedback", "Decision"]
@@ -1119,8 +1120,7 @@ def _render_readiness(owner:str)->None:
     evidence=_query("SELECT * FROM venture_evidence WHERE owner=? ORDER BY created_at DESC",(owner,))
     artifacts=_artifact_df(owner)
     pricing=_query("SELECT * FROM venture_business_model WHERE owner=?",(owner,))
-    active_df=st.session_state.get("universal_active_dataset")
-    data_ready=isinstance(active_df,pd.DataFrame) and not active_df.empty
+    data_ready=steps_done(st.session_state)["Import your own table"]
     customer_problem=not customers.empty and customers["problem_statement"].fillna("").astype(str).str.strip().ne("").any()
     customer_interview=not customers.empty and customers["interview_notes"].fillna("").astype(str).str.strip().ne("").any()
     icp=not customers.empty and customers["target_customer"].fillna("").astype(str).str.strip().ne("") .any()
