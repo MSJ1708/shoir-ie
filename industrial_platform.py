@@ -22,6 +22,7 @@ from scipy import stats
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from shoir_table_checks import duplicated_rows
+from shoir_app_calculations import oee_from_rates
 from shoir_lineage import activate_dataset
 from shoir_records import connect_records, connect_shared
 from industrial_experience import (
@@ -377,7 +378,7 @@ def calculate_oee(availability: float, performance: float, quality: float) -> di
     """OEE from three percentages. Performance above 100% is kept: it means the ideal cycle time is too slow."""
     a,p,q=float(availability),float(performance),float(quality)
     if not (0<=a<=100 and 0<=q<=100 and p>=0 and math.isfinite(p)): raise ValueError("Availability and quality must be from 0 to 100%, and performance zero or more.")
-    return {"Availability %":a,"Performance %":p,"Quality %":q,"OEE %":a*p*q/10000}
+    return {"Availability %":a,"Performance %":p,"Quality %":q,"OEE %":oee_from_rates(a,p,q)}
 
 def oee_from_events(events: pd.DataFrame) -> dict:
     """OEE over several production runs, each with its own ideal cycle time."""

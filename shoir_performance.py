@@ -14,7 +14,7 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 import streamlit as st
-from shoir_table_checks import duplicated_rows
+from shoir_table_checks import table_quality
 
 # These are deliberately conservative browser/rendering budgets rather than
 # data-loss limits. The source DataFrame is never modified or truncated.
@@ -166,22 +166,17 @@ def quick_readiness(df: pd.DataFrame, sample_rows: int = 5000) -> dict[str, Any]
     if not isinstance(df, pd.DataFrame):
         return {"rows": 0, "columns": 0, "missing_cells": 0, "duplicate_rows": 0, "score": 0.0, "ready": False, "approximate": True}
     sample = sample_preview(df, sample_rows)
-    rows, cols = df.shape
-    missing = int(sample.isna().sum().sum()) if not sample.empty else 0
-    duplicate_rows = int(duplicated_rows(sample).sum()) if not sample.empty else 0
-    cells = max(1, len(sample) * max(1, cols))
-    sample_missing_pct = missing / cells * 100.0
-    sample_duplicate_pct = duplicate_rows / max(1, len(sample)) * 100.0
-    score = max(0.0, min(100.0, 100.0 - min(25.0, sample_missing_pct) - min(25.0, sample_duplicate_pct)))
+    quality = table_quality(sample)
     return {
-        "rows": int(rows),
-        "columns": int(cols),
-        "missing_cells": missing,
-        "duplicate_rows": duplicate_rows,
-        "score": round(score, 1),
-        "ready": bool(rows > 0 and score >= 85.0),
-        "approximate": bool(len(sample) < rows),
-        "sample_rows": int(len(sample)),
+        "rows": len(df),
+        "columns": quality["columns"],
+        "missing_cells": quality["missing_cells"],
+        "duplicate_rows": quality["duplicate_rows"],
+        "duplicate_columns": quality["duplicate_columns"],
+        "score": round(quality["score"], 1),
+        "ready": quality["duplicate_columns"] == 0 and quality["score"] >= 85.0,
+        "approximate": len(sample) < len(df),
+        "sample_rows": len(sample),
     }
 
 

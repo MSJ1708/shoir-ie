@@ -458,7 +458,7 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
                 conn.execute("INSERT INTO unified_dataset_runs(study_id,source_name,rows,columns,quality,readiness_json,created_at) VALUES(?,?,?,?,?,?,?)", (st.session_state["unified_study_id"], st.session_state.get("unified_source", "session"), len(data), len(data.columns), ready["score"], json.dumps(ready, default=str), _now()))
                 conn.commit()
         d1, d2, d3 = st.columns(3)
-        d1.metric("Readiness score", f'{ready["score"]:.1f}%')
+        d1.metric("Data checks passed", f'{ready["passed"]} of {ready["total"]}')
         d2.metric("Checks passed", f'{ready["passed"]}/{ready["total"]}')
         d3.metric("Rows", f'{len(data):,}')
         checks_df = pd.DataFrame(ready["checks"])
@@ -696,7 +696,7 @@ def render_global_product_dock(module: str, tier: str, username: str) -> None:
                 data = st.session_state.get("unified_data", _starter_for_module(module))
                 ready = assess_data_readiness(data)
                 st.session_state["unified_readiness_score"] = ready["score"]
-                st.metric("Data readiness", f'{ready["score"]:.1f}%')
+                st.metric("Data checks passed", f'{ready["passed"]} of {ready["total"]}')
                 tbl = pd.DataFrame(ready["checks"])
                 tbl["Status"] = tbl["status"].map(lambda x: "✓ PASS" if x else "⚠ REVIEW")
                 st.dataframe(tbl[["name","Status","detail"]].rename(columns={"name":"Check","detail":"Details"}), use_container_width=True, hide_index=True)

@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 from shoir_table_checks import duplicated_rows
+from shoir_app_calculations import oee_from_rates
 from shoir_records import connect_records
 from shoir_safe_export import excel_writer, safe_csv
 from shoir_table_editor import keeping_editor
@@ -204,9 +205,9 @@ def oee_fraction(availability: float, performance: float, quality: float) -> flo
     as a fraction up to 2 (200%). Zero reads the same either way.
     """
     if availability <= 1 and quality <= 1 and performance <= 2 and min(availability, performance, quality) >= 0:
-        return availability * performance * quality
+        return oee_from_rates(availability * 100, performance * 100, quality * 100) / 100
     if all(v == 0 or 1 < v <= 100 for v in (availability, quality)) and (performance == 0 or performance > 2):
-        return availability * performance * quality / 1_000_000.0
+        return oee_from_rates(availability, performance, quality) / 100
     raise ValueError("OEE needs all three values as fractions (0.90) or all three as percentages (90). Availability and quality cannot exceed 100%.")
 
 

@@ -27,3 +27,14 @@ def test_every_engine_gives_the_oee_of_the_worked_example():
     shift = pd.DataFrame([{"PlannedMin": PLANNED, "DowntimeMin": DOWN, "IdealCycleSec": 1.0, "TotalCount": TOTAL, "GoodCount": GOOD}])
     assert oee_from_events(shift)["OEE %"] == pytest.approx(OEE * 100)
     assert from_counts(PLANNED, DOWN, 1 / 60, TOTAL, GOOD, time_unit="min")["oee_pct"] == pytest.approx(OEE * 100)
+
+
+def test_performance_above_100_percent_is_kept_by_every_engine():
+    # A line that ran faster than its ideal cycle: 0.90 x 1.10 x 0.95 = 0.9405. One screen used to refuse it.
+    assert calc.oee_from_rates(90, 110, 95) == pytest.approx(94.05)
+    assert from_percentages(90, 110, 95)["OEE %"] == pytest.approx(94.05)
+    assert oee_fraction(0.90, 1.10, 0.95) == pytest.approx(0.9405) and oee_fraction(90, 110, 95) == pytest.approx(0.9405)
+    for engine in (calc.oee_from_rates, from_percentages):
+        for wrong in ((90, -1, 95), (101, 90, 95), (90, 90, 101), (90, float("inf"), 95), (float("nan"), 90, 95)):
+            with pytest.raises(ValueError):
+                engine(*wrong)

@@ -52,6 +52,7 @@ from industrial_experience import ensure_experience_db, feature_stats, load_rese
 from research_experiment_engine import apply_evidence_conflict
 from industrial_excellence_hub import render_platform_excellence_hub
 from workspace_persistence import ensure_workspace_state_db, save_user_workspace
+from shoir_data_export import render_data_export
 from workspace_recovery import (
     StatusRibbon,
     render_earlier_versions,
@@ -414,7 +415,6 @@ if st.session_state.get("authenticated"):
     except Exception:
         pass
 
-os.makedirs("payment_proofs", exist_ok=True)
 
 # =====================================================================
 # SQLITE ENTERPRISE DATABASE SETUP & AUTO-MIGRATION
@@ -1857,11 +1857,14 @@ if not st.session_state.get("current_user"):
                                 st.warning(str(exc))
                                 st.stop()
 
-                            os.makedirs("payment_proofs", exist_ok=True)
-                            _registration_upload_name = os.path.basename(str(uploaded_screenshot.name or "payment-proof.png"))
-                            file_path = os.path.join("payment_proofs", f"{reg_name}_{_registration_upload_name}")
-                            with open(file_path, "wb") as f:
-                                f.write(uploaded_screenshot.getbuffer())
+                            # With the account service the receipt goes to its private storage. A second copy on this server would
+                            # keep payment papers that nobody reads or deletes.
+                            if not _durable_accounts_ready:
+                                os.makedirs("payment_proofs", exist_ok=True)
+                                _registration_upload_name = os.path.basename(str(uploaded_screenshot.name or "payment-proof.png"))
+                                file_path = os.path.join("payment_proofs", f"{reg_name}_{_registration_upload_name}")
+                                with open(file_path, "wb") as f:
+                                    f.write(uploaded_screenshot.getbuffer())
 
                         if reg_pass and (len(reg_pass) < 8 or len(reg_pass) > 128):
                             st.warning("Password must be between 8 and 128 characters.")
@@ -8127,6 +8130,7 @@ if current_view == "Edit Account":
                 ))
 
     render_earlier_versions()
+    render_data_export()
 
 elif current_view == "Become an affiliate":
     st.header("🤝 Referral Program — Beta")

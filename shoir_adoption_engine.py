@@ -731,7 +731,7 @@ def action_center_snapshot(
     if readiness is not None:
         try:
             if float(readiness) < 100:
-                rows.append({"Priority": "Review", "Type": "Data", "Item": f"Data readiness is {float(readiness):.1f}%; review failed checks before decision use.", "Source": "Unified Study Center"})
+                rows.append({"Priority": "Review", "Type": "Data", "Item": f"{float(readiness):.0f}% of the data checks passed. Look at the failed ones before you use the data for a decision.", "Source": "Unified Study Center"})
         except (TypeError, ValueError):
             pass
 

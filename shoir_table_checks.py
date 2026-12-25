@@ -26,3 +26,21 @@ def different_values(values: pd.Series, dropna: bool = True) -> int:
         return int(values.nunique(dropna=dropna))
     except TypeError:
         return int(values.map(repr, na_action="ignore").nunique(dropna=dropna))
+
+
+def table_quality(frame: pd.DataFrame) -> dict[str, float | int]:
+    """How complete a table is. Every readiness figure in the app comes from here, so two screens cannot disagree.
+
+    ``score`` is the share of cells that are filled times the share of rows that do not repeat an earlier one, as a
+    percentage. It says nothing about whether the values are right.
+    """
+    rows, columns = frame.shape
+    missing = int(frame.isna().to_numpy().sum())
+    repeated = int(duplicated_rows(frame).sum()) if rows and columns else 0
+    filled = 1 - missing / (rows * columns) if rows and columns else 0.0
+    return {
+        "rows": rows, "columns": columns, "missing_cells": missing, "duplicate_rows": repeated,
+        "duplicate_columns": int(frame.columns.duplicated().sum()),
+        "missing_pct": (1 - filled) * 100, "duplicate_pct": repeated / rows * 100 if rows else 0.0,
+        "score": 100 * filled * (1 - repeated / rows) if rows else 0.0,
+    }

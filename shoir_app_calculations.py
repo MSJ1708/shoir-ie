@@ -52,9 +52,14 @@ def _whole(value: Any, field: str, low: int, high: int) -> int:
 # ----------------------------------------------------------------------------- lean and quality
 
 def oee_from_rates(availability_pct: float, performance_pct: float, quality_pct: float) -> float:
-    """OEE in percent from the three rates in percent."""
+    """OEE in percent from the three rates in percent. Every other OEE function that starts from rates uses this one.
+
+    Performance above 100% is kept: it means that the ideal cycle time is set too slow.
+    """
     availability = _percent(availability_pct, "Availability")
-    performance = _percent(performance_pct, "Performance")
+    performance = _finite_number(performance_pct, "Performance")
+    if performance < 0:
+        raise ValueError("Performance must be zero or more.")
     quality = _percent(quality_pct, "Quality")
     return availability * performance * quality / 10_000.0
 

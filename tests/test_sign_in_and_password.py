@@ -242,3 +242,9 @@ def test_the_support_address_is_the_only_mailbox_in_the_public_source():
     for path in [*ROOT.glob("*.py"), *ROOT.glob("pages/*.py"), *ROOT.glob("scripts/*.py"), *ROOT.glob("supabase/**/*.*")]:
         found = set(re.findall(r"[\w.+-]+@(?:gmail|outlook|hotmail|yahoo|icloud)\.com", path.read_text(encoding="utf-8")))
         assert found <= {support}, path.name
+
+
+def test_no_folder_for_payment_receipts_is_made_on_the_server(edge, tmp_path):
+    """The account service stores receipts privately. Copies on the app server had no reader and were never deleted."""
+    open_app()
+    assert not (tmp_path / "payment_proofs").exists()

@@ -48,3 +48,24 @@ def test_inspector_shows_its_warnings(frame):
     at.run()
     assert not at.exception
     assert at.warning and at.markdown[-1].value == "reached the end"
+
+
+def test_every_readiness_figure_is_the_same_for_the_same_table():
+    """Three screens gave 81.9, 62.5 and 62.5 for this table, with weights that nothing explained."""
+    table = pd.DataFrame({"Asset": ["A1", "A1", "A2", "A3"], "Qty": [10, 10, None, 20]})
+    # 7 of 8 cells are filled and 3 of 4 rows do not repeat: 7/8 x 3/4 = 65.625%.
+    scores = {
+        (module, name): getattr(__import__(module), name)(table)["score"]
+        for module, name in (("shoir_application_shell", "data_readiness"), ("shoir_universal_engine", "data_readiness"), ("shoir_performance", "quick_readiness"))
+    }
+    assert all(abs(score - 65.625) <= 0.05 for score in scores.values()), scores
+    for empty in (pd.DataFrame(), pd.DataFrame(columns=["a"]), pd.DataFrame(index=[0, 1])):
+        assert {round(getattr(__import__(module), name)(empty)["score"], 1) for module, name in scores} == {0.0}
+
+
+def test_a_large_table_with_a_repeated_column_name_is_not_ready():
+    table = pd.DataFrame([[i, i] for i in range(10)], columns=["a", "a"])
+    from shoir_performance import quick_readiness
+    from shoir_universal_engine import data_readiness
+
+    assert quick_readiness(table)["ready"] is False and data_readiness(table)["ready"] is False

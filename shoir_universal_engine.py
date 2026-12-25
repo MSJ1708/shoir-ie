@@ -20,7 +20,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
-from shoir_table_checks import duplicated_rows
+from shoir_table_checks import table_quality
 from shoir_tier_capabilities import tier_allows
 
 from shoir_performance import as_frame as _perf_as_frame, quick_readiness, sample_for_plot
@@ -99,29 +99,11 @@ def module_tables(module: str, preferred_key: str | None = None) -> list[tuple[s
 def data_readiness(df: pd.DataFrame) -> dict[str, Any]:
     if not isinstance(df, pd.DataFrame):
         df = _safe_frame(df)
-    rows, cols = df.shape
-    missing = int(df.isna().sum().sum()) if not df.empty else 0
-    duplicate_rows = int(duplicated_rows(df).sum()) if not df.empty else 0
-    duplicate_columns = int(df.columns.duplicated().sum())
-    non_empty = max(1, rows * max(1, cols))
-    score = max(
-        0.0,
-        min(
-            100.0,
-            100.0
-            - min(25.0, missing / non_empty * 100.0)
-            - min(25.0, duplicate_rows / max(1, rows) * 100.0)
-            - min(25.0, duplicate_columns * 5.0),
-        ),
-    )
+    quality = table_quality(df)
     return {
-        "rows": int(rows),
-        "columns": int(cols),
-        "missing_cells": missing,
-        "duplicate_rows": duplicate_rows,
-        "duplicate_columns": duplicate_columns,
-        "score": round(score, 1),
-        "ready": bool(rows > 0 and duplicate_columns == 0 and score >= 85.0),
+        **{name: quality[name] for name in ("rows", "columns", "missing_cells", "duplicate_rows", "duplicate_columns")},
+        "score": round(quality["score"], 1),
+        "ready": quality["duplicate_columns"] == 0 and quality["score"] >= 85.0,
     }
 
 def guaranteed_figure(df: pd.DataFrame, title: str = "Universal Engineering View") -> go.Figure | None:

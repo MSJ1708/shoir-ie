@@ -20,7 +20,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 from shoir_safe_export import safe_csv
-from shoir_table_checks import duplicated_rows
+from shoir_table_checks import table_quality
 from shoir_lineage import NOT_RECORDED, activate_dataset
 from shoir_records import connect_records
 from shoir_search import find_modules, method_note
@@ -277,20 +277,15 @@ def data_readiness(df: pd.DataFrame) -> dict[str, Any]:
             "missing_pct": 100.0, "duplicate_pct": 0.0,
             "warnings": ["No active engineering dataset is available."],
         }
-    rows = len(df)
-    cols = len(df.columns)
-    missing_pct = float(df.isna().mean().mean() * 100.0) if cols else 100.0
-    duplicate_pct = float(duplicated_rows(df).mean() * 100.0) if rows else 0.0
-    score = max(0.0, min(100.0, 100.0 - (missing_pct * 0.55) - (duplicate_pct * 0.45)))
+    quality = table_quality(df)
+    missing_pct, duplicate_pct = quality["missing_pct"], quality["duplicate_pct"]
     warnings: list[str] = []
     if missing_pct > 10:
         warnings.append(f"Missingness is {missing_pct:.1f}%.")
     if duplicate_pct > 5:
         warnings.append(f"Duplicate rows are {duplicate_pct:.1f}%.")
-    if cols == 0:
-        warnings.append("Dataset contains no columns.")
     return {
-        "score": score, "rows": rows, "columns": cols,
+        "score": quality["score"], "rows": quality["rows"], "columns": quality["columns"],
         "missing_pct": missing_pct, "duplicate_pct": duplicate_pct,
         "warnings": warnings,
     }
@@ -850,7 +845,7 @@ def render_inspector(module: str, username: str, tier: str) -> None:
                 st.warning(warning)
 
             snapshot = pd.DataFrame([
-                {"Signal":"Data readiness","Value":f"{metrics['data_readiness']:.1f}%","Evidence":"Deterministic dataset completeness/duplicate checks"},
+                {"Signal":"Data readiness","Value":f"{metrics['data_readiness']:.1f}%","Evidence":"Share of filled cells x share of rows that do not repeat. It does not check the values."},
                 {"Signal":"Provenance","Value":metrics["provenance"],"Evidence":"Explicit workspace data-state contract"},
                 {"Signal":"Set-up checks passed","Value":f"{metrics['platform_health']:.1f}%","Evidence":"Tables exist and four built-in functions return the expected value"},
                 {"Signal":"Capabilities marked Implemented","Value":f"{metrics['implemented_capabilities']}/{metrics['capabilities']}","Evidence":"Product team's own description, not a test result"},
