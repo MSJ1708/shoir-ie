@@ -4,6 +4,10 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 full suite | two halves of tests/, `-n 2 --dist worksteal`, clean `git archive` copy | e244fdc9 | 3,207 passed, 12 skipped, 0 failed (1,759 and 1,448) |
+| V11.4 SQL connector and restore drill | each on its own disposable PostgreSQL 16 | a3b378f1; 1e300fac | 4 and 4 passed |
+| V11.4 several people at once | `scripts/local_load_check.py`, 1 to 20 people; a copy with a planted leak | 76053b6b before its commit | no text crossed accounts; the leak was found. Times: FINOPS_AND_PERFORMANCE_REPORT.md |
+| V11.4 known vulnerabilities | pip-audit 2.10.1 on the installed versions | 76053b6b | one: Pillow, DEP-01, not reachable |
 | V11.4 final code of the unattended portion: full suite | `python -m pytest -q -p no:cacheprovider -W ignore -n 2 --dist worksteal <half of tests/>`, both halves at once on a clean `git archive` copy | a08ed308, tree 0f6821795778 | 3,185 passed, 5 skipped, 0 failed (1,758 and 1,427) |
 | V11.4 same round: deliberate breaks | 12 single changes of the new rules, each against the focused tests | 66d2c7c0; 2cb89d3c | 11 of 12 caught (the other is one of two places with the same limit); 12 of 12 caught. Not repeated for later commits |
 | V11.4 same round: independent review | shoir-13-independent-qa, own copy, its own probes | rounds 4 to 14: 5e04f5f9, 66d2c7c0, 2cb89d3c, e628613d, d602f6d4, b664c44f, 326b0ee4, faadfde4, 2dadd31d, 631c8582, a08ed308 | Each finding was fixed in the next commit. Last round: a08ed308 APPROVED WITH NOTES (fourteenth round, two low notes, recorded as known limits) |

@@ -68,3 +68,19 @@ Use the [Pre-Commercial Launch Checklist](COMMERCIAL_LAUNCH_CHECKLIST.md) to tra
 - [ZATCA: VAT registration for individuals](https://zatca.gov.sa/en/eServices/Pages/eServices-002.aspx).
 
 This register records implementation tasks and risk areas. It does not assert that Shoir-IE is compliant with each cited law or that a legal claim is impossible.
+
+## Saudi rules that may apply (Annex 6.1), first list of 2026-12-25
+
+Found by a search limited to official sites. Extracts were read, not the full laws, and the date of each version was not confirmed.
+This is a work list for a Saudi-qualified lawyer, not advice and not a statement of compliance.
+
+| Rule | What the official text says | Does it apply? | What Shoir-IE has and lacks | Who |
+|---|---|---|---|---|
+| Personal Data Protection Law, [Implementing Regulation](https://sdaia.gov.sa/en/SDAIA/about/Documents/ImplementingRegulation.pdf), article 24 | Tell the authority within 72 hours of learning of a breach that could cause harm, and the people concerned without undue delay | Potentially: names, e-mail addresses and receipts are stored | An incident runbook exists. It names no person who reports and no monitoring that would notice a breach | Owner, lawyer |
+| [Register of controllers](https://dgp.sdaia.gov.sa/wps/wcm/connect/2b9c4e29-a7a0-4334-9a3a-2b8610483e4e/The+Rules+Governing+the+National+Register+of+Controllers+Within+the+Kingdom.pdf?MOD=AJPERES) | Required for public bodies, where processing personal data is the main activity, for sensitive data, and for individuals beyond personal use | Needs a decision. An individual operator may be covered | Not registered, as far as the repository shows | Owner, lawyer |
+| [Transfer outside the Kingdom](https://sdaia.gov.sa/Documents/RegulationonPersonalDataEN.pdf) and [standard clauses](https://sdaia.gov.sa/Documents/StandardContractualClausesForPersonalDataTransferEN.pdf) | Without an adequate level abroad: safeguards such as the standard clauses, the minimum of data, in some cases a risk assessment | Potentially: Supabase, Streamlit and an AI provider may be abroad | The regions are not recorded. No clauses are on file | Owner, lawyer |
+| [Essential Cybersecurity Controls ECC-2:2024](https://cdn.nca.gov.sa/api/files/public/upload/86e09090-44e4-481f-bc28-355673607654_ECC--2024-EN.pdf) | Binding for government bodies and for private operators of critical national infrastructure; others are encouraged | Not directly, on present facts. Such a customer would pass requirements on | No assessment against the controls | Later |
+| [Cloud Cybersecurity Controls](https://nca.gov.sa/ccc-en.pdf) | For providers and tenants in that same group | Only with a government or critical-infrastructure customer | The present hosting is not known to qualify. Do not offer it to that group before this is settled | Owner |
+| [VAT](https://zatca.gov.sa/en/HelpCenter/guidelines/Documents/Guideline-for-Tax-Invoicing-and-Records-under-VAT-Provisions.pdf) | Registration is required above SAR 375,000 of taxable supplies in twelve months, and possible above SAR 187,500 | Depends on sales | Sales are not known here. The [e-commerce guideline](https://zatca.gov.sa/en/HelpCenter/guidelines/Documents/Guideline-on-Electronic-Commerce-under-VAT-Provisions.pdf) wants consumer prices to include VAT | Owner, tax adviser |
+| [Online selling](https://mc.gov.sa/en/guides/Documents/MerchantGuide.pdf) (older guide; check for changes) | Show the provider's name and contact details, the terms and the total price; enter the store in the commercial register | Probably, when plans are sold online | The operator's legal name and register entry are missing in the notices (first finding above) | Owner |
+| [Electronic Transactions Law](https://laws.boe.gov.sa/Files/Download/?attId=758143f9-52ec-4a6f-92c8-adbb011cf516) | Found, not read | Probably, for accepting terms online | The accepted version and time are recorded | Lawyer |

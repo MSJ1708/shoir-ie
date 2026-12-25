@@ -31,6 +31,15 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 975577d5, 96438c28 | First steps for new users in place of a button that loaded nothing; sample data stays apart from the user's tables and keeps its label in copies |
 | faadfde4 | Buttons are never saved with a workspace, also after a field was emptied; no save when only a button changed |
 | 2dadd31d, 631c8582, a08ed308 | Files with an empty column or an odd entry are imported; a sign followed by a space is read; sample data cannot go into a tool's own tables |
+| b3259393 | A missing role no longer opens the administrator panel; no administrator secret in the shared file |
+| 1e300fac | Customers download all their data; restore drill; receipts stay with the service; one OEE and one readiness formula (ARC-05) |
+| e244fdc9 | Connector evidence levels C0 to C2 on the screen; list of software components |
+| d77697d1 | PDF and slides say what they leave out (V11-39); requirement register for the whole V11.4 text |
+| 2fc88479 | Local load check; claims and their evidence |
+| 76053b6b | One data dictionary and five prototype industry packs (V11-40); file text kept out of the AI instructions (V11-41) |
+| c705e408 | Safety class for each module; SECURITY.md; weekly dependency scan (starts after a merge) |
+| a3b378f1 | Connector samples hold every record and say when they are a part (V11-44) |
+| 72c0c9a4 | No silent cuts in tables, scans and documents (V11-45) |
 
 ## Changes customers will see (owner to confirm before release)
 
