@@ -43,6 +43,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | b33cd993 | Fixes after the fifteenth review (V11-46 to V11-54) |
 | 510a6ca8 | Failures can be found by a reference; server figures for the administrator (V11-56) |
 | da32722d | Fixes after the sixteenth review (V11-57 to V11-59, and more cases of V11-46 to V11-53) |
+| the code commit after 405af8d2 | Fixes after the seventeenth review: what is kept of an address, proof of completeness, references that can be found |
 
 ## Changes customers will see (owner to confirm before release)
 

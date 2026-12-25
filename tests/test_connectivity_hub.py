@@ -16,6 +16,12 @@ HUB = "Industrial Connectivity Hub"
 PASSWORD, TOKEN = "MARK-password", "MARK-token"
 
 
+SECRET_ADDRESSES = [
+    ("SQL", f"postgresql://reader:{PASSWORD}@db.example.com/plant"), ("SQL", f"reader:{PASSWORD}@db.example.com/plant"),
+    ("REST", f"https://db.example.com/x?sig={PASSWORD}&token={PASSWORD}"),
+]
+
+
 @pytest.fixture
 def hub(edge, monkeypatch):  # noqa: F811
     from industrial_platform import PLATFORM_CATALOG
@@ -28,11 +34,12 @@ def hub(edge, monkeypatch):  # noqa: F811
     return at.run().run()
 
 
-def test_the_hub_opens_in_the_app_and_keeps_no_secret(hub, edge, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("system, address", SECRET_ADDRESSES)
+def test_the_hub_opens_in_the_app_and_keeps_no_secret(system, address, hub, edge, tmp_path):  # noqa: F811
     assert not hub.exception, [item.value for item in hub.exception]
-    hub.selectbox(key="conn_wizard_system").select("SQL").run()
-    assert hub.selectbox(key="conn_wizard_protocol_SQL").value == "SQL"
-    hub.text_input(key="conn_wizard_endpoint").input(f"postgresql://reader:{PASSWORD}@db.example.com/plant")
+    hub.selectbox(key="conn_wizard_system").select(system).run()
+    assert hub.selectbox(key=f"conn_wizard_protocol_{system}").value == system
+    hub.text_input(key="conn_wizard_endpoint").input(address)
     hub.text_input(key="conn_wizard_secret_ref").input(TOKEN)
     hub.button(key="conn_wizard_test").click().run()
     assert not hub.exception and "Configuration Error" in " ".join(item.value for item in hub.markdown)
@@ -43,4 +50,4 @@ def test_the_hub_opens_in_the_app_and_keeps_no_secret(hub, edge, tmp_path):  # n
     stored = json.dumps(edge.state("tenant-a"), default=str) + exported
     stored += "".join(path.read_bytes().decode("latin-1") for path in Path(tmp_path).rglob("*") if path.is_file())
     shown = " ".join(str(item.value) for item in [*hub.markdown, *hub.dataframe, *hub.warning, *hub.caption])
-    assert "db.example.com" in stored and PASSWORD not in stored + shown and TOKEN not in stored + shown
+    assert ("db.example.com" in stored or "(address not kept)" in stored) and PASSWORD not in stored + shown and TOKEN not in stored + shown

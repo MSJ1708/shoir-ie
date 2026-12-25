@@ -171,7 +171,7 @@ def fields_of(pack: str = "") -> dict[str, Field]:
 
 # In "Downtime per day", "Downtime/day" or "Downtime last day" the day is the period, not the unit of the values. So a loose
 # last word is a unit only directly after the name of the field, or after one of these words.
-_BEFORE_UNIT = {"in", "total", "time", "duration", "average", "avg", "mean"}
+_BEFORE_UNIT = {"in", "total", "time", "duration", "average", "avg", "mean", "consumption", "consumed", "used", "usage", "planned", "unplanned"}
 
 
 def _unit_key(text: str) -> str:
@@ -219,6 +219,8 @@ def match_column(name: Any, pack: str = "") -> Match:
         before = _best(tokens[:-1], fields)
         if not before:
             alone = words[-2].lower() not in {"per", "by", "each", "every", "of", "over"}  # "Machine kWh", but not "Emissions per kWh".
+        elif last in {"day", "hour", "minute"} and tokens[-2] != "in":
+            before, alone = None, False  # "Downtime average day" can be the downtime of an average day.
         elif tokens[-2] not in _BEFORE_UNIT | {_tokens(word)[-1] for word in fields[before[0]].words}:
             before, alone = None, False
         # "Stock min" is a minimum, not minutes, so a loose last word is a unit only when it suits the field.

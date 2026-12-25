@@ -19,7 +19,7 @@ None are set. Before promising any to customers (which needs the owner's approva
 
 - A customer who sees an error on a screen that failed also sees "Reference for support". Search the server log for that reference. The line
   (`shoir.operations`) names the release, the place, the kind of error and the lines of code. It never holds the error text, a user name or a value.
-  The same failure is logged once a minute at most; "(repeated)" after a reference means that its line is an earlier one with the same place.
+  The same failure is logged once a minute at most. Everyone who sees it in that minute gets the same reference.
 - Admin Panel, "Server health since the last restart": calls to the account service (answered, refused, failed, median and 95% time) and failures.
   Many refused `login` calls can be password guessing; failed calls mean that the service is down or slow.
 - Not covered: time when the app is down, the database behind the account service, backups, memory, and errors that a screen handles with its own

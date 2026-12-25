@@ -103,7 +103,21 @@ def test_an_order_with_its_lines_is_one_record(read):
     assert read({"machine": "M1", "errors": 3})["frame"]["errors"].tolist() == [3]
 
 
-@pytest.mark.parametrize("query", ["?$top=5", "?limit=5", "?a=1&per_page=5", "?pageSize=5", "?offset=0"])
+@pytest.mark.parametrize("payload", [
+    {"data": ROWS, "total": 5, "totalPages": 3}, {"data": ROWS, "page": 1, "totalPages": 9, "next": None}, {"data": ROWS, "truncated": True, "next": None},
+    {"data": ROWS, "success": False, "next": None}, {"data": ROWS, "status": "partial", "next": None}, {"data": ROWS, "page": 2, "hasMore": False},
+    {"data": ROWS, "offset": 100, "total": 5}, {"orders": {"1": ROWS[0], "2": ROWS[1]}}, {"columns": ["a"], "rows": [[1], [2]]}, {"data": None}, {"data": "a,b"},
+])
+def test_no_answer_is_called_complete_without_proof(read, payload):
+    assert read(payload)["complete"] is False
+
+
+def test_the_header_of_an_order_does_not_disappear_without_a_word(read):
+    detail = read({"type": "sales", "status": "open", "version": 3, "total": 5, "items": ROWS})["detail"]
+    assert "not in the table: type, status, version" in detail
+
+
+@pytest.mark.parametrize("query", ["?%24top=5", "?take=5", "?page[size]=5", "?anything=5", "?$filter=a", "?$top=5", "?limit=5", "?a=1&per_page=5", "?pageSize=5", "?offset=0"])
 def test_a_part_that_was_asked_for_is_not_called_all(read, query):
     assert read({"@odata.context": "x", "value": ROWS}, query=query)["complete"] is False
 
@@ -126,7 +140,18 @@ def test_plain_values_two_lists_and_an_empty_answer(read):
     ("postgresql://reader:MARK/1#a?b@db.example.com/plant", "postgresql://reader@db.example.com/plant"),
     ("postgresql://reader:12/MARK@db.example.com/plant", "postgresql://reader@db.example.com/plant"),
     ("https://MARK@api.example.com/x", "https://api.example.com/x"), ("https://u:MARK@api.example.com/x?token=MARK", "https://api.example.com/x?token=***"),
-    ("https://u:MARK/1@api.example.com/x", None), ("https://api.example.com/users/@me", "https://api.example.com/users/@me"),
+    ("https://u:MARK/1@api.example.com/x", None), ("https://u:12/MARK@api.example.com/x", None),
+    ("https://api.example.com/x?sig=MARK&$top=5&subscription-key=MARK&code=MARK&auth=MARK&refresh_token=MARK",
+     "https://api.example.com/x?sig=***&$top=5&subscription-key=***&code=***&auth=***&refresh_token=***"),
+    ("https://api.example.com/x?MARK", "https://api.example.com/x?***"), ("https://api.example.com/x#MARK", "https://api.example.com/x"),
+    ("reader:MARK@db.example.com/x", "(address not kept)"), ("jdbc:postgresql://u:MARK@h/x", "jdbc:postgresql://u@h/x"),
+    ("jdbc:sqlserver://h;user=u;password=MARK", "jdbc:sqlserver://h"), ("jdbc:oracle:thin:u/MARK@h", "(address not kept)"),
+    ("'postgresql://u:MARK@h/x'", "postgresql://u@h/x"), ("DATABASE_URL=postgresql://u:MARK@h/x", "(address not kept)"),
+    ("postgresql:/u:MARK@h/x", "(address not kept)"), ("postgresql://u:MARK", "(address not kept)"), ("Server=db;Pwd=a MARK;Database=x", "Server=db;Pwd=***;Database=x"),
+    ("host=db password='a\\' MARK' user=u", "host=db password=*** user=u"), ("host=db sslpassword=MARK", "host=db sslpassword=***"),
+    ("postgresql://u@h/x?sslmode=require&password=MARK", "postgresql://u@h/x?sslmode=require&password=***"),
+    ("opc.tcp://plc-1.example.com:4840/line", "opc.tcp://plc-1.example.com:4840/line"), ("mqtts://u:MARK@[::1]:8883", "mqtts://u@[::1]:8883"),
+    ("plc-01:4840", "plc-01:4840"), ("https://api.example.com/users/@me", "https://api.example.com/users/@me"),
 ])
 def test_an_address_is_kept_without_its_password(endpoint, kept):
     stored = ent.redact_connector_endpoint(endpoint)
@@ -142,4 +167,13 @@ def test_only_a_reference_is_stored_and_never_a_pasted_token(monkeypatch, tmp_pa
 
 def test_an_error_text_does_not_repeat_the_password():
     address = "postgresql://reader:MARK/1@db.example.com/plant"
-    assert "MARK" not in ent._without_password(f'invalid port number: "MARK" in {address}', address)
+    for text in (f"could not parse {address}", 'invalid port number: "MARK"', "missing password=MARK"):
+        assert ent._error_text(ValueError(text)) == "ValueError"
+    assert ent._error_text(ValueError('column "qty" does not exist')) == 'ValueError: column "qty" does not exist'
+
+
+def test_an_address_that_was_kept_without_its_secret_is_not_sent(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ent.connector_guard, "guarded_get", lambda *_, **__: pytest.fail("sent"))
+    result = ent.test_connector_profile("tenant-a", "Plant", "REST", "REST", "https://api.example.com/x?sig=***")
+    assert result["status"] == "Configuration Error" and "without its secret" in result["detail"]

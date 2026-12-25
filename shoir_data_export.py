@@ -53,7 +53,9 @@ Keep the file in a safe place.
 """
 
 
-_SECRET_TEXT = re.compile(r"://[^/\s:@\"]{0,100}:[^/\s@\"*]{1,200}@|\bBearer [\w.~+/-]{8}")
+_SECRET_TEXT = re.compile(
+    r"://[^/\s:@\"]{0,100}:[^/\s@\"*]{1,200}@|(?<!http)(?<!https)://[^\s:@\"]{0,100}:[^\s@\"*]{1,200}@|\b(?:Bearer|Basic) [\w.~+/=-]{8}|\bsk-[\w-]{12}"
+    r"|(?i:password|passwd|pwd|api[_-]?key|secret|token)\s?=\s?[^\s\"&*]{4}")
 _TOO_LARGE = "Larger than the export limit. Download it from its own module."
 
 
@@ -108,15 +110,16 @@ def _not_saved_tables(session_state: MutableMapping[str, Any]) -> list[str]:
             if _table_bytes(value) is not None and store._excluded(str(key)) and not str(key).startswith("_")]
 
 
-def _table_bytes(value: Any) -> int | None:
-    """The size of a table, or of the tables directly inside a workbook or list. None when there is no table."""
+def _table_bytes(value: Any, depth: int = 0) -> int | None:
+    """The size of a table, or of the tables inside a workbook or list. None when there is no table."""
     if isinstance(value, (pd.DataFrame, pd.Series)):
         frame = value.to_frame() if isinstance(value, pd.Series) else value
         return int(frame.memory_usage(index=True).sum()) + _text_length(frame)
-    if is_widget_event(value) or not isinstance(value, (dict, list, tuple)):
+    if depth > 4 or is_widget_event(value) or not isinstance(value, (dict, list, tuple)):
         return None
-    sizes = [_table_bytes(item) for item in (value.values() if isinstance(value, dict) else value) if isinstance(item, (pd.DataFrame, pd.Series))]
-    return sum(sizes) if sizes else None
+    sizes = [_table_bytes(item, depth + 1) for item in (value.values() if isinstance(value, dict) else value) if isinstance(item, (pd.DataFrame, pd.Series, dict, list, tuple))]
+    found = [size for size in sizes if size is not None]
+    return sum(found) if found else None
 
 
 def build_export(username: str, session_state: MutableMapping[str, Any], max_bytes: int = MAX_BYTES) -> tuple[bytes, dict[str, Any]]:
@@ -192,7 +195,7 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
         for key in (*long, *too_large, *(SNAPSHOT_PREFIX + table for table in records_too_large)):
             place = ("records", str(key).removeprefix(SNAPSHOT_PREFIX)) if str(key).startswith(SNAPSHOT_PREFIX) else ("tables", str(key))
             as_csv = place in in_csv or any(folder == place[0] and str(name).startswith(f"{place[1]} - ") for folder, name in in_csv)
-            left_out.setdefault(place, "Too large for workspace.json. It is in the file as CSV." if as_csv else _TOO_LARGE)
+            left_out.setdefault(place, "Too large for workspace.json. Its tables are in the file as CSV, except those named here." if as_csv else _TOO_LARGE)
         for key in unsupported:
             left_out.setdefault(("values", key), "A kind of value that cannot be written to a file.")
         for key in secret:

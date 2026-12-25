@@ -155,7 +155,7 @@ def test_the_screen_shows_the_pack_measure_and_keeps_it_on_the_next_run():
 
 @pytest.mark.parametrize("column", ["Downtime per day", "Downtime by day", "Downtime last day", "Downtime per hour", "Labor hours per day",
                                     "Downtime each day", "Labor hours/day", "Labor hours day", "Downtime/day",
-                                    "Downtime during day", "Downtime current day", "Downtime per working day", "Downtime per 8 h", "Downtime over 24 h", "Emissions per kWh", "Power mW", "Energy (mWh)", "Energy mWh", "Power (mW)"])
+                                    "Downtime during day", "Downtime current day", "Downtime per working day", "Downtime per 8 h", "Downtime over 24 h", "Emissions per kWh", "Downtime average day", "Downtime total day", "Power mW", "Energy (mWh)", "Energy mWh", "Power (mW)"])
 def test_a_period_or_a_thousandth_is_not_taken_for_the_unit(column):
     table, mapping = dictionary.to_canonical(pd.DataFrame({column: [2.0]}))
     assert list(table.columns) == [column], mapping.to_dict("records")
@@ -163,7 +163,7 @@ def test_a_period_or_a_thousandth_is_not_taken_for_the_unit(column):
 
 def test_mega_units_are_still_converted():
     for column, expected in (("Energy (MWh)", 2000.0), ("Energy MWh", 2000.0), ("Power (MW)", 2000.0), ("Downtime (h)", 120.0), ("Downtime hours", 120.0),
-                             ("Downtime in h", 120.0), ("Downtime_in_min", 2.0), ("Energy in kWh", 2.0), ("Lead time in days", 2.0), ("Machine kWh", 2.0)):
+                             ("Downtime in h", 120.0), ("Downtime_in_min", 2.0), ("Energy in kWh", 2.0), ("Lead time in days", 2.0), ("Machine kWh", 2.0), ("Energy consumption MWh", 2000.0), ("Downtime planned min", 2.0)):
         table, _ = dictionary.to_canonical(pd.DataFrame({column: [2.0]}))
         assert table.iloc[0, 1] == pytest.approx(expected), column
 

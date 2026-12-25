@@ -12,11 +12,11 @@ def duplicated_rows(frame: pd.DataFrame) -> pd.Series:
     """
     # Looked at first, because pandas can take minutes to find out for itself.
     listed = [position for position, dtype in enumerate(frame.dtypes)
-              if dtype == object and any(kind.__hash__ is None for kind in set(map(type, frame.iloc[:, position])))]
+              if dtype == object and any(kind.__hash__ is None or issubclass(kind, tuple) for kind in set(map(type, frame.iloc[:, position])))]
     comparable = _as_text(frame, listed) if listed else frame
     try:
         return comparable.duplicated()
-    except TypeError:  # A tuple that holds a list.
+    except TypeError:  # Another kind of value that holds a list.
         return _as_text(frame, [position for position, dtype in enumerate(frame.dtypes) if dtype == object]).duplicated()
 
 

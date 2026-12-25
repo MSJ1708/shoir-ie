@@ -37,7 +37,7 @@ class _Figures:
         self.started = dt.datetime.now(dt.timezone.utc)
         self.failures: Counter = Counter()
         self.last_seen: dict[tuple[str, str, str], dt.datetime] = {}
-        self.logged: dict[tuple[str, str, str], float] = {}
+        self.logged: dict[tuple[str, str, str], tuple[float, str]] = {}
         self.calls: dict[str, Counter] = {}
         self.seconds: dict[str, deque] = {}
 
@@ -68,13 +68,12 @@ def record_failure(place: str, exc: BaseException) -> str:
             _figures.last_seen[kind] = dt.datetime.now(dt.timezone.utc)
             count = _figures.failures[kind]
             # A screen that fails on every click must not fill the log.
-            quiet = now - _figures.logged.get(kind, -_LOG_EVERY_SECONDS) < _LOG_EVERY_SECONDS
-            if not quiet:
-                _figures.logged[kind] = now
-        if quiet:
-            return f"{reference} (repeated)"
+            logged_at, logged_as = _figures.logged.get(kind, (0.0, ""))
+            if logged_as and now - logged_at < _LOG_EVERY_SECONDS:
+                return logged_as  # The reference must be one that can be found in the log.
+            _figures.logged[kind] = (now, reference)
         _log.error("%s", json.dumps({
-            "event": "failure", "reference": reference, "time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "logger": "shoir.operations", "event": "failure", "reference": reference, "time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
             "release": release(), "place": kind[0], "error": kind[1], "code": where, "count_since_start": count,
         }))
     except Exception:  # Recording a failure must never cause another one.

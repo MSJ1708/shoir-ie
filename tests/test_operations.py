@@ -40,7 +40,9 @@ def test_the_reference_on_the_screen_is_in_the_log_and_the_data_is_not(caplog):
 def test_a_failure_on_every_click_is_counted_but_logged_once(caplog):
     with caplog.at_level(logging.ERROR, "shoir.operations"):
         texts = [operations.failure_text("Module", failed()) for _ in range(50)]
-    assert len(caplog.records) == 1 and texts[-1].endswith("(repeated)")
+    assert len(caplog.records) == 1
+    line = json.loads(caplog.records[0].getMessage())
+    assert line["logger"] == "shoir.operations" and all(text.endswith(line["reference"]) for text in texts), "each customer can be helped"
     assert operations.summary()["failures"]["Times"].tolist() == [50]
 
 

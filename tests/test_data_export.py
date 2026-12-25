@@ -159,7 +159,7 @@ def test_long_texts_and_records_count_towards_the_limit(folder):
 def test_a_table_that_is_only_in_the_csv_file_is_named_once(folder):
     content, manifest = build_export("tenant-a", session(big_table=pd.DataFrame({"x": range(20_000)})), max_bytes=220_000)
     assert "tables/big_table.csv" in opened(content)[0].namelist()
-    assert [entry for entry in manifest["left_out"]] == [{"item": "big_table", "kind": "tables", "reason": "Too large for workspace.json. It is in the file as CSV."}]
+    assert [entry for entry in manifest["left_out"]] == [{"item": "big_table", "kind": "tables", "reason": "Too large for workspace.json. Its tables are in the file as CSV, except those named here."}]
 
 
 def test_the_page_never_offers_a_file_of_another_account():
@@ -201,11 +201,11 @@ def test_a_record_and_a_table_of_one_name_are_told_apart(folder):
 
 def test_workbooks_series_and_lists_under_a_reserved_name_are_named(folder):
     table = pd.DataFrame({"x": [1]})
-    _, manifest = build_export("tenant-a", session(trial_book={"Plan": table}, download_s=table["x"], uploaded_list=[table]))
-    assert {"trial_book", "download_s", "uploaded_list"} <= {entry["item"] for entry in manifest["left_out"]}
+    _, manifest = build_export("tenant-a", session(trial_book={"Plan": table}, download_s=table["x"], uploaded_list=[table], uploaded_deep={"a": {"b": table}}))
+    assert {"trial_book", "download_s", "uploaded_list", "uploaded_deep"} <= {entry["item"] for entry in manifest["left_out"]}
 
 
-@pytest.mark.parametrize("value", ["postgresql://reader:made-up@db.example.com/x", {"Authorization": "Bearer made-up-token"}])
+@pytest.mark.parametrize("value", ["postgresql://reader:made-up@db.example.com/x", {"Authorization": "Bearer made-up-token"}, "host=db password=made-up", "postgresql://reader:made/up@db.example.com/x"])
 def test_an_address_with_a_password_or_a_token_is_pointed_out(folder, value):
     assert any("workspace.json" in line for line in build_export("tenant-a", session(notes_of_mine=value))[1]["may_hold_secrets"])
     assert build_export("tenant-a", session(notes_of_mine="https://api.example.com:8443/users/@me"))[1]["may_hold_secrets"] == []
