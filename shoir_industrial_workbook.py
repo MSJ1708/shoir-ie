@@ -1453,7 +1453,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             upload_sig = hashlib.sha256(uploaded.getvalue()).hexdigest()
             if upload_sig != st.session_state.get("industrial_workbook_last_upload_signature"):
                 from shoir_excel_studio import import_notes, process_uploaded_workbook
-                processed=process_uploaded_workbook(uploaded.getvalue(),uploaded.name)
+                processed=process_uploaded_workbook(uploaded.getvalue(),uploaded.name,make_files=False)
                 loaded=processed.get("cleaned_sheets") or processed.get("raw_sheets") or {}
                 if not loaded:
                     raise ValueError("The imported file contained no usable tables.")

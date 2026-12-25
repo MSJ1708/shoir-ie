@@ -131,3 +131,28 @@ def test_a_failed_finishing_step_does_not_undo_the_others():
 
     finished = studio._finish_workbook(out.getvalue(), (lambda b: b.create_sheet("one") and None, broken, lambda b: b.create_sheet("two") and None))
     assert openpyxl.load_workbook(io.BytesIO(finished)).sheetnames == ["Sheet", "one", "two"]
+
+
+def test_a_screen_that_needs_only_the_tables_does_not_wait_for_the_files(monkeypatch):
+    raw = b"Machine,Note,Qty\nM1,=1+1,2\nM2,,3\n"
+    full = studio.process_uploaded_workbook(raw, "a.csv")
+    for name in ("build_ultimate_workbook", "build_ultimate_bundle", "_finish_workbook"):
+        monkeypatch.setattr(studio, name, lambda *_, **__: pytest.fail("a file was written"))
+    quick = studio.process_uploaded_workbook(raw, "a.csv", make_files=False)
+    assert set(full) - set(quick) == {"xlsx", "bundle"}
+    for sheet, frame in full["cleaned_sheets"].items():
+        pd.testing.assert_frame_equal(quick["cleaned_sheets"][sheet], frame)
+    assert quick["audits"] == full["audits"] and quick["privacy_scan"] == full["privacy_scan"]
+    from shoir_enterprise_integration import _import_dataset
+
+    upload = SimpleNamespace(name="a.csv", getvalue=lambda: raw)
+    assert sum(len(frame) for frame in _import_dataset(upload)[0].values()) == 2
+
+
+@pytest.mark.parametrize("raw", [b"M,E,Q\na,,1\nb,,2\n", b"Title\n\nM,Q\na,1\nb,(2)\n", b"A,B,A\n1,,x\n2,,y\n2,,y\n", b"M,Q\na,1\nM,Q\nb,2\n"])
+def test_a_table_that_is_cleaned_already_gives_the_same_catalogue(raw):
+    out = studio.process_uploaded_workbook(raw, "a.csv", make_files=False)
+    catalog, tables = studio._excel_table_catalog(out["raw_sheets"])  # Without the cleaned sheets, each table is cleaned here.
+    assert out["table_catalog"] == catalog and list(out["table_datasets"]) == list(tables)
+    for name, frame in tables.items():
+        pd.testing.assert_frame_equal(out["table_datasets"][name], frame)

@@ -152,7 +152,7 @@ def test_imports_at_the_same_moment_do_not_change_each_other(monkeypatch):
 def test_a_file_read_without_cleaning_says_so(monkeypatch):
     import shoir_module_parity as parity
 
-    def broken(raw, name):
+    def broken(raw, name, **_):
         raise ValueError("no header found")
 
     monkeypatch.setattr(studio, "process_uploaded_workbook", broken)

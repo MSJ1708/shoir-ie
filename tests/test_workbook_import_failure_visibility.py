@@ -26,7 +26,7 @@ def _csv_upload():
 def test_cleaning_engine_processing_error_is_not_hidden_by_raw_csv_fallback(
     monkeypatch, importer
 ):
-    def broken_processor(_raw, _name):
+    def broken_processor(_raw, _name, **_):
         raise RuntimeError("cleaning engine regression")
 
     monkeypatch.setattr(
@@ -51,7 +51,7 @@ def test_cleaning_engine_empty_result_is_an_actionable_import_failure(
     monkeypatch.setattr(
         shoir_excel_studio,
         "process_uploaded_workbook",
-        lambda _raw, _name: {"cleaned_sheets": {}, "raw_sheets": {}},
+        lambda _raw, _name, **_: {"cleaned_sheets": {}, "raw_sheets": {}},
     )
 
     with pytest.raises(ValueError, match="no non-empty worksheets"):
@@ -63,7 +63,7 @@ def test_cleaned_sheet_is_returned_by_both_import_surfaces(monkeypatch):
     monkeypatch.setattr(
         shoir_excel_studio,
         "process_uploaded_workbook",
-        lambda _raw, _name: {
+        lambda _raw, _name, **_: {
             "cleaned_sheets": {"Cleaned": cleaned},
             "raw_sheets": {"Raw": pd.DataFrame({"untrusted": ["raw"]})},
             "signature": "verified-fixture-digest",

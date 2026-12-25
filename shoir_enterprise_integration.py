@@ -225,7 +225,7 @@ def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str, dict[str,
         process_uploaded_workbook = None
 
     if process_uploaded_workbook is not None:
-        result = process_uploaded_workbook(raw, name)
+        result = process_uploaded_workbook(raw, name, make_files=False)
         sheets = result.get("cleaned_sheets") or result.get("raw_sheets") or {}
         frames = {
             str(k): v.copy(deep=True)

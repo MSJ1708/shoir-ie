@@ -473,7 +473,7 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
         process_uploaded_workbook = None
 
     if process_uploaded_workbook is not None:
-        result = process_uploaded_workbook(raw, name)
+        result = process_uploaded_workbook(raw, name, make_files=False)
         for sheet, steps in (result.get("audits") or {}).items():
             for step in steps:
                 if step.get("Action") == VALUES_NOT_READ:

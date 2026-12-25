@@ -2587,6 +2587,7 @@ def _definitive_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.Dat
 
 def _definitive_process_uploaded_workbook(
     raw: bytes, filename: str, read: Callable[[bytes, str], dict[str, pd.DataFrame]] = _definitive_read_raw_workbook,
+    make_files: bool = True,
 ) -> dict[str, Any]:
     signature = hashlib.sha256(raw).hexdigest()
     raw_sheets = read(raw, filename)
@@ -2645,6 +2646,8 @@ def _definitive_process_uploaded_workbook(
         "formula_inventory": formula_inventory,
         "cross_sheet_map": cross_map,
     }
+    if not make_files:
+        return result
     result["xlsx"] = build_ultimate_workbook(
         f"Shoir-IE — {filename}", cleaned, raw_sheets, audits, profiles,
         source_metadata=source_metadata, field_intelligence=fields,
@@ -3255,14 +3258,22 @@ def _excel_detect_table_blocks(raw_df: pd.DataFrame, header_row: int) -> list[di
         })
     return results
 
-def _excel_table_catalog(raw_sheets: dict[str, pd.DataFrame]) -> tuple[list[dict[str, Any]], dict[str, pd.DataFrame]]:
+def _excel_table_catalog(
+    raw_sheets: dict[str, pd.DataFrame], cleaned: dict[str, pd.DataFrame] | None = None, audits: dict[str, list[dict[str, str]]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, pd.DataFrame]]:
     catalog = []
     datasets = {}
     for sheet, raw_df in raw_sheets.items():
         header = _enhanced_detect_header_row(raw_df)
         blocks = _excel_detect_table_blocks(raw_df, header)
         for block in blocks:
-            clean, audit = _final_clean_dataframe(block["Frame"])
+            whole = len(blocks) == 1 and block["Header row"] == header + 1 and block["End row"] == len(raw_df) and not block["Repeated header rows removed"]
+            whole = whole and not block["Frame"].isna().all().any()  # An empty column is dropped earlier there, and not counted.
+            if whole and sheet in (cleaned or {}) and sheet in (audits or {}):
+                # The sheet is one table, which is cleaned already. The first line of its audit is about the header.
+                clean, audit = cleaned[sheet].copy(deep=True), audits[sheet][1:]
+            else:
+                clean, audit = _final_clean_dataframe(block["Frame"])
             key = f"{sheet}::{block['Table ID']}"
             datasets[key] = clean
             catalog.append({
@@ -3707,9 +3718,9 @@ def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
             raise ValueError("Legacy .xls import requires the xlrd dependency; the workbook was not modified.") from exc
     raise ValueError("Supported imports are .xlsx, .xlsm, .xls, .csv, .tsv and .txt.")
 
-def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
+def _excel_process(raw: bytes, filename: str, make_files: bool = True) -> dict[str, Any]:
     # The reader is an argument, not a shared variable: other customers may import at the same moment.
-    result = _definitive_process_uploaded_workbook(raw, filename, read=_excel_engine_read)
+    result = _definitive_process_uploaded_workbook(raw, filename, read=_excel_engine_read, make_files=make_files)
     result["_raw_bytes"] = raw
     result["import_diagnostics"] = {
         "Source type": ("XLSX/XLSM" if str(filename).lower().endswith((".xlsx", ".xlsm")) else
@@ -3728,7 +3739,7 @@ def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
             result["import_diagnostics"]["Delimiter"] = "\t" if str(filename).lower().endswith(".tsv") else _choose_csv_delimiter(text)
         except Exception:
             pass
-    table_catalog, table_datasets = _excel_table_catalog(result.get("raw_sheets", {}))
+    table_catalog, table_datasets = _excel_table_catalog(result.get("raw_sheets", {}), result["cleaned_sheets"], result["audits"])
     result["table_catalog"] = table_catalog
     result["table_datasets"] = table_datasets
     result["dataset_version"] = 1
@@ -3741,6 +3752,8 @@ def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
     }
     _excel_refresh_governance(result)
     result["lineage_manifest"] = _excel_build_lineage_manifest(result)
+    if not make_files:
+        return result
     result["xlsx"] = _finish_workbook(result["xlsx"], (
         lambda book: _append_governance_plus_to_workbook(book, result),
         _postprocess_export_guardrails,
@@ -3757,8 +3770,10 @@ def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
     )
     return result
 
-def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-    return _excel_process(raw, filename)
+def process_uploaded_workbook(raw: bytes, filename: str, make_files: bool = True) -> dict[str, Any]:
+    """Read, clean and check a file. Writing the finished workbook and the evidence bundle takes most of the time, so a screen
+    that only needs the tables passes ``make_files=False``; the result then has no "xlsx" and no "bundle"."""
+    return _excel_process(raw, filename, make_files)
 
 
 def _excel_formula_gap_scan(formula_inventory: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -4605,10 +4620,10 @@ if _excel_foundation_enrich_result is not None:
             return _excel_foundation_scalable_text_reader(raw, filename)
         return _EXCEL_FOUNDATION_BASE_READER(raw, filename)
 
-    def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-        result = _EXCEL_FOUNDATION_BASE_PROCESS(raw, filename)
+    def process_uploaded_workbook(raw: bytes, filename: str, make_files: bool = True) -> dict[str, Any]:
+        result = _EXCEL_FOUNDATION_BASE_PROCESS(raw, filename, make_files)
         result = _excel_foundation_enrich_result(result, raw, filename)
-        if _excel_foundation_augment_evidence_bundle is not None:
+        if make_files and _excel_foundation_augment_evidence_bundle is not None:
             result["bundle"] = _excel_foundation_augment_evidence_bundle(result, raw, filename)
         return result
 

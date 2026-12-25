@@ -415,7 +415,7 @@ def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str, str, 
         # receive the same header detection, cleaning and governance treatment
         # as the dedicated Excel Data Cleaning Studio.
         from shoir_excel_studio import import_notes, process_uploaded_workbook
-        processed = process_uploaded_workbook(raw, uploaded.name)
+        processed = process_uploaded_workbook(raw, uploaded.name, make_files=False)
         books = processed.get("cleaned_sheets") or processed.get("raw_sheets") or {}
         books = {
             str(name): frame.copy(deep=True)
