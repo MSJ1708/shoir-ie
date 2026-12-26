@@ -628,6 +628,10 @@ class SafeFormulaEngine:
         if isinstance(node, ast.Call):
             if id(node) not in self._done:
                 self._done[id(node)] = self._call(node, sheet)
+                # The parts are not needed once the whole is known. They can be long lists.
+                self._done.pop(-id(node), None)
+                for part in node.args:
+                    self._done.pop(id(part), None)
             return self._done[id(node)]
         raise ValueError(f"Unsupported formula expression: {ast.dump(node, include_attributes=False)}")
 

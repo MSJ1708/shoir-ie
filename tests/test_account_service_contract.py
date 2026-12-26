@@ -70,6 +70,11 @@ def test_the_service_reads_what_the_app_sends_for_each_action():
     assert differences(STORE, SERVICE) == {}
 
 
+def test_fields_are_only_written_and_read_in_the_ways_that_this_test_sees():
+    assert not re.search(r"\bbody\[|\}\s*=\s*body\b|\.\.\.body\b", SERVICE)
+    assert not re.search(r"\b(?:request|payload)\.(?:update|setdefault|pop)\(", STORE)
+
+
 def test_a_difference_is_noticed():
     changes = [('action === "logout"', 'action === "sign_out"'), ("body.base_updated_at", "body.base_revision"), ("body.new_password", "body.next_password")]
     for old, new in changes:
