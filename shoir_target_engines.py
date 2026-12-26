@@ -53,6 +53,20 @@ def _is_missing(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
 
 
+def _text(record: Mapping[str, Any], *names: str) -> str:
+    """The first of these fields that holds something. An empty cell of a file is no name "None"."""
+    return next((str(record[name]).strip() for name in names if not _is_missing(record.get(name))), "")
+
+
+def _count_up(quantity: float) -> int:
+    """Round up to whole pieces. 0.1 + 0.2 is slightly more than 0.3 in a computer, and must not cost a whole piece."""
+    return math.ceil(quantity - 1e-9 * max(1.0, abs(quantity)))
+
+
+def _names(found: Sequence[str], most: int = 10) -> str:
+    return ", ".join(found[:most]) + (f" and {len(found) - most} more" if len(found) > most else "")
+
+
 def _given(record: Mapping[str, Any], key: str, standard: float, words: str, name: str, assumed: list[str]) -> float:
     """An optional number. When it is not given, the standard value is used and noted in ``assumed`` for the reader."""
     if _is_missing(record.get(key)):
@@ -120,7 +134,7 @@ def solve_cutting_stock(
     for idx, raw in enumerate(parts, start=1):
         if not isinstance(raw, Mapping):
             raise ValueError(f"Part row {idx} must be an object with name, length and quantity.")
-        name = str(raw.get("name", "")).strip()
+        name = _text(raw, "name")
         if not name:
             raise ValueError(f"Part row {idx} needs a non-empty name.")
         if name in seen_names:
@@ -1614,7 +1628,7 @@ def balance_production_line(
     for i, task in enumerate(tasks, start=1):
         if not isinstance(task, Mapping):
             raise ValueError(f"Task row {i} must be an object.")
-        task_id = str(task.get("task_id", task.get("id", ""))).strip()
+        task_id = _text(task, "task_id", "id")
         if not task_id:
             raise ValueError(f"Task row {i} needs a task_id.")
         if task_id in ids:
@@ -1653,7 +1667,7 @@ def balance_production_line(
             "cycle_time": cycle,
             "time_unit": unit,
             "station_count": None,
-            "theoretical_minimum_stations": math.ceil(sum(t["duration"] for t in normalized) / cycle),
+            "theoretical_minimum_stations": _count_up(sum(t["duration"] for t in normalized) / cycle),
             "efficiency_pct": None,
             "balance_delay_pct": None,
             "issues": oversized,
@@ -1730,7 +1744,7 @@ def balance_production_line(
         "task_count": len(normalized),
         "total_work_content": total_work,
         "station_count": len(stations),
-        "theoretical_minimum_stations": math.ceil(total_work / cycle),
+        "theoretical_minimum_stations": _count_up(total_work / cycle),
         "efficiency_pct": efficiency,
         "balance_delay_pct": 100.0 - efficiency,
         "precedence_validated": True,
@@ -1761,7 +1775,7 @@ def analyze_bottleneck_capacity(
     for i, process in enumerate(processes, start=1):
         if not isinstance(process, Mapping):
             raise ValueError(f"Process row {i} must be an object.")
-        name = str(process.get("process", process.get("name", ""))).strip()
+        name = _text(process, "process", "name")
         if not name:
             raise ValueError(f"Process row {i} needs a name.")
         if name.casefold() in seen:
@@ -1827,7 +1841,7 @@ def build_value_stream_map(
     for i, step in enumerate(steps, start=1):
         if not isinstance(step, Mapping):
             raise ValueError(f"Step row {i} must be an object.")
-        name = str(step.get("step", step.get("name", ""))).strip()
+        name = _text(step, "step", "name")
         if not name:
             raise ValueError(f"Step row {i} needs a name.")
         if name.casefold() in seen:
@@ -1876,6 +1890,8 @@ def build_value_stream_map(
     queue_time_total = sum(float(row[f"Queue lead time ({unit})"]) for row in rows)
     adjusted_process_time = sum(float(row[f"Availability-adjusted process time ({unit}/unit)"]) for row in rows)
     lead_time = queue_time_total + adjusted_process_time
+    slow = [row["Process step"] for row in rows if row[f"Availability-adjusted process time ({unit}/unit)"] > 1.0 / flow_rate * (1 + 1e-9)]
+    too_slow = f"These steps need more time for each unit than demand allows ({1.0 / flow_rate:,.4g} {unit}), so the real queues and the lead time are longer: {_names(slow)}. " if slow else ""
     return {
         "status": "CALCULATED_ESTIMATE",
         "method": "First-pass VSM: queue time = WIP / required flow rate; process time adjusts cycle time for stated uptime and adds changeover/batch",
@@ -1890,7 +1906,7 @@ def build_value_stream_map(
         "value_added_share_pct": (va_time / lead_time * 100.0) if lead_time > 0 else 0.0,
         "process_steps": frame,
         "assumptions": "Steady throughput, same time basis, WIP recorded before each step, no rework/transport delays unless represented in WIP, and user-entered uptime. This is a screening map, not a calibrated discrete-event simulation.",
-        "warning": _with_assumed(assumed, "Validate the process sequence, WIP boundaries, batch convention, uptime period and observed timestamps before operational use."),
+        "warning": too_slow + _with_assumed(assumed, "Validate the process sequence, WIP boundaries, batch convention, uptime period and observed timestamps before operational use."),
     }
 
 
@@ -1903,7 +1919,7 @@ def analyze_fmea(failure_modes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for i, item in enumerate(failure_modes, start=1):
         if not isinstance(item, Mapping):
             raise ValueError(f"Failure-mode row {i} must be an object.")
-        mode = str(item.get("failure_mode", item.get("mode", ""))).strip()
+        mode = _text(item, "failure_mode", "mode")
         if not mode:
             raise ValueError(f"Failure-mode row {i} needs a failure_mode description.")
         if mode.casefold() in seen:
@@ -1921,18 +1937,18 @@ def analyze_fmea(failure_modes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         risk_band = "HIGH — review" if severe or rpn >= 200 else "MEDIUM — review" if rpn >= 100 else "LOWER — review"
         rows.append({
             "Failure mode": mode,
-            "Effect": str(item.get("effect", "")).strip(),
-            "Cause": str(item.get("cause", "")).strip(),
-            "Existing controls": str(item.get("existing_controls", "")).strip(),
+            "Effect": _text(item, "effect"),
+            "Cause": _text(item, "cause"),
+            "Existing controls": _text(item, "existing_controls"),
             "Severity": scores["severity"],
             "Occurrence": scores["occurrence"],
             "Detection": scores["detection"],
             "RPN (S×O×D)": rpn,
             "Severity ≥ 9 review": severe,
             "Review priority band": risk_band,
-            "Recommended action": str(item.get("action", "")).strip(),
-            "Owner": str(item.get("owner", "")).strip(),
-            "Due date": str(item.get("due_date", "")).strip(),
+            "Recommended action": _text(item, "action"),
+            "Owner": _text(item, "owner"),
+            "Due date": _text(item, "due_date"),
         })
     frame = pd.DataFrame(rows).sort_values(
         by=["Severity ≥ 9 review", "RPN (S×O×D)", "Severity"],
@@ -2119,12 +2135,13 @@ def plan_preventive_maintenance(
         raise ValueError("Provide at least one maintenance task object.")
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    no_duration: list[str] = []
     for i, task in enumerate(tasks, start=1):
         if not isinstance(task, Mapping):
             raise ValueError(f"Maintenance row {i} must be an object.")
-        asset = str(task.get("asset", "")).strip()
-        name = str(task.get("task", task.get("task_name", ""))).strip()
-        skill = str(task.get("required_skill", task.get("skill", ""))).strip()
+        asset = _text(task, "asset")
+        name = _text(task, "task", "task_name")
+        skill = _text(task, "required_skill", "skill")
         if not asset or not name:
             raise ValueError(f"Maintenance row {i} needs both asset and task names.")
         key = (asset.casefold(), name.casefold())
@@ -2132,14 +2149,16 @@ def plan_preventive_maintenance(
             raise ValueError(f"Duplicate maintenance task for asset {asset}: {name}.")
         seen.add(key)
         try:
-            last_done = date.fromisoformat(str(task.get("last_completed_date", "")).strip())
+            last_done = date.fromisoformat(_text(task, "last_completed_date"))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Last completed date for {asset} / {name} must use YYYY-MM-DD.") from exc
         interval_value = _finite_number(task.get("interval_days"), f"Interval days for {asset} / {name}")
-        duration = _finite_number(task.get("estimated_duration_hours", 1), f"Duration hours for {asset} / {name}")
+        duration = None if _is_missing(task.get("estimated_duration_hours")) else _finite_number(task["estimated_duration_hours"], f"Duration hours for {asset} / {name}")
+        if duration is None:
+            no_duration.append(f"{asset} / {name}")
         if not interval_value.is_integer() or interval_value <= 0:
             raise ValueError(f"Interval days for {asset} / {name} must be a positive whole number.")
-        if duration <= 0:
+        if duration is not None and duration <= 0:
             raise ValueError(f"Estimated duration for {asset} / {name} must be greater than zero.")
         interval = int(interval_value)
         due = last_done + timedelta(days=interval)
@@ -2154,7 +2173,7 @@ def plan_preventive_maintenance(
             "Days until due": days_until_due,
             "Estimated labor (hours)": duration,
             "Status": "OVERDUE" if days_until_due < 0 else "DUE TODAY" if days_until_due == 0 else "UPCOMING",
-            "Assigned owner": str(task.get("owner", "")).strip() or "UNASSIGNED",
+            "Assigned owner": _text(task, "owner") or "UNASSIGNED",
         })
     frame = pd.DataFrame(rows).sort_values(
         by=["Days until due", "Asset", "Maintenance task"], kind="stable"
@@ -2165,10 +2184,10 @@ def plan_preventive_maintenance(
         "maintenance_task_count": len(frame),
         "overdue_task_count": int((frame["Days until due"] < 0).sum()),
         "due_within_7_days_count": int(((frame["Days until due"] >= 0) & (frame["Days until due"] <= 7)).sum()),
-        "total_estimated_labor_hours": float(frame["Estimated labor (hours)"].sum()),
+        "total_estimated_labor_hours": None if no_duration else float(frame["Estimated labor (hours)"].sum()),
         "maintenance_plan": frame,
         "assumptions": "Next due date = last completed date + interval days. Calendar days are used; no business calendar, asset criticality, skill capacity, parts availability or downtime-window optimization is applied.",
-        "warning": "This is an interval-based planning list, not a resource-feasible maintenance schedule. Review equipment manuals, site safety requirements, operating windows and qualified maintenance procedures.",
+        "warning": (f"No total of labor hours is given, because these tasks have no duration: {_names(no_duration)}. " if no_duration else "") + "This is an interval-based planning list, not a resource-feasible maintenance schedule. Review equipment manuals, site safety requirements, operating windows and qualified maintenance procedures.",
     }
 
 
@@ -2185,7 +2204,7 @@ def assess_job_hazards(hazards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for i, hazard in enumerate(hazards, start=1):
         if not isinstance(hazard, Mapping):
             raise ValueError(f"Hazard row {i} must be an object.")
-        name = str(hazard.get("hazard", hazard.get("hazard_description", ""))).strip()
+        name = _text(hazard, "hazard", "hazard_description")
         if not name:
             raise ValueError(f"Hazard row {i} needs a hazard description.")
         if name.casefold() in seen:
@@ -2210,14 +2229,14 @@ def assess_job_hazards(hazards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             residual_severity * residual_likelihood
             if residual_severity is not None and residual_likelihood is not None else None
         )
-        controls = str(hazard.get("existing_controls", hazard.get("controls", ""))).strip()
-        action = str(hazard.get("required_action", hazard.get("action", ""))).strip()
-        owner = str(hazard.get("owner", "")).strip()
-        review_date = str(hazard.get("review_date", "")).strip()
+        controls = _text(hazard, "existing_controls", "controls")
+        action = _text(hazard, "required_action", "action")
+        owner = _text(hazard, "owner")
+        review_date = _text(hazard, "review_date")
         rows.append({
             "Hazard": name,
-            "Work/activity": str(hazard.get("activity", "")).strip(),
-            "Potential consequence": str(hazard.get("consequence", "")).strip(),
+            "Work/activity": _text(hazard, "activity"),
+            "Potential consequence": _text(hazard, "consequence"),
             "Initial severity (1–5)": severity,
             "Initial likelihood (1–5)": likelihood,
             "Initial risk score": initial_score,
@@ -2277,7 +2296,7 @@ def plan_material_requirements(
     for i, component in enumerate(bom, start=1):
         if not isinstance(component, Mapping):
             raise ValueError(f"BOM row {i} must be an object.")
-        name = str(component.get("component", component.get("item", ""))).strip()
+        name = _text(component, "component", "item")
         if not name:
             raise ValueError(f"BOM row {i} needs a component name.")
         if name.casefold() in seen:
@@ -2306,9 +2325,9 @@ def plan_material_requirements(
         if not lot_value.is_integer() or lot_value <= 0:
             raise ValueError(f"Lot size multiple for {name} must be a positive whole number.")
         gross = demand_value * qty_per
-        net = max(0.0, gross + safety - on_hand - receipts)
+        net = round(max(0.0, gross + safety - on_hand - receipts), 9)
         multiple = int(lot_value)
-        planned = int(math.ceil(net / multiple) * multiple) if net > 0 else 0
+        planned = max(0, _count_up(net / multiple) * multiple)
         lead = int(lead_value)
         rows.append({
             "Component": name,
@@ -2357,7 +2376,7 @@ def score_project_portfolio(
     for i, criterion in enumerate(criteria, start=1):
         if not isinstance(criterion, Mapping):
             raise ValueError(f"Criterion row {i} must be an object.")
-        name = str(criterion.get("name", "")).strip()
+        name = _text(criterion, "name")
         if not name:
             raise ValueError(f"Criterion row {i} needs a name.")
         if name.casefold() in seen_criteria:
@@ -2378,7 +2397,7 @@ def score_project_portfolio(
     for i, alternative in enumerate(alternatives, start=1):
         if not isinstance(alternative, Mapping):
             raise ValueError(f"Alternative row {i} must be an object.")
-        name = str(alternative.get("name", alternative.get("project", ""))).strip()
+        name = _text(alternative, "name", "project")
         scores = alternative.get("scores")
         if not name or not isinstance(scores, Mapping):
             raise ValueError(f"Alternative row {i} needs a name and scores object.")
@@ -2801,9 +2820,9 @@ def analyze_water_waste_efficiency(process_flows: Sequence[Mapping[str, Any]]) -
     for i, item in enumerate(process_flows, start=1):
         if not isinstance(item, Mapping):
             raise ValueError(f"Flow row {i} must be an object.")
-        process = str(item.get("process", "")).strip()
-        unit = str(item.get("unit", "")).strip()
-        period = str(item.get("period", "")).strip()
+        process = _text(item, "process")
+        unit = _text(item, "unit")
+        period = _text(item, "period")
         if not process or not unit:
             raise ValueError(f"Flow row {i} needs process and unit labels.")
         if process.casefold() in seen:
@@ -2925,7 +2944,7 @@ def analyze_spare_parts_criticality(parts: Sequence[Mapping[str, Any]]) -> dict[
     for i, part in enumerate(parts, start=1):
         if not isinstance(part, Mapping):
             raise ValueError(f"Spare-part row {i} must be an object.")
-        name = str(part.get("part", part.get("sku", ""))).strip()
+        name = _text(part, "part", "sku")
         if not name:
             raise ValueError(f"Spare-part row {i} needs a part/SKU name.")
         if name.casefold() in seen:
@@ -2980,8 +2999,8 @@ def analyze_spare_parts_criticality(parts: Sequence[Mapping[str, Any]]) -> dict[
         "estimated_replenishment_value": None if unpriced else float(sum(row["Replenishment value"] for row in rows)),
         "priority_table": frame,
         "method": "Reorder point = average daily demand × lead time days + safety stock; stock position = on-hand + scheduled receipts; the suggested quantity only brings the stock position up to the reorder point",
-        "warning": (f"The total value is not given, because these parts have no unit cost: {', '.join(unpriced[:10])}. " if unpriced else "") + (
-            f"These parts have none in stock, although no order is due by the reorder point: {', '.join(empty[:10])}. " if empty else "") + _with_assumed(
+        "warning": (f"The total value is not given, because these parts have no unit cost: {_names(unpriced)}. " if unpriced else "") + (
+            f"These parts have none in stock, although no order is due by the reorder point: {_names(empty)}. " if empty else "") + _with_assumed(
             assumed, "Demand and lead time are assumed stable and expressed in compatible units. This screening model does not optimize multi-echelon inventory, supplier risk, shelf life, service levels or purchase-order constraints."),
     }
 
@@ -3000,7 +3019,7 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
     for i, record in enumerate(periods, start=1):
         if not isinstance(record, Mapping):
             raise ValueError(f"Safety period row {i} must be an object.")
-        period = str(record.get("period", "")).strip()
+        period = _text(record, "period")
         categories = record.get("incidents_by_category")
         hours = _finite_number(record.get("work_hours"), f"Work hours for period {period or i}")
         lost_days = None if _is_missing(record.get("lost_workdays")) else _finite_number(record["lost_workdays"], f"Lost workdays for period {period or i}")
@@ -3046,7 +3065,7 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
         "rate_base_hours": base_hours,
         "period_trend": trend,
         "category_breakdown": category,
-        "warning": (f"Lost workdays were not entered for {', '.join(not_told[:10])}, so no total is given. " if not_told else "") + "Rates depend on accurate comparable work-hour denominators and reporting coverage. Trends and category counts do not prove causation or replace incident investigation and required reporting.",
+        "warning": (f"Lost workdays were not entered for {_names(not_told)}, so no total is given. " if not_told else "") + "Rates depend on accurate comparable work-hour denominators and reporting coverage. Trends and category counts do not prove causation or replace incident investigation and required reporting.",
     }
 
 
@@ -3054,7 +3073,9 @@ def optimize_warehouse_slotting(
     items: Sequence[Mapping[str, Any]],
     slots: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """One slot for each SKU that it fits in: as many SKUs as possible, with the least walking distance per day."""
+    """One slot for each SKU that it fits in: as many SKUs as possible, then the least picks × distance.
+
+    A SKU without a slot counts as twice the farthest distance, so the SKUs that are picked most get a slot first."""
     if isinstance(items, (str, bytes)) or not isinstance(items, Sequence) or not items:
         raise ValueError("Provide at least one SKU/item.")
     if isinstance(slots, (str, bytes)) or not isinstance(slots, Sequence) or not slots:
@@ -3064,8 +3085,8 @@ def optimize_warehouse_slotting(
     for i, item in enumerate(items, start=1):
         if not isinstance(item, Mapping):
             raise ValueError(f"Item row {i} must be an object.")
-        sku = str(item.get("sku", "")).strip()
-        group = str(item.get("compatibility_group", "*")).strip() or "*"
+        sku = _text(item, "sku")
+        group = _text(item, "compatibility_group") or "*"
         if not sku:
             raise ValueError(f"Item row {i} needs an SKU.")
         if sku.casefold() in seen_items:
@@ -3082,8 +3103,8 @@ def optimize_warehouse_slotting(
     for i, slot in enumerate(slots, start=1):
         if not isinstance(slot, Mapping):
             raise ValueError(f"Slot row {i} must be an object.")
-        slot_id = str(slot.get("slot_id", "")).strip()
-        group = str(slot.get("compatibility_group", "*")).strip() or "*"
+        slot_id = _text(slot, "slot_id")
+        group = _text(slot, "compatibility_group") or "*"
         if not slot_id:
             raise ValueError(f"Slot row {i} needs a slot_id.")
         if slot_id.casefold() in seen_slots:
@@ -3094,10 +3115,11 @@ def optimize_warehouse_slotting(
         if distance < 0 or capacity <= 0:
             raise ValueError(f"Distance must be non-negative and slot capacity positive for {slot_id}.")
         normalized_slots.append({"slot_id": slot_id, "distance_m": distance, "capacity_units": capacity, "compatibility_group": group})
-    if any(entry["compatibility_group"] not in {"*", ""} for entry in normalized_items + normalized_slots):
-        ungrouped = [str(row.get("sku") or row.get("slot_id")) for row in [*items, *slots] if _is_missing(row.get("compatibility_group"))]
+    if any(entry["compatibility_group"] != "*" for entry in normalized_items + normalized_slots):
+        ungrouped = [_text(row, "sku", "slot_id") for row in [*items, *slots] if _is_missing(row.get("compatibility_group"))]
         if ungrouped:
-            raise ValueError(f"No compatibility group is given for {', '.join(ungrouped[:5])}, but others have one. Enter a group, or * if everything may be stored together.")
+            raise ValueError(f"No compatibility group is given for {_names(ungrouped, 5)}, but others have one. Enter a group, or * if everything may be stored together.")
+    no_groups = all(_is_missing(row.get("compatibility_group")) for row in [*items, *slots])
     if len(normalized_items) * (len(normalized_items) + len(normalized_slots)) > 9_000_000:
         raise ValueError("Too many SKUs and slots for one calculation. Use at most about 2,000 SKUs with 2,000 slots.")
     from scipy.optimize import linear_sum_assignment
@@ -3108,7 +3130,7 @@ def optimize_warehouse_slotting(
     farthest = max(slot["distance_m"] for slot in normalized_slots) or 1.0
     count = len(normalized_items)
     fits = np.array([[slot["capacity_units"] >= item["storage_units"] and (
-        "*" in (item["compatibility_group"], slot["compatibility_group"]) or slot["compatibility_group"] == item["compatibility_group"])
+        "*" in (item["compatibility_group"], slot["compatibility_group"]) or slot["compatibility_group"].casefold() == item["compatibility_group"].casefold())
         for slot in normalized_slots] for item in normalized_items])
     picks_share = np.array([item["picks_per_day"] / most_picks for item in normalized_items])
     walking = np.outer(picks_share, [slot["distance_m"] / farthest for slot in normalized_slots])
@@ -3151,7 +3173,8 @@ def optimize_warehouse_slotting(
         "assignments": pd.DataFrame(assignments),
         "unassigned_items": pd.DataFrame(unassigned),
         "method": "Exact assignment of one slot to each SKU: as many SKUs as possible, then the least picks/day × distance, where a SKU left out counts as twice the farthest distance.",
-        "warning": (f"The change in walking distance is not given in total, because the current distance is missing for {', '.join(unknown[:10])}. " if unknown else "") + (
+        "warning": ("No compatibility groups were entered, so every SKU was allowed in every slot. " if no_groups else "") + (
+            f"The change in walking distance leaves out the SKUs without a slot: {_names([row['SKU'] for row in unassigned])}. " if unassigned else "") + (f"The change in walking distance is not given in total, because the current distance is missing for {_names(unknown)}. " if unknown else "") + (
             "Distance change uses the entered current and proposed one-way distances and assumes a round trip per pick. Validate dimensions, access/safety, zoning, co-picking, replenishment and actual travel paths before implementing a slot change."),
     }
 
@@ -3232,7 +3255,7 @@ def compare_energy_performance_scenarios(
     for i, alternative in enumerate(alternatives, start=1):
         if not isinstance(alternative, Mapping):
             raise ValueError(f"Energy scenario {i} must be an object.")
-        name = str(alternative.get("name", "")).strip()
+        name = _text(alternative, "name")
         if not name:
             raise ValueError(f"Energy scenario {i} needs a name.")
         if name.casefold() in seen:
@@ -3430,8 +3453,8 @@ def prioritize_maintenance_backlog(
     for i, order in enumerate(work_orders, start=1):
         if not isinstance(order, Mapping):
             raise ValueError(f"Work order row {i} must be an object.")
-        order_id = str(order.get("work_order_id", order.get("id", ""))).strip()
-        description = str(order.get("task", order.get("description", ""))).strip()
+        order_id = _text(order, "work_order_id", "id")
+        description = _text(order, "task", "description")
         if not order_id or not description:
             raise ValueError(f"Work order row {i} needs a work_order_id and task description.")
         if order_id.casefold() in seen:
@@ -3446,8 +3469,8 @@ def prioritize_maintenance_backlog(
             raise ValueError(f"Estimated hours for {order_id} must be greater than zero.")
         if not days_due.is_integer():
             raise ValueError(f"Days until due for {order_id} must be a whole number.")
-        skill = str(order.get("required_skill", "")).strip()
-        skill_available = not restrict_skills or not skill or skill.casefold() in skills
+        skill = _text(order, "required_skill")
+        skill_available = None if restrict_skills and not skill else not restrict_skills or skill.casefold() in skills
         days_int = int(days_due)
         score = int(criticality) * 10.0 + max(0, -days_int) * overdue_weight
         if 0 <= days_int <= due_soon_days:
@@ -3455,7 +3478,7 @@ def prioritize_maintenance_backlog(
         normalized.append({
             "Work order ID": order_id,
             "Task": description,
-            "Asset": str(order.get("asset", "")).strip() or "UNSPECIFIED",
+            "Asset": _text(order, "asset") or "UNSPECIFIED",
             "Criticality (1–5)": int(criticality),
             "Days until due": days_int,
             "Estimated hours": duration,
@@ -3463,12 +3486,13 @@ def prioritize_maintenance_backlog(
             "Skill available": skill_available,
             "Priority score": score,
         })
+    no_skill = [row["Work order ID"] for row in normalized if row["Skill available"] is None]
     ordered = sorted(normalized, key=lambda x: (-x["Priority score"], x["Days until due"], x["Work order ID"]))
     selected: list[dict[str, Any]] = []
     deferred: list[dict[str, Any]] = []
     used_hours = 0.0
     for order in ordered:
-        if not order["Skill available"]:
+        if order["Skill available"] is False:
             deferred.append({**order, "Deferral reason": "Required skill not in available-skill list"})
         elif used_hours + order["Estimated hours"] <= hours + 1e-9:
             selected.append(order)
@@ -3487,7 +3511,7 @@ def prioritize_maintenance_backlog(
         "deferred_work_orders": pd.DataFrame(deferred),
         "method": "Greedy sort by user-defined criticality/due-date score, then fit eligible tasks within the labor-hour limit",
         "priority_formula": "priority = criticality×10 + max(0, overdue days)×overdue_weight + due_soon_bonus when due within the configured window",
-        "warning": "This is a transparent prioritization heuristic, not an optimized maintenance schedule. Check asset risk, permits, parts, shift calendars, task dependencies and safety-critical requirements before dispatch.",
+        "warning": (f"These jobs have no required skill entered, so it was not checked: {_names(no_skill)}. " if no_skill else "") + "This is a transparent prioritization heuristic, not an optimized maintenance schedule. Check asset risk, permits, parts, shift calendars, task dependencies and safety-critical requirements before dispatch.",
     }
 
 
@@ -3509,7 +3533,7 @@ def reconcile_sop_plan(
     for i, period in enumerate(periods, start=1):
         if not isinstance(period, Mapping):
             raise ValueError(f"S&OP period row {i} must be an object.")
-        label = str(period.get("period", "")).strip()
+        label = _text(period, "period")
         if not label:
             raise ValueError(f"S&OP period row {i} needs a label.")
         if label.casefold() in seen:
@@ -3519,7 +3543,9 @@ def reconcile_sop_plan(
         planned = _finite_number(period.get("planned_production"), f"Planned production for {label}")
         receipts = _given(period, "scheduled_receipts", 0, "scheduled receipts", label, assumed)
         capacity_raw = period.get("production_capacity")
-        capacity = None if capacity_raw is None or str(capacity_raw).strip() == "" else _finite_number(capacity_raw, f"Production capacity for {label}")
+        capacity = None if _is_missing(capacity_raw) else _finite_number(capacity_raw, f"Production capacity for {label}")
+        if capacity is None:
+            assumed.append(f"{label}: no limit on production capacity")
         safety = _given(period, "target_safety_stock", 0, "target safety stock", label, assumed)
         if min(demand, planned, receipts, safety) < 0 or (capacity is not None and capacity < 0):
             raise ValueError(f"Demand, planned production, receipts, capacity and safety stock cannot be negative for {label}.")
@@ -3541,7 +3567,7 @@ def reconcile_sop_plan(
             ending_backlog = -raw_balance
         demand_available_for_current_period = max(0.0, supply - opening_backlog)
         demand_fulfilled = min(demand, demand_available_for_current_period)
-        service_level = demand_fulfilled / demand * 100.0 if demand > 0 else 100.0
+        service_level = demand_fulfilled / demand * 100.0 if demand > 0 else None  # Without demand there is no share of it.
         safety_stock_gap = max(0.0, safety - ending_inventory)
         rows.append({
             "Period": label,
@@ -3572,7 +3598,8 @@ def reconcile_sop_plan(
         "total_production_above_capacity": float(frame["Production above capacity"].sum()),
         "ending_inventory": float(frame.iloc[-1]["Ending inventory"]),
         "ending_backlog": float(frame.iloc[-1]["Ending backlog"]),
-        "periods_below_full_service": int((frame["Demand service level (%)"] < 99.999).sum()),
+        "periods_below_full_service": int((pd.to_numeric(frame["Demand service level (%)"]) < 99.999).sum()),
+        "periods_with_backlog": int((frame["Ending backlog"] > 1e-9).sum()),
         "period_plan": frame,
         "assumptions": "Single aggregate product family; demand is served from opening inventory, capacity-constrained production and scheduled receipts. Unmet demand is carried forward as backlog; safety stock is reported as a target rather than double-counted in total demand.",
         "warning": _with_assumed(assumed, "This is a deterministic aggregate balance, not a full finite-capacity S&OP optimizer. Use compatible units and periods; validate product mix, production calendars, lead times, workforce and inventory policies before commitment."),
@@ -3605,7 +3632,7 @@ def score_supplier_performance(
     for i, supplier in enumerate(suppliers, start=1):
         if not isinstance(supplier, Mapping):
             raise ValueError(f"Supplier row {i} must be an object.")
-        name = str(supplier.get("supplier", supplier.get("name", ""))).strip()
+        name = _text(supplier, "supplier", "name")
         if not name:
             raise ValueError(f"Supplier row {i} needs a name.")
         if name.casefold() in seen:
@@ -3635,9 +3662,9 @@ def score_supplier_performance(
             "Composite score (0–100)": composite,
             "Score status": "COMPLETE" if complete else "INCOMPLETE — DO NOT RANK",
             "Missing criteria": ", ".join(missing),
-            "Data as of": str(supplier.get("data_as_of", "")).strip() or "NOT PROVIDED",
-            "Evidence reference": str(supplier.get("evidence_reference", "")).strip() or "NOT PROVIDED",
-            "Risk/mitigation notes": str(supplier.get("risk_mitigation", "")).strip() or "NOT PROVIDED",
+            "Data as of": _text(supplier, "data_as_of") or "NOT PROVIDED",
+            "Evidence reference": _text(supplier, "evidence_reference") or "NOT PROVIDED",
+            "Risk/mitigation notes": _text(supplier, "risk_mitigation") or "NOT PROVIDED",
         }
         for criterion in weights:
             row[f"{criterion} score"] = normalized_scores.get(criterion)
@@ -3984,9 +4011,9 @@ def simulate_monte_carlo_net_value(
     for index, raw in enumerate(components, start=1):
         if not isinstance(raw, Mapping):
             raise ValueError(f"Component {index} must be an object.")
-        name = str(raw.get("name", "")).strip()
-        role = str(raw.get("role", "")).strip().lower()
-        distribution = str(raw.get("distribution", "")).strip().lower()
+        name = _text(raw, "name")
+        role = _text(raw, "role").lower()
+        distribution = _text(raw, "distribution").lower()
         if not name or name.casefold() in names:
             raise ValueError(f"Component names must be non-empty and unique (problem at component {index}).")
         names.add(name.casefold())
@@ -4596,7 +4623,7 @@ def optimize_supply_chain_network(
         for i, row in enumerate(records, start=1):
             if not isinstance(row, Mapping):
                 raise ValueError(f"{label} row {i} must be an object.")
-            name = str(row.get(name_field, "")).strip()
+            name = _text(row, name_field)
             qty = _finite_number(row.get(quantity_field), f"{label} {name or i} {quantity_field}")
             if not name or name in result:
                 raise ValueError(f"{label} names must be non-empty and unique.")
@@ -4611,8 +4638,8 @@ def optimize_supply_chain_network(
     for i, route in enumerate(routes, start=1):
         if not isinstance(route, Mapping):
             raise ValueError(f"Route row {i} must be an object.")
-        source = str(route.get("supplier", "")).strip()
-        destination = str(route.get("site", "")).strip()
+        source = _text(route, "supplier")
+        destination = _text(route, "site")
         if source not in supply or destination not in demand:
             raise ValueError(f"Route {i} references an unknown supplier or site.")
         key = (source, destination)
@@ -4777,7 +4804,7 @@ def simulate_discrete_event_process(
     for index, raw in enumerate(process_steps, start=1):
         if not isinstance(raw, Mapping):
             raise ValueError(f"Process station row {index} must be an object.")
-        name = str(raw.get("station", raw.get("name", ""))).strip()
+        name = _text(raw, "station", "name")
         if not name:
             raise ValueError(f"Process station row {index} needs a station name.")
         if name.casefold() in station_names:
@@ -5520,7 +5547,7 @@ def optimize_facility_location_flow(
         raise ValueError("Solver time limit must be between 0.1 and 300 seconds.")
 
     def _identifier(raw: Mapping[str, Any], field: str, label: str) -> str:
-        value = str(raw.get(field, "")).strip()
+        value = _text(raw, field)
         if not value or len(value) > 100:
             raise ValueError(f"{label} must be a non-empty identifier no longer than 100 characters.")
         return value
@@ -5555,6 +5582,7 @@ def optimize_facility_location_flow(
     facility_lookup = {x["id"].casefold(): x["id"] for x in normalized_facilities}
     customer_lookup = {x["id"].casefold(): x["id"] for x in normalized_customers}
     total_demand = sum(x["demand"] for x in normalized_customers)
+    unlimited: list[str] = []
     normalized_routes: list[dict[str, Any]] = []
     route_keys: set[tuple[str, str]] = set()
     for index, row in enumerate(routes_raw, start=1):
@@ -5569,7 +5597,9 @@ def optimize_facility_location_flow(
             raise ValueError(f"Routes must be unique for each facility/customer pair; duplicate route {fid} → {cid}.")
         route_keys.add(key)
         unit_cost = _finite_number(row.get("unit_cost"), f"Route {index} unit cost")
-        route_capacity = _finite_number(row.get("capacity", total_demand), f"Route {index} capacity")
+        route_capacity = _given(row, "capacity", total_demand, "capacity", f"Route {index}", [])
+        if _is_missing(row.get("capacity")) and row.get("available", True):
+            unlimited.append(f"{fid} → {cid}")
         if unit_cost < 0 or route_capacity < 0:
             raise ValueError("Route unit cost and capacity must be non-negative.")
         available = row.get("available", True)
@@ -5582,6 +5612,7 @@ def optimize_facility_location_flow(
             "customer": cid,
             "unit_cost": unit_cost,
             "capacity": route_capacity,
+            "stated_capacity": None if _is_missing(row.get("capacity")) else route_capacity,
             "available": available,
             "index": index,
         })
@@ -5659,7 +5690,7 @@ def optimize_facility_location_flow(
         flow_rows.append({
             "Facility": route["facility"], "Customer": route["customer"],
             "Shipment units": value, "Unit cost": route["unit_cost"],
-            "Variable cost": value * route["unit_cost"], "Route capacity": route["capacity"],
+            "Variable cost": value * route["unit_cost"], "Route capacity": route["stated_capacity"],
             "Route available": route["available"],
         })
     flow_df = pd.DataFrame(flow_rows)
@@ -5724,6 +5755,7 @@ def optimize_facility_location_flow(
         "customer_balance": pd.DataFrame(customer_rows),
         "assumptions": "Single-period deterministic demand; candidate facilities have fixed opening costs and capacity; each enabled route has a unit cost and capacity; every customer demand must be met exactly.",
         "warning": ("" if proven else f"Best plan found within the {limit:g}-second time limit. It is not proven optimal, so a cheaper plan may exist. ")
+        + (f"These routes have no capacity entered, so no limit was assumed: {_names(unlimited)}. " if unlimited else "")
         + "This is a modelled plan from user-declared data, not a live logistics optimization or guaranteed real-world cost.",
         "limitations": [
             "No multi-period inventory, intermediate transshipment, variable production cost, uncertainty, carbon objective or demand forecast.",
@@ -6129,8 +6161,8 @@ def assess_capa_8d_records(
     output_rows: list[dict[str, Any]] = []
     missing_total = overdue_total = 0
     for index, raw in enumerate(records, start=1):
-        capa_id = str(raw.get("capa_id", "")).strip()
-        title = str(raw.get("title", "")).strip()
+        capa_id = _text(raw, "capa_id")
+        title = _text(raw, "title")
         if not capa_id or len(capa_id) > 100:
             raise ValueError(f"Record {index} needs a CAPA ID no longer than 100 characters.")
         if capa_id.casefold() in ids:
@@ -6142,8 +6174,8 @@ def assess_capa_8d_records(
         if status not in status_values:
             raise ValueError(f"Record {capa_id} status must be one of {', '.join(sorted(status_values))}.")
 
-        opened_raw = str(raw.get("opened_date", "")).strip()
-        due_raw = str(raw.get("due_date", "")).strip()
+        opened_raw = _text(raw, "opened_date")
+        due_raw = _text(raw, "due_date")
         opened_parsed = pd.to_datetime(opened_raw, errors="coerce") if opened_raw else None
         due_parsed = pd.to_datetime(due_raw, errors="coerce") if due_raw else None
         opened_date = None if opened_parsed is None or pd.isna(opened_parsed) else opened_parsed.date()

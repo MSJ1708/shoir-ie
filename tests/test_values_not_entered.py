@@ -9,8 +9,8 @@ import pandas as pd
 import pytest
 
 from shoir_target_engines import (
-    analyze_safety_incident_trends, analyze_spare_parts_criticality, build_value_stream_map, optimize_warehouse_slotting,
-    plan_material_requirements, reconcile_sop_plan,
+    analyze_safety_incident_trends, analyze_spare_parts_criticality, build_value_stream_map, optimize_facility_location_flow,
+    optimize_warehouse_slotting, plan_material_requirements, plan_preventive_maintenance, prioritize_maintenance_backlog, reconcile_sop_plan,
 )
 
 PART = {"part": "Bearing", "average_daily_demand": 2, "lead_time_days": 5, "safety_stock": 10, "scheduled_receipts": 0, "on_hand": 5, "unit_cost": 20, "criticality_score": 5}
@@ -81,7 +81,7 @@ def test_value_stream_and_sales_plan_name_what_they_assume():
     with pytest.raises(ValueError, match="true or false"):
         build_value_stream_map([{**step, "value_added": "perhaps"}], 100, 400)
     warning = reconcile_sop_plan([{"period": "Jan", "demand": 5, "planned_production": 5}])["warning"]
-    assert "Jan: scheduled receipts 0; Jan: target safety stock 0" in warning
+    assert "Jan: scheduled receipts 0; Jan: no limit on production capacity; Jan: target safety stock 0" in warning
 
 
 def test_stock_under_another_spelling_is_not_lost():
@@ -154,3 +154,71 @@ def test_a_blank_price_in_an_uploaded_file_stays_unknown():
     frame = pd.DataFrame([PART, {**PART, "part": "Seal", "unit_cost": None}])
     records = json.loads(map_uploaded_table(frame, target, column_mapping={field["name"]: field["name"] for field in target["fields"]}))
     assert analyze_spare_parts_criticality(records)["estimated_replenishment_value"] is None
+
+
+def test_a_rounding_error_does_not_order_a_whole_lot_more():
+    from fractions import Fraction
+
+    bom = [{"component": "Resin", "qty_per_parent": 1, "lead_time_periods": 0, "lot_size_multiple": 500}]
+    row = plan_material_requirements(bom, 964, inventory={"Resin": {"on_hand": 22.0, "scheduled_receipts": 18.9, "safety_stock": 76.9}})["components"].iloc[0]
+    assert (row["Net requirement"], row["Planned order receipt"]) == (1000, 1000)
+    source = random.Random(5)
+    for _ in range(500):
+        stock = {name: source.randint(0, 900) / 10 for name in ("on_hand", "scheduled_receipts", "safety_stock")}
+        demand, lot = source.randint(1, 400), source.choice([1, 7, 25, 100])
+        exact = max(Fraction(0), demand + Fraction(str(stock["safety_stock"])) - Fraction(str(stock["on_hand"])) - Fraction(str(stock["scheduled_receipts"])))
+        row = plan_material_requirements([{**bom[0], "lot_size_multiple": lot}], demand, inventory={"Resin": stock})["components"].iloc[0]
+        assert row["Planned order receipt"] == -(-exact // lot) * lot
+
+
+def test_a_sales_plan_says_when_no_capacity_was_entered_and_gives_no_service_without_demand():
+    base = {"scheduled_receipts": 0, "target_safety_stock": 0}
+    result = reconcile_sop_plan([{**base, "period": "Jan", "demand": 100, "planned_production": 0, "production_capacity": 9}, {**base, "period": "Feb", "demand": 0, "planned_production": 0}])
+    assert "assumed: Feb: no limit on production capacity." in result["warning"]
+    assert pd.isna(result["period_plan"]["Demand service level (%)"][1])
+    assert (result["periods_below_full_service"], result["periods_with_backlog"]) == (1, 2)
+
+
+def test_a_step_that_is_too_slow_for_the_demand_is_named():
+    step = {"step": "Cut", "cycle_time": 10, "changeover_time": 0, "batch_size": 1, "uptime_pct": 100, "wip_units": 50, "value_added": True}
+    assert "more time for each unit than demand allows (4 minutes), so the real queues and the lead time are longer: Cut." in build_value_stream_map([step], 100, 400)["warning"]
+    assert "than demand allows" not in build_value_stream_map([{**step, "cycle_time": 4}], 100, 400)["warning"]
+
+
+def test_slotting_says_what_the_total_leaves_out():
+    result = optimize_warehouse_slotting([ITEM, {**ITEM, "sku": "B", "picks_per_day": 9, "current_distance_m": 1}], [SLOT])
+    assert result["estimated_round_trip_distance_change_m_per_day"] == -140 and "leaves out the SKUs without a slot: B." in result["warning"]
+
+
+@pytest.mark.parametrize("blank", [None, "", "absent"])
+def test_groups_that_nobody_entered(blank):
+    rows = [without(row, "compatibility_group") if blank == "absent" else {**row, "compatibility_group": blank} for row in (ITEM, SLOT)]
+    result = optimize_warehouse_slotting([rows[0]], [rows[1]])
+    assert result["assigned_count"] == 1 and "No compatibility groups were entered" in result["warning"]
+    assert "compatibility groups were" not in optimize_warehouse_slotting([ITEM], [SLOT])["warning"]
+    assert optimize_warehouse_slotting([{**ITEM, "compatibility_group": "Food"}], [{**SLOT, "compatibility_group": "food"}])["assigned_count"] == 1
+
+
+def test_an_empty_name_is_not_a_part_called_none_and_long_lists_say_so():
+    with pytest.raises(ValueError):
+        analyze_spare_parts_criticality([{**PART, "part": None}])
+    warning = analyze_spare_parts_criticality([{**without(PART, "unit_cost"), "part": f"P{n:02d}"} for n in range(15)])["warning"]
+    assert "P09 and 5 more." in warning
+
+
+def test_maintenance_without_a_duration_or_a_skill():
+    task = {"asset": "Press", "task": "Oil", "last_completed_date": "2026-01-01", "interval_days": 30, "estimated_duration_hours": 2}
+    result = plan_preventive_maintenance([task, {**without(task, "estimated_duration_hours"), "task": "Belt"}], "2026-02-01")
+    assert result["total_estimated_labor_hours"] is None and "no duration: Press / Belt." in result["warning"]
+    assert plan_preventive_maintenance([task], "2026-02-01")["total_estimated_labor_hours"] == 2
+    job = {"work_order_id": "W1", "task": "Wire", "criticality_score": 5, "days_until_due": 0, "estimated_hours": 1}
+    result = prioritize_maintenance_backlog([job], 8, available_skills=["mechanical"])
+    assert result["selected_work_orders"]["Skill available"][0] is None and "it was not checked: W1." in result["warning"]
+    assert prioritize_maintenance_backlog([{**job, "required_skill": "electrical"}], 8, available_skills=["mechanical"])["deferred_count"] == 1
+    assert "not checked" not in prioritize_maintenance_backlog([job], 8)["warning"]
+
+
+def test_a_route_without_a_capacity_is_not_given_one():
+    result = optimize_facility_location_flow([{"id": "F", "capacity": 500, "fixed_opening_cost": 1}], [{"id": "C", "demand": 400}], [{"facility": "F", "customer": "C", "unit_cost": 1}])
+    assert result["status"] == "OPTIMAL_FEASIBLE" and pd.isna(result["flow_table"]["Route capacity"][0])
+    assert "no limit was assumed: F → C." in result["warning"]
