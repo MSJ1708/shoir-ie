@@ -91,7 +91,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 14b10999 | Rounding in derived columns, rows without a partner, program names (V11-84) |
 | d81c23aa | Record exchange: contracts, runs, quarantine, reconciliation (V11-85) |
 | c3bdff8a | Results from accepted records, readiness by segment, follow-up prompt V2 in the register (V11-86) |
-| (next commit) | Capacity and bottleneck from routings and demand (V11-86) |
+| e50f9749 | Capacity and bottleneck from routings and demand (V11-86) |
 
 ## Changes customers will see (owner to confirm before release)
 
