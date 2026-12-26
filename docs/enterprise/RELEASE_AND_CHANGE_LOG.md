@@ -70,6 +70,9 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 320c7a46 | Data dictionary 1.1.0: times in UTC when the user names the time zone |
 | c548f97c | Two reads of a source are compared record by record |
 | a6330235 | Findings of round 30: filter texts are no patterns, formulas have limits, two export patterns rewritten (V11-73, V11-74) |
+| 5dc5c33c, 283bc887, 509c0c80 | Findings of rounds 31 to 33: formulas do not depend on the order of entry, reads of two addresses are kept apart, texts claim less (V11-75, V11-76) |
+| 850734e2 | Contract test between app and account service; rules for service levels, interfaces and ways to run the app |
+| next commit | Links between the sheets of a workbook |
 
 ## Changes customers will see (owner to confirm before release)
 

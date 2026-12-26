@@ -404,3 +404,57 @@ def dictionary_frame(pack: str = "") -> pd.DataFrame:
     """The dictionary as a table that people can read."""
     return pd.DataFrame([{"Field": name, "Entity": item.entity, "Meaning": item.meaning, "Unit": item.unit or "as given", "Words": ", ".join(item.words)}
                          for name, item in fields_of(pack).items()])
+
+
+# Fields that name one thing each, so that a value in one table can point to a row of another.
+IDENTIFIERS = ("customer_id", "supplier", "facility", "sku", "material", "machine", "order_id", "operator")
+LINK_COLUMNS = ["Field", "List", "Used in", "Rows", "Blank", "Rows not in the list", "Values not in the list", "Only spelling differs", "Examples"]
+
+
+def links_between(tables: Mapping[str, pd.DataFrame], pack: str = "") -> tuple[pd.DataFrame, list[str]]:
+    """Compare the tables that name the same things, for example orders and the list of machines.
+
+    A table is the list for a field when its column is filled in every row and never repeats. The columns come from their
+    names, so this finds rows to look at; it does not prove that a value is wrong. Nothing in the tables is changed.
+    Returns the comparisons and the reasons why a table was left out.
+    """
+    from shoir_table_checks import _plain_value, key_columns
+
+    columns: dict[str, list[tuple[str, Any]]] = {}
+    left_out: list[str] = []
+    for sheet, frame in tables.items():
+        if not isinstance(frame, pd.DataFrame) or frame.empty:
+            continue
+        mapping = map_columns(list(frame.columns), pack)
+        for name in IDENTIFIERS:
+            found = mapping.loc[mapping["Canonical Field"] == name, "Original Column"].tolist()
+            if len(found) == 1:
+                columns.setdefault(name, []).append((str(sheet), frame[found[0]].rename(found[0])))
+            elif found:
+                left_out.append(f"{sheet}: {len(found)} columns look like {name} ({', '.join(str(one) for one in found[:5])}).")
+
+    def texts(values: pd.Series) -> list[str | None]:
+        plain = [_plain_value(value) for value in values]
+        return [None if value is None else str(value) for value in plain]
+
+    rows = []
+    for name, places in columns.items():
+        if len(places) < 2:
+            continue
+        read = [(sheet, column, texts(column)) for sheet, column in places]
+        lists = [place for place, (_, column, _) in enumerate(read) if key_columns(column.to_frame())]
+        if not lists:
+            left_out.append(f"{name}: no table names each one exactly once ({', '.join(sheet for sheet, _, _ in read)}).")
+        for main in lists:
+            known = {value for value in read[main][2] if value is not None}
+            loose = {" ".join(value.split()).casefold() for value in known}
+            for place, (sheet, column, values) in enumerate(read):
+                if place == main:
+                    continue
+                missing = [value for value in values if value is not None and value not in known]
+                different = list(dict.fromkeys(missing))
+                rows.append({"Field": name, "List": f"{read[main][0]} · {read[main][1].name}", "Used in": f"{sheet} · {column.name}", "Rows": len(values),
+                             "Blank": values.count(None), "Rows not in the list": len(missing), "Values not in the list": len(different),
+                             "Only spelling differs": sum(" ".join(value.split()).casefold() in loose for value in different),
+                             "Examples": ", ".join(value[:40] for value in different[:5])})
+    return pd.DataFrame(rows, columns=LINK_COLUMNS), left_out

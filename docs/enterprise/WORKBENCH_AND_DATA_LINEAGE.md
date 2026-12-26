@@ -31,7 +31,9 @@ Mid-Tier users lose six Professional modules in the Workbench (they had been sho
 - Several columns for one field: nothing is guessed, the user chooses.
 - Five packs (discrete, batch, warehouse, utilities, healthcare operations) are data in the same file. All are **PROTOTYPE**: tested with made-up tables, not checked by an expert or a customer.
 
-Not done: relations and identifiers between entities, customer-specific packs, roles and approval paths for each pack. The Excel Studio and the Commercial workspace still name fields in their own way.
+- Links between the sheets of a workbook: `links_between` compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. A sheet is the list when its column is filled and never repeats. The result names the rows to look at and changes nothing.
+
+Not done: links between tables of different modules, one identifier for a thing across customers' systems, customer-specific packs, roles and approval paths for each pack. The Excel Studio and the Commercial workspace still name fields in their own way.
 
 ## Sector matrix (Annex 12.6 and 12.26)
 
