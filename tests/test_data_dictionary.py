@@ -194,3 +194,50 @@ def test_a_measure_needs_finite_numbers_and_no_row_with_more_outage_than_time():
     hidden = measure(utilities, downtime=[1800.0, 0.0], period_time=[1440.0, 1440.0])
     assert pd.isna(hidden["Value"]) and "at least one row" in hidden["Reason"]
     assert measure(utilities, downtime=[144.0, 0.0], period_time=[1440.0, 1440.0])["Value"] == pytest.approx(95.0)
+
+
+def test_times_are_turned_into_utc_only_when_a_person_names_the_zone():
+    source = pd.DataFrame({"Timestamp": ["2026-04-03 14:30", "2026-04-03T14:30:15+01:00", "2026-04-03 14:30Z", "03/04/2026 14:30", "2026-04-03", 5, None]})
+    kept, mapping = to_canonical(source)
+    assert kept["canonical.timestamp"].tolist()[:6] == source["Timestamp"].tolist()[:6] and mapping["Rule"].iloc[0] == "Copied; no time zone chosen"
+    result, mapping = to_canonical(source, time_zone="Asia/Riyadh")
+    assert result["canonical.timestamp"].tolist() == ["2026-04-03T11:30:00Z", "2026-04-03T13:30:15Z", "2026-04-03T14:30:00Z", None, None, None, None]
+    assert mapping["Rule"].iloc[0].startswith("Asia/Riyadh to UTC; 3 values are blank")
+    pd.testing.assert_series_equal(result["Timestamp"], source["Timestamp"])
+
+
+def test_an_hour_of_the_clock_change_is_not_guessed():
+    from shoir_data_dictionary import times_in_utc
+
+    times = pd.Series(pd.to_datetime(["2026-03-29 01:30", "2026-03-29 02:30", "2026-10-25 02:30", "2026-10-25 03:30", None]))
+    result, unread = times_in_utc(times, "Europe/Berlin")  # On 29 March 02:30 does not exist, on 25 October it comes twice.
+    assert result.tolist() == ["2026-03-29T00:30:00Z", None, None, "2026-10-25T02:30:00Z", None] and unread == 2
+
+
+def test_a_column_of_dates_has_no_time_zone():
+    from shoir_data_dictionary import times_in_utc
+
+    result, unread = times_in_utc(pd.Series(pd.to_datetime(["2026-03-29", "2026-03-30"])), "Asia/Riyadh")
+    assert result.isna().all() and unread == 2
+    assert times_in_utc(pd.Series([], dtype="datetime64[ns]"), "UTC")[1] == 0
+    assert times_in_utc(pd.Series(pd.to_datetime(["2026-03-29T10:00+02:00"])), "Asia/Riyadh")[0].tolist() == ["2026-03-29T08:00:00Z"]
+
+
+def _times_page():
+    import pandas as pd
+
+    from shoir_160 import _render_column_meaning
+
+    _render_column_meaning(pd.DataFrame({"Machine": ["M1"], "Timestamp": ["2026-04-03 14:30"]}), "made-up data", "fingerprint-2")
+
+
+def test_the_time_zone_is_asked_for_on_the_screen_only_when_there_are_times():
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_function(_times_page, default_timeout=30).run()
+    assert not at.exception and at.selectbox(key="os160_zone").value.startswith("Not known")
+    at.selectbox(key="os160_zone").select("Asia/Riyadh").run()
+    assert not at.exception
+    assert any("Asia/Riyadh to UTC" in str(table.value.to_dict()) for table in at.dataframe)
+    at = AppTest.from_function(_screen, default_timeout=30).run()
+    assert not [box for box in at.selectbox if box.key == "os160_zone"]

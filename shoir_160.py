@@ -44,7 +44,7 @@ from industrial_experience import (
 from industrial_platform import init_platform_db, PLATFORM_CATALOG
 from industrial_platform_excellence import dataframe_fingerprint, connector_validation
 from shoir_safe_export import safe_csv
-from shoir_data_dictionary import (DICTIONARY_VERSION, PACKS, UNMAPPED, dictionary_frame, fields_of, map_columns,
+from shoir_data_dictionary import (DICTIONARY_VERSION, PACKS, TIME_ZONES, UNMAPPED, dictionary_frame, fields_of, map_columns,
                                    pack_report, to_canonical)
 from shoir_table_editor import keeping_editor
 
@@ -930,7 +930,13 @@ def _render_column_meaning(df: pd.DataFrame, name: str, fingerprint: str) -> Non
         st.session_state[key+"_table"]=table
         proposed=dict(zip(table["Column"],proposal["Canonical Field"]))
         chosen={c:f for c,f in zip(table["Column"],table["Field"]) if f and f!=proposed[c]}
-    canonical,mapping=to_canonical(df,pack,chosen)
+    zone=""
+    if (map_columns(list(df.columns),pack,chosen)["Canonical Field"]=="timestamp").any():
+        as_given="Not known: keep the times as they are"
+        zone=st.selectbox("Time zone of the times in this table",[as_given,*TIME_ZONES],key="os160_zone",
+                          help="Needed to compare tables of different sites. The normalised column is then in UTC.")
+        zone="" if zone==as_given else zone
+    canonical,mapping=to_canonical(df,pack,chosen,zone)
     st.dataframe(mapping.drop(columns=["Dictionary"]),use_container_width=True,hide_index=True)
     if pack:
         missing,measures=pack_report(canonical,pack)

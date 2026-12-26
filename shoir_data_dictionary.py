@@ -11,17 +11,20 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from numbers import Number
 from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo, available_timezones
 
 import numpy as np
 import pandas as pd
 
-DICTIONARY_VERSION = "1.0.0"
+DICTIONARY_VERSION = "1.1.0"
 UNMAPPED = "unmapped"
 PREFIX = "canonical."
 EXACT, WORDS, CHOSEN = 1.0, 0.85, "chosen"
 RENAMED: dict[str, str] = {}
+TIME_ZONES = tuple(dict.fromkeys(("UTC", "Asia/Riyadh", "Asia/Dubai", *sorted(name for name in available_timezones() if "/" in name))))
 
 
 @dataclass(frozen=True)
@@ -288,11 +291,46 @@ def map_columns(columns: Sequence[Any], pack: str = "", chosen: Mapping[str, str
     return table
 
 
-def to_canonical(frame: pd.DataFrame, pack: str = "", chosen: Mapping[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+_ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d{1,9})?)?\s?(Z|[+-]\d{2}:?\d{2})?")
+
+
+def times_in_utc(values: pd.Series, zone: str) -> tuple[pd.Series, int]:
+    """The times as text in UTC, and how many could not be used. A time without its own offset is read as local time of ``zone``.
+
+    Only 2026-04-03 14:30 and its longer forms are read: in 03/04/2026 the day and the month cannot be told apart. A date
+    without a time has no place in another zone. When the clocks change, an hour that comes twice or never is left out.
+    """
+    local = ZoneInfo(zone)
+    stored = [pd.Timestamp(value) for value in values.dropna() if isinstance(value, (datetime, np.datetime64))]
+    only_dates = bool(stored) and all(time == time.normalize() for time in stored)  # A column of dates that a file stores as midnight.
+
+    def convert(value: Any) -> Any:
+        if isinstance(value, str):
+            found = _ISO_TIME.fullmatch(value.strip()[:60])
+            if not found:
+                return None
+            value = value.strip().replace(",", ".")
+        elif only_dates or not isinstance(value, (datetime, np.datetime64)):
+            return None
+        try:
+            time = pd.Timestamp(value)
+            if time.tzinfo is None:
+                time = time.tz_localize(local, ambiguous="raise", nonexistent="raise")
+            return None if pd.isna(time) else time.tz_convert("UTC").isoformat().replace("+00:00", "Z")
+        except (ValueError, OverflowError):  # Also a time that the clock change makes unclear.
+            return None
+
+    result = values.astype(object).map(convert).astype(object)
+    result = result.where(result.notna(), None)
+    return result, int((result.isna() & values.notna()).sum())
+
+
+def to_canonical(frame: pd.DataFrame, pack: str = "", chosen: Mapping[str, str] | None = None, time_zone: str = "") -> tuple[pd.DataFrame, pd.DataFrame]:
     """The table with normalised columns added, and the mapping with what was done to each.
 
     The source columns, their order and their values stay as they are. A field that several columns point to is left out
-    until a person chooses, except when exactly one of them is an exact match.
+    until a person chooses, except when exactly one of them is an exact match. Times are copied as they are, or turned into
+    UTC when a person says which ``time_zone`` the table uses.
     """
     from shoir_industrial_workbook import convert_units
 
@@ -319,8 +357,12 @@ def to_canonical(frame: pd.DataFrame, pack: str = "", chosen: Mapping[str, str] 
             values = numbers * convert_units(1.0, known, wanted)
             unread = int((numbers.isna() & source.notna()).sum())
             rule = f"{known} to {wanted}" + (f"; {unread} values could not be read as numbers and are blank" if unread else "")
+        elif name == "timestamp" and time_zone:
+            values, unread = times_in_utc(source, time_zone)
+            rule = f"{time_zone} to UTC" + (f"; {unread} values are blank: no time of day, an unclear way of writing, or an hour of the clock change" if unread else "")
         else:
             values = source.copy()
+            rule += "; no time zone chosen" if name == "timestamp" else ""
         result[target] = values
         mapping.loc[row.name, ["Normalised Column", "Rule"]] = [target, rule]
     mapping["Dictionary"] = DICTIONARY_VERSION + (f" + {pack} {PACKS[pack].version}" if pack else "")

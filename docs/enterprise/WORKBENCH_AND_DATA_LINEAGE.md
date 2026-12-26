@@ -23,14 +23,15 @@ Mid-Tier users lose six Professional modules in the Workbench (they had been sho
 
 ## Shared data dictionary and industry packs (Annex H2, H6, H13)
 
-`shoir_data_dictionary.py`, version 1.0.0. The app had three word lists that disagreed: "Downtime (min)" was a time stamp, "Department" a product and "Item Cost" an item number. Whole words are compared now, and all three screens use one list.
+`shoir_data_dictionary.py`, version 1.1.0. The app had three word lists that disagreed: "Downtime (min)" was a time stamp, "Department" a product and "Item Cost" an item number. Whole words are compared now, and all three screens use one list.
 
 - The source columns stay as they are. Normalised columns are added with the prefix `canonical.`; each has its rule and the dictionary version.
 - A value is converted only when the column name states a unit that fits. Otherwise the field is left out with the reason.
+- Times stay as they are until the user names the time zone of the table; then the normalised column is in UTC. Dates without a time, 03/04/2026 and the unclear hour of a clock change stay blank and are counted.
 - Several columns for one field: nothing is guessed, the user chooses.
 - Five packs (discrete, batch, warehouse, utilities, healthcare operations) are data in the same file. All are **PROTOTYPE**: tested with made-up tables, not checked by an expert or a customer.
 
-Not done: relations and identifiers between entities, a choice of time zone, customer-specific packs, roles and approval paths for each pack. The Excel Studio and the Commercial workspace still name fields in their own way.
+Not done: relations and identifiers between entities, customer-specific packs, roles and approval paths for each pack. The Excel Studio and the Commercial workspace still name fields in their own way.
 
 ## Sector matrix (Annex 12.6 and 12.26)
 
