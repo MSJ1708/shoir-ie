@@ -5107,18 +5107,19 @@ def run_solver_diagnostics(
         pulp.LpMinimize if direction_value in {"minimize", "min"} else pulp.LpMaximize,
     )
     variables = {
-        name: pulp.LpVariable(name, lowBound=spec["low"], upBound=spec["up"], cat=spec["pulp_category"])
-        for name, spec in normalized_specs.items()
+        # The solver gets its own short names: it reads "A 1" and "A_1" as the same variable.
+        name: pulp.LpVariable(f"v{number}", lowBound=spec["low"], upBound=spec["up"], cat=spec["pulp_category"])
+        for number, (name, spec) in enumerate(normalized_specs.items())
     }
     problem += pulp.lpSum(coefficient * variables[name] for name, coefficient in objective.items()), "objective"
     for item in normalized_constraints:
         expression = pulp.lpSum(coefficient * variables[name] for name, coefficient in item["coefficients"].items())
         if item["sense"] == pulp.LpConstraintLE:
-            problem += expression <= item["rhs"], item["name"]
+            problem += expression <= item["rhs"]
         elif item["sense"] == pulp.LpConstraintGE:
-            problem += expression >= item["rhs"], item["name"]
+            problem += expression >= item["rhs"]
         else:
-            problem += expression == item["rhs"], item["name"]
+            problem += expression == item["rhs"]
 
     try:
         solver_status_code = problem.solve(pulp.PULP_CBC_CMD(msg=False, timeLimit=time_limit))

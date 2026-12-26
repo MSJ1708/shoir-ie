@@ -289,7 +289,7 @@ def pareto_weight_sweep(
         normalized[c]=norm if mn else 1-norm
     if weights is None: weights=[1.0/len(cols)]*len(cols)
     w=np.asarray(weights,float)
-    if len(w)!=len(cols) or (w<0).any() or w.sum()<=0: raise ValueError("weights must match objectives, be zero or more, and sum positive.")
+    if w.shape!=(len(cols),) or not np.isfinite(w).all() or (w<0).any() or w.sum()<=0: raise ValueError("weights must match objectives, be zero or more, and sum positive.")
     w=w/w.sum()
     d["Composite Score"]=sum(float(wi)*normalized[c] for wi,c in zip(w,cols))
     # A row with a missing objective has no score and is never a candidate.

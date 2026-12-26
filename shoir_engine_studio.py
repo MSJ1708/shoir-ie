@@ -549,23 +549,24 @@ def solve_lp_or_milp(
     if method == "MILP":
         prob = pulp.LpProblem("ShoirIE_MILP", pulp.LpMinimize if sense == "min" else pulp.LpMaximize)
         vars_: dict[str, Any] = {}
-        for _, r in d.iterrows():
+        # The solver gets its own short names: it reads "A 1" and "A_1" as the same variable.
+        for number, (_, r) in enumerate(d.iterrows()):
             low = float(r["Lower"])
             up = float(r["Upper"])
             if bool(r["Binary"]):
                 low, up = 0.0, 1.0
             cat = pulp.LpBinary if bool(r["Binary"]) else (pulp.LpInteger if bool(r["Integer"]) else pulp.LpContinuous)
-            vars_[r["Variable"]] = prob.add_variable(r["Variable"], lowBound=low, upBound=up, cat=cat)
+            vars_[r["Variable"]] = prob.add_variable(f"v{number}", lowBound=low, upBound=up, cat=cat)
         objective = pulp.lpSum(float(r["Objective Coef"]) * vars_[r["Variable"]] for _, r in d.iterrows())
         prob += objective
-        for cname, csense, rhs, coeffs in cons:
+        for _, csense, rhs, coeffs in cons:
             expr = pulp.lpSum(coeffs[v] * vars_[v] for v in names)
             if csense == "<=":
-                prob += expr <= rhs, cname
+                prob += expr <= rhs
             elif csense == ">=":
-                prob += expr >= rhs, cname
+                prob += expr >= rhs
             else:
-                prob += expr == rhs, cname
+                prob += expr == rhs
         status_code = prob.solve(pulp.COIN_CMD(msg=False))
         status = pulp.LpStatus.get(status_code, "Unknown")
         if status != "Optimal" or prob.sol_status != pulp.LpSolutionOptimal:
