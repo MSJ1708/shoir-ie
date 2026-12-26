@@ -86,7 +86,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 616da174 | Twelve optimisation, site, simulation and forecast methods have a second calculation; similar variable names solved (V11-79) |
 | d4ef5820 | Digital Thread links names by row; wrong entries can be removed and put back (V11-80) |
 | 574c6299 | Every test of the statistics screen refuses rounding error; unused rows are counted (V11-81) |
-| (next commit) | Model registry with versions, states, evidence, review dates and data limits (V11-82) |
+| 8cbd864e | Model registry with versions, states, evidence, review dates and data limits (V11-82) |
 
 ## Changes customers will see (owner to confirm before release)
 
