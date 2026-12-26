@@ -4,7 +4,35 @@ Dated 2026-12-23. This is a proposal for the owner. **It describes no measured s
 
 ## Service level objectives
 
-None are set. Before promising any to customers (which needs the owner's approval), measure: sign-in success rate, workspace save success rate, and time to first screen. The save status line already records saved or failed per session; it is not collected centrally.
+None are set and none may be promised. Four things are kept apart: what was measured, what is proposed, what is in a contract, and what is only a wish. Today the first three are empty for the live service. The timings in [the performance report](FINOPS_AND_PERFORMANCE_REPORT.md) come from a test machine and are not a baseline.
+
+| What to measure | Where the number is today | Missing |
+|---|---|---|
+| Sign-ins that work | Admin Panel: calls to `login` that were answered, refused or failed, since the last restart | A store that outlives a restart |
+| Saves and loads that work | Admin Panel: `workspace_save` and `workspace_load`, counts, median and 95% time | The same; also a check that a saved workspace can be read |
+| Failures on screens | Admin Panel and server log, with a reference | A count per day |
+| Is the app up | `/_stcore/health` answers | Someone outside who asks |
+| Time to the first screen | Test machine only | A measurement at the live address |
+| Age of imported data, failed connection checks | Per customer in the Connectivity Hub | None for the operator |
+| Support: time to the first answer and to the solution | Nowhere | A list of requests with times |
+| Time and age of data after a restore | Drill on a disposable server | A drill with the live plan, by the owner |
+
+**How a target gets set:** 28 days of measurement at the live address; then the owner sets a target that the worst week met; the target gets a window, a source, planned maintenance that does not count, an owner and a review each quarter. The part that may fail (1 minus the target) is the budget: when it is used up, only fixes are released until the next window. An outside promise comes after two quarters in which the target was met, and after a lawyer read the text.
+
+OpenTelemetry fits the counters in `shoir_operations.py`, but it needs a place that stores the numbers. That is a new service and a decision of the owner.
+
+## Who owns the service (Annex 12.28)
+
+One person, the owner, has all roles today. That is a risk (no deputy, no hours outside theirs) and must be said to a pilot customer.
+
+| Task | How it works today | Needed before a paid contract |
+|---|---|---|
+| Requests and incidents | E-mail to the owner; the customer names the reference on the screen | A list with date, customer, severity, answer and end |
+| Severity | 1: data of another customer visible, data lost, or a safety tool gives a wrong number. 2: nobody can sign in or save. 3: a tool fails. 4: a question or a wish. For 1 the app is taken down first | Hours in which someone answers |
+| Known errors and ways around them | [Gap register](ENTERPRISE_GAP_REGISTER.md) and [open risks](REMAINING_BLOCKERS_AND_RISKS.md) | A short version for customers |
+| Changes and releases | Branch, tests, independent review, [release log](RELEASE_AND_CHANGE_LOG.md); the owner merges and deploys | A second person who can deploy and go back |
+| After an incident | A test that fails without the fix, and an entry in the gap register | A written answer to the customer |
+| Capacity | [Performance report](FINOPS_AND_PERFORMANCE_REPORT.md): slow with more than about five clicks at once | A limit for the number of customers until ARC-08 is solved |
 
 ## Incident process
 

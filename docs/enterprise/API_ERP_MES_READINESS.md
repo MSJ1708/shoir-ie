@@ -27,6 +27,25 @@ HTTPS or TLS only; the address that was checked is the one that is used; interna
 - Scheduled runs test the connection only. They do not read records.
 - A public API, API keys, rate limits, versioned contracts and webhooks.
 
+## Rules for changing an interface (Annex I8 and I18)
+
+There are two interfaces today. Neither is public.
+
+| Interface | Who uses it | Contract | What protects it |
+|---|---|---|---|
+| Account service (edge function) | This app only | Actions and fields in `supabase/functions/shoir-persistence/index.ts` | `test_account_service_contract.py`: each action and field that the app sends is read by the service, and both sides have the same policy versions |
+| Files that a customer takes away and brings back | The customer | Version in the data file and the snapshot; data dictionary 1.1.0 | Older versions are read in tests; an edited or newer file is refused |
+
+The app and the service are deployed apart, so one is always older for a time. The rules:
+
+1. Add first: a new field is optional, and the service reads requests of the older app. Deploy the service before the app.
+2. Remove last: a field or action goes only after no deployed app uses it. A changed meaning gets a new name.
+3. A change of stored data goes in three steps: add, move, remove. After the second step the way back is a new fix, not the old version.
+4. Every change comes with a test that reads the older form.
+5. The policy versions are the exception: they must change on both sides in one release. Between the two deployments registration is refused.
+
+**Not built:** a public API, keys for it, rate limits per key, webhooks, events between systems, extensions of third parties. Before any of them is offered it needs: a written schema with a version, a stated time for old versions, a key per account that is stored as a hash and can be withdrawn, limits for rate, size and pages, a key against repeated writes, and a record of each call. A webhook also needs a signature with a time, a delivery number and a limit on tries. Delivery is then at least once; "exactly once" is not claimed. Extensions would need a review and an allowlist. Code of others does not run in this process, because it could read the data of all customers.
+
 ## Next, if the owner wants it
 
 (1) A sandbox for one ERP or MES that a real customer uses, to reach C3 read-only. (2) A read-only export API with hashed keys per account. (3) Write-back only after a separate risk review and approval.

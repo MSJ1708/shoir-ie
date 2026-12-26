@@ -37,6 +37,24 @@ Browser -> Streamlit (app.py, pages/*) -> shoir_page_access / tier checks
 4. Merge duplicated engines onto the validated ones in `shoir_app_calculations.py`.
 5. Remove dead prototype files after the owner agrees.
 
+## Ways to run it (Annex 12.16)
+
+One way is supported. The others are listed so that nobody sells them by mistake.
+
+| Model | State | Data | Who runs it | What is missing |
+|---|---|---|---|---|
+| One hosted app for all customers | Supported, before release | Account service (Supabase); working copies on the app server until redeploy | SHOIR-IE | See ARC-08: more than one process, measurements in production |
+| One hosted app per customer | Not offered. Possible with the same code and its own Supabase project | As above, per customer | SHOIR-IE | A written setup, a restore test, a price |
+| Private cloud, or cloud of the customer | Not offered | At the customer | Shared | The same, plus a way to give updates and read failures without access to the data |
+| On the customer's premises | Not offered | At the customer | Customer | The account service depends on Supabase; a version without it does not exist |
+| Hybrid, or an edge gateway | Not built | - | - | Everything: gateway, buffer, identity of the device, updates. Needs a customer, hardware and a separate risk review |
+| Offline | Not supported | - | - | The app needs the server for each click. Files that were exported stay usable |
+| A chosen country for the data | Not offered | Region of the Supabase project and of the app host | Owner | The owner has to state both regions; no choice exists per customer |
+
+The `Dockerfile` builds the app and runs its tests while building. It does not contain the account service. Identity, backup and secrets are the same in all supported cases: accounts in Supabase, backups by the Supabase plan, secrets in the settings of the host.
+
+**If an edge part is ever built,** these are the conditions: it only reads; its buffer has a fixed size and says when readings were dropped; every reading has the time of the source, the time of receipt and a number, so that late, repeated and missing ones are seen; it has its own certificate that can be withdrawn; it can be updated and set back; the plant works without it. No offline ability is claimed before a test with a cut connection.
+
 ## Decision records
 
 - **ADR-1 (made):** customer records are separated by file, not by an owner filter alone. Reason: one missed filter must not cross customers. Cost: records must travel in the snapshot to survive a redeploy.
