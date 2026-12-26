@@ -13,7 +13,38 @@ Updated 2026-12-26 after 0bfcf1d0. Contract version 1. This is the list that V11
 | OPC-UA | - | IMPLEMENTED | Connection test only | None | Everything else; the library is not installed |
 | JDBC | - | PROPOSED | Read only | As SQL | A name in the list. A `postgresql://` address under it is read by the SQL connector; no JDBC driver is used |
 
+| FILE | CSV and Excel through the active dataset, then a record contract | INTERNAL TESTED | Read only | Not needed | SFTP, EDI, XML; schedules |
+
 SAP, Oracle, WMS, MES and ERP are names of a profile, not connectors.
+
+## Compatibility with named products
+
+| Product | Editions tested | Way in today | State |
+|---|---|---|---|
+| SAP S/4HANA (cloud, private), SAP ECC | None | Extract as a file; an OData address of a released service through the ODATA reader, untested | NOT YET VERIFIED |
+| Oracle Fusion, E-Business Suite, NetSuite | None | Extract as a file; REST reader, untested | NOT YET VERIFIED |
+| Microsoft Dynamics 365 Finance and Supply Chain, Business Central, Dataverse | None | Extract as a file; ODATA reader without OAuth sign-in, untested | NOT YET VERIFIED |
+| Infor, Odoo, ERPNext | None | Extract as a file | NOT YET VERIFIED |
+
+A vendor name moves out of this state only after a run in a sandbox of that exact edition. The first one should be the system of the first pilot customer.
+
+## Record contracts and runs (`shoir_record_exchange.py`, contracts 1.0)
+
+Purchase order lines, stock balances, production confirmations, downtime events, inspection results, maintenance orders, items. The screen offers the field list (CSV), an empty table and a JSON schema for each.
+
+| Question | Rule |
+|---|---|
+| Which system is right? | Each system keeps its own records. The customer names one that leads for each kind. Differences are listed |
+| The same extract twice | Nothing changes; the run is recorded |
+| An older extract arrives late | With a time of change, the stored newer record stays |
+| Two rows with one key | The newest counts. Without a time of change both are kept aside |
+| A record is no longer in the extract | Marked as missing if the user said that the extract is whole. Never deleted. If more than half would be missing, the user must confirm |
+| Units, time zones, decimal signs, date order, codes | Chosen by a person. An unclear value is kept aside, not guessed |
+| Error in the middle | Nothing of the run is stored; the failure is recorded; the run can be repeated |
+| Refused rows | Kept with their original values. Correct and send again, or close with a reason. The new run names the first one |
+| Proof | Read = created + updated + unchanged + same row twice + replaced + older + rejected; sums of the table against sums accepted |
+
+**Runbook.** *Late:* ask the person named as answering for the data for the next extract. *Rows are waiting:* open them, correct or close. *Last run failed:* repeat it; if it fails again, send the diagnostics file (it holds counts and states, no records). *Wrong mapping:* repeat the extract with the right one; former values stay in `exchange_changes`. *Suspect system:* pause it; nothing is deleted.
 
 ## Checks
 
@@ -36,6 +67,6 @@ SAP, Oracle, WMS, MES and ERP are names of a profile, not connectors.
 ## Not done
 
 - Time zones and units of source fields are kept as text; nothing is converted.
-- Incremental reads, deletion marks, ordering, replay and version checks of a source.
+- Incremental reads by a connector itself. Order, deletion marks and replay exist for record runs (above).
 - Rotation of keys and a named owner for each connector.
 - Any vendor sandbox (C3) or customer system (C4). Both need the owner.

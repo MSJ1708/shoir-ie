@@ -562,6 +562,7 @@ def create_record_tables() -> None:
     import shoir_enterprise_ops
     import shoir_facility_layout
     import shoir_industrial_workbook
+    import shoir_record_exchange
     import shoir_resilience_suite
     import shoir_shadowshift
     import shoir_unified_product
@@ -581,6 +582,7 @@ def create_record_tables() -> None:
     shoir_enterprise_ops.ensure_control_tower_schema()
     shoir_facility_layout.ensure_facility_schema()
     shoir_industrial_workbook.ensure_workbook_db()
+    shoir_record_exchange.ensure_exchange_schema()
     shoir_resilience_suite.ensure_resilience_schema()
     shoir_shadowshift.ensure_shadowshift_schema()
     shoir_unified_product.ensure_unified_db()

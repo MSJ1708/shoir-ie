@@ -302,7 +302,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
     c4.metric("Open work items",int((activity["status"]=="Open").sum()) if not activity.empty else 0)
     c5.metric("Explicit live statuses",int(live_status))
 
-    tabs=st.tabs(["🌐 Integration Map","🔌 Connector Registry","📥 Shared Data","👥 Collaboration","🛡️ Audit & Export"])
+    tabs=st.tabs(["🌐 Integration Map","🔌 Connector Registry","📥 Shared Data","👥 Collaboration","🛡️ Audit & Export","🔁 Record Exchange"])
 
     with tabs[0]:
         st.markdown("### Enterprise integration map")
@@ -599,3 +599,8 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             pd.DataFrame(audit_rows).to_excel(writer,index=False,sheet_name="Audit")
         st.download_button("📥 Download Enterprise Workspace Pack",data=out.getvalue(),file_name="shoir_ie_enterprise_workspace.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="ei_export_pack")
         st.download_button("📄 Download collaboration CSV",data=safe_csv(activity, index=False).encode("utf-8"),file_name="enterprise_collaboration.csv",mime="text/csv",use_container_width=True,key="ei_export_collab")
+
+    with tabs[5]:
+        from shoir_record_exchange_view import render_record_exchange
+
+        render_record_exchange(workspace, owner)
