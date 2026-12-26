@@ -97,7 +97,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | f67cc460 | Fixes after the second review of V11-87 and V11-88; production day, shifts, equipment list, lost time by place (V11-89); line coverage of critical modules |
 | fe48950e | Fixes after the third review (V11-87 to V11-89); spread of the lead time in the safety stock (V11-90); Digital Thread checked on PostgreSQL |
 | 05e7ab56 | Fixes after the fourth review: which deliveries count for the lead time, the clock of the plant stays between questions, records that a later whole extract lacks stay missing |
-| (next commit) | Messages survive the rerun of the screen; connector IDs and work items of the integration screen (V11-91); notes of the fifth review |
+| 43047e9d | Messages survive the rerun of the screen; connector IDs and work items of the integration screen (V11-91); notes of the fifth review |
 
 ## Changes customers will see (owner to confirm before release)
 

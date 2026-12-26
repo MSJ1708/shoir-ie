@@ -579,7 +579,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                             conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(pick),owner,workspace))
                             conn.commit()
                         updated_activity = activity.copy()
-                        updated_activity.loc[updated_activity["id"].astype(str) == str(pick), "status"] = new_status
+                        updated_activity.loc[updated_activity["id"].astype("int64") == pick, "status"] = new_status
                         _write_registry_frame("activity", owner, workspace, updated_activity)
                         durable = _persist_owner_workspace(owner)
                         shoir_notices.success("Work item updated.")
