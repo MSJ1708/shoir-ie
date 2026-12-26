@@ -81,14 +81,16 @@ def test_long_iferror_chains_and_circles_end():
 
 def test_a_cell_holds_one_value_and_not_tables_in_tables():
     nested = {"A1": "=(1,1)", **{f"A{i}": f"=(A{i - 1},A{i - 1})" for i in range(2, 40)}}
-    assert "table and not one value" in last(nested)[1]
+    assert "does not fit in one cell" in last(nested)[1]
+    assert last({"A1": "=B1:B3"}) == ("Calculated", "['a', 'a', 'a']")
     assert last({"A1": "=FORECAST_DEMAND(B1:B3,2)"}, pd.DataFrame({"A": [0.0] * 3, "B": [1.0, 2.0, 3.0]}).astype(object))[0] == "Calculated"
 
 
 def test_a_formula_with_very_many_references():
     many = "=" + "+".join(["B1"] * 5_000)
     assert last({"A1": many})[0] == "Error"  # Nested too deeply for Python, and told as an error at once.
-    assert last({"A1": "=SUM(" + ",".join(["A2"] * 20_000) + ")"}) == ("Calculated", "0.0")
+    assert last({"A1": "=SUM(" + ",".join(["A2"] * 2_000) + ")"}) == ("Calculated", "0.0")
+    assert "longer than 8,192" in last({"A1": "=SUM(" + ",".join(["A2"] * 20_000) + ")"})[1]
 
 
 def test_a_pivot_that_would_fill_the_memory_is_refused():
@@ -101,3 +103,32 @@ def test_a_pivot_that_would_fill_the_memory_is_refused():
     with pytest.raises(ValueError, match="9,000,000 cells"):
         pivot_table(table, ["a", "b"], ["v"])
     assert len(industrial_pivot(table.head(20), "a", "b", "v")) == 20
+
+
+def test_a_branch_that_is_not_used_makes_no_circle_in_any_order():
+    """On paper A1 needs A200 and A200 needs A1. The condition decides that it does not."""
+    table = pd.DataFrame({"A": [0.0] * 200, "B": [1.0] * 200}).astype(object)
+    chain = [("A1", "=IF(B1>0,0,A200)"), *((f"A{k}", f"=A{k - 1}+1") for k in range(2, 201))]
+    for order in (chain, chain[::-1], chain[90:] + chain[:90]):
+        frames, audit = evaluate_workbook_formulas({"S": table}, {"S": dict(order)})
+        assert set(audit["Status"]) == {"Calculated"}
+        assert frames["S"]["A"].tolist() == list(range(200))
+
+
+def test_many_wide_ranges_take_little_time_and_memory():
+    import tracemalloc
+
+    table = pd.DataFrame({"A": [1.0] * 1_000, "B": [1.0] * 1_000, "C": [0.0] * 1_000}).astype(object)
+    sums = {"C1": "=SUM(B1:B1000)", **{f"B{k}": f"=SUM(B$1:B{k - 1})/1000" for k in range(2, 1_001)}}
+    assert seconds(lambda: evaluate_workbook_formulas({"S": table}, {"S": sums})) < 1.8
+    tracemalloc.start()
+    evaluate_workbook_formulas({"S": table}, {"S": sums})
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 30_000_000
+
+
+def test_a_formula_reads_the_result_of_a_cell_in_a_range_on_another_sheet():
+    sheets = {"S": pd.DataFrame({"A": [0.0, 5.0]}).astype(object), "Data": pd.DataFrame({"A": [1.0, 2.0, None], "B": [0.0, 0.0, 0.0]}).astype(object)}
+    formulas = {"S": {"A1": "=SUM(Data!A1:B3)+COUNT(Data!A1:A3)"}, "Data": {"B1": "=S!A2*10"}}
+    assert evaluate_workbook_formulas(sheets, formulas)[0]["S"]["A"].iloc[0] == 55.0

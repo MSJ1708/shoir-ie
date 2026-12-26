@@ -113,8 +113,8 @@ _EXACT_EXCLUDE = {
     "copilot_recommendation_prompt",
     "copilot_recommend",
     # The read of a source before the current one, with its address. It is only for the comparison in this session.
-    "connector_sample_before",
-    "connector_sample_latest",
+    "_connector_sample_before",
+    "_connector_sample_latest",
 }
 
 _PREFIX_EXCLUDE = (

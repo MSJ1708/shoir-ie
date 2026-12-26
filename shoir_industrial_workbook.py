@@ -183,11 +183,18 @@ class CircularReference(ValueError):
     """A formula that needs its own result. As in Excel, IFERROR does not hide it."""
 
 
-class ChainTooDeep(CircularReference):
-    """A formula that needs too many others at once. IFERROR does not hide it, or a right value would become the fallback."""
+class FormulaTooDeep(CircularReference):
+    """A formula with too many calculations inside each other. IFERROR does not hide it, or a right value would become the fallback."""
 
 
-_DEEPEST_CHAIN = 60  # Cells calculated inside each other. Long chains are calculated from their start and do not reach this.
+class _Needed(BaseException):
+    """Stops the calculation of a formula until another cell is known. It is no error, so nothing may catch it as one."""
+
+    def __init__(self, cell: tuple[str, str]) -> None:
+        self.cell = cell
+
+
+_LONGEST_FORMULA = 8_192  # Characters, as in Excel.
 _LONGEST_TEXT = 32_767  # Characters in one cell, as in Excel.
 
 
@@ -390,74 +397,85 @@ class SafeFormulaEngine:
             for k, v in (variables or {}).items()
             if str(k).strip()
         }
-        self._stack: set[tuple[str, str]] = set()
         self._parsed: dict[str, ast.expr] = {}
-        self._places: dict[str, list[tuple[int, int, str]]] = {}
         # Results of formula cells. Without them A3=A2+A2, A2=A1+A1 and so on doubles the work with every row.
         self._known: dict[tuple[str, str], tuple[Any, Exception | None]] = {}
+        self._places: dict[str, dict[tuple[int, int], str]] = {}  # Row and column of each formula cell of a sheet.
+        self._columns: dict[tuple[str, int], list[Any]] = {}
+        self._open: dict[tuple[str, int, int, int, int], list[Any]] = {}  # Ranges that wait for one of their cells.
+        self._lists: dict[tuple[str, int, int, int, int], list[Any]] = {}
+        self._kept = 0
         self._current_sheet = ""
 
     def evaluate(self, expression: str, sheet: str) -> Any:
         if not str(expression or "").strip(): return ""
+        return self._settled(lambda: self._value(expression, sheet))
+
+    def value_of(self, node: ast.AST, sheet: str) -> Any:
+        """The value of one part of a formula."""
+        return self._settled(lambda: self._eval_node(node, sheet))
+
+    def _value(self, expression: str, sheet: str) -> Any:
         try:
-            body = self.parse(expression)
-            if not self._stack:
-                self._calculate_first(body, sheet)
-            value = self._eval_node(body, sheet)
+            value = self._eval_node(self.parse(expression), sheet)
         except RecursionError:
-            raise ChainTooDeep("The formula is nested too deeply, or needs too many other formulas at once.") from None
+            raise FormulaTooDeep("The formula has too many calculations inside each other.") from None
         # A list inside a list could double with every row until the memory is full.
-        if isinstance(value, (list, tuple)) and (len(value) > 1_000 or not all(x is None or isinstance(x, (int, float, np.number)) for x in value)):
-            raise ValueError("The result is a table and not one value. Use a function such as SUM.")
+        if isinstance(value, (list, tuple)) and (len(value) > 1_000 or any(isinstance(x, (list, tuple)) for x in value)
+                                                 or sum(len(x) for x in value if isinstance(x, str)) > _LONGEST_TEXT):
+            raise ValueError("The result is a table and does not fit in one cell. Use a function such as SUM.")
         return value
 
-    def _needed(self, body: ast.expr, sheet: str) -> list[tuple[str, str]]:
-        """The formula cells that a formula reads."""
-        found = []
-        for node in ast.walk(body):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"_CELL", "_RANGE"}
-                    and len(node.args) == 2 and all(isinstance(x, ast.Constant) for x in node.args)):
-                continue
-            target, ref = str(node.args[0].value or sheet), str(node.args[1].value).upper()
-            entries = self.formulas.get(target, {})
-            if node.func.id == "_CELL" or ":" not in ref:
-                found += [(target, ref)] if ref in entries else []
-                continue
-            if target not in self._places:
-                self._places[target] = [(*_cell_parts(one), one) for one in entries if re.fullmatch(r"[A-Z]{1,3}[0-9]{1,9}", str(one))]
-            (c1, r1), (c2, r2) = (_cell_parts(part) for part in ref.split(":", 1))
-            columns, lines = range(min(c1, c2), max(c1, c2) + 1), range(min(r1, r2), max(r1, r2) + 1)
-            if len(columns) * len(lines) < len(self._places[target]):
-                near = (f"{_excel_col(col)}{row + 1}" for row in lines for col in columns)
-                found += [(target, one) for one in near if one in entries]
-            else:
-                found += [(target, one) for col, row, one in self._places[target] if col in columns and row in lines]
-        return found
+    def _settled(self, calculate: Any) -> Any:
+        """Calculate. Each time another cell turns out to be needed, that cell comes first and the calculation starts again.
 
-    def _calculate_first(self, body: ast.expr, sheet: str) -> None:
-        """Calculate the cells that a formula needs, from the start of the chain. The order in which formulas were entered does not matter then."""
-        entered: set[tuple[str, str]] = set()
-        waiting = [(cell, False) for cell in self._needed(body, sheet)]
-        while waiting:
-            cell, ready = waiting.pop()
-            if cell in self._known or (cell in entered and not ready):
-                continue
-            if ready:
-                try:
-                    self._cell(*cell)
-                except Exception:
-                    pass  # The formula that reads this cell reports the error, or replaces it with IFERROR.
-                continue
-            entered.add(cell)
-            waiting.append((cell, True))
+        So cells are never calculated inside each other: a chain can be of any length, the order in which formulas were
+        entered does not matter, and a branch of IF that is not used is not calculated.
+        """
+        while True:
             try:
-                needs = self._needed(self.parse(self.formulas[cell[0]][cell[1]]), cell[0])
-            except Exception:
-                continue
-            waiting.extend((one, False) for one in needs)
+                return calculate()
+            except _Needed as stop:
+                cell = stop.cell
+            self._solve(cell)
+
+    def _solve(self, first: tuple[str, str]) -> None:
+        order, waiting = [first], {first}
+        while order:
+            cell = order[-1]
+            outcome: tuple[Any, Exception | None]
+            try:
+                outcome = (self._value(self.formulas[cell[0]][cell[1]], cell[0]), None)
+            except _Needed as stop:
+                if stop.cell not in waiting:
+                    order.append(stop.cell)
+                    waiting.add(stop.cell)
+                    continue
+                outcome = (None, CircularReference(f"Circular formula reference detected at {stop.cell[0]}!{stop.cell[1]}"))
+            except Exception as exc:
+                outcome = (None, exc)
+            self._known[cell] = outcome
+            waiting.discard(order.pop())
+
+    def _result(self, cell: tuple[str, str]) -> Any:
+        if cell not in self._known:
+            raise _Needed(cell)
+        value, error = self._known[cell]
+        if error is not None:
+            raise error.with_traceback(None)
+        return value
+
+    def _formula_cells(self, sheet: str) -> dict[tuple[int, int], str]:
+        if sheet not in self._places:
+            entries = self.formulas.get(sheet, {})
+            named = [str(ref) for ref, formula in entries.items() if re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,8}", str(ref)) and str(formula or "").strip().startswith("=")]
+            self._places[sheet] = dict(sorted((_cell_parts(ref)[::-1], ref) for ref in named))
+        return self._places[sheet]
 
     def parse(self, expression: str) -> ast.expr:
         if expression not in self._parsed:
+            if len(str(expression)) > _LONGEST_FORMULA:
+                raise ValueError(f"The formula is longer than {_LONGEST_FORMULA:,} characters.")
             self._parsed[expression] = self._parse(expression)
         return self._parsed[expression]
 
@@ -499,31 +517,12 @@ class SafeFormulaEngine:
     def _cell(self, sheet: str | None, ref: str, blank: Any = 0) -> Any:
         """Value of one cell. As in Excel, a blank reads as 0 on its own and is skipped inside a range."""
         target = str(sheet or self._current_sheet)
-        key = (target, ref.upper())
-        if key in self._stack: raise CircularReference(f"Circular formula reference detected at {target}!{ref}")
         if target not in self.workbook: raise KeyError(f"Unknown worksheet: {target}")
         df = self.workbook[target]
         col, row = _cell_parts(ref)
         if not (0 <= row < len(df) and 0 <= col < len(df.columns)): return 0
-        formula = str(self.formulas.get(target, {}).get(ref.upper(), "") or "").strip()
-        if formula.startswith("="):
-            if key not in self._known:
-                if len(self._stack) >= _DEEPEST_CHAIN:
-                    raise ChainTooDeep("Too many formulas need each other, perhaps in a circle.")
-                self._stack.add(key)
-                try:
-                    self._current_sheet = target
-                    self._known[key] = (self.evaluate(formula, target), None)
-                except RecursionError:
-                    self._known[key] = (None, ChainTooDeep("Too many formulas need each other, perhaps in a circle."))
-                except Exception as exc:
-                    self._known[key] = (None, exc)
-                finally:
-                    self._stack.discard(key)
-            value, error = self._known[key]
-            if error is not None:
-                raise error
-            return value
+        if (row, col) in self._formula_cells(target):
+            return self._result((target, ref.upper()))
         value = df.iloc[row, col]
         if pd.isna(value):
             return _BlankCell() if blank == 0 else blank
@@ -535,9 +534,36 @@ class SafeFormulaEngine:
         c1, r1 = _cell_parts(start); c2, r2 = _cell_parts(end)
         df = self.workbook.get(target)
         if df is None: raise KeyError(f"Unknown worksheet: {target}")
-        return [self._cell(target, f"{_excel_col(col)}{row + 1}", blank=None)
-                for row in range(max(0, min(r1, r2)), min(len(df), max(r1, r2) + 1))
-                for col in range(max(0, min(c1, c2)), min(len(df.columns), max(c1, c2) + 1))]
+        rows = range(max(0, min(r1, r2)), min(len(df), max(r1, r2) + 1))
+        columns = range(max(0, min(c1, c2)), min(len(df.columns), max(c1, c2) + 1))
+        area = (target, rows.start, rows.stop, columns.start, columns.stop)
+        if area in self._lists:
+            return self._lists[area]
+        places = self._formula_cells(target)
+        if len(rows) * len(columns) < len(places):
+            inside = (places[row, col] for row in rows for col in columns if (row, col) in places)
+        else:
+            inside = (ref for (row, col), ref in places.items() if row in rows and col in columns)
+        # Where the search stopped is kept, so a range that waits for many cells is not searched from its start each time.
+        search = self._open.setdefault(area, [inside, None])
+        while (ref := search[1] or next(search[0], None)) is not None:
+            search[1] = ref
+            self._result((target, ref))
+            search[1] = None
+        del self._open[area]
+        plain = [self._column(target, df, col) for col in columns]
+        values = [self._known[target, places[row, col]][0] if (row, col) in places else plain[place][row]
+                  for row in rows for place, col in enumerate(columns)]
+        if self._kept + len(values) <= 1_000_000:
+            self._kept += len(values)
+            self._lists[area] = values
+        return values
+
+    def _column(self, sheet: str, df: pd.DataFrame, col: int) -> list[Any]:
+        """The values of a column. As in Excel, a blank is skipped inside a range, so it is None here."""
+        if (sheet, col) not in self._columns:
+            self._columns[sheet, col] = [None if pd.isna(value) is True else value for value in df.iloc[:, col].tolist()]
+        return self._columns[sheet, col]
 
     def _eval_node(self, node: ast.AST, sheet: str) -> Any:
         self._current_sheet = sheet
@@ -1042,7 +1068,7 @@ def _excel_formula(formula: str, sheet: str, engine: SafeFormulaEngine, sheet_na
         raise ValueError("Excel has no equal for a part of it")
 
     def same_rounding(number: ast.AST, digits: ast.AST) -> None:
-        value, places = float(engine._eval_node(number, sheet)), int(engine._eval_node(digits, sheet))
+        value, places = float(engine.value_of(number, sheet)), int(engine.value_of(digits, sheet))
         excel = Decimal(f"{value:.15g}").quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
         if float(excel) != _excel_round(value, places): raise ValueError("Excel and the workbook round this differently")
 

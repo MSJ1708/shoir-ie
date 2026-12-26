@@ -98,7 +98,11 @@ def test_the_second_read_of_a_source_is_compared_with_the_first(tmp_path, monkey
 def test_the_earlier_read_and_its_address_are_not_saved():
     from workspace_persistence import _EXACT_EXCLUDE
 
-    assert {"connector_sample_before", "connector_sample_latest"} <= _EXACT_EXCLUDE
+    from shoir_data_export import _not_saved_tables
+
+    read = {"frame": pd.DataFrame({"id": [1]}), "complete": True, "read_from": ["x"]}
+    assert {"_connector_sample_before", "_connector_sample_latest"} <= _EXACT_EXCLUDE
+    assert _not_saved_tables({"_connector_sample_before": read, "_connector_sample_latest": read}) == []
 
 
 def test_blank_and_rounding_are_no_changes():
@@ -109,3 +113,10 @@ def test_blank_and_rounding_are_no_changes():
     found = compare_by_key(before, after, "id")
     assert (found["changed"], found["same"]) == (0, 2)
     assert key_columns(pd.DataFrame({"id": ["x", ""]}), pd.DataFrame({"id": ["x"]})) == []
+
+
+def test_long_numbers_stay_exact():
+    whole, other = 1234567890123456, 1234567890123457
+    found = compare_by_key(pd.DataFrame({"id": [whole, 1]}), pd.DataFrame({"id": [float(whole), 1.0]}), "id")
+    assert (found["new"], found["gone"], found["same"]) == ([], [], 2)
+    assert key_columns(pd.DataFrame({"id": [float(whole), float(other)]})) == ["id"]

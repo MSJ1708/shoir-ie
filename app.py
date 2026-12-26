@@ -45,7 +45,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from PIL import Image
 from scipy import stats
-from shoir_table_checks import duplicated_rows
+from shoir_table_checks import duplicated_rows, refuse_large_pivot
 from shoir_upgrade import (align_imported_table, clean_dataframe, build_excel_report, build_workbook_bundle, read_uploaded_workbook, apply_excel_function, EXCEL_FUNCTIONS, copilot_module_recommendation)
 from shoir_safe_export import excel_writer, safe_csv
 from industrial_platform import PLATFORM_CATALOG, render_module as render_industrial_module, ml_demand_forecast, slotting_velocity_match, tier_allows as platform_tier_allows
@@ -5126,6 +5126,7 @@ if selected_module == "Statistical Hypothesis Testing":
                         posthoc_df = tukey_hsd_table(group_arrays)
 
                 elif test_type == "Chi-Square Test of Independence":
+                    refuse_large_pivot(df, [cfg["cat_1"], cfg["cat_2"]], 1)
                     table = pd.crosstab(df[cfg["cat_1"]], df[cfg["cat_2"]])
                     res = stats.chi2_contingency(table)
                     stat_value, p_value, df_value = float(res[0]), float(res[1]), float(res[2])

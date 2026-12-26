@@ -762,11 +762,11 @@ def render_connectivity_extension() -> None:
                     result = fetch_connector_sample(username, str(last_test["connector_id"]), protocol, endpoint, secret_ref, sample_query, workspace, int(sample_limit), float(timeout))
                 # The last read that gave rows, and where it came from. The address can hold a password, so both stay out of the saved workspace.
                 place = [username, workspace, str(last_test["connector_id"]), str(protocol), endpoint, sample_query]
-                earlier = st.session_state.get("connector_sample_latest")
+                earlier = st.session_state.get("_connector_sample_latest")
                 same_source = isinstance(earlier, dict) and earlier.get("read_from") == place
-                st.session_state["connector_sample_before"] = earlier if same_source else None
+                st.session_state["_connector_sample_before"] = earlier if same_source else None
                 if isinstance(result.get("frame"), pd.DataFrame) and not result["frame"].empty:
-                    st.session_state["connector_sample_latest"] = {"frame": result["frame"], "complete": bool(result.get("complete")), "read_from": place}
+                    st.session_state["_connector_sample_latest"] = {"frame": result["frame"], "complete": bool(result.get("complete")), "read_from": place}
                 st.session_state["connector_sample_result"] = dict(result)
             sample = st.session_state.get("connector_sample_result")
             if isinstance(sample, dict):
@@ -776,7 +776,7 @@ def render_connectivity_extension() -> None:
                     show_first(frame, 100, use_container_width=True, hide_index=True)
                     st.json(sample.get("schema_mapping", {}))
                     st.session_state["connector_sample_df"] = frame.copy(deep=True)
-                    render_changes_since_last_read(st.session_state.get("connector_sample_before"), frame, bool(sample.get("complete")))
+                    render_changes_since_last_read(st.session_state.get("_connector_sample_before"), frame, bool(sample.get("complete")))
     if health.empty:
         st.info("Register or test a connector above to begin health monitoring.")
     else:

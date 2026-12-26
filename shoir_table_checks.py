@@ -58,6 +58,8 @@ def refuse_large_pivot(frame: pd.DataFrame, fields: list[str], values: int) -> N
     """A pivot has a cell for each combination of the values in its fields. A small table can ask for more than the memory holds."""
     cells = max(1, values)
     for name in dict.fromkeys(fields):
+        if list(frame.columns).count(name) > 1:
+            raise ValueError(f"Two columns are named {name}. Rename one of them first.")
         cells *= max(1, different_values(frame[name], dropna=False))
     if cells > 2_000_000:
         raise ValueError(f"This pivot would have {cells:,} cells. Choose fields with fewer different values, or filter the table first.")
@@ -93,8 +95,7 @@ def _plain_value(value: object) -> object:
     if isinstance(value, bool):
         return repr(value)
     if isinstance(value, float):
-        value = float(f"{value:.15g}")
-        return int(value) if value.is_integer() else value
+        return int(value) if value.is_integer() else float(f"{value:.15g}")
     return value
 
 

@@ -415,7 +415,7 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
     profile = st.selectbox("Industry profile", list(INDUSTRY_PROFILES), key="ieos_profile")
     persona = st.selectbox("View", list(PERSONA_VIEWS), key="ieos_persona")
     c1, c2, c3 = st.columns(3)
-    c1.metric("Methods", f"{len(METHOD_LIBRARY):,}")
+    c1.metric("Methods", f"{sum(row[3] != 'not available' for row in METHOD_LIBRARY):,}")
     c2.metric("Resource fields", f"{len(RESOURCE_FAMILIES):,}")
     c3.metric("Current table", f"{len(frame):,} × {len(frame.columns):,}")
 
@@ -505,7 +505,7 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
             mask = methods.apply(lambda row: all(any(t in str(v).lower() for v in row) for t in terms), axis=1)
             methods = methods.loc[mask]
         st.dataframe(methods, use_container_width=True, hide_index=True)
-        st.caption("Native and linked methods calculate. Workflow is a name in the plan of steps, not a calculation. Not available has no tool yet.")
+        st.caption("Native and linked methods calculate. Workflow means that this list has no link to a calculation; a module may still have one. Not available has no tool yet.")
 
     with tabs[4]:
         thread = digital_thread_contract(frame)
