@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 import pandas as pd
@@ -314,13 +314,13 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
     used, entered, work = [], {}, None
     zone, begins, clock = "UTC", calendar.MIDNIGHT, {}
     if question in (LOSSES, PLACES, REPAIR):
-        kept = st.session_state.get("exchange_zone_kept")  # Streamlit forgets a field that another question does not show.
+        kept, kept_begins = st.session_state.get("exchange_clock_kept", {}).get(workspace, (None, calendar.MIDNIGHT))  # Streamlit forgets a field that another question does not show.
         zone = columns[0].selectbox("Time zone of the plant", TIME_ZONES, index=TIME_ZONES.index(kept) if kept in TIME_ZONES else None, placeholder="Choose", key="exchange_plant_zone", help="Days begin and end in this time. Records are stored in UTC.")
-        begins = columns[1].time_input("The production day begins at", calendar.MIDNIGHT, step=900, key="exchange_day_begins")
+        begins = columns[1].time_input("The production day begins at", kept_begins, step=900, key="exchange_day_begins")
         if not zone:
             st.info("Choose the time zone of the plant. Without it nobody knows where a day begins.")
             return
-        st.session_state["exchange_zone_kept"] = zone
+        st.session_state["exchange_clock_kept"] = {workspace: (zone, begins)}
         clock = {"Time zone": zone, "The production day begins at": f"{begins:%H:%M}"}
 
     of_day = f"_{zone}_{begins}"  # The proposed days change with the clock of the plant.
@@ -380,11 +380,13 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
             sku = columns[0].selectbox("Item", skus, key="exchange_item")
             asked = {"Mean demand for one day": columns[1], "Standard deviation of the demand for one day": columns[2], "Cost of placing one order": columns[0], "Cost of holding one unit for one year": columns[1], "Service factor z (1.645 is about 95 %)": columns[2]}
             measured = columns[0].checkbox("Take the lead time and its spread from the received orders", key=f"exchange_measured_{sku}")
-            entered = {"Item": sku, "Lead time from": "Received orders" if measured else "Item", **{label: place.number_input(label, min_value=0.0, value=None, key=f"exchange_ask_{sku}_{label}") for label, place in asked.items()}}
+            today = columns[1].date_input("Day of the decision", datetime.now(timezone.utc).date(), key="exchange_decision_day")
+            window = int(columns[2].number_input("Count deliveries of the last (days)", min_value=1, max_value=36500, value=365, key="exchange_delivery_window"))
+            entered = {"Item": sku, "Lead time from": "Received orders" if measured else "Item", "Day of the decision": today, "Count deliveries of the last (days)": window, **{label: place.number_input(label, min_value=0.0, value=None, key=f"exchange_ask_{sku}_{label}") for label, place in asked.items()}}
             numbers = [entered[label] for label in asked]
             if None not in numbers:
                 item = next(row for row in items.rows if row["sku"] == sku)
-                work = lambda: analysis.replenishment(item, stock.rows, orders.rows, *numbers, from_deliveries=measured)  # noqa: E731
+                work = lambda: analysis.replenishment(item, stock.rows, orders.rows, *numbers, as_of=today, from_deliveries=measured, within_days=window)  # noqa: E731
     elif question == CHART:
         found = load("inspection_result", columns[0])
         used, skus = [found], values(found, "sku")

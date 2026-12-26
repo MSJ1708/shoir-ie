@@ -37,6 +37,7 @@
   Forty-second round: 8cbd864e APPROVED WITH NOTES; 501a856c and 14b10999 CHANGES REQUIRED (fixed, V11-88).
   Second review of 05244e9d (V11-87, V11-88): CHANGES REQUIRED twice; fixed in f67cc460. 642db86b APPROVED WITH NOTES.
   Third review, of f67cc460: V11-87 and V11-88 APPROVED WITH NOTES; V11-89 CHANGES REQUIRED (fixed in the commit after it).
+  Fourth review, of fe48950e: V11-87 APPROVED WITH NOTES; V11-89 and V11-90 CHANGES REQUIRED (small; fixed in the commit after it).
   Review of the record exchange: d81c23aa and c3bdff8a CHANGES REQUIRED (fixed, V11-87); e50f9749 APPROVED WITH NOTES.
   A commit without a verdict here needs a review before it is accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines

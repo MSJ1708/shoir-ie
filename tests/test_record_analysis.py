@@ -113,6 +113,7 @@ def test_supplier_delivery_by_hand():
         analysis.supplier_delivery(take("purchase_order_line", LINES).rows, date(2026, 1, 1))
 
 
+DECIDED = date(2026, 4, 30)
 ITEM = pd.DataFrame([{"sku": "A", "unit_of_measure": "PC", "lead_time": 9, "minimum_order_qty": 50, "pack_qty": 30}])
 
 
@@ -121,7 +122,7 @@ def stock(*rows):
 
 
 def ask(stock_table, lines=LINES, demand=10, item=ITEM):
-    return analysis.replenishment(take("item", item, {"lead_time": "day"}).rows[0], take("stock_balance", stock_table).rows, take("purchase_order_line", lines).rows, demand, 5, 100, 50, 2)
+    return analysis.replenishment(take("item", item, {"lead_time": "day"}).rows[0], take("stock_balance", stock_table).rows, take("purchase_order_line", lines).rows, demand, 5, 100, 50, 2, as_of=DECIDED)
 
 
 def test_the_order_decision_counts_only_what_can_be_used_and_what_is_still_to_come():
@@ -154,7 +155,7 @@ def test_no_order_is_proposed_from_unclear_records(change, why):
         if "lead_time" in item:
             ask(values["stock_table"], item=item)
         else:
-            analysis.replenishment(take("item", item).rows[0], take("stock_balance", values["stock_table"]).rows, [], 10, 5, 100, 50, 2)
+            analysis.replenishment(take("item", item).rows[0], take("stock_balance", values["stock_table"]).rows, [], 10, 5, 100, 50, 2, as_of=DECIDED)
 
 
 def deliveries(*days, sku="A", **more):
@@ -165,18 +166,63 @@ def test_the_spread_of_the_lead_time_needs_more_stock():
     item, own = {"sku": "A", "unit_of_measure": "PC", "lead_time": 9.0}, [{"sku": "A", "unit_of_measure": "PC", "usable_qty": 500.0}]
     lines = [*deliveries(7, 8, 9, 10, 11), *deliveries(99, sku="B")]
     # Mean 9 days, variance (4 + 1 + 0 + 1 + 4) / 4 = 2.5. Safety stock 2 x sqrt(9 x 5^2 + 10^2 x 2.5) = 2 x sqrt(475) = 43.589.
-    found = analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2, from_deliveries=True)
+    found = analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2, as_of=DECIDED, from_deliveries=True)
     assert found.figures["Safety stock"] == pytest.approx(43.58898943540674) and found.figures["Reorder point"] == pytest.approx(133.58898943540674)
     assert found.figures["Standard deviation of the lead time (day)"] == pytest.approx(2.5 ** 0.5) and "lead time SD²" in found.rule and any("5 deliveries only" in note for note in found.notes)
-    fixed = analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2)
+    fixed = analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2, as_of=DECIDED)
     assert fixed.figures["Safety stock"] == pytest.approx(30) and any("took 7 to 11 days, 9.0 on average" in note for note in fixed.notes)
     # Two lines of one order that arrive together are one delivery, not two proofs.
-    with pytest.raises(ValueError, match="4 deliveries of A"):
-        analysis.replenishment(item, own, [*deliveries(7, 8, 9, 10), {**deliveries(7)[0], "line": "2"}], 10, 5, 100, 50, 2, from_deliveries=True)
-    with pytest.raises(ValueError, match="0 deliveries of A"):
-        analysis.replenishment(item, own, deliveries(7, 8, 9, 10, 11, received_qty=0.0), 10, 5, 100, 50, 2, from_deliveries=True)
-    two = analysis.replenishment(item, own, [*deliveries(7, 8, 9), *deliveries(9, 9, 9, supplier="S2")], 10, 5, 100, 50, 2, from_deliveries=True)
+    with pytest.raises(ValueError, match="4 complete deliveries of A"):
+        analysis.replenishment(item, own, [*deliveries(7, 8, 9, 10), {**deliveries(7)[0], "line": "2"}], 10, 5, 100, 50, 2, as_of=DECIDED, from_deliveries=True)
+    with pytest.raises(ValueError, match="0 complete deliveries of A"):
+        analysis.replenishment(item, own, deliveries(7, 8, 9, 10, 11, received_qty=0.0), 10, 5, 100, 50, 2, as_of=DECIDED, from_deliveries=True)
+    two = analysis.replenishment(item, own, [*deliveries(7, 8, 9), *deliveries(9, 9, 9, supplier="S2")], 10, 5, 100, 50, 2, as_of=DECIDED, from_deliveries=True)
     assert any("2 suppliers" in note for note in two.notes)
+
+
+def test_what_the_lead_time_leaves_out_is_said():
+    item, own = {"sku": "A", "unit_of_measure": "PC", "lead_time": 9.0}, [{"sku": "A", "unit_of_measure": "PC", "usable_qty": 500.0}]
+    good = deliveries(7, 8, 9, 10, 11)
+    # Received on 2026-01-08 to 2026-01-12. Up to 30 April those are 108 to 112 days, both ends counted as days ago.
+    old = [{**row, "order_id": "old", "order_date": "2016-01-01", "received_date": "2016-03-31"} for row in deliveries(90)]
+    part = [{**row, "order_id": "part", "received_qty": 1.0} for row in deliveries(40)]
+    undated = [{key: value for key, value in row.items() if key != "order_date"} | {"order_id": "blank"} for row in deliveries(3)]
+    never = [{**row, "order_id": "open", "supplier": "S2", "received_qty": 0.0, "order_date": "2026-01-05"} for row in deliveries(0)]
+    never = [{key: value for key, value in row.items() if key != "received_date"} for row in never]
+
+    def ask_with(*more, **how):
+        return analysis.replenishment(item, own, [*good, *more], 10, 5, 100, 50, 2, **{"as_of": DECIDED, "from_deliveries": True, **how})
+
+    found = ask_with(*old, *part, *undated, *never)
+    assert found.figures["Lead time (day)"] == 9 and found.figures["Safety stock"] == pytest.approx(43.58898943540674)
+    text = " ".join(found.notes)
+    assert "1 received order lines have no order date" in text and "1 received order lines arrived only in part" in text and "suppliers" not in text
+    # 5 January to 30 April: 26 + 28 + 31 + 30 = 115 days. The part delivery was ordered on 1 January: 119 days.
+    assert "2 order lines are open for longer than the longest of these deliveries, 11 days; the oldest for 119 days" in text
+    recent = [{**row, "order_date": "2026-04-19"} for row in never]  # Open for 11 days, as long as the longest delivery.
+    assert not any("open for longer" in note for note in ask_with(*recent).notes)
+    assert any("open for longer than the lead time, 9 days" in note for note in ask_with(*never, from_deliveries=False).notes)
+    assert ask_with(*old, within_days=5000).figures["Lead time (day)"] == pytest.approx((45 + 90) / 6)
+    # The first arrived 112 days ago: in the last 113 days, not in the last 112.
+    assert ask_with(within_days=113).figures["Lead time (day)"] == 9
+    with pytest.raises(ValueError, match="4 complete deliveries of A arrived in the 112 days up to 2026-04-30"):
+        ask_with(within_days=112)
+    # What arrives after the day of the decision is not known on it.
+    with pytest.raises(ValueError, match="4 complete deliveries"):
+        ask_with(as_of=date(2026, 1, 11))
+
+
+def test_a_stop_through_the_break_is_explained():
+    """A shift of 480 min with 30 min of breaks, stopped for 460 min: more than the 450 planned."""
+    shift = [(at("06:00"), at("14:00"))]
+    built = take("production_confirmation", made((1, "A", 10, 0, "06:00", "14:00"))).rows
+    for minutes, until in ((460, "13:40"), (100, "07:40")):
+        halted = take("downtime_event", stops((1, minutes, "Power", "no", "06:00", until)), {"downtime": "min"}).rows
+        if minutes == 460:
+            with pytest.raises(ValueError, match="460 min of the shifts, but only 450 min are planned, because 30 min are breaks"):
+                analysis.production_losses(built, halted, "M1", at("00:00"), at("00:00", 4), 450, {"A": 0.7}, shift)
+        else:
+            assert any("do not say when the breaks are" in note for note in analysis.production_losses(built, halted, "M1", at("00:00"), at("00:00", 4), 450, {"A": 0.7}, shift).notes)
 
 
 def measurements(values, **more):
@@ -263,8 +309,8 @@ def test_a_missing_received_quantity_is_never_read_as_nothing_received():
     line = {"order_id": "1", "line": "1", "sku": "A", "supplier": "S", "ordered_qty": 250, "unit_of_measure": "PC"}
     for lines, why in (([line], "old orders would count"), ([{**line, "received_date": "2026-04-01"}], "still to come")):
         with pytest.raises(ValueError, match=why):
-            analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2)
-    found = analysis.replenishment(item, own, [line, {**line, "line": "2", "received_qty": 250}], 10, 5, 100, 50, 2)
+            analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2, as_of=DECIDED)
+    found = analysis.replenishment(item, own, [line, {**line, "line": "2", "received_qty": 250}], 10, 5, 100, 50, 2, as_of=DECIDED)
     assert found.figures["On order"] == 250 and any("1 order lines have no received quantity" in note for note in found.notes)
 
 
@@ -273,7 +319,7 @@ def test_after_an_order_the_position_is_above_the_reorder_point():
     item = {"sku": "A", "unit_of_measure": "PC", "lead_time": 4.0}
     lot = (2 * 3650 * 100 / 50) ** 0.5
     for short_by, lots in ((0, 1), (lot - 1, 1), (lot, 2), (2 * lot, 3)):
-        found = analysis.replenishment(item, [{"sku": "A", "unit_of_measure": "PC", "usable_qty": 40 - short_by}], [], 10, 0, 100, 50, 2)
+        found = analysis.replenishment(item, [{"sku": "A", "unit_of_measure": "PC", "usable_qty": 40 - short_by}], [], 10, 0, 100, 50, 2, as_of=DECIDED)
         assert found.figures["Proposed quantity"] == math.ceil(lots * lot - 1e-9)
 
 
@@ -430,7 +476,7 @@ def test_a_stop_outside_the_shifts_is_no_loss():
 
 
 def test_a_night_shift_belongs_to_the_day_in_which_it_began():
-    from shoir_record_exchange_view import LOSSES
+    from shoir_record_exchange_view import DELIVERY, LOSSES
 
     nights = pd.DataFrame([{"confirmation_id": n, "order_id": "P", "machine": "M1", "sku": "A", "good_qty": 100, "unit_of_measure": "PC", "started_at": f"2026-04-0{n} 22:00", "ended_at": f"2026-04-0{n + 1} 06:00"} for n in (1, 2, 3)])
     take("production_confirmation", nights)
@@ -440,6 +486,11 @@ def test_a_night_shift_belongs_to_the_day_in_which_it_began():
     at_test.selectbox(key="exchange_question").select(LOSSES).run()
     at_test.selectbox(key="exchange_plant_zone").select("UTC")
     at_test.time_input(key="exchange_day_begins").set_value(time(6)).run()
+    assert [next(box for box in at_test.date_input if box.label == label).value for label in ("From", "To the end of")] == [date(2026, 4, 1), date(2026, 4, 3)]
+    # Another question does not show the clock of the plant. It is still set afterwards.
+    at_test.selectbox(key="exchange_question").select(DELIVERY).run()
+    at_test.selectbox(key="exchange_question").select(LOSSES).run()
+    assert at_test.selectbox(key="exchange_plant_zone").value == "UTC" and at_test.time_input(key="exchange_day_begins").value == time(6)
     assert [next(box for box in at_test.date_input if box.label == label).value for label in ("From", "To the end of")] == [date(2026, 4, 1), date(2026, 4, 3)]
     # A planned time that was entered for three days does not stay when the period is one day.
     field(at_test, "Planned production").set_value(1440.0).run()
@@ -524,7 +575,9 @@ def test_every_question_can_be_answered_on_the_screen():
     at_test.run()
     assert answered("Decision") == "Order now"
     next(box for box in at_test.checkbox if box.label.startswith("Take the lead time")).check().run()
-    assert any("are needed to see how much the lead time varies" in item.value for item in at_test.warning)
+    at_test.date_input(key="exchange_decision_day").set_value(date(2026, 4, 30))
+    field(at_test, "Count deliveries of the last").set_value(200).run()
+    assert any("in the 200 days up to 2026-04-30" in item.value for item in at_test.warning)
     at_test.selectbox(key="exchange_question").select(CHART).run()
     assert answered("Measurements") == "5"
     at_test.selectbox(key="exchange_question").select(REPAIR).run()

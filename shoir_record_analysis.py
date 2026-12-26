@@ -105,6 +105,9 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
         raise ValueError("The confirmations hold no units.")
     ideal = math.fsum((row["good_qty"] + row.get("scrap_qty", 0.0)) * cycles[row["sku"]] for row in made)
     down = math.fsum(lost)
+    breaks = math.fsum((last - first).total_seconds() / 60 for first, last in shifts) - planned_minutes if shifts else 0.0
+    if breaks > 1e-6 and down >= planned_minutes:
+        raise ValueError(f"The stops take {down:,.0f} min of the shifts, but only {planned_minutes:,.0f} min are planned, because {breaks:,.0f} min are breaks. The shifts do not say when the breaks are, so take them out of the downtime or enter the planned time yourself.")
     oee = calculate_oee(planned_minutes, down, ideal / total, total, good)
     reasons: Counter[str] = Counter()
     for row, minutes in zip(unplanned, lost):
@@ -114,6 +117,8 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
     notes = []
     if (outside := math.fsum(row["downtime"] for row in unplanned) - down) > 1e-6:
         notes.append(f"{outside:,.0f} min of unplanned stops lie outside the shifts. They are not counted.")
+    if breaks > 1e-6 and down:
+        notes.append("The shifts do not say when the breaks are. A stop during a break counts as lost time, so availability can be too low.")
     if shifts and (extra := sum(not any(first < _time(row["ended_at"]) <= last for first, last in shifts) for row in made)):
         notes.append(f"{extra:,} confirmations end outside the shifts. Their units count, but that time is not in the planned time, so performance can be too high.")
     if nameless := sum("machine" not in row for row in confirmations):
@@ -231,21 +236,39 @@ def supplier_delivery(lines: Sequence[Record], as_of: date) -> Result:
 FEWEST_DELIVERIES = 5
 
 
-def delivery_days(lines: Sequence[Record], sku: str) -> list[int]:
-    """Days from order to receipt of each delivery of an item. Lines of one order that arrive on one day are one delivery."""
-    found = {(row["order_id"], row["supplier"], row["order_date"], row["received_date"]) for row in lines if row["sku"] == sku and "order_date" in row and "received_date" in row and row.get("received_qty", 0) > 0}
-    return sorted((date.fromisoformat(received) - date.fromisoformat(placed)).days for _order, _supplier, placed, received in found)
+def delivery_days(lines: Sequence[Record], as_of: date, within_days: int) -> tuple[list[int], list[str]]:
+    """Days from order to receipt of the deliveries of one item, and what was left out.
+
+    Only order lines that arrived in full in the last ``within_days`` days count. Lines of one order that arrive on
+    one day are one delivery.
+    """
+    found, part, undated = set(), 0, 0
+    for row in lines:
+        if row.get("received_qty", 0) <= 0:
+            continue
+        if "order_date" not in row or "received_date" not in row:
+            undated += 1
+        elif 0 <= (as_of - date.fromisoformat(row["received_date"])).days < within_days:
+            if row["received_qty"] < row["ordered_qty"]:
+                part += 1
+            else:
+                found.add((row["order_id"], row["supplier"], row["order_date"], row["received_date"]))
+    left_out = [f"{count:,} received order lines {why}. They are not in the lead time." for count, why in ((undated, "have no order date or no receipt date"), (part, "arrived only in part")) if count]
+    if len(who := {supplier for _order, supplier, _placed, _received in found}) > 1:
+        left_out.append(f"The deliveries come from {len(who)} suppliers. If you order from one of them, its own lead time can be shorter or longer.")
+    return sorted((date.fromisoformat(received) - date.fromisoformat(placed)).days for _order, _supplier, placed, received in found), left_out
 
 
-def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record], mean_demand: float, demand_deviation: float, order_cost: float, holding_cost: float, service_factor: float, *, from_deliveries: bool = False) -> Result:
+def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record], mean_demand: float, demand_deviation: float, order_cost: float, holding_cost: float, service_factor: float, *, as_of: date, from_deliveries: bool = False, within_days: int = 365) -> Result:
     """Should this item be ordered now? Stock that is free to use plus what is on order, against the reorder point.
 
-    ``from_deliveries`` takes the lead time and its spread from the received orders, not from the item.
+    ``from_deliveries`` takes the lead time and its spread from the orders received in the ``within_days`` days up to
+    ``as_of``, not from the item.
     """
     sku, unit = item["sku"], item["unit_of_measure"]
-    took = delivery_days(lines, sku)
+    took, left_out = delivery_days([row for row in lines if row["sku"] == sku], as_of, within_days)
     if from_deliveries and len(took) < FEWEST_DELIVERIES:
-        raise ValueError(f"{len(took)} deliveries of {sku} have an order date and a receipt date. At least {FEWEST_DELIVERIES} are needed to see how much the lead time varies.")
+        raise ValueError(f"{len(took)} complete deliveries of {sku} arrived in the {within_days:,} days up to {as_of}. At least {FEWEST_DELIVERIES} are needed to see how much the lead time varies. " + " ".join(left_out))
     if not from_deliveries and "lead_time" not in item:
         raise ValueError(f"The item {sku} has no lead time.")
     lead, spread = (statistics.fmean(took), statistics.stdev(took)) if from_deliveries else (item["lead_time"], 0.0)
@@ -273,10 +296,15 @@ def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record]
     if from_deliveries:
         if len(took) < 20:
             notes.append(f"The spread of the lead time comes from {len(took)} deliveries only and is uncertain.")
-        if len(who := sorted({row["supplier"] for row in ordered})) > 1:
-            notes.append(f"The deliveries come from {len(who)} suppliers. If you order from one of them, its own lead time can be shorter or longer.")
+        notes += left_out
     elif len(took) >= FEWEST_DELIVERIES:
-        notes.append(f"The lead time of the item, {lead:g} days, counts as fixed. The last {len(took)} deliveries took {took[0]} to {took[-1]} days, {statistics.fmean(took):.1f} on average. Take the lead time from the deliveries to hold stock for that.")
+        notes.append(f"The lead time of the item, {lead:g} days, counts as fixed. The {len(took)} complete deliveries of the {within_days:,} days up to {as_of} took {took[0]} to {took[-1]} days, {statistics.fmean(took):.1f} on average. Take the lead time from the deliveries to hold stock for that.")
+    longest = max(took) if from_deliveries else lead
+    late = [(as_of - date.fromisoformat(row["order_date"])).days for row, still in zip(ordered, open_lines) if still > 0 and "order_date" in row]
+    if late := [age for age in late if age > longest]:
+        notes.append(f"{len(late):,} order lines are open for longer than {'the longest of these deliveries' if from_deliveries else 'the lead time'}, {longest:g} days; the oldest for {max(late):,} days. The real lead time is longer than the one used here, so the reorder point is too low, and their quantity still counts as on order. Check whether they will arrive.")
+    if undated := sum(still > 0 and "order_date" not in row for row, still in zip(ordered, open_lines)):
+        notes.append(f"{undated:,} open order lines have no order date, so nobody can see whether they are late.")
     if blank := sum("received_qty" not in row for row in ordered):
         notes.append(f"{blank:,} order lines have no received quantity. They count as still to come in full.")
     if not ordered:

@@ -5,6 +5,7 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
 | PostgreSQL drill (disposable, version 16) | the five test files that need SHOIR_TEST_POSTGRES_URL | fe48950e | 15 passed, among them sync, removal, put back and correction in the Digital Thread |
+| V11.4 full suite with line coverage | two halves, `-p line_coverage` | f67cc460 | 5,242 passed, 14 skipped, 0 failed. Critical modules: 88.3 % of the lines were run. Lowest: durable_account_store 47.9 % (the direct PostgreSQL route runs only in the drill), shoir_enterprise_integration 61.1 %, shoir_rest_connector 78.4 % |
 | V11.4 full suite | the same as below | c3bdff8a | 5,126 passed, 14 skipped, 0 failed (3,217 and 1,909) |
 | V11.4 full suite | the same as below | 14b10999 | 5,039 passed, 14 skipped, 0 failed (1,846 and 3,193) |
 | V11.4 full suite | the same as below | 8cbd864e | 4,950 passed, 14 skipped, 0 failed (1,846 and 3,104) |

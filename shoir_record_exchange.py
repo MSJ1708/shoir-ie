@@ -469,8 +469,8 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
             replaced += len(distinct) - 1
             distinct = [row for row in distinct if _time_value(row["values"][CHANGED_AT]) == newest]
         row, before = distinct[0], stored.get(key)
-        if (before is None and swept) or (before is not None and before["missing"] in later):
-            reject(row, "A later whole extract does not hold this record, so it may no longer exist")
+        if (before is None and swept) or (before is not None and (before["missing"] in later or (swept and before["missing"]))):
+            reject(row, "A later whole extract does not hold this record or refused it, so this older row does not count")
             continue
         entry = {"key": key, "values": row["values"], "original": row["original"], "row": row["row"]}
         if before is None:
