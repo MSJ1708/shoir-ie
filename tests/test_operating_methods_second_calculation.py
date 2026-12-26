@@ -246,3 +246,60 @@ def test_acceptance_sampling(good, bad, producer, consumer):  # M-50: exact bino
     assert result["reject_if_defectives_at_least"] == limit + 1
     assert result["actual_producer_risk_at_aql"] == pytest.approx(float(1 - accepted(size, limit, good)), abs=1e-12)
     assert result["probability_of_acceptance_at_ltpd"] == pytest.approx(float(accepted(size, limit, bad)))
+
+
+def test_a_share_has_no_limit_above_one():  # Centre 9/12; three standard errors of 4 pieces are 0.65.
+    assert excellence.proportion_chart([3, 3, 3], [4, 4, 4], "p")["UCL"].tolist() == [1, 1, 1]
+
+
+def test_gage_study_says_which_variance_was_negative():
+    """Two parts, two people, two trials. The cell averages cross, the operators agree."""
+    cells = {("p1", "o1"): (1, 5), ("p1", "o2"): (2, 4), ("p2", "o1"): (11, 15), ("p2", "o2"): (12, 14)}
+    result = engines.analyze_crossed_gage_rr([{"part": p, "operator": o, "trial": k, "measurement": value} for (p, o), pair in cells.items() for k, value in enumerate(pair)])
+    # Repeats: 2 x (4^2 + 2^2) / 2 = 20 with 4 degrees, 5 each. Operators and the interaction: 0. Parts: 2 x 4 x 5^2 = 200.
+    assert result["negative_component_truncations"] and any("truncated at zero" in text for text in result["warnings"])
+    pooled = 20 / 5  # The interaction adds 0 with one degree.
+    share = 100 * math.sqrt(pooled / (pooled + (200 - pooled) / 4))
+    assert any(f"{share:.2f}%" in text for text in result["warnings"]), (share, result["warnings"])
+
+
+def test_weibull_median_and_table():
+    result = engines.analyze_weibull_reliability([5, 9, 12, 20, 31, 44])
+    shape, scale = result["shape_beta"], result["scale_eta"]
+    assert math.exp(-((result["B50_median_life"] / scale) ** shape)) == pytest.approx(0.5)
+    for row in result["reliability_percentiles"].to_dict("records"):
+        left = 100 * math.exp(-((row["Time at percentile"] / scale) ** shape))
+        assert row["Reliability (%)"] == pytest.approx(left) and row["Failure probability (%)"] == pytest.approx(100 - left)
+
+
+def test_requirements_say_what_was_missing():
+    result = engines.plan_material_requirements([{"component": "bolt", "qty_per_parent": 2}], 5, due_period=3, inventory={"bolt": {}})
+    assert "Not entered, so these values were assumed" in result["warning"] and "bolt" in result["warning"]
+    demand = pd.DataFrame({"Product": ["A"], "DemandQty": [1]})
+    with pytest.raises(ValueError, match="A > B > A"):
+        platform.mrp_explode(demand, pd.DataFrame({"Parent": ["A", "B"], "Component": ["B", "A"], "QtyPer": [1, 1]}))
+    plan = platform.mrp_explode(pd.DataFrame({"Product": ["A", "Z"], "DemandQty": [1, 1]}), pd.DataFrame({"Parent": ["A"], "Component": ["B"], "QtyPer": [1]}))
+    assert "Z" in plan.attrs["warnings"][0] and "A" not in plan.attrs["warnings"][0].split(":")[1]
+
+
+def test_schedule_adds_the_change_from_one_product_to_the_next():
+    """From 06:00: O1 (product A) 10 minutes, change to B 7 minutes, O2 10 minutes until 06:27. Due at 06:05 and 06:20: 5 + 7 minutes late."""
+    start = datetime(2026, 1, 5, 6)
+    orders = pd.DataFrame({"Order": ["O1", "O2", "O3"], "Product": ["A", "B", "C"], "Qty": [1, 1, 9], "Priority": [3, 2, 1], "Machine": "M1", "ProcessingMin": 10, "SetupMin": 0,
+                           "DueDate": [start + timedelta(minutes=x) for x in (5, 20, 90)]})
+    plan, about = excellence.constrained_schedule(orders, setup_matrix={("A", "B"): 7}, materials={"C": 1}, start_time=start)
+    assert plan.set_index("Order")["LateMin"].to_dict() == {"O1": 5, "O2": 7} and about["total_late_min"] == 12
+    assert [row["Order"] for row in about["blocked"]] == ["O3"]
+
+
+def test_shares_and_leftovers_are_told():
+    assert engines.analyze_mm1_queue(3, 12)["utilization_pct"] == 25
+    result = engines.optimize_task_resource_assignment(["T1", "T2"], ["P1"], [[5], [1]])
+    assert result["unassigned_tasks"] == ["T1"] and result["assignments"]["Task"].tolist() == ["T2"]
+
+
+def test_factorial_effect_against_the_spread_within_the_levels():
+    """Low: 1 and 3, high: 5 and 9, twice. Effect 5, squares within the levels 4 and 16, with 6 degrees."""
+    design = pd.DataFrame({"A": [0, 0, 1, 1] * 2, "y": [1, 3, 5, 9] * 2})
+    row = experiment.factorial_effects(design, "y", ["A"], bootstrap=0)[0].set_index("Term").loc["A"]
+    assert row["Effect"] == pytest.approx(5) and [float(value) for value in row.filter(like="ohen")] == pytest.approx([5 / math.sqrt(20 / 6)])

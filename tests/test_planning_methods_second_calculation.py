@@ -247,6 +247,9 @@ def test_regression_with_several_columns(seed):  # M-46: normal equations with e
     result = calc.ordinary_least_squares(pd.DataFrame(x, columns=["a", "b"]), y)
     assert result["coefficients"]["Coefficient"].tolist() == pytest.approx([float(value) for value in beta])
     assert result["coefficients"]["Std Error"].tolist() == pytest.approx([math.sqrt(variance * inverse[i][i]) for i in range(3)])
+    t_values = [float(value) / math.sqrt(variance * inverse[i][i]) for i, value in enumerate(beta)]
+    assert result["coefficients"]["P-Value"].tolist() == pytest.approx([stats.t.cdf(-abs(t), 6) + stats.t.sf(abs(t), 6) for t in t_values])
+    assert result["adjusted_r_squared"] == pytest.approx(1 - float(variance) / np.var(y, ddof=1))
     shared = np.corrcoef(x.T)[0, 1] ** 2
     assert result["vif"]["VIF"].tolist() == pytest.approx([1 / (1 - shared)] * 2)
 
@@ -255,3 +258,64 @@ def test_solver_diagnostics_keep_similar_names_apart():
     result = engines.run_solver_diagnostics({"A 1": {"low": 0, "up": 3}, "A_1": {"low": 0, "up": 3}}, {"A 1": 1, "A_1": 2},
                                                     [{"name": "r 1", "coefficients": {"A 1": 1, "A_1": 1}, "sense": ">=", "rhs": 4}, {"name": "r_1", "coefficients": {"A 1": 1}, "sense": "<=", "rhs": 2}])
     assert result["objective_value"] == pytest.approx(6), result
+
+
+@pytest.mark.parametrize("method", ["LP", "MILP"])
+def test_a_rule_with_equality_is_kept_exactly(method):  # x + y = 4 at 2 and 3 each: a rule read as "at most" would give 0.
+    variables = pd.DataFrame({"Variable": ["x", "y"], "Objective Coef": [2, 3], "Lower": 0, "Upper": 3, "Integer": method == "MILP", "Binary": False})
+    values, about = studio.solve_lp_or_milp(variables, pd.DataFrame({"Constraint": ["all"], "Sense": ["="], "RHS": [4], "x": [1], "y": [1]}), "min", method)
+    assert values["Value"].tolist() == pytest.approx([3, 1]) and about["Objective"] == pytest.approx(9)
+
+
+def test_a_yes_or_no_variable_stays_between_0_and_1():
+    variables = pd.DataFrame({"Variable": ["x", "y"], "Objective Coef": [5, 1], "Lower": 0, "Upper": 9, "Integer": False, "Binary": [True, False]})
+    values, _ = studio.solve_lp_or_milp(variables, pd.DataFrame({"Constraint": ["all"], "Sense": ["<="], "RHS": [4], "x": [1], "y": [1]}), "max", "MILP")
+    assert values["Value"].tolist() == pytest.approx([1, 3])
+
+
+@pytest.mark.parametrize("found", [("Optimal", False), ("Not Solved", True)])
+def test_an_answer_that_is_not_proven_is_no_answer(monkeypatch, found):
+    pulp = studio.pulp
+    status, proven = found
+
+    def stopped(problem, solver=None):  # What CBC reports when its time is up with a plan in hand.
+        for variable in problem.variables():
+            variable.varValue = 1.0
+        problem.status, problem.sol_status = getattr(pulp, "LpStatus" + status.replace(" ", "")), pulp.LpSolutionOptimal if proven else pulp.LpSolutionIntegerFeasible
+        return problem.status
+
+    monkeypatch.setattr(pulp.LpProblem, "solve", stopped)
+    variables = pd.DataFrame({"Variable": ["x"], "Objective Coef": [1], "Lower": 0, "Upper": 9, "Integer": True, "Binary": False})
+    with pytest.raises(ValueError, match="No proven optimal answer"):
+        studio.solve_lp_or_milp(variables, pd.DataFrame({"Constraint": ["a"], "Sense": [">="], "RHS": [1], "x": [1]}), "min", "MILP")
+
+
+def test_names_that_do_not_fit_are_said():
+    variables = pd.DataFrame({"Variable": [1, 2], "Objective Coef": [1, 1], "Lower": 0, "Upper": 9, "Integer": True, "Binary": False})
+    rules = pd.DataFrame([["a", ">=", 3, 1, 1]], columns=["Constraint", "Sense", "RHS", 1, 2])
+    assert studio.solve_lp_or_milp(variables, rules, "min", "MILP")[1]["Objective"] == pytest.approx(3)
+    with pytest.raises(ValueError, match="No column of the constraint table"):
+        studio.solve_lp_or_milp(variables, rules.rename(columns={1: "x", 2: "y"}), "min", "MILP")
+    with pytest.raises(ValueError, match="listed twice"):
+        studio.solve_lp_or_milp(variables.assign(Variable="x"), rules.rename(columns={1: "x"}), "min", "LP")
+
+
+def test_pareto_score_by_hand():  # Shares of the range: cost 0, 1/4, 1 and time 1, 1/2, 0. Weights 3 and 1.
+    table = pd.DataFrame({"Plan": ["a", "b", "c"], "Cost": [10, 20, 50], "Hours": [9, 7, 5]})
+    scores = optimization.pareto_weight_sweep(table, ["Cost", "Hours"], weights=[3, 1]).set_index("Plan")["Composite Score"]
+    assert scores.to_dict() == pytest.approx({"a": 1 / 4, "b": 3 / 4 * 1 / 4 + 1 / 4 * 1 / 2, "c": 3 / 4})
+
+
+def test_risk_makes_the_uncertain_choice_dearer():  # A costs 0 or 8 (mean 4, spread 4), B always 5. With risk 1: 8 against 5.
+    def plan(risk):
+        return optimization.solve_stochastic_linear_program([[0, 5], [8, 5]], [1, 1], risk_aversion=risk, A_ub=[[-1, -1]], b_ub=[-2], bounds=[(0, 9)] * 2)
+
+    assert plan(0)["variables"] == pytest.approx([2, 0]) and plan(0)["objective"] == pytest.approx(8)
+    assert plan(1)["variables"] == pytest.approx([0, 2]) and plan(1)["objective"] == pytest.approx(10)
+
+
+def test_solver_diagnostics_name_a_broken_rule():
+    result = engines.run_solver_diagnostics({"A": {"low": 0, "up": 9}}, {"A": 1}, [{"name": "most", "coefficients": {"A": 1}, "sense": "<=", "rhs": 2}, {"name": "least", "coefficients": {"A": 1}, "sense": ">=", "rhs": 4}])
+    table = result["constraint_diagnostics"]
+    assert result["status"] == "INFEASIBLE" and "VIOLATED" in set(table["Status"])
+    assert ((table["Violation"] > 1e-6) == (table["Status"] == "VIOLATED")).all()

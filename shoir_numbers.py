@@ -16,9 +16,20 @@ import pandas as pd
 def negligible(spread: float, values: object) -> bool:
     """A spread that is only rounding error for numbers of this size. A fixed limit would depend on the unit.
 
-    A single value is exact to about 1e-16 of its size; sums and differences of a few values stay below 1e-14.
+    A single value is exact to about 1e-16 of its size; sums and differences of a few values stay below 1e-14. A column that
+    is itself the difference of larger numbers, such as 1000.4 - 1000.3, was seen at 2e-12. It shows more than 15 digits,
+    which a reading that was written down never does: 1,000,000,000,001 beside 1,000,000,000,002 is a real spread.
     """
-    return bool(spread <= 1e-14 * float(np.max(np.abs(np.asarray(values, dtype=float)), initial=0.0)))
+    numbers = np.asarray(values, dtype=float).ravel()
+    size = float(np.max(np.abs(numbers), initial=0.0))
+    if spread <= 1e-14 * size:
+        return True
+    return bool(spread <= 1e-11 * size) and any(short(value) != value for value in numbers)
+
+
+def short(value: float) -> float:
+    """The number with 15 digits, as Excel keeps it. 0.1 + 0.2 becomes 0.3."""
+    return float(f"{value:.15g}")
 
 
 _SIGN = r"[-+]?\s*"

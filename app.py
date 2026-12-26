@@ -5017,7 +5017,7 @@ if selected_module == "Statistical Hypothesis Testing":
             effect_value = np.nan
             detail_rows = []
             groups_left_out = []
-            unused = 0
+            unused = without_partner = 0
             posthoc_df = pd.DataFrame()
 
             try:
@@ -5087,6 +5087,7 @@ if selected_module == "Statistical Hypothesis Testing":
                             cfg["condition_1"],
                             cfg["condition_2"],
                         )
+                        without_partner = pivot.attrs["without_partner"]
                         if len(pivot) < 2:
                             raise ValueError("Fewer than two complete matched pairs are available.")
                         x = pivot.iloc[:, 0].to_numpy(dtype=float)
@@ -5158,12 +5159,15 @@ if selected_module == "Statistical Hypothesis Testing":
                     "Final Conclusion": decision,
                     "Groups Left Out": ", ".join(groups_left_out),
                     "Rows Not Used": unused,
+                    "Rows Without a Partner": without_partner,
                     "Source Dataset": source_name,
                 }])
 
                 st.success(f"**Result:** {decision} | " + (f"p = {p_value:.8f}" if p_value >= 1e-8 else "p is below 0.00000001"))
                 if unused:
                     st.warning(f"{unused} row(s) without a usable number or name in the chosen columns were not used.")
+                if without_partner:
+                    st.warning(f"{without_partner} row(s) were not used, because the same ID has no value under the other condition.")
                 if groups_left_out:
                     st.warning(f"Left out, because a group needs two or more numbers: {', '.join(groups_left_out)}.")
                 m1, m2, m3, m4 = st.columns(4)

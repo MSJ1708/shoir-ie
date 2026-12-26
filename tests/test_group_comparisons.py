@@ -311,6 +311,8 @@ LONG = {"stats_ind_layout": 1}
     ("Independent Two-Sample t-Test", "Team,Score", "a,1\na,2\nb,3\nb,5\n,90\n,95\n", LONG, "2 row(s)"),
     ("Paired t-Test", "Before,After", "0.3,0.2\n0.7,0.6\n1.1,1.0\n", {}, "zero variance"),
     ("Paired t-Test", "Before,After", "1,2\n3,5\n4,9\n5,\n", {}, "1 row(s)"),
+    ("One-Sample t-Test", "Team,Score", "".join(f"a,{x + 0.1 - x!r}\n" for x in (1000.1, 1000.3, 1200.7, 985.4, 1100.9, 1033.3)), {}, "All values are the same"),
+    ("Paired t-Test", "ID,State,Score", "1,x,1\n1,y,2\n2,x,3\n2,y,5\n5,x,4\n5,y,9\n3,x,7\n4,y,8\n", {"stats_paired_layout": 1, "stats_paired_target": "Score"}, "2 row(s) were not used, because the same ID"),
     ("Mann-Whitney U Test", "Team,Score", "a,1\na,2\nb,3\nb,5\n,90\n", LONG, "1 row(s)"),
     ("Kruskal-Wallis H-Test", "Team,Score", "a,1\na,2\nb,3\nb,5\n,90\n", {}, "1 row(s)"),
     ("Levene's Homogeneity Test", "Team,Score", "a,1.1\na,2.3\nb,3.3\nb,5.9\nc,4.1\nc,4.2\n", {}, "two values in a group"),
@@ -323,7 +325,7 @@ def test_the_statistics_screen_uses_the_guarded_tests(signed_in, test, header, r
     at.selectbox(key="stats_category").set_value(category).run()
     at.selectbox(key="stats_test_type").set_value(test).run()
     for key, value in choose.items():
-        if key == "stats_ind_layout":
+        if key.endswith("_layout"):
             at.radio(key=key).set_value(at.radio(key=key).options[value]).run()
         else:
             at.selectbox(key=key).set_value(value).run()
@@ -350,3 +352,30 @@ def test_no_screen_writes_to_the_key_of_a_button():
                     written.add(target.attr if isinstance(target, ast.Attribute) else getattr(target.slice, "value", None))
         clashes += [f"{path.name}: {key}" for key in widgets & written if key]
     assert not clashes
+
+
+def test_pairs_need_both_conditions():
+    table = pd.DataFrame({"ID": ["a", "a ", "b", "b", "c", " ", None, "d"], "State": ["x", "y", "x", "y", "x", "x", "y", "z"], "Score": [1, 2, 3, 5, 9, 9, 9, 9]})
+    pairs = research.paired_from_long(table, "Score", "ID", "State", "x", "y")
+    assert pairs.to_numpy().tolist() == [[1, 2], [3, 5]] and pairs.attrs["without_partner"] == 1
+    assert research.paired_from_long(table[table["State"] == "x"], "Score", "ID", "State", "x", "y").attrs["without_partner"] == 3
+
+
+@pytest.mark.parametrize("kruskal", [False, True])
+def test_ranks_do_not_depend_on_the_last_digit(kruskal):
+    noisy, exact, other = [0.1 + 0.2] * 6, [0.3] * 6, [0.3] * 5 + [0.31]
+    assert research.rank_test([noisy, other], kruskal=kruskal) == research.rank_test([exact, other], kruskal=kruskal)
+    small = research.rank_test([[1e-6, 2e-6], [3e-6, 4e6]], kruskal=kruskal)
+    assert small == research.rank_test([[1, 2], [3, 4]], kruskal=kruskal), "a small number beside a large one keeps its rank"
+    assert research.rank_test([[1e12, 1e12 + 1], [1e12 + 2, 1e12 + 3]], kruskal=kruskal) == small
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_a_column_of_differences_holds_no_spread_of_its_own(seed):
+    rng = np.random.default_rng(seed)
+    first = rng.uniform(900, 1300, 6).round(1)
+    column = (first + 0.1) - first
+    with pytest.raises(ValueError, match="All values are the same"):
+        research.one_sample_t_test(column, 0.2)
+    with pytest.raises(ValueError):
+        engines.run_welch_t_test(column.tolist(), ((first + 0.3) - first).tolist())

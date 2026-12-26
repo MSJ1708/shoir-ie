@@ -87,6 +87,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | d4ef5820 | Digital Thread links names by row; wrong entries can be removed and put back (V11-80) |
 | 574c6299 | Every test of the statistics screen refuses rounding error; unused rows are counted (V11-81) |
 | 8cbd864e | Model registry with versions, states, evidence, review dates and data limits (V11-82) |
+| 501a856c | Digital Thread: removals hold across sessions, a trace stays within a row (V11-83) |
+| (next commit) | Rounding in derived columns, rows without a partner, program names (V11-84) |
 
 ## Changes customers will see (owner to confirm before release)
 

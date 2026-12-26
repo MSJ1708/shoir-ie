@@ -224,6 +224,22 @@ def test_what_was_removed_in_one_browser_is_not_brought_back_by_another(reopened
     assert ("M2", "P2") in links() and link not in edge_ids()
 
 
+def test_a_link_only_this_browser_knows_comes_back_with_its_entry():
+    import copy
+
+    thread.sync_workspace_to_thread("alice")
+    nodes = {node["name"]: node["node_id"] for node in st.session_state["global_thread_nodes"]}
+    other = copy.deepcopy({key: st.session_state[key] for key in st.session_state})
+    thread.remove_from_thread("alice", nodes=[("Product", "P1", "Orders")])
+    for key, value in other.items():
+        st.session_state[key] = value
+    link = thread._upsert_edge(nodes["P1"], nodes["A-3"], "replaces", metadata={"by_hand": True})
+    thread.sync_workspace_to_thread("alice")
+    assert "P1" not in names() and link not in edge_ids()
+    thread.put_back("alice", nodes=[("Product", "P1", "Orders")])
+    assert link in edge_ids()
+
+
 def test_an_entry_put_back_while_the_store_was_away_stays(monkeypatch):
     thread.sync_workspace_to_thread("alice")
     thread.remove_from_thread("alice", nodes=[("Asset", "M2", "Orders")])

@@ -273,3 +273,19 @@ def test_facility_location_and_flow(seed):
         assert result["status"] == "OPTIMAL_FEASIBLE" and result["objective_value"] == pytest.approx(min(costs), rel=1e-6)
     else:
         assert result["status"] == "INFEASIBLE"
+
+
+def test_a_late_unit_never_outweighs_one_on_time():
+    """One unit each: on time to the place with priority 1 (worth 6), or late to the place with priority 5 (worth 10 / 2 = 5) and priority 8 counted as 5."""
+    suppliers = pd.DataFrame({"Supplier": ["S1"], "Capacity": [1], "Unit Cost": [1], "Lead Days": [5], "Risk %": [0], "Carbon kg/unit": [0], "Local Share %": [0]})
+
+    def served(near, far):
+        places = pd.DataFrame({"Destination": ["near", "far"], "Demand": [1, 1], "Priority": [near, far], "Due Days": [9, 1]})
+        return resilience.solve_transport_allocation(suppliers, places, allow_late_routes=True, cost_weight=0.0, lead_weight=0.0, risk_weight=0.0, carbon_weight=0.0)["routes"]["Destination"].tolist()
+
+    assert served(1, 5) == ["near"]
+
+
+def test_two_different_days_are_no_trend():
+    with pytest.raises(ValueError, match="three different days"):
+        calc.trend_to_limit([1, 1, 2, 2], [1, 2, 3, 4], 9)

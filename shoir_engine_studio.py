@@ -491,7 +491,9 @@ def _clean_variable_specs(specs: pd.DataFrame) -> pd.DataFrame:
         raise ValueError("Variable table requires Variable, Objective Coef, Lower, Upper, Integer and Binary.")
     d = specs.copy()
     d["Variable"] = d["Variable"].astype(str).str.strip()
-    d = d[d["Variable"] != ""].drop_duplicates("Variable").reset_index(drop=True)
+    d = d[d["Variable"] != ""].reset_index(drop=True)
+    if d["Variable"].duplicated().any():
+        raise ValueError(f"The variable {d['Variable'][d['Variable'].duplicated()].iloc[0]} is listed twice. Give each variable its own name.")
     for c in ["Objective Coef", "Lower", "Upper"]:
         d[c] = pd.to_numeric(d[c], errors="coerce")
     d["Integer"] = d["Integer"].map(_as_bool)
@@ -509,6 +511,9 @@ def _constraint_system(constraints: pd.DataFrame, variables: Sequence[str]) -> l
     needed = {"Constraint", "Sense", "RHS"}
     if not needed <= set(constraints.columns):
         raise ValueError("Constraint table requires Constraint, Sense and RHS columns.")
+    constraints = constraints.set_axis([str(column).strip() for column in constraints.columns], axis=1)  # A name such as 1 is a number in the table.
+    if not set(variables) & set(constraints.columns):
+        raise ValueError("No column of the constraint table has the name of a variable. Add one column for each variable with its coefficients.")
     rows = []
     for _, r in constraints.iterrows():
         coeffs = {}

@@ -13,7 +13,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
-from shoir_numbers import UNCLEAR, comma_notes, comma_styles, negligible, plain_numbers
+from shoir_numbers import UNCLEAR, comma_notes, comma_styles, negligible, plain_numbers, short
 
 
 _HEADER_KEYWORDS = {
@@ -288,6 +288,8 @@ def rank_test(groups: Sequence[Sequence[float]], alternative: str = "two-sided",
     everything = np.concatenate(arrays)
     if negligible(float(np.ptp(everything)), everything):
         raise ValueError("All values are the same, so the test cannot be calculated.")
+    # 0.1 + 0.2 and 0.3 are the same measurement. Compared to the last digit, one of them would get the higher rank.
+    arrays = [np.array([short(value) for value in values]) for values in arrays]
     found = stats.kruskal(*arrays) if kruskal else stats.mannwhitneyu(*arrays, alternative=alternative)
     return {"statistic": float(found.statistic), "p_value": float(found.pvalue)}
 
@@ -326,14 +328,22 @@ def paired_from_long(
     condition_1: str,
     condition_2: str,
 ) -> pd.DataFrame:
-    """Pivot long-format paired data into matched numeric columns."""
+    """Pivot long-format paired data into matched numeric columns.
+
+    ``attrs["without_partner"]`` holds how many usable rows have no row of the other condition with the same ID.
+    """
     work = df[[pair_col, condition_col, outcome_col]].copy()
     work[outcome_col] = pd.to_numeric(work[outcome_col], errors="coerce")
     work = work.dropna(subset=[pair_col, condition_col, outcome_col])
+    work = work[np.isfinite(work[outcome_col].astype(float))]
     work[condition_col] = groups_from_column(work, condition_col)
-    work = work[work[condition_col].isin([condition_1, condition_2])]
+    work = work[work[condition_col].isin([condition_1, condition_2]) & groups_from_column(work, pair_col).notna()]
+    if not pd.api.types.is_numeric_dtype(work[pair_col]):
+        work[pair_col] = groups_from_column(work, pair_col).astype(object)
+    nothing = pd.DataFrame(columns=[condition_1, condition_2])
+    nothing.attrs["without_partner"] = len(work)
     if work.empty:
-        return pd.DataFrame(columns=[condition_1, condition_2])
+        return nothing
 
     # Repeated measurements within a pair/condition are reduced to their mean.
     pivot = work.pivot_table(
@@ -343,8 +353,9 @@ def paired_from_long(
         aggfunc="mean",
     )
     if condition_1 not in pivot.columns or condition_2 not in pivot.columns:
-        return pd.DataFrame(columns=[condition_1, condition_2])
+        return nothing
     pivot = pivot[[condition_1, condition_2]].dropna()
+    pivot.attrs["without_partner"] = int((~work[pair_col].isin(pivot.index)).sum())
     return pivot
 
 
