@@ -405,6 +405,8 @@ class SafeFormulaEngine:
         self._open: dict[tuple[str, int, int, int, int], list[Any]] = {}  # Ranges that wait for one of their cells.
         self._lists: dict[tuple[str, int, int, int, int], list[Any]] = {}
         self._kept = 0
+        # What is already calculated of the formula at work, by the place in its tree. A formula that starts again goes on from there.
+        self._done: dict[int, Any] = {}
         self._current_sheet = ""
 
     def evaluate(self, expression: str, sheet: str) -> Any:
@@ -424,7 +426,7 @@ class SafeFormulaEngine:
         if isinstance(value, (list, tuple)) and (len(value) > 1_000 or any(isinstance(x, (list, tuple)) for x in value)
                                                  or sum(len(x) for x in value if isinstance(x, str)) > _LONGEST_TEXT):
             raise ValueError("The result is a table and does not fit in one cell. Use a function such as SUM.")
-        return value
+        return list(value) if isinstance(value, list) else value
 
     def _settled(self, calculate: Any) -> Any:
         """Calculate. Each time another cell turns out to be needed, that cell comes first and the calculation starts again.
@@ -432,7 +434,9 @@ class SafeFormulaEngine:
         So cells are never calculated inside each other: a chain can be of any length, the order in which formulas were
         entered does not matter, and a branch of IF that is not used is not calculated.
         """
+        done: dict[int, Any] = {}
         while True:
+            self._done = done
             try:
                 return calculate()
             except _Needed as stop:
@@ -441,9 +445,11 @@ class SafeFormulaEngine:
 
     def _solve(self, first: tuple[str, str]) -> None:
         order, waiting = [first], {first}
+        done: dict[tuple[str, str], dict[int, Any]] = {}
         while order:
             cell = order[-1]
             outcome: tuple[Any, Exception | None]
+            self._done = done.setdefault(cell, {})
             try:
                 outcome = (self._value(self.formulas[cell[0]][cell[1]], cell[0]), None)
             except _Needed as stop:
@@ -456,6 +462,7 @@ class SafeFormulaEngine:
                 outcome = (None, exc)
             self._known[cell] = outcome
             waiting.discard(order.pop())
+            del done[cell]
 
     def _result(self, cell: tuple[str, str]) -> Any:
         if cell not in self._known:
@@ -559,6 +566,13 @@ class SafeFormulaEngine:
             self._lists[area] = values
         return values
 
+    def _arguments(self, node: ast.Call, sheet: str) -> list[Any]:
+        """The values of all arguments. Those that are known stay known while the formula waits for the next one."""
+        values = self._done.setdefault(-id(node), [])
+        for argument in node.args[len(values):]:
+            values.append(self._eval_node(argument, sheet))
+        return list(values)
+
     def _column(self, sheet: str, df: pd.DataFrame, col: int) -> list[Any]:
         """The values of a column. As in Excel, a blank is skipped inside a range, so it is None here."""
         if (sheet, col) not in self._columns:
@@ -612,47 +626,53 @@ class SafeFormulaEngine:
                 return self.variables[target]
             raise ValueError(f"Unknown name in formula: {node.id}")
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name): raise ValueError("Only named functions are allowed.")
-            name = node.func.id.upper()
-            if name == "_CELL":
-                s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
-                return self._cell(None if s is None or s == "None" else str(s), ref)
-            if name == "_RANGE":
-                s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
-                return self._range(None if s is None or s == "None" else str(s), ref)
-            if name not in _ALLOWED_FUNCS: raise ValueError(f"Function is not allowed: {name}")
-            shared_names = {"TAKTTIME","LITTLELAW","PPK","EOQ","SAFETYSTOCK","CO2E","CONVERT","MTBF","MTTR","UTILIZATION","FPY","DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
-            if name == "CPK" and len(node.args) == 3:
-                shared_names.add("CPK")
-            if name in shared_names:
-                args = [self._eval_node(x, sheet) for x in node.args]
-                _blank_input_check(name, args)
-                from shoir_adoption_engine import evaluate_engineering_function
-                return evaluate_engineering_function(name, args)
-            if name in {"OEE","TAKT_TIME","LITTLE_LAW","CPK","EOQ","SERVICE_LEVEL","CO2E","CONVERT","NPV","CAPEX_NPV","FORECAST_DEMAND","CAPACITY_GAP"}:
-                args = [self._eval_node(x, sheet) for x in node.args]
-                # NPV: only the rate must be filled; an empty cash-flow cell is a period with no cash flow.
-                _blank_input_check(name, args, free_from={"NPV": 1, "CAPEX_NPV": 2}.get(name, 0))
-                return _engineering_formula(name, args)
-            if name == "IF":
-                if len(node.args) < 2: raise ValueError("IF requires a condition and true value.")
-                condition = self._eval_node(node.args[0], sheet)
-                return self._eval_node(node.args[1] if bool(condition) else (node.args[2] if len(node.args)>2 else ast.Constant(value=False)), sheet)
-            if name == "IFERROR":
-                if len(node.args) < 2: raise ValueError("IFERROR requires a value and fallback.")
-                try: return self._eval_node(node.args[0], sheet)
-                except (CircularReference, RecursionError): raise
-                except Exception: return self._eval_node(node.args[1], sheet)
-            args = [self._eval_node(x, sheet) for x in node.args]
-            if name in {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}: return _excel_aggregate(name, args)
-            if name == "ABS": return abs(float(args[0]))
-            if name == "SQRT": return math.sqrt(float(args[0]))
-            if name == "POWER": return float(args[0]) ** float(args[1])
-            if name == "ROUND": return _excel_round(args[0], args[1] if len(args)>1 else 0)
-            if name == "MOD": return float(args[0]) % float(args[1])
-            if name == "NOT": return not bool(args[0])
-            if name == "AND": return all(bool(x) for x in args)
-            if name == "OR": return any(bool(x) for x in args)
+            if id(node) not in self._done:
+                self._done[id(node)] = self._call(node, sheet)
+            return self._done[id(node)]
+        raise ValueError(f"Unsupported formula expression: {ast.dump(node, include_attributes=False)}")
+
+    def _call(self, node: ast.Call, sheet: str) -> Any:
+        if not isinstance(node.func, ast.Name): raise ValueError("Only named functions are allowed.")
+        name = node.func.id.upper()
+        if name == "_CELL":
+            s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
+            return self._cell(None if s is None or s == "None" else str(s), ref)
+        if name == "_RANGE":
+            s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
+            return self._range(None if s is None or s == "None" else str(s), ref)
+        if name not in _ALLOWED_FUNCS: raise ValueError(f"Function is not allowed: {name}")
+        shared_names = {"TAKTTIME","LITTLELAW","PPK","EOQ","SAFETYSTOCK","CO2E","CONVERT","MTBF","MTTR","UTILIZATION","FPY","DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
+        if name == "CPK" and len(node.args) == 3:
+            shared_names.add("CPK")
+        if name in shared_names:
+            args = self._arguments(node, sheet)
+            _blank_input_check(name, args)
+            from shoir_adoption_engine import evaluate_engineering_function
+            return evaluate_engineering_function(name, args)
+        if name in {"OEE","TAKT_TIME","LITTLE_LAW","CPK","EOQ","SERVICE_LEVEL","CO2E","CONVERT","NPV","CAPEX_NPV","FORECAST_DEMAND","CAPACITY_GAP"}:
+            args = self._arguments(node, sheet)
+            # NPV: only the rate must be filled; an empty cash-flow cell is a period with no cash flow.
+            _blank_input_check(name, args, free_from={"NPV": 1, "CAPEX_NPV": 2}.get(name, 0))
+            return _engineering_formula(name, args)
+        if name == "IF":
+            if len(node.args) < 2: raise ValueError("IF requires a condition and true value.")
+            condition = self._eval_node(node.args[0], sheet)
+            return self._eval_node(node.args[1] if bool(condition) else (node.args[2] if len(node.args)>2 else ast.Constant(value=False)), sheet)
+        if name == "IFERROR":
+            if len(node.args) < 2: raise ValueError("IFERROR requires a value and fallback.")
+            try: return self._eval_node(node.args[0], sheet)
+            except (CircularReference, RecursionError): raise
+            except Exception: return self._eval_node(node.args[1], sheet)
+        args = self._arguments(node, sheet)
+        if name in {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}: return _excel_aggregate(name, args)
+        if name == "ABS": return abs(float(args[0]))
+        if name == "SQRT": return math.sqrt(float(args[0]))
+        if name == "POWER": return float(args[0]) ** float(args[1])
+        if name == "ROUND": return _excel_round(args[0], args[1] if len(args)>1 else 0)
+        if name == "MOD": return float(args[0]) % float(args[1])
+        if name == "NOT": return not bool(args[0])
+        if name == "AND": return all(bool(x) for x in args)
+        if name == "OR": return any(bool(x) for x in args)
         raise ValueError(f"Unsupported formula expression: {ast.dump(node, include_attributes=False)}")
 
 def evaluate_workbook_formulas(

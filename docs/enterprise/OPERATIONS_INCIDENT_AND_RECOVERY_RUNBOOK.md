@@ -13,7 +13,7 @@ None are set and none may be promised. Four things are kept apart: what was meas
 | Failures on screens | Admin Panel and server log, with a reference | A count per day |
 | Is the app up | `/_stcore/health` answers | Someone outside who asks |
 | Time to the first screen | Test machine only | A measurement at the live address |
-| Age of imported data, failed connection checks | Per customer in the Connectivity Hub | None for the operator |
+| Failed connection checks | Per customer in the Connectivity Hub, with the time of each run | None for the operator; the age of the data itself is not measured |
 | Support: time to the first answer and to the solution | Nowhere | A list of requests with times |
 | Time and age of data after a restore | Drill on a disposable server | A drill with the live plan, by the owner |
 

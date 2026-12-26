@@ -25,7 +25,8 @@
   Thirtieth round: 8a097fc9 CHANGES REQUIRED: two older freezes that its test did not see (V11-73, fixed later; V11-74 was found while fixing).
   Thirty-first round: 320c7a46 APPROVED WITH NOTES; 384de886, c548f97c and a6330235 CHANGES REQUIRED (V11-75, V11-76).
   Thirty-second round: 5dc5c33c CHANGES REQUIRED: chains with an unused IF branch still depended on the order, planning used too much memory (V11-75).
-  The commits after 5dc5c33c need a review before they are accepted
+  Thirty-third round: results of 283bc887 right, but totals with two ranges became slow; the contract test of 850734e2 missed differences. Both CHANGES REQUIRED.
+  The commits after 283bc887 need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

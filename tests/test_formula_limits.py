@@ -132,3 +132,11 @@ def test_a_formula_reads_the_result_of_a_cell_in_a_range_on_another_sheet():
     sheets = {"S": pd.DataFrame({"A": [0.0, 5.0]}).astype(object), "Data": pd.DataFrame({"A": [1.0, 2.0, None], "B": [0.0, 0.0, 0.0]}).astype(object)}
     formulas = {"S": {"A1": "=SUM(Data!A1:B3)+COUNT(Data!A1:A3)"}, "Data": {"B1": "=S!A2*10"}}
     assert evaluate_workbook_formulas(sheets, formulas)[0]["S"]["A"].iloc[0] == 55.0
+
+
+@pytest.mark.parametrize("total", ["=SUM(A1:A3000)/SUM(B1:B3000)", "=(SUM(A1:A3000)-SUM(A1:A3000)/2)/SUM(B1:B3000)", "=SUM(A1:A3000)/SUM(" + ",".join(f"B{k}" for k in range(1, 1_001)) + ")"])
+def test_a_waiting_formula_keeps_what_it_has(total):
+    """Every cell of B is unknown when the total asks for it. The other parts of the total are not calculated 3,000 times."""
+    table = pd.DataFrame({"A": [2.0] * 3_000, "B": [0.0] * 3_000, "C": [0.0] * 3_000}).astype(object)
+    formulas = {**{f"B{k}": f"=A{k}*2" for k in range(1, 3_001)}, "C1": total}
+    assert seconds(lambda: evaluate_workbook_formulas({"S": table}, {"S": formulas})) < 1.5

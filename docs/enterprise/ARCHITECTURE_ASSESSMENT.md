@@ -51,7 +51,7 @@ One way is supported. The others are listed so that nobody sells them by mistake
 | Offline | Not supported | - | - | The app needs the server for each click. Files that were exported stay usable |
 | A chosen country for the data | Not offered | Region of the Supabase project and of the app host | Owner | The owner has to state both regions; no choice exists per customer |
 
-The `Dockerfile` builds the app and runs its tests while building. It does not contain the account service. Identity, backup and secrets are the same in all supported cases: accounts in Supabase, backups by the Supabase plan, secrets in the settings of the host.
+The `Dockerfile` builds the app and runs its tests while building. It does not run the account service. Identity, backup and secrets are the same in all supported cases: accounts in Supabase, backups by the Supabase plan, secrets in the settings of the host.
 
 **If an edge part is ever built,** these are the conditions: it only reads; its buffer has a fixed size and says when readings were dropped; every reading has the time of the source, the time of receipt and a number, so that late, repeated and missing ones are seen; it has its own certificate that can be withdrawn; it can be updated and set back; the plant works without it. No offline ability is claimed before a test with a cut connection.
 
