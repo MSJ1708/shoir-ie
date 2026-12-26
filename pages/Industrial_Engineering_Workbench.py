@@ -1120,10 +1120,10 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             a3_review_date = st.text_input("Human review date (YYYY-MM-DD)", key="tool030_review_date")
                             run_method = st.form_submit_button("Save A3 record / revision", type="primary", use_container_width=True, key="tool030_run")
                         elif selected_tool["tool_id"] == "T059":
-                            st.caption("Greedy slotting heuristic assigns high-pick items to the nearest compatible slot meeting capacity; it is not globally optimal.")
+                            st.caption("Gives each SKU one slot that it fits in: as many SKUs as possible, with the least walking distance per day.")
                             slotting_items_json = st.text_area("Items (JSON list: sku, picks_per_day, storage_units, compatibility_group, current_distance_m)", value='[{"sku":"SKU-A","picks_per_day":10,"storage_units":4,"compatibility_group":"food","current_distance_m":10},{"sku":"SKU-B","picks_per_day":4,"storage_units":9,"compatibility_group":"chemical","current_distance_m":20}]', key="tool059_items")
                             slotting_slots_json = st.text_area("Slots (JSON list: slot_id, distance_m, capacity_units, compatibility_group)", value='[{"slot_id":"near-food","distance_m":2,"capacity_units":5,"compatibility_group":"food"},{"slot_id":"near-chemical","distance_m":3,"capacity_units":10,"compatibility_group":"chemical"},{"slot_id":"far-general","distance_m":8,"capacity_units":10,"compatibility_group":"*"}]', key="tool059_slots")
-                            run_method = st.form_submit_button("Assign nearest compatible slots", type="primary", use_container_width=True, key="tool059_run")
+                            run_method = st.form_submit_button("Assign slots", type="primary", use_container_width=True, key="tool059_run")
                         elif selected_tool["tool_id"] == "T063":
                             st.caption("One-to-one minimum-cost assignment only; no calendars, precedence, multi-period or skill constraints.")
                             assignment_tasks_json = st.text_area("Task names (JSON list)", '["Task A","Task B","Task C"]', key="tool063_tasks")

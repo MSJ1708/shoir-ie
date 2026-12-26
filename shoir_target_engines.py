@@ -49,6 +49,25 @@ def _finite_number(value: Any, field: str) -> float:
     return result
 
 
+def _is_missing(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _given(record: Mapping[str, Any], key: str, standard: float, words: str, name: str, assumed: list[str]) -> float:
+    """An optional number. When it is not given, the standard value is used and noted in ``assumed`` for the reader."""
+    if _is_missing(record.get(key)):
+        assumed.append(f"{name}: {words} {standard:g}")
+        return float(standard)
+    return _finite_number(record[key], f"{words[:1].upper()}{words[1:]} for {name}")
+
+
+def _with_assumed(assumed: Sequence[str], warning: str) -> str:
+    if not assumed:
+        return warning
+    rest = f"; and {len(assumed) - 10} more" if len(assumed) > 10 else ""
+    return f"Not entered, so these values were assumed: {'; '.join(assumed[:10])}{rest}. {warning}"
+
+
 def _solver_outcome(model: pulp.LpProblem) -> str:
     """Say what the solver proved about the answer that PuLP returned.
 
@@ -1803,6 +1822,7 @@ def build_value_stream_map(
         raise ValueError("Provide at least one process-step object.")
     flow_rate = demand / available
     seen: set[str] = set()
+    assumed: list[str] = []
     rows: list[dict[str, Any]] = []
     for i, step in enumerate(steps, start=1):
         if not isinstance(step, Mapping):
@@ -1814,10 +1834,10 @@ def build_value_stream_map(
             raise ValueError(f"Process-step names must be unique; duplicate: {name}.")
         seen.add(name.casefold())
         cycle = _finite_number(step.get("cycle_time"), f"Cycle time for {name}")
-        changeover = _finite_number(step.get("changeover_time", 0), f"Changeover time for {name}")
-        uptime_pct = _finite_number(step.get("uptime_pct", 100), f"Uptime percentage for {name}")
-        wip = _finite_number(step.get("wip_units", 0), f"WIP units for {name}")
-        batch = _finite_number(step.get("batch_size", 1), f"Batch size for {name}")
+        changeover = _given(step, "changeover_time", 0, "changeover time", name, assumed)
+        uptime_pct = _given(step, "uptime_pct", 100, "uptime percentage", name, assumed)
+        wip = _given(step, "wip_units", 0, "WIP units", name, assumed)
+        batch = _given(step, "batch_size", 1, "batch size", name, assumed)
         if cycle <= 0:
             raise ValueError(f"Cycle time for {name} must be greater than zero.")
         if changeover < 0 or wip < 0:
@@ -1826,7 +1846,13 @@ def build_value_stream_map(
             raise ValueError(f"Uptime percentage for {name} must be greater than 0 and at most 100.")
         if batch <= 0 or not batch.is_integer():
             raise ValueError(f"Batch size for {name} must be a positive whole number.")
-        value_added = bool(step.get("value_added", False))
+        flag = step.get("value_added")
+        word = str(flag).strip().lower()
+        if _is_missing(flag):
+            assumed.append(f"{name}: not value-adding")
+        elif word not in {"true", "yes", "1", "1.0", "false", "no", "0", "0.0"}:
+            raise ValueError(f"Value added for {name} must be true or false.")
+        value_added = word in {"true", "yes", "1", "1.0"}
         queue_time = wip / flow_rate
         effective_cycle = cycle / (uptime_pct / 100.0)
         changeover_per_unit = changeover / batch
@@ -1864,7 +1890,7 @@ def build_value_stream_map(
         "value_added_share_pct": (va_time / lead_time * 100.0) if lead_time > 0 else 0.0,
         "process_steps": frame,
         "assumptions": "Steady throughput, same time basis, WIP recorded before each step, no rework/transport delays unless represented in WIP, and user-entered uptime. This is a screening map, not a calibrated discrete-event simulation.",
-        "warning": "Validate the process sequence, WIP boundaries, batch convention, uptime period and observed timestamps before operational use.",
+        "warning": _with_assumed(assumed, "Validate the process sequence, WIP boundaries, batch convention, uptime period and observed timestamps before operational use."),
     }
 
 
@@ -2242,8 +2268,12 @@ def plan_material_requirements(
     stock = inventory or {}
     if not isinstance(stock, Mapping):
         raise ValueError("Inventory must be a mapping keyed by component name.")
+    stock_by_name = {str(name).strip().casefold(): record for name, record in stock.items()}
+    if len(stock_by_name) != len(stock):
+        raise ValueError("The inventory lists a component twice.")
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    assumed: list[str] = []
     for i, component in enumerate(bom, start=1):
         if not isinstance(component, Mapping):
             raise ValueError(f"BOM row {i} must be an object.")
@@ -2258,16 +2288,17 @@ def plan_material_requirements(
             raise ValueError(f"Quantity per parent for {name} must be greater than zero.")
         if not qty_per.is_integer():
             raise ValueError(f"Quantity per parent for {name} must be a whole number for this planner.")
-        comp_inventory = stock.get(name, {})
+        comp_inventory = stock_by_name.get(name.casefold())
         if comp_inventory is None:
-            comp_inventory = {}
+            assumed.append(f"{name}: no inventory record, so no stock")
+            comp_inventory = {"on_hand": 0, "scheduled_receipts": 0, "safety_stock": 0}
         if not isinstance(comp_inventory, Mapping):
             raise ValueError(f"Inventory record for {name} must be an object.")
-        on_hand = _finite_number(comp_inventory.get("on_hand", 0), f"On-hand inventory for {name}")
-        receipts = _finite_number(comp_inventory.get("scheduled_receipts", 0), f"Scheduled receipts for {name}")
-        safety = _finite_number(comp_inventory.get("safety_stock", 0), f"Safety stock for {name}")
-        lead_value = _finite_number(comp_inventory.get("lead_time_periods", component.get("lead_time_periods", 0)), f"Lead time periods for {name}")
-        lot_value = _finite_number(comp_inventory.get("lot_size_multiple", component.get("lot_size_multiple", 1)), f"Lot size multiple for {name}")
+        on_hand = _given(comp_inventory, "on_hand", 0, "on-hand inventory", name, assumed)
+        receipts = _given(comp_inventory, "scheduled_receipts", 0, "scheduled receipts", name, assumed)
+        safety = _given(comp_inventory, "safety_stock", 0, "safety stock", name, assumed)
+        lead_value = _given(component if _is_missing(comp_inventory.get("lead_time_periods")) else comp_inventory, "lead_time_periods", 0, "lead time periods", name, assumed)
+        lot_value = _given(component if _is_missing(comp_inventory.get("lot_size_multiple")) else comp_inventory, "lot_size_multiple", 1, "lot size multiple", name, assumed)
         if min(on_hand, receipts, safety) < 0:
             raise ValueError(f"Inventory, scheduled receipts and safety stock cannot be negative for {name}.")
         if not lead_value.is_integer() or lead_value < 0:
@@ -2295,6 +2326,9 @@ def plan_material_requirements(
             "Planned order release period": due_period - lead,
             "Release before current period": due_period - lead < 0,
         })
+    unknown = [str(name) for name in stock if str(name).strip().casefold() not in seen]
+    if unknown:
+        raise ValueError(f"The inventory names components that are not in the bill of materials: {', '.join(unknown[:5])}. Check the spelling.")
     frame = pd.DataFrame(rows)
     return {
         "status": "ONE_LEVEL_MRP_CALCULATED",
@@ -2305,7 +2339,7 @@ def plan_material_requirements(
         "total_planned_order_receipts": float(frame["Planned order receipt"].sum()),
         "components": frame,
         "assumptions": "One-level BOM with integer quantity per parent; available supply = on hand + scheduled receipts; net = max(0, gross + safety stock − available); planned receipt rounds upward to the configured lot multiple.",
-        "warning": "One-level planning only. Validate BOM revisions, yield/scrap, scheduled receipt timing, unit-of-measure, lot sizing, order calendars, recursive BOM cycles and component substitutions before operational use.",
+        "warning": _with_assumed(assumed, "One-level planning only. Validate BOM revisions, yield/scrap, scheduled receipt timing, unit-of-measure, lot sizing, order calendars, recursive BOM cycles and component substitutions before operational use."),
     }
 
 
@@ -2886,6 +2920,7 @@ def analyze_spare_parts_criticality(parts: Sequence[Mapping[str, Any]]) -> dict[
     if isinstance(parts, (str, bytes)) or not isinstance(parts, Sequence) or not parts:
         raise ValueError("Provide at least one spare-part record.")
     rows: list[dict[str, Any]] = []
+    assumed: list[str] = []
     seen: set[str] = set()
     for i, part in enumerate(parts, start=1):
         if not isinstance(part, Mapping):
@@ -2896,14 +2931,14 @@ def analyze_spare_parts_criticality(parts: Sequence[Mapping[str, Any]]) -> dict[
         if name.casefold() in seen:
             raise ValueError(f"Duplicate spare-part name: {name}.")
         seen.add(name.casefold())
-        demand = _finite_number(part.get("average_daily_demand", 0), f"Daily demand for {name}")
+        demand = _finite_number(part.get("average_daily_demand"), f"Daily demand for {name}")
         lead = _finite_number(part.get("lead_time_days"), f"Lead time for {name}")
-        safety = _finite_number(part.get("safety_stock", 0), f"Safety stock for {name}")
-        on_hand = _finite_number(part.get("on_hand", 0), f"On-hand stock for {name}")
-        receipts = _finite_number(part.get("scheduled_receipts", 0), f"Scheduled receipts for {name}")
-        cost = _finite_number(part.get("unit_cost", 0), f"Unit cost for {name}")
+        safety = _given(part, "safety_stock", 0, "safety stock", name, assumed)
+        on_hand = _finite_number(part.get("on_hand"), f"On-hand stock for {name}")
+        receipts = _given(part, "scheduled_receipts", 0, "scheduled receipts", name, assumed)
+        cost = None if _is_missing(part.get("unit_cost")) else _finite_number(part["unit_cost"], f"Unit cost for {name}")
         criticality = _finite_number(part.get("criticality_score"), f"Criticality score for {name}")
-        if demand < 0 or lead < 0 or min(safety, on_hand, receipts, cost) < 0:
+        if demand < 0 or lead < 0 or min(safety, on_hand, receipts, cost or 0.0) < 0:
             raise ValueError(f"Demand, lead time, inventory and cost values cannot be negative for {name}.")
         if not criticality.is_integer() or not 1 <= criticality <= 5:
             raise ValueError(f"Criticality score for {name} must be a whole number from 1 through 5.")
@@ -2927,21 +2962,27 @@ def analyze_spare_parts_criticality(parts: Sequence[Mapping[str, Any]]) -> dict[
             "Stock coverage (days)": coverage_days,
             "Lead-time coverage gap (days)": lead_gap_days,
             "Unit cost": cost,
-            "Replenishment value": order_qty * cost,
+            "Replenishment value": 0.0 if not shortage else None if cost is None else order_qty * cost,
             "Below reorder point": shortage,
+            "None in stock": on_hand <= 0,
         })
+    unpriced = [row["Part"] for row in rows if row["Replenishment value"] is None]
+    empty = [row["Part"] for row in rows if row["None in stock"] and not row["Below reorder point"]]
     frame = pd.DataFrame(rows).sort_values(
-        by=["Below reorder point", "Criticality (1–5)", "Lead-time coverage gap (days)", "Part"],
-        ascending=[False, False, False, True], kind="stable",
+        by=["Below reorder point", "None in stock", "Criticality (1–5)", "Lead-time coverage gap (days)", "Part"],
+        ascending=[False, False, False, False, True], kind="stable",
     ).reset_index(drop=True)
     return {
         "status": "SPARE_PARTS_SCREEN_CALCULATED",
         "part_count": len(frame),
         "parts_below_reorder_point": int(frame["Below reorder point"].sum()),
-        "estimated_replenishment_value": float(frame["Replenishment value"].sum()),
+        "parts_with_none_in_stock": int(frame["None in stock"].sum()),
+        "estimated_replenishment_value": None if unpriced else float(sum(row["Replenishment value"] for row in rows)),
         "priority_table": frame,
-        "method": "Reorder point = average daily demand × lead time days + safety stock; stock position = on-hand + scheduled receipts",
-        "warning": "Demand and lead time are assumed stable and expressed in compatible units. This screening model does not optimize multi-echelon inventory, supplier risk, shelf life, service levels or purchase-order constraints.",
+        "method": "Reorder point = average daily demand × lead time days + safety stock; stock position = on-hand + scheduled receipts; the suggested quantity only brings the stock position up to the reorder point",
+        "warning": (f"The total value is not given, because these parts have no unit cost: {', '.join(unpriced[:10])}. " if unpriced else "") + (
+            f"These parts have none in stock, although no order is due by the reorder point: {', '.join(empty[:10])}. " if empty else "") + _with_assumed(
+            assumed, "Demand and lead time are assumed stable and expressed in compatible units. This screening model does not optimize multi-echelon inventory, supplier risk, shelf life, service levels or purchase-order constraints."),
     }
 
 
@@ -2953,6 +2994,7 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
     if base_hours <= 0:
         raise ValueError("Rate base hours must be greater than zero.")
     period_rows: list[dict[str, Any]] = []
+    not_told: list[str] = []
     category_rows: list[dict[str, Any]] = []
     seen_periods: set[str] = set()
     for i, record in enumerate(periods, start=1):
@@ -2961,7 +3003,7 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
         period = str(record.get("period", "")).strip()
         categories = record.get("incidents_by_category")
         hours = _finite_number(record.get("work_hours"), f"Work hours for period {period or i}")
-        lost_days = _finite_number(record.get("lost_workdays", 0), f"Lost workdays for period {period or i}")
+        lost_days = None if _is_missing(record.get("lost_workdays")) else _finite_number(record["lost_workdays"], f"Lost workdays for period {period or i}")
         if not period:
             raise ValueError(f"Safety period row {i} needs a period label.")
         if period in seen_periods:
@@ -2969,7 +3011,9 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
         seen_periods.add(period)
         if hours <= 0:
             raise ValueError(f"Work hours must be greater than zero for period {period}.")
-        if lost_days < 0:
+        if lost_days is None:
+            not_told.append(period)
+        elif lost_days < 0:
             raise ValueError(f"Lost workdays cannot be negative for period {period}.")
         if not isinstance(categories, Mapping) or not categories:
             raise ValueError(f"Period {period} needs an incidents_by_category object.")
@@ -2990,7 +3034,7 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
             "Work hours": hours,
             "Lost workdays": lost_days,
             "Incident rate per base hours": count_total / hours * base_hours,
-            "Lost-workday rate per base hours": lost_days / hours * base_hours,
+            "Lost-workday rate per base hours": None if lost_days is None else lost_days / hours * base_hours,
         })
     trend = pd.DataFrame(period_rows)
     category = pd.DataFrame(category_rows)
@@ -2998,11 +3042,11 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
         "status": "SAFETY_TREND_CALCULATED",
         "period_count": len(trend),
         "total_incidents": int(trend["Total incidents"].sum()),
-        "total_lost_workdays": float(trend["Lost workdays"].sum()),
+        "total_lost_workdays": None if not_told else float(trend["Lost workdays"].sum()),
         "rate_base_hours": base_hours,
         "period_trend": trend,
         "category_breakdown": category,
-        "warning": "Rates depend on accurate comparable work-hour denominators and reporting coverage. Trends and category counts do not prove causation or replace incident investigation and required reporting.",
+        "warning": (f"Lost workdays were not entered for {', '.join(not_told[:10])}, so no total is given. " if not_told else "") + "Rates depend on accurate comparable work-hour denominators and reporting coverage. Trends and category counts do not prove causation or replace incident investigation and required reporting.",
     }
 
 
@@ -3010,7 +3054,7 @@ def optimize_warehouse_slotting(
     items: Sequence[Mapping[str, Any]],
     slots: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Greedy slotting heuristic: high-pick SKUs receive nearest compatible slots that fit."""
+    """One slot for each SKU that it fits in: as many SKUs as possible, with the least walking distance per day."""
     if isinstance(items, (str, bytes)) or not isinstance(items, Sequence) or not items:
         raise ValueError("Provide at least one SKU/item.")
     if isinstance(slots, (str, bytes)) or not isinstance(slots, Sequence) or not slots:
@@ -3029,8 +3073,8 @@ def optimize_warehouse_slotting(
         seen_items.add(sku.casefold())
         picks = _finite_number(item.get("picks_per_day"), f"Daily picks for {sku}")
         storage = _finite_number(item.get("storage_units"), f"Storage units for {sku}")
-        current_distance = _finite_number(item.get("current_distance_m", 0), f"Current distance for {sku}")
-        if picks < 0 or storage <= 0 or current_distance < 0:
+        current_distance = None if _is_missing(item.get("current_distance_m")) else _finite_number(item["current_distance_m"], f"Current distance for {sku}")
+        if picks < 0 or storage <= 0 or (current_distance or 0) < 0:
             raise ValueError(f"Pick rate/current distance must be non-negative and storage capacity positive for {sku}.")
         normalized_items.append({"sku": sku, "picks_per_day": picks, "storage_units": storage, "compatibility_group": group, "current_distance_m": current_distance})
     normalized_slots: list[dict[str, Any]] = []
@@ -3050,27 +3094,41 @@ def optimize_warehouse_slotting(
         if distance < 0 or capacity <= 0:
             raise ValueError(f"Distance must be non-negative and slot capacity positive for {slot_id}.")
         normalized_slots.append({"slot_id": slot_id, "distance_m": distance, "capacity_units": capacity, "compatibility_group": group})
-    available_slots = list(normalized_slots)
+    if any(entry["compatibility_group"] not in {"*", ""} for entry in normalized_items + normalized_slots):
+        ungrouped = [str(row.get("sku") or row.get("slot_id")) for row in [*items, *slots] if _is_missing(row.get("compatibility_group"))]
+        if ungrouped:
+            raise ValueError(f"No compatibility group is given for {', '.join(ungrouped[:5])}, but others have one. Enter a group, or * if everything may be stored together.")
+    if len(normalized_items) * (len(normalized_items) + len(normalized_slots)) > 9_000_000:
+        raise ValueError("Too many SKUs and slots for one calculation. Use at most about 2,000 SKUs with 2,000 slots.")
+    from scipy.optimize import linear_sum_assignment
+
+    normalized_items.sort(key=lambda x: (-x["picks_per_day"], -x["storage_units"], x["sku"]))
+    normalized_slots.sort(key=lambda s: (s["distance_m"], s["slot_id"]))
+    most_picks = max(item["picks_per_day"] for item in normalized_items) or 1.0
+    farthest = max(slot["distance_m"] for slot in normalized_slots) or 1.0
+    count = len(normalized_items)
+    fits = np.array([[slot["capacity_units"] >= item["storage_units"] and (
+        "*" in (item["compatibility_group"], slot["compatibility_group"]) or slot["compatibility_group"] == item["compatibility_group"])
+        for slot in normalized_slots] for item in normalized_items])
+    picks_share = np.array([item["picks_per_day"] / most_picks for item in normalized_items])
+    walking = np.outer(picks_share, [slot["distance_m"] / farthest for slot in normalized_slots])
+    # A column for each SKU that stays without a slot. That costs more than any walking, and most for the SKUs picked most.
+    left_out = np.tile((2.0 * count + 1.0 + 2.0 * picks_share)[:, None], (1, count))
+    chosen = dict(zip(*(found.tolist() for found in linear_sum_assignment(np.hstack([np.where(fits, walking, np.inf), left_out])))))
     assignments: list[dict[str, Any]] = []
     unassigned: list[dict[str, Any]] = []
-    for item in sorted(normalized_items, key=lambda x: (-x["picks_per_day"], -x["storage_units"], x["sku"])):
-        candidates = [
-            s for s in available_slots
-            if s["capacity_units"] >= item["storage_units"]
-            and (item["compatibility_group"] == "*" or s["compatibility_group"] == "*" or s["compatibility_group"] == item["compatibility_group"])
-        ]
-        if not candidates:
+    for row, item in enumerate(normalized_items):
+        if chosen[row] >= len(normalized_slots):
             unassigned.append({
                 "SKU": item["sku"],
                 "Picks per day": item["picks_per_day"],
                 "Required storage units": item["storage_units"],
                 "Compatibility group": item["compatibility_group"],
-                "Reason": "No available slot meets capacity and compatibility constraints",
+                "Reason": "All slots that fit are needed for other SKUs" if fits[row].any() else "No slot meets the capacity and compatibility constraints",
             })
             continue
-        slot = min(candidates, key=lambda s: (s["distance_m"], s["slot_id"]))
-        available_slots.remove(slot)
-        improvement = item["current_distance_m"] - slot["distance_m"]
+        slot = normalized_slots[chosen[row]]
+        improvement = None if item["current_distance_m"] is None else item["current_distance_m"] - slot["distance_m"]
         assignments.append({
             "SKU": item["sku"],
             "Slot": slot["slot_id"],
@@ -3080,22 +3138,21 @@ def optimize_warehouse_slotting(
             "Distance to slot (m)": slot["distance_m"],
             "Current distance (m)": item["current_distance_m"],
             "One-way distance improvement (m)": improvement,
-            "Estimated round-trip distance change (m/day)": -2.0 * improvement * item["picks_per_day"],
+            "Estimated round-trip distance change (m/day)": None if improvement is None else -2.0 * improvement * item["picks_per_day"],
         })
-    assigned_frame = pd.DataFrame(assignments)
-    unassigned_frame = pd.DataFrame(unassigned)
-    total_daily_change = float(assigned_frame["Estimated round-trip distance change (m/day)"].sum()) if not assigned_frame.empty else 0.0
+    unknown = [row["SKU"] for row in assignments if row["Current distance (m)"] is None]
     return {
-        "status": "SLOTTING_HEURISTIC_COMPLETE" if not unassigned else "SLOTTING_PARTIAL_UNASSIGNED_ITEMS",
-        "item_count": len(normalized_items),
+        "status": "SLOTTING_ASSIGNMENT_COMPLETE" if not unassigned else "SLOTTING_PARTIAL_UNASSIGNED_ITEMS",
+        "item_count": count,
         "assigned_count": len(assignments),
         "unassigned_count": len(unassigned),
-        "remaining_slot_count": len(available_slots),
-        "estimated_round_trip_distance_change_m_per_day": total_daily_change,
-        "assignments": assigned_frame,
-        "unassigned_items": unassigned_frame,
-        "method": "Sort by picks/day then assign the nearest available compatible slot that meets storage capacity; greedy heuristic, not globally optimal.",
-        "warning": "Distance change uses the entered current and proposed one-way distances and assumes a round trip per pick. Validate dimensions, access/safety, zoning, co-picking, replenishment and actual travel paths before implementing a slot change.",
+        "remaining_slot_count": len(normalized_slots) - len(assignments),
+        "estimated_round_trip_distance_change_m_per_day": None if unknown or not assignments else float(sum(row["Estimated round-trip distance change (m/day)"] for row in assignments)),
+        "assignments": pd.DataFrame(assignments),
+        "unassigned_items": pd.DataFrame(unassigned),
+        "method": "Exact assignment of one slot to each SKU: as many SKUs as possible, then the least picks/day × distance, where a SKU left out counts as twice the farthest distance.",
+        "warning": (f"The change in walking distance is not given in total, because the current distance is missing for {', '.join(unknown[:10])}. " if unknown else "") + (
+            "Distance change uses the entered current and proposed one-way distances and assumes a round trip per pick. Validate dimensions, access/safety, zoning, co-picking, replenishment and actual travel paths before implementing a slot change."),
     }
 
 
@@ -3447,6 +3504,7 @@ def reconcile_sop_plan(
         raise ValueError("Provide at least one S&OP period object.")
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    assumed: list[str] = []
     opening_backlog = 0.0
     for i, period in enumerate(periods, start=1):
         if not isinstance(period, Mapping):
@@ -3459,10 +3517,10 @@ def reconcile_sop_plan(
         seen.add(label.casefold())
         demand = _finite_number(period.get("demand"), f"Demand for {label}")
         planned = _finite_number(period.get("planned_production"), f"Planned production for {label}")
-        receipts = _finite_number(period.get("scheduled_receipts", 0), f"Scheduled receipts for {label}")
+        receipts = _given(period, "scheduled_receipts", 0, "scheduled receipts", label, assumed)
         capacity_raw = period.get("production_capacity")
         capacity = None if capacity_raw is None or str(capacity_raw).strip() == "" else _finite_number(capacity_raw, f"Production capacity for {label}")
-        safety = _finite_number(period.get("target_safety_stock", 0), f"Target safety stock for {label}")
+        safety = _given(period, "target_safety_stock", 0, "target safety stock", label, assumed)
         if min(demand, planned, receipts, safety) < 0 or (capacity is not None and capacity < 0):
             raise ValueError(f"Demand, planned production, receipts, capacity and safety stock cannot be negative for {label}.")
         if capacity is not None and planned > capacity:
@@ -3517,7 +3575,7 @@ def reconcile_sop_plan(
         "periods_below_full_service": int((frame["Demand service level (%)"] < 99.999).sum()),
         "period_plan": frame,
         "assumptions": "Single aggregate product family; demand is served from opening inventory, capacity-constrained production and scheduled receipts. Unmet demand is carried forward as backlog; safety stock is reported as a target rather than double-counted in total demand.",
-        "warning": "This is a deterministic aggregate balance, not a full finite-capacity S&OP optimizer. Use compatible units and periods; validate product mix, production calendars, lead times, workforce and inventory policies before commitment.",
+        "warning": _with_assumed(assumed, "This is a deterministic aggregate balance, not a full finite-capacity S&OP optimizer. Use compatible units and periods; validate product mix, production calendars, lead times, workforce and inventory policies before commitment."),
     }
 
 

@@ -1165,7 +1165,7 @@ def test_spare_parts_criticality_reorder_screen_reconciles_stock_and_lead_time()
     assert bearing["Replenishment value"] == pytest.approx(300)
     assert result["estimated_replenishment_value"] == pytest.approx(300)
     with pytest.raises(ValueError, match="Criticality score"):
-        analyze_spare_parts_criticality([{"part": "Bad", "lead_time_days": 1, "criticality_score": 9}])
+        analyze_spare_parts_criticality([{"part": "Bad", "average_daily_demand": 1, "on_hand": 1, "lead_time_days": 1, "criticality_score": 9}])
 
 
 def test_safety_incident_trends_calculate_rates_with_period_specific_denominators():
@@ -1199,7 +1199,7 @@ def test_warehouse_slotting_respects_compatibility_and_capacity():
             {"slot_id": "far-general", "distance_m": 8, "capacity_units": 10, "compatibility_group": "*"},
         ],
     )
-    assert result["status"] == "SLOTTING_HEURISTIC_COMPLETE"
+    assert result["status"] == "SLOTTING_ASSIGNMENT_COMPLETE"
     assert result["assigned_count"] == 2
     assigned = result["assignments"].set_index("SKU")
     assert assigned.loc["SKU-A", "Slot"] == "near-food"
