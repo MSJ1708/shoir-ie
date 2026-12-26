@@ -114,7 +114,8 @@ def _registry_key(kind: str, owner: str, workspace: str) -> str:
     import hashlib
     # Account names use the authentication system's case-insensitive identity;
     # workspace labels are preserved exactly because local storage scopes them case-sensitively.
-    scope = f"{str(owner or '').strip().lower()}::{str(workspace or 'default').strip()}"
+    owner_key = str(owner or "").strip().lower().replace(":", "\0:")  # As in workspace_key.
+    scope = f"{owner_key}::{str(workspace or 'default').strip()}"
     digest = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:24]
     return f"ei_registry_v1_{kind}_{digest}"
 

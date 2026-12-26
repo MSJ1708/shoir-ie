@@ -161,17 +161,102 @@ def test_later_pages_do_not_hide_that_the_start_is_missing(pages):
     assert sample(pages, "/a?limit=5")["complete"] is True
 
 
+LAST = [
+    {"data": rows(6, 8), "links": {"self": "/a?page=2", "last": "/a?page=9", "next": None}}, {"data": rows(6, 8), "last_page_url": "/a?page=9", "next_page_url": None},
+    {"data": rows(6, 8), "links": [{"rel": "last", "href": "/a?page=9"}]},
+]
+
+
+@pytest.mark.parametrize("second", [(200, {}, answer) for answer in LAST] + [(200, {"Link": '</a>; rel="first", </a?page=9>; rel="last"'}, {"data": rows(6, 8), "next": None})])
+def test_a_last_page_that_was_not_read_is_not_forgotten(pages, second):
+    pages.answers.update({"/a": (200, {}, {"data": rows(1, 5), "next": "/a?page=2"}), "/a?page=2": second})
+    result = sample(pages, "/a")
+    assert result["records"] == 8 and result["complete"] is False
+
+
+@pytest.mark.parametrize("first, second, whole", [
+    ({"page": 1}, {"page": 3}, False), ({"page": 1}, {"page": 2}, True), ({"offset": 0}, {"offset": 10}, False), ({"offset": 0}, {"offset": 5}, True),
+    ({"meta": {"pageNumber": 0}}, {"meta": {"pageNumber": 1}}, True), ({"from": 1, "to": 5}, {"from": 6, "to": 8}, True), ({"from": 1, "to": 5}, {"from": 7, "to": 9}, False),
+])
+def test_stated_page_numbers_and_offsets_leave_no_gap(pages, first, second, whole):
+    pages.answers.update({"/a": (200, {}, {"data": rows(1, 5), "next": "/b", **first}), "/b": (200, {}, {"data": rows(6, 8), "next": None, **second})})
+    result = sample(pages, "/a")
+    assert result["records"] == 8 and result["complete"] is whole
+
+
+@pytest.mark.parametrize("second", [{}, {"faults": [{"text": "quota"}]}, {"messages": [{"text": "quota"}]}, {"data": {"items": rows(6, 8)}}])
+def test_a_later_answer_with_another_layout_adds_no_records(pages, second):
+    pages.answers.update({"/a": (200, {}, {"data": rows(1, 5), "next": "/b"}), "/b": (200, {}, second)})
+    result = sample(pages, "/a")
+    assert result["records"] == 5 and result["complete"] is False and "another layout" in result["detail"]
+
+
+def test_an_empty_last_page_is_no_other_layout(pages):
+    pages.answers.update({"/a": (200, {}, {"data": rows(1, 5), "next": "/b"}), "/b": (200, {}, {"data": [], "next": None})})
+    assert sample(pages, "/a")["complete"] is True
+
+
+def test_faulty_and_deeply_nested_answers_keep_the_first_page(pages):
+    pages.answers["/a"] = (200, {}, {"data": rows(1, 5), "next": "https://[bad/x"})
+    result = sample(pages, "/a")
+    assert result["records"] == 5 and result["complete"] is False
+    deep: list = []
+    for _ in range(900):
+        deep = [deep]
+    pages.answers.update({"/a": (200, {}, {"data": rows(1, 5), "next": "/b"}), "/b": (200, {}, {"data": [{"x": deep}]})})
+    monkey = json.loads
+
+    def loads(text, *args, **options):
+        if len(text) > 1500:
+            raise RecursionError
+        return monkey(text, *args, **options)
+
+    guard.json.loads = loads
+    try:
+        result = sample(pages, "/a")
+    finally:
+        guard.json.loads = monkey
+    assert result["records"] == 5 and "Page 2 could not be read" in result["detail"]
+
+
+def test_a_small_answer_cannot_become_a_huge_table(pages, monkeypatch):
+    pages.answers["/a"] = (200, {}, {"data": [{f"c{n}": 1 for n in range(3000)}] + [{}] * 9999})
+    result = sample(pages, "/a", limit=10_000)
+    assert result["records"] == 0 and "too many different fields" in result["detail"]
+    monkeypatch.setattr(ent, "MAX_READ_VALUES", 60)
+    pages.answers.update({"/a": (200, {}, {"data": rows(1, 9), "next": "/b"}), "/b": (200, {}, {"data": [{"x": [{}] * 60}]})})
+    kept = sample(pages, "/a")
+    assert kept["records"] == 9 and kept["complete"] is False and "too many values" in kept["detail"]
+
+
+def test_the_sample_limit_is_named_when_it_ends_the_reading(pages):
+    pages.answers["/a"] = (200, {}, {"data": rows(1, 5), "next": "/b"})
+    result = sample(pages, "/a", limit=5)
+    assert len(pages.seen) == 1 and result["complete"] is False and "sample limit was reached" in result["detail"]
+
+
+def test_a_name_with_colons_would_not_meet_another_customer():
+    from shoir_enterprise_integration import _registry_key
+
+    assert ent.workspace_key("x::y", "z") != ent.workspace_key("x", "y::z") and ent.workspace_key("x:", "z") != ent.workspace_key("x", ":z")
+    assert _registry_key("k", "x::y", "z") != _registry_key("k", "x", "y::z")
+    assert ent.workspace_key("Tenant-A") == "c51d49f4773740810cf0ffdc5c4fb6a5"  # Stored keys stay as they are.
+
+
 def test_the_same_content_is_stored_once(pages):
     pages.answers["/a"] = (200, {}, {"data": rows(1, 5), "total": 5})
     first, second = sample(pages, "/a"), sample(pages, "/a")
     assert first["artifact_id"] == second["artifact_id"]
     pages.answers["/a"] = (200, {}, {"data": rows(1, 6), "total": 6})
     third = sample(pages, "/a")
+    pages.answers["/a"] = (200, {}, {"data": rows(1, 5), "total": 5})
+    assert sample(pages, "/a")["artifact_id"] == first["artifact_id"] == ent.list_artifacts("tenant-a", "dataset_snapshot").iloc[0]["artifact_id"]  # Newest on top.
+    pages.answers["/a"] = (200, {}, {"data": rows(1, 6), "total": 6})
     other = ent.fetch_connector_sample("tenant-b", "CONN-1", "REST", f"https://api.example.com:{pages.server_port}/a", timeout=5)
     assert len({first["artifact_id"], third["artifact_id"], other["artifact_id"]}) == 3
     with ent._local_connect() as conn:
         kept = conn.execute("SELECT artifact_type, count(*) FROM shoir_ent_artifacts GROUP BY artifact_type").fetchall()
-    assert {kind: number for kind, number in kept} == {"dataset_snapshot": 3, "connector_schema_mapping": 3}  # Four reads.
+    assert {kind: number for kind, number in kept} == {"dataset_snapshot": 3, "connector_schema_mapping": 3}  # Five reads.
 
 
 def test_the_time_limit_holds_for_all_pages_together(pages, monkeypatch):

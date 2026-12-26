@@ -56,7 +56,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | d3a433b9 | Excel and CSV files with cells far apart are refused with advice; Excel Studio reads all rows of a sheet whose stated size is wrong (V11-63) |
 | db01689f | Exports with many unused columns are read again; merged ranges, repeated texts and repeated sheets of a small file cannot use up the server |
 | 0bfcf1d0 | The notes of the twenty-fifth review: shorter repeated texts count, clearer advice for a sparse table |
-| the code commit after 0bfcf1d0 | REST and OData connectors read later pages, try passing failures again and compare totals (V11-64) |
+| e386098d | REST and OData connectors read later pages, try passing failures again and compare totals (V11-64) |
+| the code commit after e386098d | A connector reading is complete only when stated last pages, page numbers and offsets fit; small answers cannot become huge tables |
 
 ## Changes customers will see (owner to confirm before release)
 

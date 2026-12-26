@@ -26,7 +26,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 import numpy as np
@@ -66,7 +66,8 @@ def now_iso() -> str:
 
 
 def workspace_key(username: str, workspace: str = "default") -> str:
-    raw = str(username or "").strip().lower() + "::" + str(workspace or "default").strip().lower()
+    # A colon cannot be in a name. If one ever were, "x::y" with "z" must not meet "x" with "y::z".
+    raw = str(username or "").strip().lower().replace(":", "\0:") + "::" + str(workspace or "default").strip().lower()
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -338,7 +339,9 @@ def record_artifact(
     payload: Mapping[str, Any] | Sequence[Any] | str,
     workspace: str = "default",
     artifact_id: Optional[str] = None,
+    read_again: bool = False,
 ) -> str:
+    """Store an artifact. With ``read_again`` unchanged content still gets the present time, so the newest reading is on top."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
     aid = artifact_id or "ART-" + uuid.uuid4().hex[:14].upper()
@@ -357,8 +360,8 @@ def record_artifact(
                       payload_json=EXCLUDED.payload_json,content_hash=EXCLUDED.content_hash,
                       updated_at=EXCLUDED.updated_at
                     WHERE artifacts.workspace_id=EXCLUDED.workspace_id
-                      AND artifacts.content_hash IS DISTINCT FROM EXCLUDED.content_hash""",
-                    (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp),
+                      AND (artifacts.content_hash IS DISTINCT FROM EXCLUDED.content_hash OR %s)""",
+                    (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp, read_again),
                 )
             conn.commit()
     else:
@@ -370,8 +373,8 @@ def record_artifact(
                 ON CONFLICT(artifact_id) DO UPDATE SET
                 payload_json=excluded.payload_json,content_hash=excluded.content_hash,
                 updated_at=excluded.updated_at
-                WHERE workspace_id=excluded.workspace_id AND content_hash IS NOT excluded.content_hash""",
-                (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp),
+                WHERE workspace_id=excluded.workspace_id AND (content_hash IS NOT excluded.content_hash OR ?)""",
+                (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp, read_again),
             )
             conn.commit()
     return aid
@@ -1526,7 +1529,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
 
     A field that is not known here makes it unclear: it can say "remaining: 4" in words that nobody foresaw.
     """
-    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "next": False, "before": False, "apart": False, "pages": [], "totals": []}
+    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "next": False, "before": False, "apart": False, "pages": [], "totals": [], "places": []}
     for key, item in value.items():
         name, number = "odatacount" if key == "__count" else _plain_key(key), _whole_number(item)
         note = str(key).lower().startswith(("@", "odata.", "__"))
@@ -1554,6 +1557,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
             marks["pages"].append(number)
         elif name in _BEFORE_KEYS and number is not None:
             marks["before"] |= number > 1
+            marks["places"].append((name, number))
             # Counted from 0 or 1? "from: 1, to: 5" counts from 1.
             marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"} and not (name == "from" and "to" in value)
         elif name in {"numberofelements", "to"} and number is not None:
@@ -1638,6 +1642,27 @@ class _Answer:
     plain: bool = False
     next_named: bool = False
     next_address: str = ""
+    last_address: str = ""
+    place: tuple[str, ...] = ()  # Where in the answer the list of records is.
+
+
+def _path_to(source: Any, rows: Any, depth: int = 0) -> tuple[str, ...]:
+    for key, item in source.items():
+        if item is rows:
+            return (str(key),)
+        if isinstance(item, dict) and depth < 6 and (inner := _path_to(item, rows, depth + 1)):
+            return (str(key), *inner)
+    return ()
+
+
+def _joined(address: str, link: str) -> str:
+    """The full address of a link in an answer. Empty when it is not a usable one."""
+    from urllib.parse import urljoin
+
+    try:
+        return urljoin(address, link).partition("#")[0]
+    except ValueError:
+        return ""
 
 
 def _next_addresses(value: Any, depth: int = 0) -> list[str]:
@@ -1660,30 +1685,58 @@ def _next_addresses(value: Any, depth: int = 0) -> list[str]:
 
 def _read_answer(payload: Any, link_header: str = "", address: str = "") -> _Answer:
     """The records in one JSON answer, and what it says about further ones."""
-    from urllib.parse import urljoin
-
     header = str(link_header or "")[:8000]
     linked = bool(re.search(r"rel\s*=\s*[\"']?[^\"';,]*\bnext\b", header, re.I))
-    links = [match[1] for match in re.finditer(r"<([^<>]*)>([^<]*)", header) if re.search(r"\brel\s*=\s*(?:\"[^\"]*\bnext\b[^\"]*\"|'?next\b)", match[2], re.I)]
+    links, ends = ([match[1] for match in re.finditer(r"<([^<>]*)>([^<]*)", header) if re.search(rf"\brel\s*=\s*(?:\"[^\"]*\b{word}\b[^\"]*\"|'?{word}\b)", match[2], re.I)]
+                   for word in ("next", "last"))
     if isinstance(payload, list):
-        rows, beside, marks, listed, odata, plain = payload, [], _page_marks({}), True, False, False
+        rows, beside, marks, listed, odata, plain, place = payload, [], _page_marks({}), True, False, False, ()
     elif isinstance(payload, dict):
         found, beside = _record_list(payload)
         described = all(_plain_key(key) in _WRAPPER_KEYS for key in payload)  # {"machine": "M1", "errors": 3} is a record.
         if payload and not found and (found is not None or described) and any(payload.get(key) for key in ("error", "errors", "Error")):
             raise ValueError("The endpoint answered with an error message instead of records.")
         marks, listed = _page_marks(payload), found is not None or not payload
-        rows, beside = (found or [], beside) if listed else ([payload], [])
+        rows, beside = ([] if found is None else found, beside) if listed else ([payload], [])
+        place = _path_to(payload, rows)
+        ends += _last_addresses(payload) if listed else []
         odata = listed and "value" in payload and any(str(key).startswith(("@odata.", "odata.")) for key in payload)
         plain = not listed and _is_plain_record(payload)
     else:
         raise ValueError("Response body is not JSON object/array data.")
     links = links or (_next_addresses(payload) if listed and isinstance(payload, dict) else [])
-    following = {urljoin(address, link).partition("#")[0] for link in links}
-    return _Answer(rows, beside, marks, listed, odata, plain, linked or (listed and marks["next"]), following.pop() if len(following) == 1 else "")
+    marks["unclear"] |= len(str(link_header or "")) > len(header)
+    following = {_joined(address, link) for link in links}
+    return _Answer(rows, beside, marks, listed, odata, plain, linked or (listed and marks["next"]), following.pop() if len(following) == 1 else "",
+                   _joined(address, ends[0]) if ends else "", place)
 
 
-def _is_whole(answers: list[_Answer], address: str, received: int) -> bool | None:
+def _last_addresses(value: Any, depth: int = 0) -> list[str]:
+    found: list[str] = []
+    for key, item in value.items():
+        name = _plain_key(key)
+        if name in {"last", "lastpageurl", "lasturl", "lastpage"}:
+            item = item.get("href") if isinstance(item, dict) else item
+            found += [item] if isinstance(item, str) and item else []
+        elif isinstance(item, dict) and depth < 5:
+            found += _last_addresses(item, depth + 1)
+        elif isinstance(item, list) and "link" in name:
+            found += [part["href"] for part in item if isinstance(part, dict) and isinstance(part.get("href"), str) and str(part.get("rel")).lower() == "last"]
+    return found
+
+
+def _pages_follow(answers: list[_Answer]) -> bool:
+    """Whether page numbers and offsets, where the source states them, leave no gap between the pages that were read."""
+    for before, after in zip(answers, answers[1:]):
+        earlier, later = dict(before.marks["places"]), dict(after.marks["places"])
+        for name in earlier.keys() & later.keys():
+            step = 1 if "page" in name else len(before.rows)
+            if later[name] - earlier[name] != step:
+                return False
+    return True
+
+
+def _is_whole(answers: list[_Answer], address: str, received: int, read: set[str]) -> bool | None:
     """Whether the pages that were read hold every record: yes, no, or None when the source does not say."""
     first, last, several = answers[0], answers[-1], len(answers) > 1
     totals = [(name, total, len(answer.rows)) for answer in answers for name, total in answer.marks["totals"]]
@@ -1704,6 +1757,8 @@ def _is_whole(answers: list[_Answer], address: str, received: int) -> bool | Non
     denied = any(name not in _OF_ONE_PAGE and total != received for name, total, _ in totals if several) or any(
         name == "numberofelements" and total != rows for name, total, rows in totals)
     unclear = any(answer.marks["unclear"] for answer in answers) or (first.marks["apart"] and not several)
+    if several and (not _pages_follow(answers) or any(answer.last_address and answer.last_address not in read for answer in answers)):
+        return None  # A page between them, or the page that the source calls its last, was not read.
     if asked and not (several and counted and asked <= _PAGE_SIZE_QUESTIONS):
         return None
     return True if (last.marks["end"] or counted or last.odata or several) and not denied and not unclear else None
@@ -1712,6 +1767,8 @@ def _is_whole(answers: list[_Answer], address: str, received: int) -> bool | Non
 MAX_PAGES = 50
 MAX_READ_SECONDS = 60.0
 MAX_READ_BYTES = 25 * 1024 * 1024
+MAX_READ_VALUES = 1_500_000  # Small JSON values need over twenty times the memory of their text.
+MAX_TABLE_CELLS = 5_000_000
 _TRY_AGAIN = {429, 502, 503, 504}
 _wait = time.sleep
 
@@ -1737,7 +1794,7 @@ def _get_page(address: str, token: str, timeout: float, until: float) -> Any:
     raise AssertionError("not reached")
 
 
-def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[list[_Answer], str, bool]:
+def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[list[_Answer], str, bool, set[str]]:
     """The answer of a source and the pages after it, why the reading stopped early, and whether the source called an answer a part.
 
     A page is followed only on the same server and port: the key of the customer is for that server.
@@ -1747,49 +1804,61 @@ def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[l
     answers: list[_Answer] = []
     seen: set[str] = set()
     contents: set[str] = set()
-    current, received, size, part = address, 0, 0, False
+    current, received, size, values, part = address, 0, 0, 0, False
     while True:
         try:
             response = _get_page(current, token, timeout, until)
             if not 200 <= response.status < 300:
                 raise ValueError(f"The endpoint returned HTTP {response.status}.")
+            values += sum(getattr(response, "body", b"").count(mark) for mark in (b",", b"[", b"{"))
+            if values > MAX_READ_VALUES:
+                raise ValueError("the answer holds too many values. Ask the source for fewer records or fields.")
             answer = _read_answer(response.json(), getattr(response, "link", ""), current)
-            if answers and not answer.listed:
+            if answers and (not answer.listed or answer.place != answers[0].place):
                 raise ValueError("it has another layout.")
-        except (ValueError, *connector_guard.CONNECTION_ERRORS) as exc:
+        except (ValueError, RecursionError, *connector_guard.CONNECTION_ERRORS) as exc:
             if not answers:
                 raise
             reason = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, (json.JSONDecodeError, UnicodeError)) else "the endpoint could not be read."
-            return answers, f"Page {len(answers) + 1} could not be read: {reason[:1].lower()}{reason[1:200]}", part
-        content = _json(answer.rows)
+            return answers, f"Page {len(answers) + 1} could not be read: {reason[:1].lower()}{reason[1:200]}", part, seen
+        content = hashlib.sha256(_json(answer.rows).encode("utf-8", "replace")).hexdigest()
         if answers and answer.rows and content in contents:
-            return answers, "The next page was the same as one before.", part
+            return answers, "The next page was the same as one before.", part, seen
         contents.add(content)
         seen.add(current)
         answers.append(answer)
         received, size, part = received + len(answer.rows), size + len(getattr(response, "body", b"")), part or response.status == 206
         if not answer.next_address or received >= limit:
-            return answers, "", part
+            return answers, "The sample limit was reached." if answer.next_address and received == limit else "", part, seen
         current = answer.next_address
         try:
             if connector_guard.parse_https_url(current)[:2] != home:
                 raise connector_guard.ConnectorBlocked("another server")
         except connector_guard.ConnectorBlocked:
-            return answers, "The next page is at another address, so it was not followed.", part
+            return answers, "The next page is at another address, so it was not followed.", part, seen
         if current in seen:
-            return answers, "The next page was the same as one before.", part
+            return answers, "The next page was the same as one before.", part, seen
         if len(answers) >= MAX_PAGES:
-            return answers, f"At most {MAX_PAGES} pages are read.", part
+            return answers, f"At most {MAX_PAGES} pages are read.", part, seen
         if size >= MAX_READ_BYTES:
-            return answers, f"At most {MAX_READ_BYTES // 1024 // 1024} MB are read.", part
+            return answers, f"At most {MAX_READ_BYTES // 1024 // 1024} MB are read.", part, seen
+
+
+def _field_names(row: dict[str, Any], before: str = "", depth: int = 0) -> Iterator[str]:
+    """The columns that pandas makes of a record: one for each value, also inside other objects."""
+    for key, item in row.items():
+        if isinstance(item, dict) and item and depth < 100:
+            yield from _field_names(item, f"{before}{key}.", depth + 1)
+        else:
+            yield f"{before}{key}"
 
 
 def _on_two_pages(answers: list[_Answer]) -> int:
     """How many records of a page were already on a page before it."""
-    before: set[str] = set()
+    before: set[int] = set()
     found = 0
     for answer in answers:
-        keys = [_json(row) for row in answer.rows]
+        keys = [hash(_json(row)) for row in answer.rows]
         found += sum(1 for key in keys if key in before)
         before.update(keys)
     return found
@@ -1797,12 +1866,17 @@ def _on_two_pages(answers: list[_Answer]) -> int:
 
 def _read_records(address: str, token: str, limit: int, timeout: float) -> tuple[pd.DataFrame, str, bool]:
     """The records of a REST source up to ``limit``, what to tell about them, and whether they are all of its records."""
-    answers, stopped, part = _read_pages(address, token, limit, timeout)
+    answers, stopped, part, read = _read_pages(address, token, limit, timeout)
     rows = [row if isinstance(row, dict) else {"value": row} for answer in answers for row in answer.rows]
-    whole = _is_whole(answers, address, len(rows))
+    whole = _is_whole(answers, address, len(rows), read)
     if part and whole:
         whole = None  # The server calls its own answer a part.
-    frame = pd.json_normalize(rows).head(limit)
+    fields: set[str] = set()
+    for row in rows[:limit]:
+        fields.update(_field_names(row))
+        if len(fields) * min(limit, len(rows)) > MAX_TABLE_CELLS:
+            raise ValueError("The records have too many different fields for one table. Lower the sample limit, or ask the source for fewer fields.")
+    frame = pd.json_normalize(rows[:limit])
     detail = f"Fetched {len(frame):,} record(s) from the REST endpoint" + (f", from {len(answers)} pages." if len(answers) > 1 else ".")
     if len(rows) > limit:
         detail += f" The answer held {len(rows):,}; the rest was left out because of the sample limit."
@@ -1907,7 +1981,7 @@ def fetch_connector_sample(
     if status == "Healthy" and not frame.empty:
         artifact_id = persist_dataframe_artifact(username, "Industrial Connectivity Hub", "connector_sample_"+connector_id, frame, workspace, limit, once=True)
         layout = {"connector_id":connector_id, "mapping":mapping, "columns":[str(x) for x in frame.columns], "artifact_id":artifact_id, "complete":complete}
-        record_artifact(username, "connector_schema_mapping", connector_id, layout, workspace, _content_id(username, workspace, "mapping", layout))
+        record_artifact(username, "connector_schema_mapping", connector_id, layout, workspace, _content_id(username, workspace, "mapping", layout), True)
     _record_connector_run(username, connector_id, "sample_read", status, (finished-started).total_seconds()*1000.0, detail, len(frame), started, finished, workspace)
     return {
         "status": status,
@@ -3482,7 +3556,7 @@ def persist_dataframe_artifact(
         "rows": bounded.to_dict("records"),
         "row_count": int(len(bounded)),
     }
-    return record_artifact(username, "dataset_snapshot", name, payload, workspace, _content_id(username, workspace, name, payload) if once else None)
+    return record_artifact(username, "dataset_snapshot", name, payload, workspace, _content_id(username, workspace, name, payload) if once else None, once)
 
 
 def data_intelligence_frame(report: Mapping[str, Any]) -> pd.DataFrame:
