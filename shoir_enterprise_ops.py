@@ -1263,7 +1263,7 @@ def _extract_upload_text(uploaded: Any) -> str:
             book = pd.ExcelFile(io.BytesIO(raw))
             chunks = []
             for sheet in book.sheet_names[:10]:
-                frame = pd.read_excel(io.BytesIO(raw), sheet_name=sheet)
+                frame = pd.read_excel(book, sheet_name=sheet)
                 left_out = f"[Only the first 100 of {len(frame):,} rows are included.]\n" if len(frame) > 100 else ""
                 chunks.append(f"## {sheet}\n{left_out}{frame.head(100).to_csv(index=False)}")
             if len(book.sheet_names) > 10:

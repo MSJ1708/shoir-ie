@@ -121,14 +121,14 @@ def test_no_part_of_a_workbook_can_lie(part, read):
         assert peak(lambda: archive.open(part).read()) < 5_000_000 and peak(lambda: archive.open(part).read(LARGE)) < 5_000_000
 
 
-def sheet(rows: str, dimension: str = "A1") -> bytes:
+def sheet(rows: str, dimension: str = "A1", after: str = "") -> bytes:
     """A workbook with this XML as its only sheet."""
     target = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(workbook())) as source, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
         for name in source.namelist():
             out.writestr(name, source.read(name) if name != "xl/worksheets/sheet1.xml" else
                          f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="{dimension}"/>'
-                         f"<sheetData>{rows}</sheetData></worksheet>")
+                         f"<sheetData>{rows}</sheetData>{after}</worksheet>")
     return target.getvalue()
 
 
@@ -205,3 +205,64 @@ def test_real_tables_are_not_refused():
     source = io.BytesIO(b"skip\na,b\n1,2\n")
     source.readline()
     assert pd.read_csv(source).shape == (1, 2)
+
+
+def test_ranges_and_repeated_texts_of_a_small_workbook_are_cheap():
+    cells = '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>4</v></c></row>'
+    for extra in ('<mergeCells count="1"><mergeCell ref="A1:Z400000"/></mergeCells>', '<hyperlinks><hyperlink ref="A1:Z400000" location="x"/></hyperlinks>'):
+        raw = sheet(cells, after=extra)
+        with pytest.raises(UnsafeTable, match="cover a very large area"):
+            openpyxl.load_workbook(io.BytesIO(raw))
+        assert peak(lambda: process_uploaded_workbook(raw, "a.xlsx", make_files=False)) < 60_000_000
+        assert process_uploaded_workbook(raw, "a.xlsx", make_files=False)["raw_sheets"]["Sheet1"].shape == (2, 2)  # The table itself is fine.
+    formula = '<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A999">' + "A1+" * 100_000 + "1</f></c></row>"
+    raw = sheet(formula + "".join(f'<row r="{n}"><c r="A{n}"><f t="shared" si="0"/></c></row>' for n in range(2, 999)))
+    with pytest.raises(UnsafeTable, match="repeats very long"):
+        openpyxl.load_workbook(io.BytesIO(raw))
+
+
+def test_one_long_text_in_many_cells_is_refused(monkeypatch):
+    monkeypatch.setattr("shoir_safe_archive.MAX_REPEATED_TEXT", 50_000)
+    target = io.BytesIO()
+    pd.DataFrame({"Note": ["x" * 2000] * 40}).to_excel(target, index=False)
+    with pytest.raises(UnsafeTable, match="repeats very long"):
+        pd.read_excel(io.BytesIO(target.getvalue()))
+    target = io.BytesIO()
+    pd.DataFrame({"Note": [f"{n:05d}" * 400 for n in range(40)]}).to_excel(target, index=False)
+    assert len(pd.read_excel(io.BytesIO(target.getvalue()))) == 40  # Different texts are what the file really holds.
+
+
+def test_sheets_that_are_the_same_part_are_refused():
+    target = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(workbook())) as source, zipfile.ZipFile(target, "w") as out:
+        for name in source.namelist():
+            content = source.read(name)
+            if name == "xl/workbook.xml":
+                first = content[content.index(b"<sheet "):content.index(b"</sheets>")]
+                content = content.replace(first, first + first.replace(b"Sheet1", b"Sheet2").replace(b'sheetId="1"', b'sheetId="2"'))
+            out.writestr(name, content)
+    with pytest.raises(UnsafeTable, match="same part"):
+        pd.read_excel(io.BytesIO(target.getvalue()), sheet_name=None)
+
+
+def test_empty_cells_far_to_the_right_are_not_kept():
+    raw = sheet("".join(f'<row r="{n}"><c r="A{n}"><v>{n}</v></c><c r="ALL{n}"/></row>' for n in range(1, 301)))
+    assert process_uploaded_workbook(raw, "a.xlsx", make_files=False)["raw_sheets"]["Sheet1"].shape == (300, 1)
+
+
+@pytest.mark.parametrize("text", [
+    ",".join(["x"] * 5000) + "\r" + "1\r" * 3000, ",".join(['"\n"'] * 5000) + "\n" + "1\n" * 3000,
+    ",".join(["x"] * 5000) + '\n"' + "y" * 131_100 + '"\n' + "1\n" * 3000,
+])
+def test_other_line_ends_and_quotation_marks_do_not_hide_a_long_row(text):
+    for read in (lambda: pd.read_csv(io.BytesIO(text.encode())), lambda: pd.read_csv(io.StringIO(text, newline="")),
+                 lambda: process_uploaded_workbook(text.encode(), "a.csv", make_files=False)):
+        with pytest.raises(UnsafeTable, match="far away"):
+            read()
+
+
+@pytest.mark.parametrize("rows, columns, filled", [(110_000, 150, 60), (260_000, 60, 26), (20_000, 900, 400), (300_000, 52, 10)])
+def test_exports_with_many_unused_columns_are_not_refused(rows, columns, filled):
+    line = ",".join("7" if n < filled else "" for n in range(columns)) + "\n"
+    check_text_table(",".join(f"c{n}" for n in range(columns)) + "\n" + line * rows)
+    check_text_table(",".join(f'"c{n}"' for n in range(columns)) + "\n" + line * (rows // 10))

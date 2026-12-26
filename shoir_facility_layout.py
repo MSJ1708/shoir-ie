@@ -499,7 +499,7 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
         return {"Data": pd.read_csv(io.BytesIO(raw))}
     if lower.endswith(".tsv") or lower.endswith(".txt"):
         return {"Data": pd.read_csv(io.BytesIO(raw), sep="\t")}
-    return {str(s): pd.read_excel(io.BytesIO(raw), sheet_name=s) for s in pd.ExcelFile(io.BytesIO(raw)).sheet_names}
+    return {str(s): df for s, df in pd.read_excel(io.BytesIO(raw), sheet_name=None).items()}
 
 
 _DEPARTMENT_IMPORT_ALIASES = {

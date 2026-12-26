@@ -1753,7 +1753,7 @@ def render_module(module: str, tier: str, username: str):
         if up is not None:
             try:
                 raw=up.getvalue(); lower=up.name.lower()
-                sheets={"CSV":pd.read_csv(io.BytesIO(raw))} if lower.endswith(".csv") else {s:pd.read_excel(io.BytesIO(raw),sheet_name=s) for s in pd.ExcelFile(io.BytesIO(raw)).sheet_names}
+                sheets={"CSV":pd.read_csv(io.BytesIO(raw))} if lower.endswith(".csv") else pd.read_excel(io.BytesIO(raw),sheet_name=None)
                 st.write({"file":up.name,"sheets":list(sheets),"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest()})
                 for name,df in sheets.items():
                     did=register_dataset(name,up.name,df)

@@ -17,12 +17,19 @@ import openpyxl.reader.excel as _openpyxl_reader
 import openpyxl.worksheet._reader as _openpyxl_sheet
 import pandas as pd
 import pandas.io.excel._base as _pandas_excel
+from openpyxl.utils.cell import range_boundaries
+from openpyxl.worksheet.worksheet import Worksheet
 
 MAX_DIRECTORY_BYTES = 5_000_000  # About 50,000 names.
 MAX_UNPACKED_BYTES = 250 * 1024 * 1024
 MAX_ROWS = 1_048_576  # In a sheet of Excel.
-MAX_WALKED = 50_000_000  # Places in the rows of a workbook up to the last cell of each, with or without a value.
+MAX_WALKED = 20_000_000  # Places in the rows of a workbook up to the last cell of each, with or without a value.
+MAX_REPEATED_TEXT = 10_000_000  # Characters of long texts beyond their first use, and of long formulas.
+MAX_RANGE_CELLS = 200_000  # Cells in merged ranges, links and comments: openpyxl makes an object for each.
+_LONG = 1000
 _CHUNK = 65_536
+_REPEATED = "This workbook repeats very long texts or formulas in many cells. Shorten them, or import the sheet as CSV."
+_RANGES = "This workbook has merged cells or links that cover a very large area, so its layout was not checked."
 _FAR_APART = ("This file has cells far away from the table, so nearly all of the table would be empty. Delete the cells outside the table, "
               "or copy the table into a new file, and import that.")
 _KINDS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}  # Excel uses only these. The others cannot be unpacked in small steps.
@@ -114,7 +121,8 @@ class SafeZipFile(zipfile.ZipFile):
 
 
 def _nearly_empty(places: int, values: int) -> bool:
-    return (places > 2_000_000 and values * 20 < places) or (places > 15_000_000 and values * 2 < places)
+    # Exports often have many columns that are hardly used. Only a table that is nearly all empty is refused, or a huge one that is mostly so.
+    return (places > 2_000_000 and values * 20 < places) or (places > 40_000_000 and values * 4 < places)
 
 
 def _checked_rows(parse: Any) -> Any:
@@ -124,7 +132,8 @@ def _checked_rows(parse: Any) -> Any:
         sheets, name = getattr(source, "sheets", {}), getattr(source, "part_name", "")
         others = [size for other, size in sheets.items() if other != name]
         before = sum(size[2] for size in others)
-        last_row = last_column = values = walked = place = 0
+        last_row = last_column = values = walked = place = repeated = 0
+        seen: set[str] = set()
         for number, row in parse(self):
             walked += max(1, number - place) + (row[-1]["column"] if row else 0)
             place = number
@@ -133,6 +142,13 @@ def _checked_rows(parse: Any) -> Any:
             filled = [cell["column"] for cell in row if cell["value"] is not None]
             if filled:
                 last_row, last_column, values = max(last_row, number), max(last_column, *filled), values + len(filled)
+            for cell in row:
+                text = cell["value"]
+                if isinstance(text, str) and len(text) > _LONG:
+                    repeated += len(text) if text in seen else 0
+                    seen.add(text)
+            if repeated > MAX_REPEATED_TEXT:
+                raise UnsafeTable(_REPEATED)
             yield number, row
         sheets[name] = (last_row * last_column, values, walked)
         if _nearly_empty(sum(size[0] for size in others) + last_row * last_column, sum(size[1] for size in others) + values):
@@ -152,32 +168,6 @@ def _believed_dimensions(parse_dimensions: Any) -> Any:
     return dimensions
 
 
-def all_rows(sheet: Any) -> list[tuple[Any, ...]]:
-    """Every row of a sheet opened with ``read_only``. The size that the file states can be too small, and rows would be missing."""
-    sheet.reset_dimensions()
-    return list(sheet.values)
-
-
-def check_text_table(content: bytes | str, delimiter: str = ",") -> None:
-    """Refuse a CSV text of which one row is far longer than the others. Raises ``UnsafeTable``."""
-    line_end, mark = ("\n", delimiter) if isinstance(content, str) else (b"\n", delimiter.encode())
-    lines = content.count(line_end) + 1  # type: ignore[arg-type]
-    if len(delimiter) != 1 or lines * (content.count(mark) + 1) <= 2_000_000:  # type: ignore[arg-type]
-        return
-    source: Any = io.StringIO(content) if isinstance(content, str) else io.BytesIO(content)
-    if lines * (max(line.count(mark) for line in source) + 1) <= 2_000_000:
-        return
-    text = io.StringIO(content) if isinstance(content, str) else io.TextIOWrapper(io.BytesIO(content), "latin-1", newline="")
-    rows = longest = values = 0
-    try:
-        for row in csv.reader(text, delimiter=delimiter):
-            rows, longest, values = rows + 1, max(longest, len(row)), values + sum(1 for cell in row if cell)
-    except csv.Error:
-        return  # Not a table for pandas either: a text of more than 131,072 characters in one cell.
-    if _nearly_empty(rows * longest, values):
-        raise UnsafeTable(_FAR_APART)
-
-
 def _check_directory(file: Any) -> None:
     """Look at the size of the list of names before ``zipfile`` reads all of it."""
     place = file.tell()
@@ -190,10 +180,135 @@ def _check_directory(file: Any) -> None:
         raise UnsafeArchive("This file holds more parts than the app accepts.")
 
 
+def _checked_formula(parse_formula: Any) -> Any:
+    def formula(self: Any, element: Any) -> Any:
+        """A shared formula is written out again for each of its cells, so a long one in many cells takes minutes."""
+        part = element.find(_openpyxl_sheet.FORMULA_TAG)
+        lengths = self.__dict__.setdefault("_long_formulas", {})
+        length = len(part.text or "") or lengths.get(part.get("si"), 0)
+        if length > _LONG:
+            lengths[part.get("si")] = length
+            self._formula_text = getattr(self, "_formula_text", 0) + length
+            if self._formula_text > MAX_REPEATED_TEXT:
+                raise UnsafeTable(_REPEATED)
+        return parse_formula(self, element)
+
+    return formula
+
+
+def _checked_sheets(read_worksheets: Any) -> Any:
+    def sheets(self: Any) -> Any:
+        targets = [relation.target for _, relation in self.parser.find_sheets()]
+        if len(targets) != len(set(targets)):
+            raise UnsafeTable("Several sheets of this workbook are the same part of the file. Save it again in Excel and import that copy.")
+        self.wb._range_cells_left = MAX_RANGE_CELLS
+        try:
+            return read_worksheets(self)
+        finally:
+            del self.wb._range_cells_left
+
+    return sheets
+
+
+def _with_reason(read: Any) -> Any:
+    def read_file(self: Any) -> Any:
+        try:
+            return read(self)
+        except ValueError as exc:  # openpyxl puts its own general text around the reason.
+            reason: BaseException | None = exc
+            while reason and not isinstance(reason, UnsafeTable):
+                reason = reason.__cause__ or reason.__context__
+            if reason:
+                raise reason from None
+            raise
+
+    return read_file
+
+
+def _count_range(book: Any, reference: str) -> None:
+    left = getattr(book, "_range_cells_left", None)  # Only while a file is being read.
+    if left is None or ":" not in reference:
+        return
+    first_column, first_row, last_column, last_row = range_boundaries(reference)
+    book._range_cells_left = left - ((last_column or 16_384) - (first_column or 1) + 1) * ((last_row or MAX_ROWS) - (first_row or 1) + 1)
+    if book._range_cells_left < 0:
+        raise UnsafeTable(_RANGES)
+
+
+def _checked_merges(bind_merged_cells: Any) -> Any:
+    def merges(self: Any) -> None:
+        for merged in self.parser.merged_cells.mergeCell if self.parser.merged_cells else ():
+            _count_range(self.ws.parent, merged.ref)
+        bind_merged_cells(self)
+
+    return merges
+
+
+def _checked_item(getitem: Any) -> Any:
+    def item(self: Any, key: Any) -> Any:
+        if isinstance(key, str):
+            _count_range(self.parent, key)
+        return getitem(self, key)
+
+    return item
+
+
+def all_rows(sheet: Any) -> list[tuple[Any, ...]]:
+    """Every row of a sheet opened with ``read_only``, each up to its last value.
+
+    The size that the file states can be too small, and rows would be missing, or too large, and all of it would be kept.
+    """
+    sheet.reset_dimensions()
+    found = []
+    for row in sheet.values:
+        end = len(row)
+        while end and row[end - 1] is None:
+            end -= 1
+        found.append(row[:end])
+    return found
+
+
+def check_text_table(content: bytes | str, delimiter: str = ",") -> None:
+    """Refuse a CSV text of which one row is far longer than the others. Raises ``UnsafeTable``."""
+    if len(delimiter) != 1:
+        return
+    as_text = isinstance(content, str)
+
+    def count(mark: str) -> int:
+        return content.count(mark if as_text else mark.encode())  # type: ignore[arg-type]
+
+    marks, feeds, returns = count(delimiter), count("\n"), count("\r")
+    lines = max(feeds, returns) + 1  # Some programs end a line with a return only.
+    if lines * (marks + 1) <= 2_000_000:
+        return
+    if not count('"') and returns in (0, feeds):  # Without quotation marks each line is a row, and the bytes can be counted.
+        source: Any = io.StringIO(content) if as_text else io.BytesIO(content)  # type: ignore[arg-type]
+        mark: Any = delimiter if as_text else delimiter.encode()
+        places = lines * (max(line.count(mark) for line in source) + 1)
+        values = marks + 1 - 2 * count(delimiter * 2) - lines  # At least so many cells are filled.
+        if places <= 2_000_000 or not _nearly_empty(places, values):
+            return
+    text = io.StringIO(content, newline="") if as_text else io.TextIOWrapper(io.BytesIO(content), "latin-1", newline="")  # type: ignore[arg-type]
+    rows = longest = values = 0
+    try:
+        for row in csv.reader(text, delimiter=delimiter):
+            rows, longest, values = rows + 1, max(longest, len(row)), values + sum(1 for cell in row if cell)
+    except csv.Error as exc:
+        raise UnsafeTable("This text file cannot be read as a table. Check its quotation marks, save it as UTF-8, or import it as .xlsx.") from exc
+    if _nearly_empty(rows * longest, values):
+        raise UnsafeTable(_FAR_APART)
+
+
 def _install() -> None:
     _openpyxl_reader.ZipFile = SafeZipFile
     if not getattr(_openpyxl_sheet.WorkSheetParser.parse, "checked", False):
         _openpyxl_sheet.WorkSheetParser.parse = _checked_rows(_openpyxl_sheet.WorkSheetParser.parse)
+        _openpyxl_sheet.WorkSheetParser.parse_formula = _checked_formula(_openpyxl_sheet.WorkSheetParser.parse_formula)
+        _openpyxl_sheet.WorksheetReader.bind_merged_cells = _checked_merges(_openpyxl_sheet.WorksheetReader.bind_merged_cells)
+        _openpyxl_reader.ExcelReader.read_worksheets = _checked_sheets(_openpyxl_reader.ExcelReader.read_worksheets)
+        _openpyxl_reader.ExcelReader.read = _with_reason(_openpyxl_reader.ExcelReader.read)
+        Worksheet.__getitem__ = _checked_item(Worksheet.__getitem__)
+        csv.field_size_limit(250_000_000)  # A long text in one cell is no error. The upload limit holds.
         _openpyxl_sheet.WorkSheetParser.parse_dimensions = _believed_dimensions(_openpyxl_sheet.WorkSheetParser.parse_dimensions)
     if not getattr(pd.read_csv, "checked", False):
         read_csv = pd.read_csv

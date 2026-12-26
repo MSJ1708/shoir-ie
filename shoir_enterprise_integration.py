@@ -244,8 +244,7 @@ def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str, dict[str,
         return {"Data":pd.read_csv(io.BytesIO(raw))},"",{}
     if lower.endswith(".tsv") or lower.endswith(".txt"):
         return {"Data":pd.read_csv(io.BytesIO(raw),sep="\t")},"",{}
-    xls=pd.ExcelFile(io.BytesIO(raw))
-    return {str(s):pd.read_excel(io.BytesIO(raw),sheet_name=s) for s in xls.sheet_names},"",{}
+    return {str(s):df for s,df in pd.read_excel(io.BytesIO(raw),sheet_name=None).items()},"",{}
 
 
 def _publish_active(df: pd.DataFrame, filename: str, sheet: str, digest: str = "") -> None:
