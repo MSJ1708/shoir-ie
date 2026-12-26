@@ -1660,8 +1660,8 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     a4.download_button("📦 Evidence ZIP",verified_bundle,file_name=f"shoir_ie_{_slug(current_sheet)}_evidence.zip",mime="application/zip",use_container_width=True,key="iw_verified_zip")
     if len(wb)>1:
         with st.expander("🔗 Links between sheets"):
-            st.caption("Compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. Each pair is compared both ways: a machine on the orders that is missing on the machine list is worth a look, a machine without an order may be normal. The columns are recognised by their names, and nothing is changed.")
-            if st.toggle("Compare the sheets",key="iw_check_links"):
+            st.caption("Compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. Each pair is compared both ways: a machine on the orders that is missing on the machine list is worth a look, a machine without an order may be normal. The columns are recognised by their names, and nothing is changed. Press the button again after a change.")
+            if st.button("Compare the sheets",key="iw_check_links"):
                 from shoir_data_dictionary import links_between
                 links,left_out=links_between(wb)
                 if len(links): st.dataframe(links,use_container_width=True,hide_index=True)

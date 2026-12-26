@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 from numbers import Number
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo, available_timezones
@@ -19,7 +20,7 @@ from zoneinfo import ZoneInfo, available_timezones
 import numpy as np
 import pandas as pd
 
-DICTIONARY_VERSION = "1.1.0"
+DICTIONARY_VERSION = "1.2.0"
 UNMAPPED = "unmapped"
 PREFIX = "canonical."
 EXACT, WORDS, CHOSEN = 1.0, 0.85, "chosen"
@@ -42,14 +43,14 @@ FIELDS: dict[str, Field] = {
     "sku": Field("Product", "The product or item", ("sku", "item", "product", "part")),
     "material": Field("Material", "Raw material or component", ("material", "raw material", "component")),
     "batch": Field("Material", "Batch or lot", ("batch", "lot")),
-    "machine": Field("Asset", "Machine, line or other equipment", ("machine", "asset", "equipment", "work center", "workcenter", "work centre", "line", "station")),
+    "machine": Field("Asset", "Machine, line or other equipment", ("machine", "asset", "equipment", "work center", "workcenter", "work centre", "work cell", "work station", "line", "station")),
     "process": Field("Process", "Process step or operation", ("process", "operation", "process step", "step", "route", "activity")),
     "order_id": Field("Order", "Order or job number", ("order", "work order", "sales order", "purchase order", "production order", "job")),
     "operator": Field("Workforce", "Person or crew who does the work", ("operator", "employee", "worker", "technician", "staff", "crew", "workforce")),
     "labor_time": Field("Workforce", "Hours worked", ("labor", "labour", "labor hours", "labour hours", "hours worked"), "h"),
     "demand_qty": Field("Order", "Quantity asked for", ("demand", "qty", "quantity", "order qty", "order quantity", "ordered quantity")),
     "stock_qty": Field("Product", "Quantity in stock", ("stock", "inventory", "on hand", "stock qty", "inventory qty")),
-    "defect_qty": Field("Quality", "Number of defective units", ("defect", "scrap", "reject", "defect qty", "scrap qty")),
+    "defect_qty": Field("Quality", "Number of defective units", ("defect", "scrap", "reject", "rework", "defect qty", "scrap qty")),
     "quality_result": Field("Quality", "A quality result", ("quality", "yield", "inspection", "cpk", "ppk")),
     "failure": Field("Maintenance", "Failure, or a maintenance job", ("failure", "maintenance", "fault")),
     "downtime": Field("Maintenance", "Time the equipment did not run", ("downtime", "down time", "stoppage time"), "min"),
@@ -155,9 +156,29 @@ class Match:
     note: str = ""
 
 
+def _spaced(text: str) -> str:
+    """Spaces between the words of MachineName and MachineID. kWh and SKUs stay whole."""
+    return re.sub(r"(?<=[a-z]{2})(?=[A-Z])", " ", text)
+
+
+_ENDINGS = ("id", "no", "nr", "code", "name", "number", "key", "qty", "rate", "date", "cost", "price", "pct", "min", "kwh")
+
+
+@lru_cache(maxsize=1)
+def _written_together() -> dict[str, list[str]]:
+    """Dictionary words as people write them in one piece: workorder, and with an ending or "total": orderno, totalcost."""
+    words = [word.split() for item in FIELDS.values() for word in item.words]
+    joined = {"".join(word): word for word in words}
+    longer = {whole + end: [*word, end] for whole, word in joined.items() if len(whole) > 2 for end in _ENDINGS}
+    longer |= {start + whole: [start, *word] for whole, word in joined.items() if len(whole) > 2 for start in ("total", "start", "end")}
+    longer |= {start + "date": [start, "date"] for start in ("start", "end")}
+    return {whole: word for whole, word in {**longer, **joined}.items() if len(word) > 1 and whole not in {part for one in words for part in one}}
+
+
 def _tokens(name: Any) -> list[str]:
-    spaced = re.sub(r"(?<=[a-z]{2})(?=[A-Z][a-z])", " ", str(name))
-    return [_singular(token) for token in re.findall(r"[^\W_]+", spaced.lower())]
+    known = _written_together()
+    found = (_singular(token) for token in re.findall(r"[^\W_]+", _spaced(str(name)).lower()))
+    return [part for token in found for part in known.get(token, [token])]
 
 
 def _singular(token: str) -> str:
@@ -219,7 +240,7 @@ def match_column(name: Any, pack: str = "") -> Match:
     """The field a column name points to. The last matching words decide: an "Item Cost" is a cost, not an item."""
     text, bracket = _written_unit(name)
     tokens, fields = _tokens(text), fields_of(pack)
-    unit, words = _unit_key(bracket), re.findall(r"[^\W_]+", text)
+    unit, words = _unit_key(bracket), re.findall(r"[^\W_]+", _spaced(text))
     last = _unit_key(words[-1]) if words else ""
     alone = not bracket and "/" not in text and last in _UNITS and (len(words) < 2 or _unit_key(words[-2]) not in _UNITS)
     if alone and len(tokens) > 1:
@@ -250,10 +271,16 @@ def match_column(name: Any, pack: str = "") -> Match:
     return Match(best[0], best[1], _UNITS[unit][0])
 
 
-def _best(tokens: list[str], fields: Mapping[str, Field]) -> tuple[str, float] | None:
+def _head(tokens: list[str]) -> list[str]:
     for stop in ("of", "by"):  # "Date of order" is a date.
-        if stop in tokens[1:] and " ".join(tokens) not in {" ".join(_tokens(word)) for item in fields.values() for word in item.words}:
+        if stop in tokens[1:]:
             tokens = tokens[:tokens.index(stop, 1)]
+    return tokens
+
+
+def _best(tokens: list[str], fields: Mapping[str, Field]) -> tuple[str, float] | None:
+    if " ".join(tokens) not in {" ".join(_tokens(word)) for item in fields.values() for word in item.words}:
+        tokens = _head(tokens)
     found = []
     for name, item in fields.items():
         for word in item.words:
@@ -421,9 +448,9 @@ def entity_of(name: Any, more: Mapping[str, Sequence[str]] | None = None) -> tup
 # Fields that name one thing each, so that a value in one table can point to a row of another, and what the screen calls them.
 IDENTIFIERS = {"customer_id": "Customer", "supplier": "Supplier", "facility": "Site", "sku": "Product", "material": "Material",
                "machine": "Machine", "order_id": "Order", "operator": "Person"}
-LINK_COLUMNS = ["About", "Column", "Compared with", "Rows", "Blank", "Rows not found there", "Values not found there", "Only written differently", "Examples", "Note"]
-_CODE_WORDS = {"id", "code", "no", "number", "nr", "sku", "key"}
-_NOT_A_NAME = {"hour", "minute", "day", "time", "date", "count", "rate", "status", "type", "group", "class", "category", "description", "load", "capacity"}
+LINK_COLUMNS = ["About", "Column", "Compared with", "Rows", "Blank", "Rows not found there", "Values not found there", "Perhaps only written differently", "Examples", "Note"]
+_OTHER_UNITS = {"%", "pcs", "m", "mm", "cm", "km", "m2", "m3", "l", "g", "kg", "t", "lb"}
+_CODE_WORDS = {"id", "code", "no", "number", "nr", "key"}
 NOTHING_SHARED = "No value is on both sheets. The columns probably hold different things, such as a name and a number."
 
 
@@ -435,18 +462,39 @@ def _loosely(value: str) -> str:
     return whole.lstrip("0") or "0" if whole.isdigit() and not rest.strip("0") else plain
 
 
+def names_a_thing(name: Any, more: Sequence[str] = (), pack: str = "") -> bool:
+    """Whether the values are names or numbers of things: "Machine", "Order No", but not "Machine Speed" or "Order Line".
+
+    The last word decides. ``more`` holds further words for things that the dictionary does not have.
+    """
+    text, bracket = _written_unit(name)
+    tokens = _head(_tokens(text))
+    while len(tokens) > 1 and tokens[-1].isdigit():  # "Machine 2"
+        tokens = tokens[:-1]
+    if not tokens or _unit_key(bracket) in {*_UNITS, *_OTHER_UNITS} or ("line" in tokens and {"order", "item", "invoice", "product"} & set(tokens)):
+        return False
+    field_name = match_column(name, pack).field
+    if field_name != UNMAPPED and field_name not in {*IDENTIFIERS, "process", "batch"}:
+        return False
+    words = fields_of(pack)[field_name].words if field_name != UNMAPPED else tuple(more)
+    last = {_tokens(word)[-1] for word in words}
+    return tokens[-1] in last or (tokens[-1] in {*_CODE_WORDS, "name"} and bool(last & set(tokens)))
+
+
 def _naming_columns(columns: Sequence[Any], pack: str) -> tuple[dict[str, int], list[str]]:
-    """For each field that names a thing the place of its column. A number or code is taken before a name."""
+    """For each field that names a thing the place of its column. A number is taken before a name, "SKU" before "SKU Name"."""
     found: dict[str, list[int]] = {}
     for place, column in enumerate(columns):
-        name, words = match_column(column, pack).field, _tokens(_written_unit(column)[0])
-        if name in IDENTIFIERS and words[-1] not in _NOT_A_NAME:
+        name = match_column(column, pack).field
+        if name in IDENTIFIERS and names_a_thing(column, pack=pack):
             found.setdefault(name, []).append(place)
     chosen, unclear = {}, []
     for name, places in found.items():
         codes = [place for place in places if _CODE_WORDS & set(_tokens(columns[place]))]
-        if len(places) == 1 or len(codes) == 1:
-            chosen[name] = (codes or places)[0]
+        exact = [place for place in places if match_column(columns[place], pack).confidence == EXACT]
+        best = next((one for one in (places, codes, exact) if len(one) == 1), None)
+        if best:
+            chosen[name] = best[0]
         else:
             unclear.append(f"{len(places)} columns could name the {IDENTIFIERS[name].lower()}: {', '.join(str(columns[place])[:40] for place in places[:5])}")
     return chosen, unclear
@@ -484,7 +532,7 @@ def links_between(tables: Mapping[str, pd.DataFrame], pack: str = "") -> tuple[p
                 different = list(dict.fromkeys(missing))
                 rows.append({"About": IDENTIFIERS[name], "Column": label, "Compared with": other_label, "Rows": len(values), "Blank": values.count(None),
                              "Rows not found there": len(missing), "Values not found there": len(different),
-                             "Only written differently": sum(_loosely(value) in loose[other] for value in different),
+                             "Perhaps only written differently": sum(_loosely(value) in loose[other] for value in different),
                              "Examples": ", ".join(value[:40] for value in different[:5]),
                              "Note": NOTHING_SHARED if known[place] and known[other] and not loose[place] & loose[other] else ""})
     return pd.DataFrame(rows, columns=LINK_COLUMNS), left_out

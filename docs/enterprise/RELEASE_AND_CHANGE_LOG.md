@@ -75,6 +75,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 75926a4c | Links between the sheets of a workbook |
 | ac7cb338 | Waiting formulas keep less; the contract test refuses unseen ways to add fields |
 | 535935c8 | One vocabulary on every screen (V11-77) |
+| 5c018620 | Links between sheets: each pair is compared both ways |
 
 ## Changes customers will see (owner to confirm before release)
 

@@ -4,6 +4,7 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 full suite | the same as below | 509c0c80 | 3,829 passed, 14 skipped, 0 failed (1,641 and 2,188) |
 | V11.4 full suite | the same as below | 283bc887 | 3,825 passed, 14 skipped, 0 failed (1,637 and 2,188) |
 | V11.4 full suite | the same as below | 5dc5c33c | 3,819 passed, 14 skipped, 0 failed (2,184 and 1,635) |
 | V11.4 full suite | two halves of tests/, `-n 2 --dist worksteal`, clean `git archive` copy | a6330235 | 3,805 passed, 14 skipped, 0 failed (2,180 and 1,625). All 14 need PostgreSQL |

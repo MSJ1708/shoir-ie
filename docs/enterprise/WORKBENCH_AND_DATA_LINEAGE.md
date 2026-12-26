@@ -23,7 +23,7 @@ Mid-Tier users lose six Professional modules in the Workbench (they had been sho
 
 ## Shared data dictionary and industry packs (Annex H2, H6, H13)
 
-`shoir_data_dictionary.py`, version 1.1.0. The app had three word lists that disagreed: "Downtime (min)" was a time stamp, "Department" a product and "Item Cost" an item number. Whole words are compared now, and all three screens use one list.
+`shoir_data_dictionary.py`, version 1.2.0. The app had three word lists that disagreed: "Downtime (min)" was a time stamp, "Department" a product and "Item Cost" an item number. Whole words are compared now, and all three screens use one list.
 
 - The source columns stay as they are. Normalised columns are added with the prefix `canonical.`; each has its rule and the dictionary version.
 - A value is converted only when the column name states a unit that fits. Otherwise the field is left out with the reason.
@@ -31,7 +31,7 @@ Mid-Tier users lose six Professional modules in the Workbench (they had been sho
 - Several columns for one field: nothing is guessed, the user chooses.
 - Five packs (discrete, batch, warehouse, utilities, healthcare operations) are data in the same file. All are **PROTOTYPE**: tested with made-up tables, not checked by an expert or a customer.
 
-- The Excel Studio, the Industrial Workbook, the Commercial workspace and the Digital Thread take their matches from this dictionary too (`entity_of`), with a few further words of their own. Before, they searched for parts of words: "Department" and "Partner" were products, "Work Center" an order. The thread takes names only from columns that name a thing, so an ordered quantity is not the name of an order.
+- The Excel Studio, the Industrial Workbook, the Commercial workspace and the Digital Thread take their matches from this dictionary too (`entity_of`), with a few further words of their own. Before, they searched for parts of words: "Department" and "Partner" were products, "Work Center" an order. Headings written as one word, such as `MachineID` or `orderno`, are taken apart first. The thread takes names only from a column whose last word names a thing or is an ID, number, code or name, so "Order Qty" and "Machine Speed" give no orders or machines. Connector samples keep their older role names (`asset_id` and others), filled from the same dictionary.
 - Links between the sheets of a workbook: `links_between` compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. Each pair is compared both ways, because the sheets do not say which one is the complete list. A column with an ID or number is taken before one with a name; if it is still not clear which column to take, the screen says so. The result names the rows to look at and changes nothing.
 
 Not done: links between tables of different modules, one identifier for a thing across customers' systems, customer-specific packs, roles and approval paths for each pack. The Commercial workspace still shows labels of its own for the fields of the dictionary; the facility layout and ShadowShift imports have their own column lists.

@@ -19,7 +19,7 @@ import sqlite3
 import zipfile
 from datetime import datetime, timezone
 from typing import Any, Iterable
-from shoir_data_dictionary import IDENTIFIERS, UNMAPPED, entity_of, match_column
+from shoir_data_dictionary import entity_of, names_a_thing
 from shoir_records import connect_records
 from shoir_table_view import show_first
 
@@ -82,7 +82,7 @@ def thread_type(column: Any) -> tuple[str, float]:
 
 def _names_a_thing(column: Any) -> bool:
     """Order numbers name orders. An ordered quantity is about an order too, but 14 is not the name of one."""
-    return match_column(column).field in {*IDENTIFIERS, "process", "batch", UNMAPPED}
+    return names_a_thing(column, [word for kind in _THINGS for word in _MORE_WORDS.get(kind, ())])
 
 
 

@@ -6,7 +6,7 @@ import pytest
 
 import shoir_commercial as commercial
 import shoir_excel_studio as studio
-from shoir_digital_thread import thread_type
+from shoir_digital_thread import _names_a_thing, thread_type
 from shoir_industrial_workbook import infer_semantic_roles
 
 
@@ -21,6 +21,23 @@ def test_whole_words_decide_on_every_screen(name, studio_word, thread_word):
     row = infer_semantic_roles(pd.DataFrame(columns=[name])).iloc[0]
     assert row["Suggested Role"] == (thread_word or "Dataset")
     assert (row["Confidence"] > 0) == bool(thread_word)
+
+
+@pytest.mark.parametrize(("names", "entity"), [
+    (("MachineID", "AssetID", "EquipmentId", "machineno", "Workstation", "WorkCell", "workcentre"), "Asset"),
+    (("OrderID", "WorkOrderID", "workorder", "orderno", "work_orders"), "Order"), (("ProductID", "partno", "itemcode", "skucode"), "Product"),
+    (("EmployeeID", "OperatorID", "operatorname"), "Workforce"), (("MaterialID", "rawmaterial"), "Material"), (("totalcost", "unitprice", "UnitCost"), "Cost"),
+    (("EnergyKWh", "energykwh"), "Energy"), (("scraprate", "yieldpct", "Rework"), "Quality"), (("downtimemin", "DowntimeMin"), "Maintenance"),
+    (("Department", "Online", "Partition", "Outline", "Casino", "Valid", "Deadline", "Partner", "Headline"), ""),
+])
+def test_headings_written_as_one_word(names, entity):
+    assert {name: thread_type(name)[0] for name in names} == dict.fromkeys(names, entity)
+
+
+def test_only_columns_that_name_a_thing_do_so():
+    named = ("Machine", "MachineID", "Machine 2", "Order No", "SKU Name", "Assigned Machine", "Batch", "Operation", "Node", "Node ID", "BOM")
+    other = ("Machine Speed", "Order Value", "Product Weight", "Employee Age", "Order Line", "Order Line No", "Number of orders", "Order Qty", "Machine Hours", "Line (m)", "Name", "Impact")
+    assert [name for name in named if not _names_a_thing(name)] == [] and [name for name in other if _names_a_thing(name)] == []
 
 
 def test_the_studio_proposes_fields_of_the_dictionary():
@@ -40,7 +57,7 @@ def _thread():
 
     import shoir_digital_thread as thread
 
-    frame = pd.DataFrame({"Machine": ["M1", "M2"], "Department": ["Paint", "Press"], "Order Qty": [14, 15], "Order No": ["A-1", "A-2"]})
+    frame = pd.DataFrame({"Machine": ["M1", "M2"], "Department": ["Paint", "Press"], "Order Qty": [14, 15], "OrderID": ["A-1", "A-2"], "Machine Speed": [1200, 1300]})
     thread._safe_workspace_frames = lambda: [("Orders", frame)]
     thread.sync_workspace_to_thread("alice")
     st.dataframe(thread.node_frame())

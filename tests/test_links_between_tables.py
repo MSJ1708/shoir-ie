@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pandas as pd
+import pytest
 
 from shoir_data_dictionary import NOTHING_SHARED, links_between
 
@@ -19,7 +20,7 @@ def test_rows_that_name_an_unknown_machine_are_found():
     links, left_out = rows({"Machines": MACHINES, "Orders": ORDERS})
     row = links["Orders · Work Center", "Machines · Machine"]
     assert len(links) == 2 and left_out == []
-    assert (row["About"], row["Rows"], row["Blank"], row["Rows not found there"], row["Values not found there"], row["Only written differently"]) == ("Machine", 6, 1, 3, 2, 1)
+    assert (row["About"], row["Rows"], row["Blank"], row["Rows not found there"], row["Values not found there"], row["Perhaps only written differently"]) == ("Machine", 6, 1, 3, 2, 1)
     assert "M9" in row["Examples"] and row["Note"] == ""
     assert links["Machines · Machine", "Orders · Work Center"]["Examples"] == "M2"
     pd.testing.assert_frame_equal(ORDERS, before)
@@ -44,10 +45,16 @@ def test_columns_that_hold_different_things_are_said_to():
     assert not rows({"A": MACHINES, "B": pd.DataFrame({"Machine Hours": [5, 6]}), "C": pd.DataFrame()})[0]
 
 
+@pytest.mark.parametrize("columns", [["Machine", "Machine Speed"], ["MachineID", "Order Line"], ["SKU", "SKU Name", "machineno"], ["Order Value", "Machine", "Machine Type"]])
+def test_measures_beside_the_name_do_not_matter(columns):
+    links, left_out = rows({"A": pd.DataFrame([["M1"] * len(columns)], columns=columns), "B": MACHINES})
+    assert len(links) == 2 and left_out == []
+
+
 def test_the_same_number_written_differently():
     links, _ = rows({"List": pd.DataFrame({"Order ID": ["007", "8.0", "x 1", "9"]}), "Use": pd.DataFrame({"Order ID": [7, 8, "X  1", "10"]}, dtype=object)})
     row = links["Use · Order ID", "List · Order ID"]
-    assert (row["Values not found there"], row["Only written differently"], row["Note"]) == (4, 3, "")
+    assert (row["Values not found there"], row["Perhaps only written differently"], row["Note"]) == (4, 3, "")
 
 
 def _screen():
@@ -70,6 +77,6 @@ def test_the_workbook_shows_the_links(tmp_path, monkeypatch):
     at.session_state["current_user"] = "alice"
     at.run()
     assert not at.exception, [item.value for item in at.exception]
-    at.toggle(key="iw_check_links").set_value(True).run()
+    at.button(key="iw_check_links").click().run()
     assert not at.exception
     assert any("Rows not found there" in table.value.columns and table.value["Examples"].tolist() == ["", "M9"] for table in at.dataframe)
