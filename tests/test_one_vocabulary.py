@@ -35,7 +35,7 @@ def test_headings_written_as_one_word(names, entity):
 
 
 def test_only_columns_that_name_a_thing_do_so():
-    named = ("Machine", "MachineID", "Machine 2", "Order No", "SKU Name", "Assigned Machine", "Batch", "Operation", "Node", "Node ID", "BOM", "Machine IDs", "MachineIDs", "OrderNum", "Order Ref", "Equipment Tag", "Product Barcode", "Employee Badge", "Order Line Machine")
+    named = ("Machine", "MachineID", "Machine 2", "Order No", "SKU Name", "Assigned Machine", "Batch", "Operation", "Node", "Node ID", "BOM", "Machine IDs", "MachineIDs", "OrderNum", "Order Ref", "Equipment Tag", "Machine Label", "Product Barcode", "Employee Badge", "Order Line Machine")
     other = ("Machine Speed", "Order Value", "Product Weight", "Employee Age", "Order Line", "Order Line No", "Number of orders", "Order Qty", "Machine Hours", "Line (m)", "Name", "Impact")
     assert [name for name in named if not _names_a_thing(name)] == [] and [name for name in other if _names_a_thing(name)] == []
 

@@ -21,7 +21,7 @@ def km(a, b):
         return np.array([math.cos(lat) * math.cos(lon), math.cos(lat) * math.sin(lon), math.sin(lat)])
 
     one, two = vector(a), vector(b)
-    return calc.EARTH_RADIUS_KM * math.atan2(float(np.linalg.norm(np.cross(one, two))), float(one @ two))
+    return 6371.0 * math.atan2(float(np.linalg.norm(np.cross(one, two))), float(one @ two))
 
 
 def places(rng, count):
@@ -55,7 +55,7 @@ def test_freight_plan(seed):
             assert row["Annual Freight Cost ($)"] == pytest.approx(km(hub, market) * rate * row["Annual Flow (Tons)"], rel=1e-5, abs=0.02)
 
 
-@pytest.mark.parametrize("seed", range(25))
+@pytest.mark.parametrize("seed", range(100))  # In few cases a wrong weighting picks another plan, so there are many.
 def test_warehouse_plan(seed):
     rng = np.random.default_rng(1000 + seed)
     customers = [{**place, "Customer": f"C{i}", "Demand": float(rng.integers(0, 60))} for i, place in enumerate(places(rng, rng.integers(1, 6)))]
@@ -78,4 +78,16 @@ def test_warehouse_plan(seed):
 
     assert plan["status"] == "Optimal" and plan["minimum_cost"] == pytest.approx(least_cost, rel=1e-6)
     assert score(plan["total_cost"], plan["total_carbon_kg"]) == pytest.approx(min(score(*option) for option in options), rel=1e-6)
+    # The rows tell the customer where to send what. They must give the totals and respect the capacity.
+    by_name = {site["name"]: site for site in sites}
+    served = [by_name[row["Assigned Warehouse"]] for row in plan["rows"]]
+    assert [row["Customer"] for row in plan["rows"]] == [customer["Customer"] for customer in customers]
+    assert plan["warehouses_open"] == sorted({site["name"] for site in served})
+    for site in sites:
+        assert sum(customer["Demand"] for customer, one in zip(customers, served) if one is site) <= site["capacity"]
+    distances = [km(customer, site) for customer, site in zip(customers, served)]
+    transport = [1.25 * distance * customer["Demand"] for distance, customer in zip(distances, customers)]
+    assert [row["Distance (km)"] for row in plan["rows"]] == pytest.approx(distances, abs=0.006)
+    assert [row["Transport Cost ($)"] for row in plan["rows"]] == pytest.approx(transport, abs=0.006)
+    assert plan["total_cost"] == pytest.approx(sum(transport) + sum(by_name[name]["fixed_cost"] for name in plan["warehouses_open"]), rel=1e-9)
     assert any(plan["total_cost"] == pytest.approx(cost, rel=1e-9) and plan["total_carbon_kg"] == pytest.approx(carbon, rel=1e-9) for cost, carbon in options)

@@ -46,7 +46,8 @@ def test_columns_that_hold_different_things_are_said_to():
     assert not links and left_out == ["B: no column seems to name the machine; not used: Machine Hours"]
 
 
-@pytest.mark.parametrize("columns", [["Machine", "Machine Speed"], ["MachineID", "Order Line"], ["SKU", "SKU Name", "machineno"], ["Order Value", "Machine", "Machine Type"]])
+@pytest.mark.parametrize("columns", [["Machine", "Machine Speed"], ["MachineID", "Order Line"], ["SKU", "SKU Name", "machineno"], ["Order Value", "Machine", "Machine Type"],
+                                     ["Machine ID", "Machine Tag"], ["Machine ID", "Machine Serial Number"], ["Machine No", "Equipment Reference", "Machine Barcode"]])
 def test_measures_beside_the_name_do_not_matter(columns):
     links, left_out = rows({"A": pd.DataFrame([["M1"] * len(columns)], columns=columns), "B": MACHINES})
     assert len(links) == 2 and left_out == []

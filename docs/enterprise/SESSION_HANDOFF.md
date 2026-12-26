@@ -30,7 +30,8 @@
   Thirty-fifth round: ac7cb338 APPROVED; 75926a4c (links between sheets) CHANGES REQUIRED: a guessed list could hide a missing machine. Each pair is compared both ways now.
   Thirty-sixth round: 535935c8 and 5c018620 CHANGES REQUIRED: headings such as MachineID were lost, measures still became names, and ordinary sheets were left out of the links.
   Thirty-seventh round: 8ffd023e APPROVED WITH NOTES (key of the button, further words for identifiers; both changed after it).
-  The commits after 8ffd023e need a review before they are accepted
+  Thirty-eighth round: f0123a82 CHANGES REQUIRED (a sheet with an ID and a tag was left out); aced810d APPROVED WITH NOTES (the weighting of the warehouse plan was not really tested). Both changed after it.
+  The commits after f7b52364 need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

@@ -450,7 +450,9 @@ IDENTIFIERS = {"customer_id": "Customer", "supplier": "Supplier", "facility": "S
                "machine": "Machine", "order_id": "Order", "operator": "Person"}
 LINK_COLUMNS = ["About", "Column", "Compared with", "Rows", "Blank", "Rows not found there", "Values not found there", "Perhaps only written differently", "Examples", "Note"]
 _OTHER_UNITS = {"%", "pcs", "m", "mm", "cm", "km", "m2", "m3", "l", "g", "kg", "t", "lb"}
-_CODE_WORDS = {"id", "ids", "code", "no", "nos", "num", "number", "nr", "key", "ref", "reference", "tag", "serial", "barcode", "badge"}
+_CODE_WORDS = {"id", "ids", "code", "no", "nos", "num", "number", "nr", "key"}
+_SECOND_CODES = {"ref", "reference", "tag", "serial", "barcode", "badge", "label"}  # Beside an ID these are a second number of the thing.
+_CODE_WORDS |= _SECOND_CODES
 NOTHING_SHARED = "No value is on both sheets. The columns probably hold different things, such as a name and a number."
 
 
@@ -495,7 +497,7 @@ def _naming_columns(columns: Sequence[Any], pack: str) -> tuple[dict[str, int], 
             other.setdefault(name, []).append(str(column)[:40])
     chosen, unclear = {}, []
     for name, places in found.items():
-        codes = [place for place in places if _CODE_WORDS & set(_tokens(columns[place])[-1:])]
+        codes = [place for place in places if _tokens(columns[place])[-1] in _CODE_WORDS and not _SECOND_CODES & set(_tokens(columns[place]))]
         exact = [place for place in places if match_column(columns[place], pack).confidence == EXACT]
         best = next((one for one in (places, codes, exact) if len(one) == 1), None)
         if best:
