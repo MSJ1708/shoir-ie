@@ -76,7 +76,7 @@ def test_two_browsers_cannot_register_the_same_version(monkeypatch):
     assert (row["status"], row["details"]["method"]) == (registry.VALIDATED, "Linear program") and len(registry.history(first)) == 2
 
 
-@pytest.mark.parametrize("one, two, same", [("1.0", "1.00", True), ("v1.0", "1", True), ("1.0.0", "V 1", True), ("1.1", "1.10", False), ("1.0", "10", False), ("2024a", "2024b", False), ("0", "0.0", True)])
+@pytest.mark.parametrize("one, two, same", [("1.0", "1.00", True), ("v1.0", "1", True), ("1.0.0", "V 1", True), ("1.1", "1.10", False), ("1.0", "10", False), ("2024a", "2024b", False), ("0", "0.0", True), ("1.01", "1.1", False), ("1.²", "1.2", False), ("2024.10", "2024.1", False)])
 def test_the_same_version_written_differently(one, two, same):
     assert (registry._version_key(one) == registry._version_key(two)) is same
 

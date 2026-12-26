@@ -35,6 +35,7 @@
   Fortieth round: d89517bc APPROVED WITH NOTES; 04734e43 (V11-78) CHANGES REQUIRED: the statistics screen still rejected H0 from rounding error. Fixed in 574c6299 (V11-81).
   Forty-first round: 574c6299 and 616da174 APPROVED WITH NOTES; d4ef5820 CHANGES REQUIRED (fixed in 501a856c).
   Forty-second round: 8cbd864e APPROVED WITH NOTES; 501a856c and 14b10999 CHANGES REQUIRED (fixed, V11-88).
+  Second review of 05244e9d (V11-87, V11-88): CHANGES REQUIRED twice; fixed in the next commit. 642db86b APPROVED WITH NOTES.
   Review of the record exchange: d81c23aa and c3bdff8a CHANGES REQUIRED (fixed, V11-87); e50f9749 APPROVED WITH NOTES.
   A commit without a verdict here needs a review before it is accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines

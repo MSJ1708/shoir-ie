@@ -1,10 +1,10 @@
-"""From an extract to a result: five whole ways, with figures worked out by hand."""
+"""From an extract to a result: seven whole ways, with figures worked out by hand."""
 from __future__ import annotations
 
 import io
 import math
 import statistics
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 
 import pandas as pd
 import pytest
@@ -14,6 +14,7 @@ from streamlit.testing.v1 import AppTest
 import shoir_record_analysis as analysis
 import shoir_record_exchange as exchange
 import shoir_records
+from shoir_production_calendar import period
 
 
 @pytest.fixture(autouse=True)
@@ -172,10 +173,10 @@ def test_a_control_chart_follows_the_time_and_not_the_order_of_the_file():
 
 def test_repair_figures_use_only_failures():
     jobs = pd.DataFrame([{"job_id": n, "machine": "M1", "kind": kind, "repair_time": minutes, "failure_code": code, "started_at": "2026-04-03 08:00"} for n, kind, minutes, code in [(1, "corrective", 120, "F1"), (2, "corrective", 240, "F2"), (3, "preventive", 600, None)]])
-    result = analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M1", DAY, DAY + timedelta(days=30), 300)
+    result = analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M1", *period(DAY, DAY + timedelta(days=30)), 300)
     assert (result.figures["Failures"], result.figures["MTBF (h)"], result.figures["MTTR (h)"]) == (2, 150, 3)
     with pytest.raises(ValueError, match="no corrective job"):
-        analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M2", DAY, DAY + timedelta(days=30), 300)
+        analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M2", *period(DAY, DAY + timedelta(days=30)), 300)
 
 
 STEPS = pd.DataFrame([
@@ -220,12 +221,12 @@ DAY = date(2026, 4, 1)
 def test_only_the_jobs_of_the_period_count():
     jobs = pd.DataFrame([{"job_id": n, "machine": "M1", "kind": "corrective", "repair_time": 2, "started_at": day} for n, day in enumerate(["2026-03-31 23:59", "2026-04-01 00:00", "2026-04-02 23:59", "2026-04-03 00:00"])])
     rows = take("maintenance_order", jobs, {"repair_time": "h"}).rows
-    assert analysis.repair_figures(rows, "M1", DAY, date(2026, 4, 2), 48).figures["MTBF (h)"] == 24
+    assert analysis.repair_figures(rows, "M1", *period(DAY, date(2026, 4, 2)), 48).figures["MTBF (h)"] == 24
     with pytest.raises(ValueError, match="fit into the period"):
-        analysis.repair_figures(rows, "M1", DAY, date(2026, 4, 2), 49)
+        analysis.repair_figures(rows, "M1", *period(DAY, date(2026, 4, 2)), 49)
     del rows[0]["started_at"]
     with pytest.raises(ValueError, match="1 corrective jobs have no start"):
-        analysis.repair_figures(rows, "M1", DAY, date(2026, 4, 2), 48)
+        analysis.repair_figures(rows, "M1", *period(DAY, date(2026, 4, 2)), 48)
 
 
 def test_a_missing_received_quantity_is_never_read_as_nothing_received():
@@ -317,13 +318,81 @@ def field(at_test, label):
     return next(item for item in at_test.number_input if item.label.startswith(label))
 
 
+def test_a_confirmation_around_the_whole_period_is_not_dropped_in_silence():
+    around = pd.concat([MADE, MADE.iloc[:1].assign(confirmation_id=9, started_at="2026-04-02 22:00", ended_at="2026-04-04 02:00")])
+    with pytest.raises(ValueError, match="1 confirmations end after the period"):
+        losses(around)
+
+
+PLANT = pd.DataFrame([("North", "Mill", "L1", "M1"), ("North", "Mill", "L2", "M2"), ("South", "Mill", "L1", "M3"), ("South", None, None, "M4")], columns=["facility", "area", "line", "machine"])
+HALTS = pd.DataFrame([
+    (1, "M1", 30, "Jam", "no", "2026-04-03 07:00", "2026-04-03 07:30"), (2, "M1", 10, "Tool", "no", "2026-04-03 08:00", "2026-04-03 08:10"),
+    (3, "M2", 25, "Tool", "no", "2026-04-03 07:00", "2026-04-03 07:25"), (4, "M3", 50, "Power", "no", "2026-04-03 23:50", "2026-04-04 00:40"),
+    (5, "M4", 5, None, None, "2026-04-03 09:00", None), (6, "M1", 60, "Cleaning", "yes", "2026-04-03 12:00", "2026-04-03 13:00"), (7, "M9", 40, "Jam", "no", "2026-04-03 10:00", "2026-04-03 10:40"),
+    (8, "M1", 99, "Jam", "no", "2026-04-05 07:00", "2026-04-05 08:39")], columns=["event_id", "machine", "downtime", "reason", "planned", "started_at", "ended_at"])
+
+
+def by_place(level, halts=HALTS, plant=PLANT, first=date(2026, 4, 3), last=date(2026, 4, 3)):
+    return analysis.lost_time_by_place(take("downtime_event", halts, {"downtime": "min"}).rows, take("equipment", plant).rows, level, *period(first, last))
+
+
+@pytest.mark.parametrize("level, rows", [
+    # 30 + 10 + 25 = 65 in the north, 50 + 5 = 55 in the south, 40 of a machine that nobody listed; 160 in all.
+    ("facility", [("North", 3, 65, "Tool", 35), ("South", 2, 55, "Power", 50), ("Not in the equipment list", 1, 40, "Jam", 40)]),
+    # Two areas and two lines have the same name in two sites. They stay apart.
+    ("area", [("North", "Mill", 3, 65, "Tool", 35), ("South", "Mill", 1, 50, "Power", 50), ("Not in the equipment list", "", 1, 40, "Jam", 40), ("South", "No area recorded", 1, 5, "No reason recorded", 5)]),
+    ("line", [("South", "Mill", "L1", 1, 50, "Power", 50), ("North", "Mill", "L1", 2, 40, "Jam", 30), ("Not in the equipment list", "", "", 1, 40, "Jam", 40), ("North", "Mill", "L2", 1, 25, "Tool", 25), ("South", "No area recorded", "No line recorded", 1, 5, "No reason recorded", 5)]),
+])
+def test_lost_time_is_added_up_to_each_level(level, rows):
+    result = by_place(level)
+    found = result.table.drop(columns="Share of downtime (%)")
+    assert sorted(found.itertuples(index=False, name=None)) == sorted(rows)
+    assert found["Downtime (min)"].tolist() == sorted(found["Downtime (min)"], reverse=True) and result.table["Share of downtime (%)"].sum() == pytest.approx(100)
+    assert result.figures["Downtime (min)"] == 160 and result.figures["Stops"] == 6
+    assert result.table.loc[result.table["Downtime (min)"] == 40, "Share of downtime (%)"].tolist()[0] == 25
+
+
+def test_the_screen_is_told_what_is_not_in_the_sum():
+    result = by_place("machine")
+    assert ("Not in the equipment list", "", "", "M9") in [tuple(row)[:4] for row in result.table.itertuples(index=False)]
+    assert result.figures["Most time lost at"] == "South / Mill / L1 / M3"
+    for words in ("1 machines are not in the equipment list: M9", "1 planned stops", "1 stops do not say", "1 stops end after the period"):
+        assert any(words in note for note in result.notes), words
+    assert any("1 machines of the list have no stop" in note for note in by_place("line", plant=pd.concat([PLANT, PLANT.iloc[:1].assign(machine="M7")])).notes)
+
+
+@pytest.mark.parametrize("halts, plant, message", [
+    (HALTS, pd.concat([PLANT, PLANT.iloc[:1].assign(facility="South")]), "more than one machine named M1"),
+    (HALTS.drop(columns="started_at"), PLANT, "no start time"),
+    (HALTS.assign(started_at=HALTS["started_at"].replace("2026-04-03 08:00", "2026-04-03 07:29")), PLANT, "1 stops overlap"),
+    (HALTS.assign(downtime=[45, *HALTS["downtime"][1:]]), PLANT, "1 stops last longer"),
+    (HALTS[HALTS["planned"] == "yes"], PLANT, "No unplanned stop"),
+])
+def test_lost_time_is_not_added_up_from_unclear_records(halts, plant, message):
+    with pytest.raises(ValueError, match=message):
+        by_place("line", halts, plant)
+
+
+def test_a_day_is_the_production_day_of_the_plant():
+    """The stop at 23:50 UTC on 3 April is at 02:50 on 4 April in Riyadh, but still in the production day that began at 06:00."""
+    halted, plant = take("downtime_event", HALTS, {"downtime": "min"}).rows, take("equipment", PLANT).rows
+    day = date(2026, 4, 3)
+    assert analysis.lost_time_by_place(halted, plant, "line", *period(day, day, "Asia/Riyadh")).figures["Downtime (min)"] == 110
+    assert analysis.lost_time_by_place(halted, plant, "line", *period(day, day, "Asia/Riyadh", time(6))).figures["Downtime (min)"] == 160
+
+
+def test_without_an_equipment_list_nothing_is_added_up():
+    with pytest.raises(ValueError, match="no equipment list"):
+        analysis.lost_time_by_place(take("downtime_event", HALTS, {"downtime": "min"}).rows, [], "line", at("00:00"), at("23:00"))
+
+
 def test_every_question_can_be_answered_on_the_screen():
-    from shoir_record_exchange_view import CHART, DELIVERY, LOAD, LOSSES, ORDER, REPAIR
+    from shoir_record_exchange_view import CHART, DELIVERY, LOAD, LOSSES, ORDER, PLACES, REPAIR
 
     at_test = AppTest.from_function(screen, default_timeout=60)
     at_test.session_state["current_user"], at_test.session_state["authenticated"] = "alice", True
     at_test.run()
-    for question in (LOSSES, LOAD, DELIVERY, ORDER, CHART, REPAIR):
+    for question in (LOSSES, PLACES, LOAD, DELIVERY, ORDER, CHART, REPAIR):
         at_test.selectbox(key="exchange_question").select(question).run()
         assert not at_test.exception and any("No accepted records yet" in item.value for item in at_test.info), question
     take("production_confirmation", MADE)
@@ -354,6 +423,28 @@ def test_every_question_can_be_answered_on_the_screen():
     field(at_test, "Available time of Cut").set_value(400.0)
     at_test.run()
     assert answered("Its load (%)") == "120"
+    take("equipment", PLANT)
+    at_test.selectbox(key="exchange_question").select(PLACES).run()
+    assert answered("Most time lost at") == "North / Mill / L1"
+    at_test.selectbox(key="exchange_level").select("facility").run()
+    assert answered("Most time lost at") == "North"
+    at_test.selectbox(key="exchange_question").select(LOSSES).run()
+    at_test.checkbox(key="exchange_by_shift").check().run()
+    field(at_test, "Ideal cycle time of A").set_value(1.0)
+    field(at_test, "Ideal cycle time of B").set_value(1.5)
+    field(at_test, "Planned production").set_value(480.0).run()
+    assert not [table for table in at_test.dataframe if "Figure" in table.value.columns]  # The typed 480 no longer counts.
+    at_test.text_input(key="exchange_shifts").set_value("06:00-14:00/60")
+    at_test.multiselect(key="exchange_weekdays").set_value(["Friday"]).run()  # 3 April 2026 is a Friday.
+    assert answered("Planned time (min)") == "420"
+    # At midnight in Riyadh (21:00 UTC on the day before) the same confirmations are still on 3 April.
+    at_test.selectbox(key="exchange_plant_zone").select("Asia/Riyadh").run()
+    assert answered("Planned time (min)") == "420"
+    at_test.time_input(key="exchange_day_begins").set_value(time(6))
+    at_test.text_input(key="exchange_shifts").set_value("06:00-14:00/60, 22:00-06:00/60").run()  # The night fits only into a day that begins at 06:00.
+    assert answered("Planned time (min)") == "840"
+    at_test.multiselect(key="exchange_weekdays").set_value(["Sunday"]).run()
+    assert not [table for table in at_test.dataframe if "Figure" in table.value.columns]
     at_test.selectbox(key="exchange_question").select(DELIVERY).run()
     assert answered("Complete and on time") == "2"
     at_test.selectbox(key="exchange_question").select(ORDER).run()
@@ -366,3 +457,24 @@ def test_every_question_can_be_answered_on_the_screen():
     at_test.selectbox(key="exchange_question").select(REPAIR).run()
     field(at_test, "Operating hours").set_value(300.0).run()
     assert answered("MTBF (h)") == "150"
+
+
+def test_the_screen_proposes_production_days_of_the_plant():
+    from shoir_record_exchange_view import PLACES
+
+    # 22:00 UTC on 2 April is 01:00 on 3 April in Riyadh, and still 2 April when the day begins at 06:00.
+    take("downtime_event", HALTS.assign(started_at=["2026-04-02 22:00", *HALTS["started_at"][1:]], ended_at=["2026-04-02 22:30", *HALTS["ended_at"][1:]]), {"downtime": "min"})
+    take("equipment", PLANT)
+    at_test = AppTest.from_function(screen, default_timeout=60)
+    at_test.session_state["current_user"], at_test.session_state["authenticated"] = "alice", True
+    at_test.run()
+    at_test.selectbox(key="exchange_question").select(PLACES).run()
+
+    def proposed():
+        return tuple(next(box for box in at_test.date_input if box.label == label).value for label in ("Stops from", "Stops to the end of"))
+
+    assert proposed() == (date(2026, 4, 2), date(2026, 4, 5))
+    at_test.selectbox(key="exchange_plant_zone").select("Asia/Riyadh").run()
+    assert proposed() == (date(2026, 4, 3), date(2026, 4, 5))
+    at_test.time_input(key="exchange_day_begins").set_value(time(6)).run()
+    assert proposed() == (date(2026, 4, 2), date(2026, 4, 5)) and not at_test.exception

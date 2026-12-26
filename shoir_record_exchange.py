@@ -100,6 +100,9 @@ CONTRACTS: dict[str, Contract] = {
         Item("yield_pct", DECIMAL, "Good units out of this step, in percent (0 to 100)"), _CHANGED), (), "Capacity, bottleneck"),
     "demand": Contract("1.0", "Demand", ("demand_id",), (
         Item("demand_id", TEXT, "Number of the order or forecast line", True), _SKU, Item("demand_qty", DECIMAL, "Good units needed", True), _UOM, Item("due_date", DAY, "When they are needed", True), _CHANGED), (), "Capacity, bottleneck"),
+    "equipment": Contract("1.0", "Equipment", ("facility", "machine"), (
+        Item("facility", TEXT, "Plant or site", True), Item("area", TEXT, "Area or department inside the site"), Item("line", TEXT, "Line or cell inside the area"),
+        Item("machine", TEXT, "Machine, with the name that the other records use", True), Item("description", TEXT, "Name of the machine"), _CHANGED), (), "Lost time by site, area and line"),
 }
 
 _DDL = (
@@ -200,7 +203,7 @@ class Settings:
 
 
 def _blank(value: Any) -> bool:
-    return value is None or value is pd.NA or value is pd.NaT or (isinstance(value, float) and math.isnan(value)) or (isinstance(value, str) and not value.strip())
+    return value is None or value is pd.NA or value is pd.NaT or (isinstance(value, float) and math.isnan(value)) or (isinstance(value, str) and not _INVISIBLE.sub("", value).strip())
 
 
 def _text(value: Any) -> str:
@@ -228,7 +231,7 @@ def _storable(text: str) -> str:
 
 
 def _code_text(value: Any) -> str:
-    return " ".join(str(value).split()).casefold()
+    return re.sub(r"(?<=\d)\.0+$", "", " ".join(str(value).split()).casefold())  # A blank cell in the column makes 1.0 of 1.
 
 
 _NUMBER = {".": re.compile(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)?(?:\.\d+)?"), ",": re.compile(r"[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)?(?:,\d+)?")}
@@ -238,7 +241,10 @@ def _decimal(value: Any, mark: str) -> float:
     if isinstance(value, (bool, np.bool_)):
         raise ExchangeError("is not a number")
     if isinstance(value, Number):
-        found = float(value)
+        try:
+            found = float(value)
+        except OverflowError:
+            raise ExchangeError("has more digits than a number column keeps") from None
     else:
         text = str(value).strip().replace("\u00a0", "").replace("\u2212", "-")
         if text.endswith("-") and text[:1] not in "+-":
@@ -389,6 +395,8 @@ def _read_rows(contract: Contract, table: pd.DataFrame, settings: Settings) -> t
                 values[item.name] = found
             except ExchangeError as exc:
                 wrong.append(f"{item.name} '{shown}' {exc}")
+        if CHANGED_AT in values and _time_value(values[CHANGED_AT]) > pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1):
+            wrong.append("The time of change is in the future, so no later change could ever win")
         for small, large, message in contract.order:
             if small in values and large in values and (_time_value(values[small]) > _time_value(values[large]) if contract.item(small).kind == TIME else values[small] > values[large]):
                 wrong.append(message)
@@ -410,10 +418,10 @@ def _time_value(text: str) -> pd.Timestamp:
 
 
 def _runs_after(conn: Any, workspace: str, contract: str, source: str, first_run: str) -> set[str]:
-    """Runs that were stored after a run and do not go back to it."""
+    """Runs with newer data than a run. Corrected rows are as old as the extract that they come from, whenever they were sent again."""
     rows = conn.execute("SELECT run_id, correlation_id FROM exchange_runs WHERE workspace=? AND contract=? AND source=? ORDER BY started_at, rowid", (workspace, contract, source)).fetchall()
-    order = [row[0] for row in rows]
-    return {run for run, origin in rows[order.index(first_run) + 1:] if origin != first_run} if first_run in order else set()
+    place = {row[0]: at for at, row in enumerate(rows)}
+    return {run for run, origin in rows if place.get(origin, place[run]) > place[first_run]} if first_run in place else set()
 
 
 def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame, settings: Settings, first_run: str = "") -> Plan:
@@ -424,7 +432,7 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
     stored = _stored(conn, workspace, name, source)
     plan = Plan(name, source, settings, read=len(rows), known=sum(not item["missing"] for item in stored.values()))
     groups: dict[str, list[dict[str, Any]]] = {}
-    seen, unreadable, same, replaced, older, undecided = set(), 0, 0, 0, 0, 0
+    seen, unreadable, same, replaced, older, undecided, timeless = set(), 0, 0, 0, 0, 0, 0
     later = _runs_after(conn, workspace, name, source, first_run) if first_run else set()
 
     def reject(row: dict[str, Any], reason: str) -> None:
@@ -465,6 +473,7 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
             continue
         now_changed = row["values"].get(CHANGED_AT, "")
         if before["changed"] and not now_changed:
+            timeless += 1
             reject(row, "The stored record has a time of change and this row has none, so nobody can tell which is newer")
             continue
         if before["changed"] and _time_value(now_changed) < _time_value(before["changed"]):
@@ -480,6 +489,7 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
                 continue
             undecided += same_time
         entry["before"] = before["values"]
+        entry["run"] = before["run"] if before["run"] in later and before["values"] == row["values"] else ""  # The same values from an older extract do not make the record older.
         plan.back += bool(before["missing"])
         (plan.unchanged if before["values"] == row["values"] else plan.updated).append(entry)
     plan.rejected.sort(key=lambda row: row["row"])
@@ -491,9 +501,9 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
         else:
             newest = max((_time_value(row["values"][CHANGED_AT]) for row in rows if CHANGED_AT in row["values"]), default=None)
             gone = [key for key, item in stored.items() if key not in seen and not item["missing"]]
-            plan.missing = [key for key in gone if newest is None or not stored[key]["changed"] or _time_value(stored[key]["changed"]) <= newest]
+            plan.missing = [key for key in gone if not stored[key]["changed"] or (newest is not None and _time_value(stored[key]["changed"]) <= newest)]
             if len(gone) > len(plan.missing):
-                plan.notes.append(f"{len(gone) - len(plan.missing):,} stored records are not in this extract, but they changed after its newest row. The extract may be older, so they are not marked as missing.")
+                plan.notes.append(f"{len(gone) - len(plan.missing):,} stored records are not in this extract, but " + ("they changed after its newest row" if newest is not None else "they have a time of change and the extract has none") + ". The extract may be older, so they are not marked as missing.")
     if undecided:
         plan.notes.append(f"{undecided:,} rows have the same time of change as the stored record but other values. The values of this table are taken.")
     if lost := sorted({field for entry in plan.updated for field in entry["before"] if field not in settings.columns}):
@@ -565,7 +575,7 @@ def run(workspace: str, contract: str, source: str, table: pd.DataFrame, setting
                              (run_id, workspace, contract, source, entry["key"], _json(entry["before"]), _json(entry["values"])))
             for entry in (*plan.updated, *plan.unchanged):
                 conn.execute("UPDATE exchange_records SET values_json=?, original_json=?, source_changed_at=?, last_run_id=?, missing_since_run='' WHERE workspace=? AND contract=? AND source=? AND record_key=?",
-                             (_json(entry["values"]), _json(entry["original"]), entry["values"].get(CHANGED_AT, ""), run_id, workspace, contract, source, entry["key"]))
+                             (_json(entry["values"]), _json(entry["original"]), entry["values"].get(CHANGED_AT, ""), entry["run"] or run_id, workspace, contract, source, entry["key"]))
             for key in plan.missing:
                 conn.execute("UPDATE exchange_records SET missing_since_run=? WHERE workspace=? AND contract=? AND source=? AND record_key=?", (run_id, workspace, contract, source, key))
             for row in plan.rejected:
@@ -661,13 +671,15 @@ def set_leading(workspace: str, contract: str, source: str, *, db_path: str = DB
 
 def state_of(row: Mapping[str, Any], runs: pd.DataFrame, open_rows: int, now: datetime | None = None) -> str:
     """Can the records of a system be trusted to be up to date? ``runs`` are its runs, newest first. Each kind of record is judged on its own extracts."""
+    again = runs[runs["parent_run_id"].fillna("") != ""]
+    mended = set(again.loc[again["status"].isin(["Complete", "Complete with rejected rows"]), "correlation_id"])  # Some of its rows were accepted after a correction.
     runs = runs[runs["parent_run_id"].fillna("") == ""]  # Corrected rows are not a new extract.
     if row["paused"]:
         return "Paused"
     if runs.empty:
         return "No run yet"
     newest = runs.drop_duplicates("contract")
-    failed = newest[newest["status"].isin(["Failed", "Nothing accepted"])]
+    failed = newest[newest["status"].isin(["Failed", "Nothing accepted"]) & ~newest["run_id"].isin(mended)]
     if len(failed):
         return "Last run failed: " + ", ".join(CONTRACTS[name].title for name in failed["contract"] if name in CONTRACTS)
     limit = (now or datetime.now(timezone.utc)) - timedelta(hours=float(row["every_hours"]))

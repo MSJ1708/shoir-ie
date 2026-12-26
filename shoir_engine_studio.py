@@ -485,14 +485,30 @@ def _as_bool(value: Any) -> bool:
     raise ValueError(f"Cannot interpret '{value}' as a boolean flag.")
 
 
+def _named_variables(specs: pd.DataFrame, numbers: Sequence[str]) -> pd.DataFrame:
+    """The rows with a variable. A row without a name is left out only when it holds no number."""
+    d = specs.copy()
+    d["Variable"] = ["" if pd.isna(name) else str(name).strip() for name in d["Variable"]]
+    nameless = d["Variable"] == ""
+    if d.loc[nameless, list(numbers)].map(lambda value: not pd.isna(value) and str(value).strip() != "").any().any():
+        raise ValueError("A variable has numbers but no name. Name it or clear its row.")
+    return d[~nameless].reset_index(drop=True)
+
+
+def _in_no_constraint(names: Sequence[str], cons: Sequence[tuple[str, str, float, dict[str, float]]]) -> str:
+    return ", ".join(name for name in names if not any(coeffs[name] for *_, coeffs in cons))
+
+
+def _reads_as_number(value: Any) -> bool:
+    """Whether a cell is meant as a coefficient, also when it is written as 1,5."""
+    return not pd.isna(value) and bool(re.fullmatch(r"[-+]?(?=.*[1-9])[\d.,]+(?:[eE][-+]?\d+)?", str(value).strip()))
+
+
 def _clean_variable_specs(specs: pd.DataFrame) -> pd.DataFrame:
     required = {"Variable", "Objective Coef", "Lower", "Upper", "Integer", "Binary"}
     if not required <= set(specs.columns):
         raise ValueError("Variable table requires Variable, Objective Coef, Lower, Upper, Integer and Binary.")
-    d = specs.copy()
-    d = d[d["Variable"].notna()]
-    d["Variable"] = d["Variable"].astype(str).str.strip()
-    d = d[d["Variable"] != ""].reset_index(drop=True)
+    d = _named_variables(specs, ["Objective Coef", "Lower", "Upper"])
     if d["Variable"].duplicated().any():
         raise ValueError(f"The variable {d['Variable'][d['Variable'].duplicated()].iloc[0]} is listed twice. Give each variable its own name.")
     for c in ["Objective Coef", "Lower", "Upper"]:
@@ -519,7 +535,7 @@ def _constraint_system(constraints: pd.DataFrame, variables: Sequence[str]) -> l
     if twice:
         raise ValueError(f"The constraint table has two columns named {twice[0]}.")
     # A misspelt name would leave a variable without its rule, and the answer would still be called optimal.
-    unknown = [column for column in constraints.columns if column not in {*needed, *variables} and (pd.to_numeric(constraints[column], errors="coerce").fillna(0) != 0).any()]
+    unknown = [column for column in constraints.columns if column not in {*needed, *variables} and constraints[column].map(_reads_as_number).any()]
     if unknown:
         raise ValueError(f"The constraint table has numbers under {', '.join(unknown[:5])}, which is not a variable. Correct the name or remove the column.")
     rows = []
@@ -558,7 +574,7 @@ def solve_lp_or_milp(
     if method == "LP" and (d["Integer"].astype(bool) | d["Binary"].astype(bool)).any():
         raise ValueError("LP cannot use integer/binary variable flags. Choose MILP.")
     cons = _constraint_system(constraints, names)
-    free = ", ".join(name for name in names if not any(coeffs[name] for *_, coeffs in cons))
+    free = _in_no_constraint(names, cons)
 
     if method == "MILP":
         prob = pulp.LpProblem("ShoirIE_MILP", pulp.LpMinimize if sense == "min" else pulp.LpMaximize)
@@ -621,16 +637,19 @@ def solve_nonlinear_quadratic(
     required = {"Variable", "Linear Coef", "Quadratic Coef", "Lower", "Upper"}
     if not required <= set(variables.columns):
         raise ValueError("Nonlinear variable table requires Variable, Linear Coef, Quadratic Coef, Lower and Upper.")
-    d = variables.dropna(how="all").copy()
+    d = _named_variables(variables, ["Linear Coef", "Quadratic Coef", "Lower", "Upper"])
     for c in ["Linear Coef", "Quadratic Coef", "Lower", "Upper"]:
         d[c] = pd.to_numeric(d[c], errors="coerce")
     if d.empty or d[["Linear Coef", "Quadratic Coef", "Lower", "Upper"]].isna().any().any():
         raise ValueError("Every variable needs a numeric linear coefficient, quadratic coefficient, lower bound and upper bound.")
     if (d["Upper"] < d["Lower"]).any():
         raise ValueError("Every upper bound must be >= lower bound.")
-    names = d["Variable"].astype(str).tolist()
+    names = d["Variable"].tolist()
+    if d["Variable"].duplicated().any():
+        raise ValueError(f"The variable {d['Variable'][d['Variable'].duplicated()].iloc[0]} is listed twice. Give each variable its own name.")
+    cons = _constraint_system(constraints, names)
     a_ub, b_ub, a_eq, b_eq = [], [], [], []
-    for _, csense, rhs, coeffs in _constraint_system(constraints, names):
+    for _, csense, rhs, coeffs in cons:
         row = [coeffs[v] for v in names]
         if csense == "<=":
             a_ub.append(row); b_ub.append(rhs)
@@ -652,7 +671,7 @@ def solve_nonlinear_quadratic(
         "Optimality": "The best possible answer for this model, within a tolerance of one part in a million." if res["proven_optimal"] else
         "Local solution. The objective is not convex, so a better answer may exist." if not res["convex"] else
         f"Best answer found. It could be improved by up to {res['optimality_gap']:.3g}.",
-        "Objective": sign * res["objective"], "Iterations": res["iterations"],
+        "Objective": sign * res["objective"], "Iterations": res["iterations"], "Variables In No Constraint": _in_no_constraint(names, cons),
     }
 
 
@@ -1062,9 +1081,15 @@ def _forecast_inputs_mark(df: pd.DataFrame, *choices: Any) -> str:
     return hashlib.sha256("\x1f".join(text).encode("utf-8", "replace")).hexdigest()
 
 
+def _say_what_is_free(summary: Mapping[str, Any]) -> None:
+    if summary["Variables In No Constraint"]:
+        st.warning(f"No constraint limits: {summary['Variables In No Constraint']}. Only the bounds hold for it. Check that this is what you mean.")
+
+
 def render_optimization_studio(tier: str, username: str) -> None:
     st.markdown("#### ⚙️ Unified Optimization Studio")
     st.caption("LP, MILP, nonlinear quadratic, multi-objective Pareto, and scenario-based robust/stochastic optimization.")
+    st.caption("In a constraint table, every column with numbers must have the name of a variable. Take out number columns such as an index or an order number. Comments in words can stay.")
     tabs = st.tabs(["LP / MILP", "Nonlinear", "Pareto / Multi-objective", "Robust / Stochastic"])
 
     with tabs[0]:
@@ -1098,8 +1123,7 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 st.session_state["optimization_solution_df"] = sol
                 st.session_state["optimization_solution_summary"] = summary
                 st.success(f"{summary['Method']} solved successfully.")
-                if summary["Variables In No Constraint"]:
-                    st.warning(f"No constraint limits: {summary['Variables In No Constraint']}. Only the bounds hold for it. Check that this is what you mean.")
+                _say_what_is_free(summary)
             except Exception as exc:
                 st.session_state.pop("optimization_solution_df", None)
                 st.error(f"Optimization failed: {exc}")
@@ -1136,6 +1160,7 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 st.session_state["optimization_nonlinear_solution_df"] = sol
                 st.session_state["optimization_nonlinear_summary"] = summary
                 (st.success if summary["Proven optimal"] else st.warning)(summary["Optimality"])
+                _say_what_is_free(summary)
             except Exception as exc:
                 st.session_state.pop("optimization_nonlinear_solution_df", None)
                 st.error(f"Nonlinear optimization failed: {exc}")

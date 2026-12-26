@@ -1,4 +1,4 @@
-"""From accepted records to a result: production losses, supplier delivery, replenishment, control chart, repair figures.
+"""From accepted records to a result: production losses, lost time by place, supplier delivery, replenishment, control chart, repair figures.
 
 The records come from ``shoir_record_exchange``; the formulas are the shared ones in ``shoir_target_engines``. What a record
 does not hold (planned time, ideal cycle, demand, operating hours) is asked for, never assumed. Rows that cannot be used are
@@ -63,7 +63,7 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
         raise ValueError("The planned production time must be above zero and fit into the period.")
     own = [row for row in confirmations if row.get("machine") == machine]
     _refuse(sum("ended_at" not in row for row in own), "confirmations of this machine have no end time, so nobody knows whether they belong to the period.")
-    _refuse(sum("started_at" in row and start <= _time(row["started_at"]) < end < _time(row["ended_at"]) for row in own), "confirmations end after the period. Choose a period that holds them whole.")
+    _refuse(sum("started_at" in row and _time(row["started_at"]) < end < _time(row["ended_at"]) for row in own), "confirmations end after the period. Choose a period that holds them whole.")
     made = [row for row in own if start < _time(row["ended_at"]) <= end]
     _refuse(sum("started_at" in row and _time(row["started_at"]) < start for row in made), "confirmations began before the period. Choose a period that holds them whole.")
     if not made:
@@ -109,6 +109,64 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
                   "Planned time (min)": planned_minutes, "Unplanned downtime (min)": down, "Units": total, "Good units": good},
                   "OEE = availability × performance × quality. Availability = (planned time − unplanned downtime) ÷ planned time. Performance = ideal time of all units ÷ running time. Quality = good ÷ all units. A confirmation belongs to the period in which it ends.",
                   "Compare the planned time and the ideal cycle time with the shift plan and the machine data before you decide on a loss.", table, notes)
+
+
+LEVELS = {"facility": "Site", "area": "Area", "line": "Line", "machine": "Machine"}
+
+
+def lost_time_by_place(stops: Sequence[Record], equipment: Sequence[Record], level: str, start: pd.Timestamp, end: pd.Timestamp) -> Result:
+    """Unplanned downtime of every machine, added up to its line, area or site."""
+    if not start < end:
+        raise ValueError("The period must end after it starts.")
+    if not equipment:
+        raise ValueError("There is no equipment list, so nobody knows which machine belongs to which line, area or site.")
+    _refuse(sum("started_at" not in row for row in stops), "stops have no start time, so nobody knows whether they belong to the period.")
+    levels = list(LEVELS)[:list(LEVELS).index(level) + 1]
+    place = {row["machine"]: row for row in equipment}
+    inside = sorted((row for row in stops if start <= _time(row["started_at"]) < end), key=lambda row: (row["machine"], _time(row["started_at"])))
+    several = sorted({row["machine"] for row in inside} & {name for name, count in Counter(row["machine"] for row in equipment).items() if count > 1})
+    if several:
+        raise ValueError(f"The equipment list has more than one machine named {', '.join(several[:5])}, and a stop does not say which one stood still. Give each machine its own name.")
+    ends = [_time(row["ended_at"]) if "ended_at" in row else _time(row["started_at"]) + pd.Timedelta(minutes=row["downtime"]) for row in inside]
+    _refuse(sum(a["machine"] == b["machine"] and _time(b["started_at"]) < over for a, b, over in zip(inside, inside[1:], ends)), "stops overlap another one of the same machine, so their time would be counted twice.")
+    _refuse(sum("ended_at" in row and row["downtime"] > (over - _time(row["started_at"])).total_seconds() / 60 + 1 for row, over in zip(inside, ends)), "stops last longer than the time between their start and end.")
+    unplanned = [row for row in inside if row.get("planned") != "yes"]
+    if not unplanned:
+        raise ValueError("No unplanned stop begins in this period.")
+
+    def where(machine: str) -> tuple[str, ...]:
+        if machine not in place:
+            parts = ["Not in the equipment list", *[""] * (len(levels) - 1)]
+            return (*parts[:-1], machine) if level == "machine" else tuple(parts)
+        return tuple(place[machine].get(name, f"No {name} recorded") for name in levels)
+
+    minutes: Counter[tuple[str, ...]] = Counter()
+    count: Counter[tuple[str, ...]] = Counter()
+    reasons: dict[tuple[str, ...], Counter[str]] = {}
+    for row in unplanned:
+        spot = where(row["machine"])
+        minutes[spot] += row["downtime"]
+        count[spot] += 1
+        reasons.setdefault(spot, Counter())[row.get("reason", "No reason recorded")] += row["downtime"]
+    total = math.fsum(row["downtime"] for row in unplanned)
+    rows, order = [], sorted(minutes, key=lambda spot: (-minutes[spot], spot))
+    for spot in order:
+        reason, most = min(reasons[spot].items(), key=lambda item: (-item[1], item[0]))
+        rows.append({**{LEVELS[name]: part for name, part in zip(levels, spot)}, "Stops": count[spot], "Downtime (min)": minutes[spot], "Share of downtime (%)": minutes[spot] / total * 100 if total else 0.0, "Largest reason": reason, "Its downtime (min)": most})
+    notes = []
+    if absent := sorted({row["machine"] for row in unplanned} - set(place)):
+        notes.append(f"{len(absent):,} machines are not in the equipment list: {', '.join(absent[:10])}. Their time is shown on its own and belongs to no site.")
+    if left := len(inside) - len(unplanned):
+        notes.append(f"{left:,} planned stops are not counted.")
+    if unsaid := sum("planned" not in row for row in unplanned):
+        notes.append(f"{unsaid:,} stops do not say whether they were planned. They count as unplanned.")
+    if silent := len(set(place) - {row["machine"] for row in inside}):
+        notes.append(f"{silent:,} machines of the list have no stop in this period. They can have run without a stop, or nobody recorded it.")
+    if late := sum(over > end for over in ends):
+        notes.append(f"{late:,} stops end after the period. All of their time is counted here.")
+    return Result("Lost time by place", {"Stops": len(unplanned), "Downtime (min)": total, "Most time lost at": " / ".join(part for part in order[0] if part)},
+                  "The unplanned downtime of each machine is added up to its place in the equipment list. A stop belongs to the period in which it begins.",
+                  "These are machine minutes, not lost output. One stop of a bottleneck can cost more than long stops elsewhere, and machines that stand still together are all counted.", pd.DataFrame(rows), notes)
 
 
 def supplier_delivery(lines: Sequence[Record], as_of: date) -> Result:
@@ -208,12 +266,14 @@ def control_chart(results: Sequence[Record], sku: str, characteristic: str) -> R
                   chart["formula"], "Control limits say what the process does, not what the customer accepts. " + chart["warning"], table, notes)
 
 
-def repair_figures(jobs: Sequence[Record], machine: str, first: date, last: date, operating_hours: float) -> Result:
-    """MTBF and MTTR of one machine from its corrective jobs that began from ``first`` to the end of ``last``, UTC."""
+def repair_figures(jobs: Sequence[Record], machine: str, start: pd.Timestamp, end: pd.Timestamp, operating_hours: float) -> Result:
+    """MTBF and MTTR of one machine from its corrective jobs that began in the period."""
+    if not start < end:
+        raise ValueError("The period must end after it starts.")
     own = [row for row in jobs if row["machine"] == machine and row["kind"] == "corrective"]
     _refuse(sum("started_at" not in row for row in own), "corrective jobs have no start time, so nobody knows whether they belong to the period.")
-    own = [row for row in own if first <= _time(row["started_at"]).date() <= last]
-    if not 0 < operating_hours <= ((last - first).days + 1) * 24:
+    own = [row for row in own if start <= _time(row["started_at"]) < end]
+    if not 0 < operating_hours <= (end - start).total_seconds() / 3600 + 1e-9:
         raise ValueError("The operating hours must be above zero and fit into the period.")
     if not own:
         raise ValueError("There is no corrective job of this machine in the period. Without a failure there is no mean time between failures.")

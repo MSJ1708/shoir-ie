@@ -314,6 +314,28 @@ def test_a_misspelt_variable_in_a_rule_is_refused(method):
         studio.solve_lp_or_milp(variables, rules.rename(columns={"Vavle": "Pump "}), "max", method)
 
 
+@pytest.mark.parametrize("cell, fits", [("1,5", False), ("-2", False), ("1.000,5", False), ("one", True), ("0", True), ("", True), ("2026-04-03", True)])
+def test_a_coefficient_written_as_text_is_noticed(cell, fits):
+    variables = pd.DataFrame({"Variable": ["Pump", "Valve"], "Linear Coef": [-1.0, -1.0], "Quadratic Coef": 0.0, "Lower": 0.0, "Upper": [5.0, 6.0]})
+    rules = pd.DataFrame([["Sum", "<=", 5, 1, cell]], columns=["Constraint", "Sense", "RHS", "Pump", "Vavle"])
+    if fits:
+        assert studio.solve_nonlinear_quadratic(variables, rules)[1]["Variables In No Constraint"] == "Valve"
+    else:
+        with pytest.raises(ValueError, match="numbers under Vavle"):
+            studio.solve_nonlinear_quadratic(variables, rules)
+
+
+def test_a_variable_with_numbers_needs_a_name():
+    linear = pd.DataFrame({"Variable": ["Pump", " "], "Objective Coef": [1, 50], "Lower": [0, 2], "Upper": [5, 9], "Integer": False, "Binary": False})
+    square = pd.DataFrame({"Variable": ["Pump", None], "Linear Coef": [1, 50], "Quadratic Coef": [0, 0], "Lower": [0, 2], "Upper": [5, 9]})
+    for solve, table in ((studio.solve_lp_or_milp, linear), (studio.solve_nonlinear_quadratic, square)):
+        with pytest.raises(ValueError, match="numbers but no name"):
+            solve(table, pd.DataFrame())
+        twice = table.assign(Variable="Pump")
+        with pytest.raises(ValueError, match="listed twice"):
+            solve(twice, pd.DataFrame())
+
+
 def test_pareto_score_by_hand():  # Shares of the range: cost 0, 1/4, 1 and time 1, 1/2, 0. Weights 3 and 1.
     table = pd.DataFrame({"Plan": ["a", "b", "c"], "Cost": [10, 20, 50], "Hours": [9, 7, 5]})
     scores = optimization.pareto_weight_sweep(table, ["Cost", "Hours"], weights=[3, 1]).set_index("Plan")["Composite Score"]

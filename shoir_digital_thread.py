@@ -412,6 +412,10 @@ def _take_over_removals(owner: str) -> None:
 def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> dict[str, int]:
     """Harvest safe workspace evidence into a canonical traceability graph."""
     ensure_thread_state(owner)
+    keys = _keys()
+    if not st.session_state.get(keys["sync"]) and not st.session_state[keys["nodes"]] and not ensure_removed()["nodes"]:
+        # A sync from another page: without the stored thread, the links of a row that was corrected since would stay in the store.
+        _restore_thread_from_canonical_store(owner, _workspace_name())
     try:
         _take_over_removals(owner)
         store_read = True

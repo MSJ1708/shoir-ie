@@ -476,6 +476,58 @@ def test_rows_of_one_run_can_be_corrected_one_after_the_other():
     assert stored() == {"1/10": 6} and exchange.waiting("W").empty
 
 
+def test_corrections_in_the_order_of_the_list_leave_the_newer_value():
+    older, newer = store(orders(("1", 10, "x"))), store(orders(("1", 10, "y")))
+    exchange.replay("W", older, orders(("1", 10, 5)).set_axis([1]), "alice", "Typo")
+    exchange.replay("W", newer, orders(("1", 10, 7)).set_axis([1]), "alice", "Typo")
+    assert stored() == {"1/10": 7} and exchange.waiting("W").empty
+
+
+def test_an_old_correction_with_the_same_value_does_not_make_the_record_old():
+    older = store(orders(("1", 10, "x"), ("1", 10, "y")))
+    store(orders(("1", 10, 99)))
+    exchange.replay("W", older, orders(("1", 10, 99)).set_axis([1]), "alice", "Same as today")
+    exchange.replay("W", older, orders(("1", 10, 5)).set_axis([2]), "alice", "Typo")
+    assert stored() == {"1/10": 99} and "later run" in exchange.waiting("W")["reason"].iloc[0]
+
+
+def test_a_whole_extract_without_times_marks_no_timed_record_as_missing():
+    store(changed(orders(("1", 10, 5), ("2", 10, 5), ("3", 10, 5)), *["2026-04-02 08:00"] * 3), TIMED)
+    plan = exchange.preview("W", "purchase_order_line", "ERP", orders(("1", 10, 5), ("2", 10, 5)), settings(whole=True))
+    assert plan.missing == [] and any("the extract has none" in note for note in plan.notes)
+
+
+def test_a_time_of_change_in_the_future_is_refused():
+    now = pd.Timestamp.now(tz="UTC")
+    table = changed(orders(("1", 10, 5), ("2", 10, 6)), "9999-12-31 00:00", (now + pd.Timedelta(hours=2)).strftime("%Y-%m-%d %H:%M"))
+    assert len(reasons(table, TIMED)) == 1 and "in the future" in reasons(table, TIMED)[0]
+
+
+def test_a_key_of_marks_that_nobody_sees_is_blank():
+    assert reasons(orders(("\ufeff", 10, 5))) == ["order_id is blank"]
+
+
+def test_numbers_beyond_every_column_are_refused():
+    assert "more digits" in reasons(orders(("1", 10, 10**400)).astype({"Qty": object}))[0]
+
+
+def test_a_code_keeps_its_meaning_beside_a_blank_cell():
+    how = settings(columns={**STOP, "planned": "Plan"}, units={"downtime": "min"}, codes={"planned": {"1": "yes"}})
+    table = pd.DataFrame({"No": [1, 2], "Machine": "M1", "Stop": 5, "Plan": [1, None]})
+    assert table["Plan"].tolist()[0] == 1.0 and reasons(table, how, "downtime_event") == []
+
+
+def test_a_run_whose_rows_were_corrected_is_no_longer_a_failed_one():
+    row = exchange.sources("W").iloc[0]
+    bad = store(orders(("1", 10, "x")))
+    assert exchange.state_of(row, exchange.runs("W"), 1) == "Last run failed: Purchase order lines"
+    exchange.replay("W", bad, orders(("1", 10, "y")).set_axis([1]), "alice", "Still wrong")
+    assert exchange.state_of(row, exchange.runs("W"), 1) == "Last run failed: Purchase order lines"
+    again = exchange.waiting("W").iloc[0]
+    exchange.replay("W", again["run_id"], orders(("1", 10, 5)).set_axis([again["row_no"]]), "alice", "Typo")
+    assert exchange.state_of(row, exchange.runs("W"), 0) == "No interval set"
+
+
 def test_what_the_user_must_know_before_storing_is_said():
     def notes(table, how):
         return " ".join(exchange.preview("W", "purchase_order_line", "ERP", table, how).notes)
@@ -583,11 +635,22 @@ def test_the_decimal_sign_and_the_time_zone_are_asked_for_when_the_table_leaves_
     at.run()
     assert "Look at the result first" not in [button.label for button in at.button]
     assert any("decimal sign and the time zone" in item.value for item in at.info)
-    at.selectbox(key="exchange_mark").select(",").run()
-    at.selectbox(key="exchange_zone").select("Asia/Riyadh").run()
+
+    def asked(label):
+        return next(box for box in at.selectbox if box.label.startswith(label))
+
+    asked("Decimal sign").select(",").run()
+    asked("Time zone").select("Asia/Riyadh").run()
     press(at, "Look at the result first")
     press(at, "Store this result")
     assert stored() == {"1/10": 1.234}
+    # The next table has its own signs and times, so both are asked for again.
+    activate_dataset(state, table.assign(**{"Ordered qty": "2,500"}), source="later.csv")
+    for key, value in state.items():
+        at.session_state[key] = value
+    at.run()
+    assert asked("Decimal sign").value is None and asked("Time zone").value is None
+    assert "Look at the result first" not in [button.label for button in at.button]
 
 
 def test_a_point_typed_over_a_number_is_a_decimal_point():
@@ -596,6 +659,13 @@ def test_a_point_typed_over_a_number_is_a_decimal_point():
     table = pd.DataFrame({"Qty": [1.234, None], "Text": ["1.234", "5"]}, index=[1, 2], dtype=object)
     result = _as_before(table, pd.DataFrame({"Qty": ["1.235", "2.500"], "Text": ["1.235", "5"]}, index=[1, 2], dtype=object))
     assert result["Qty"].tolist() == [1.235, 2.5] and result["Text"].tolist() == ["1.235", "5"]
+
+
+def test_a_number_beside_a_text_is_still_a_number():
+    from shoir_record_exchange_view import _as_before
+
+    table = pd.DataFrame({"Qty": [1.234, "1,5x"]}, index=[1, 2], dtype=object)
+    assert _as_before(table, pd.DataFrame({"Qty": ["1.235", "1,5"]}, index=[1, 2], dtype=object))["Qty"].tolist() == [1.235, "1,5"]
 
 
 def test_an_edited_cell_changes_and_the_others_keep_their_numbers():

@@ -28,14 +28,16 @@ def negligible(spread: float, values: object) -> bool:
 
 
 def rounding_note(samples: Collection[object], size_of: object = None) -> str:
-    """A warning when the values of a sample differ by less than 1e-11 of their size, otherwise "".
+    """A warning when the values of a sample, or of all samples together, differ very little and show 15 digits or more, otherwise "".
 
-    Excel keeps 15 digits, so a rounding error that it stored looks like a reading. Nothing in the numbers tells them apart.
+    Excel keeps 15 digits, so a rounding error that it stored looks like a reading. Nobody writes a reading with 15 digits, but
+    1,000,000.3 - 1,000,000.2 shows that many. Nothing tells the two apart for certain, so this warns and refuses nothing.
     """
-    for sample in samples:
+    samples = [np.asarray(sample, dtype=float).ravel() for sample in samples]
+    for sample in [*samples, np.concatenate(samples)] if samples else []:
         numbers = np.asarray(sample, dtype=float).ravel()
         spread = float(np.ptp(numbers)) if len(numbers) else 0.0
-        if 0 < spread <= 1e-11 * float(np.max(np.abs(numbers if size_of is None else np.asarray(size_of, dtype=float)), initial=0.0)):
+        if 0 < spread <= 1e-7 * float(np.max(np.abs(numbers if size_of is None else np.asarray(size_of, dtype=float)), initial=0.0)) and any(float(f"{value:.14g}") != value for value in numbers):
             return "The values differ only in their last digits. If the column was calculated from others, this can be rounding error and the result means nothing. Check the source, or round the column first."
     return ""
 

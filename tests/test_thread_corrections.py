@@ -381,6 +381,18 @@ def test_a_put_back_keeps_its_links_when_another_browser_syncs():
     assert {("M2", "P2"), ("M2", "P3"), ("M2", "A-2")} <= links()
 
 
+def test_a_sync_from_another_page_takes_out_the_links_of_a_corrected_row(monkeypatch):
+    tables(monkeypatch, rows(("M1", "P1", "A1")))
+    thread.sync_workspace_to_thread("alice")
+    st.session_state.clear()  # A new session that has not opened the thread.
+    st.session_state["current_user"] = "alice"
+    tables(monkeypatch, rows(("M3", "P1", "A1")))
+    thread.sync_workspace_to_thread("alice")
+    new_session()
+    assert links() == {("M3", "P1"), ("M3", "A1"), ("P1", "A1")} and traced("A1", "Order") == ["M3", "P1"]
+    assert {node["status"] for node in st.session_state["global_thread_nodes"] if (node["node_type"], node["name"]) == ("Asset", "M1")} == {thread.NOT_IN_TABLE}
+
+
 def test_a_removal_made_while_the_store_was_away_is_written_later(monkeypatch):
     thread.sync_workspace_to_thread("alice")
     with monkeypatch.context() as away:

@@ -386,8 +386,16 @@ def test_a_calculated_column_from_excel_is_doubted_and_real_readings_are_not():
 
     excel = [0.100000000000023, 0.100000000000023, 0.0999999999999091, 0.100000000000023, 0.0999999999999091, 0.100000000000136]
     assert "rounding error" in rounding_note([excel]) and "rounding error" in rounding_note([[1, 2, 3], excel])
-    assert rounding_note([[0.1, 0.11, 0.12]]) == rounding_note([[5.0, 5.0]]) == rounding_note([[1000000000.0011, 1000000000.0012, 1000000000.05]]) == rounding_note([[]]) == ""
-    assert rounding_note([[1e-9, 2e-9]], [1000.0, 1000.0]) and not rounding_note([[1e-9, 2e-9]])
+    for readings in ([0.1, 0.11, 0.12], [5.0, 5.0], [1000000000.0011, 1000000000.0012, 1000000000.05], [24.713551, 24.713552], [1767225600123, 1767225600124], [1e12 + 1, 1e12 + 2], []):
+        assert rounding_note([readings]) == "", readings
+    assert rounding_note([]) == ""
+    # Steps of 0.1 between readings above a million, as Excel keeps them.
+    large = [float(f"{b - a:.15g}") for a, b in ((1234567.8, 1234567.9), (1234567.4, 1234567.5), (1000000.1, 1000000.2))]
+    assert len(set(large)) > 1 and rounding_note([large]), large
+    assert rounding_note([[0.1] * 6, [0.100000000000023] * 6]), "each group is constant, and the two differ by rounding only"
+    before, after = [1000.1, 1000.2, 1000.3], [1000.0, 1000.1, 1000.2]
+    difference = [a - b for a, b in zip(before, after)]
+    assert rounding_note([difference], [*before, *after])
 
 
 def test_the_statistics_screen_doubts_a_calculated_column(signed_in):

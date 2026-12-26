@@ -99,12 +99,11 @@ def _event(conn: Any, model_id: str, actor: str, before: str, after: str, reason
 def _version_key(version: Any) -> str:
     """The same for 1.0, 1.00 and v1.0."""
     parts = re.sub(r"^v\.?\s*(?=\d)", "", str(version).strip().casefold()).split(".")
-    if not all(part.isdigit() for part in parts):
+    if not all(re.fullmatch("[0-9]+", part) for part in parts):
         return ".".join(parts)
-    numbers = [int(part) for part in parts]
-    while len(numbers) > 1 and not numbers[-1]:
-        numbers.pop()
-    return ".".join(map(str, numbers))
+    while len(parts) > 1 and not parts[-1].strip("0"):
+        parts.pop()
+    return ".".join(part if part.strip("0") else "0" for part in parts)  # 1.01 and 1.1 are two versions.
 
 
 def register_version(
@@ -121,7 +120,7 @@ def register_version(
         raise ValueError("Choose what a wrong result can cause.")
     if review_date:
         date.fromisoformat(review_date)
-    earlier = [row for row in models(db_path) if str(row["name"]).casefold() == name.casefold()]
+    earlier = [row for row in models(db_path) if " ".join(str(row["name"]).split()).casefold() == " ".join(name.split()).casefold()]
     taken = f"Version {version} of {name} is already registered. A registered version is not changed: enter a new version number."
     if any(_version_key(row["version"]) == _version_key(version) for row in earlier):
         raise ValueError(taken)
@@ -135,7 +134,7 @@ def register_version(
         "change_note": str(change_note).strip()[:2000], "review_date": review_date, "value_limits": value_limits(table) if has_data else {}, "data": context,
     }
     # The ID says which model and version it is, so two browsers that register the same one meet in the same row, and the second is refused.
-    model_id = "MOD-" + hashlib.sha256(f"{name.casefold()}|{_version_key(version)}".encode()).hexdigest()[:12].upper()
+    model_id = "MOD-" + hashlib.sha256(f"{' '.join(name.split()).casefold()}|{_version_key(version)}".encode()).hexdigest()[:12].upper()
     with connect_records(db_path) as conn:
         try:
             conn.execute(

@@ -30,16 +30,16 @@ A vendor name moves out of this state only after a run in a sandbox of that exac
 
 ## Record contracts and runs (`shoir_record_exchange.py`, contracts 1.0)
 
-Purchase order lines, stock balances, production confirmations, downtime events, inspection results, maintenance orders, items, routing steps, demand. The screen offers the field list (CSV), an empty table and a JSON schema for each.
+Purchase order lines, stock balances, production confirmations, downtime events, inspection results, maintenance orders, items, routing steps, demand, equipment. The screen offers the field list (CSV), an empty table and a JSON schema for each.
 
 | Question | Rule |
 |---|---|
 | Which system is right? | Each system keeps its own records. The customer names one that leads for each kind. Differences are listed |
 | The same extract twice | Nothing changes; the run is recorded |
-| An older extract arrives late | With a time of change, the stored newer record stays |
+| An older extract arrives late | With a time of change, the stored newer record stays. A time of change more than a day in the future is refused |
 | Two rows with one key | The newest counts. Without a time of change both are kept aside |
 | A record is no longer in the extract | Marked as missing if the user said that the extract is whole. Never deleted. If more than half would be missing, the user must confirm |
-| Units, time zones, decimal signs, date order, codes | Chosen by a person; the decimal sign and the time zone are asked for only when the table leaves them open. An unclear value is kept aside, not guessed |
+| Units, time zones, decimal signs, date order, codes | Chosen by a person; the decimal sign and the time zone are asked for only when the table leaves them open, and again for each table. An unclear value is kept aside, not guessed |
 | Error in the middle | Nothing of the run is stored; the failure is recorded; the run can be repeated |
 | Refused rows | Kept with their original values. Correct and send again, or close with a reason. The new run names the first one |
 | Proof | Read = created + updated + unchanged + same row twice + replaced + older + rejected; sums of the table against sums accepted |

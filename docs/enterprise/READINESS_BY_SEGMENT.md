@@ -31,7 +31,7 @@ The path of A to D is the Record Exchange tab: bring in records, see what is ref
 
 | Workflow | Steps that run | Proof | Not there |
 |---|---|---|---|
-| A. Losses and OEE | Confirmations and stops, checked, OEE and loss table, report | `test_record_analysis.py` (figures by hand; ten refusals), `test_record_exchange.py` | Shift calendar: the planned time is entered. The measured result later is entered under Value evidence |
+| A. Losses and OEE | Confirmations and stops, checked, planned time typed or from shifts in the plant's own time, OEE and loss table, lost time by site, area and line, report | `test_record_analysis.py` (figures by hand; ten refusals), `test_record_exchange.py` | Public holidays are typed in. The measured result later is entered under Value evidence |
 | B. Bottleneck and capacity | Routing steps and demand; units back through the yields, set-ups, load of each work centre | `test_record_analysis.py` | No order of the work: balancing and scheduling are separate tools |
 | C. Stock and replenishment | Items, stock and order lines; free and still open quantities; order decision | `test_record_analysis.py` | Demand is entered. The uncertainty of the lead time is not in the safety stock |
 | C2. Supplier delivery | Order lines; complete and on time, accepted share, lead time | `test_record_analysis.py` | One receipt date for each line |
