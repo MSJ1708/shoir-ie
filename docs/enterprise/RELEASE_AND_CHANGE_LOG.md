@@ -95,7 +95,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 642db86b | Record exchange: start of the next extract (V11-85) |
 | 05244e9d | Fixes after two reviews: record exchange and results (V11-87); thread, model register, programs, statistics (V11-88) |
 | f67cc460 | Fixes after the second review of V11-87 and V11-88; production day, shifts, equipment list, lost time by place (V11-89); line coverage of critical modules |
-| (next commit) | Fixes after the third review (V11-87 to V11-89); spread of the lead time in the safety stock (V11-90); Digital Thread checked on PostgreSQL |
+| fe48950e | Fixes after the third review (V11-87 to V11-89); spread of the lead time in the safety stock (V11-90); Digital Thread checked on PostgreSQL |
 
 ## Changes customers will see (owner to confirm before release)
 

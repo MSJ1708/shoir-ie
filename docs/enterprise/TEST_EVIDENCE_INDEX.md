@@ -4,7 +4,7 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
-| PostgreSQL drill (disposable, version 16) | the five test files that need SHOIR_TEST_POSTGRES_URL | commit after f67cc460 | 15 passed, among them sync, removal, put back and correction in the Digital Thread |
+| PostgreSQL drill (disposable, version 16) | the five test files that need SHOIR_TEST_POSTGRES_URL | fe48950e | 15 passed, among them sync, removal, put back and correction in the Digital Thread |
 | V11.4 full suite | the same as below | c3bdff8a | 5,126 passed, 14 skipped, 0 failed (3,217 and 1,909) |
 | V11.4 full suite | the same as below | 14b10999 | 5,039 passed, 14 skipped, 0 failed (1,846 and 3,193) |
 | V11.4 full suite | the same as below | 8cbd864e | 4,950 passed, 14 skipped, 0 failed (1,846 and 3,104) |
