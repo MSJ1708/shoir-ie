@@ -166,6 +166,7 @@ def init_platform_db(db_path: str="enterprise_full_workspace.db") -> bool:
             ("mes_genealogy","CREATE TABLE IF NOT EXISTS mes_genealogy(id INTEGER PRIMARY KEY AUTOINCREMENT,work_order TEXT,lot TEXT,parent_lot TEXT,material TEXT,quantity REAL,created_at TEXT)"),
             ("platform_datasets","CREATE TABLE IF NOT EXISTS platform_datasets(dataset_id TEXT PRIMARY KEY, name TEXT, source_name TEXT, row_count INTEGER, column_count INTEGER, sha256 TEXT, created_at TEXT, schema_json TEXT)"),
             ("platform_models","CREATE TABLE IF NOT EXISTS platform_models(model_id TEXT PRIMARY KEY, name TEXT, version TEXT, model_type TEXT, parameters_json TEXT, data_hash TEXT, assumptions_json TEXT, created_by TEXT, created_at TEXT, status TEXT, solver_version TEXT, result_hash TEXT)"),
+            ("platform_model_events","CREATE TABLE IF NOT EXISTS platform_model_events(id INTEGER PRIMARY KEY AUTOINCREMENT, model_id TEXT, actor TEXT, from_state TEXT, to_state TEXT, reason TEXT, created_at TEXT)"),
             ("platform_experiments","CREATE TABLE IF NOT EXISTS platform_experiments(experiment_id TEXT PRIMARY KEY, name TEXT, module TEXT, scenarios_json TEXT, results_json TEXT, created_by TEXT, created_at TEXT)"),
             ("platform_benchmarks","CREATE TABLE IF NOT EXISTS platform_benchmarks(id INTEGER PRIMARY KEY AUTOINCREMENT, metric TEXT, value REAL, unit TEXT, source TEXT, source_date TEXT, created_at TEXT)"),
             ("platform_decisions","CREATE TABLE IF NOT EXISTS platform_decisions(decision_id TEXT PRIMARY KEY, title TEXT, module TEXT, metrics_json TEXT, assumptions_json TEXT, uncertainty_json TEXT, created_by TEXT, created_at TEXT, status TEXT)"),
@@ -184,6 +185,7 @@ def init_platform_db(db_path: str="enterprise_full_workspace.db") -> bool:
             ("result_hash", "TEXT"),
             ("dataset_id", "TEXT"),
             ("run_id", "TEXT"),
+            ("details_json", "TEXT"),
         ]:
             try:
                 conn.execute(f"ALTER TABLE platform_models ADD COLUMN {column} {definition}")
@@ -677,6 +679,9 @@ def save_decision_card(card: dict, username: str, db_path="enterprise_full_works
         # never erase or invalidate the governed card itself.
         pass
     return did
+
+# The sample row that the earlier registry page put into every workspace.
+_OLD_REGISTRY_SAMPLE={"Model Name":["Network Baseline"],"Type":["MILP"],"Version":["1.0.0"],"Status":["Draft"],"Data Hash":[""]}
 
 def save_model_snapshot(
     name: str,
@@ -1738,23 +1743,11 @@ def render_module(module: str, tier: str, username: str):
             st.info("Use Multi-Objective Optimization → Robust / Stochastic Optimization for explicit mathematical models. Results are shared with Universal Visualization and workspace evidence.")
 
     elif module=="Engineering Model Registry":
-        df=st.data_editor(st.session_state.setdefault("model_registry_df",pd.DataFrame({"Model Name":["Network Baseline"],"Type":["MILP"],"Version":["1.0.0"],"Status":["Draft"],"Data Hash":[""]})),num_rows="dynamic",use_container_width=True,key="model_registry_editor")
-        name=st.text_input("Model name","My Industrial Model",key="registry_name"); model_type=st.text_input("Model type","Optimization",key="registry_type"); params=st.text_area("Parameters JSON",'{"objective":"cost"}',key="registry_params")
-        solver_version=st.text_input("Solver / runtime version","Record the exact solver, library and runtime version",key="registry_solver_version")
-        result_hash=st.text_input("Result hash (optional)",value=hashlib.sha256(df.to_csv(index=False).encode()).hexdigest(),key="registry_result_hash")
-        if st.button("💾 Register Model Snapshot",type="primary",use_container_width=True,key="registry_save"):
-            try:
-                data_hash=hashlib.sha256(df.to_csv(index=False).encode()).hexdigest()
-                mid=save_model_snapshot(
-                    name,model_type,json.loads(params),data_hash,username,{"user_entered":"true"},
-                    solver_version=solver_version,result_hash=result_hash,
-                )
-                record_workspace_artifact("model",name,username,{"data_hash":data_hash,"solver_version":solver_version,"result_hash":result_hash})
-                st.success(f"Registered {mid}")
-            except Exception as exc: st.error(f"Could not register model: {exc}")
-        with connect_records("enterprise_full_workspace.db") as c: reg=pd.read_sql("SELECT * FROM platform_models ORDER BY created_at DESC",c)
-        st.dataframe(reg,use_container_width=True,hide_index=True)
-        render_export_bar(module,[("Registry",df),("Persisted Models",reg)],tier,username)
+        import shoir_model_registry
+        shoir_model_registry.render(username,lambda tables: render_export_bar(module,tables,tier=tier,username=username))
+        notes=st.session_state.get("model_registry_df")
+        if isinstance(notes,pd.DataFrame) and not notes.empty and notes.to_dict("list")!=_OLD_REGISTRY_SAMPLE:
+            with st.expander("Your table from the earlier version of this page"): st.dataframe(notes,use_container_width=True,hide_index=True)
     elif module=="Industrial Control Center":
         render_investor_control_center(tier, username)
     elif module=="Industrial Data Platform":

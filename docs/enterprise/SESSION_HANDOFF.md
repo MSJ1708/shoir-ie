@@ -31,7 +31,10 @@
   Thirty-sixth round: 535935c8 and 5c018620 CHANGES REQUIRED: headings such as MachineID were lost, measures still became names, and ordinary sheets were left out of the links.
   Thirty-seventh round: 8ffd023e APPROVED WITH NOTES (key of the button, further words for identifiers; both changed after it).
   Thirty-eighth round: f0123a82 CHANGES REQUIRED (a sheet with an ID and a tag was left out); aced810d APPROVED WITH NOTES (the weighting of the warehouse plan was not really tested). Both changed after it.
-  The commits after f7b52364 need a review before they are accepted
+  Thirty-ninth round: d4ed8865 APPROVED; 2fd3e214 (safety methods) APPROVED WITH NOTES (blank values and disruptions were not tested; added in 574c6299).
+  Fortieth round: d89517bc APPROVED WITH NOTES; 04734e43 (V11-78) CHANGES REQUIRED: the statistics screen still rejected H0 from rounding error. Fixed in 574c6299 (V11-81).
+  Forty-first round, not finished when this was written: 616da174, d4ef5820 (Digital Thread, V11-80) and 574c6299. The model registry (V11-82) has not been reviewed.
+  A commit without a verdict here needs a review before it is accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

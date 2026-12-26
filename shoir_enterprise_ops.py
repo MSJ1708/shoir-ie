@@ -1402,35 +1402,6 @@ def render_knowledge_extension(username: str = "unknown") -> None:
 # human factors and geospatial integration layers
 # ---------------------------------------------------------------------------
 
-def render_model_registry_extension(username: str = "unknown") -> None:
-    st.markdown("### 🧬 Model Reproducibility Layer")
-    st.caption("Adds solver-version and result-hash governance to the existing Model Registry without replacing its current records.")
-    registry = st.session_state.get("model_registry_df", pd.DataFrame())
-    reg = _df(registry)
-    c1, c2, c3 = st.columns(3)
-    model_version = c1.text_input("Model version", "1.1.0", key="model_ext_version")
-    solver_version = c2.text_input("Solver / runtime version", "CBC / HiGHS / SciPy", key="model_ext_solver")
-    result_ref = c3.text_input("Result reference", "current workspace result", key="model_ext_result_ref")
-    if st.button("🧬 Record reproducibility snapshot", use_container_width=True, key="model_ext_record"):
-        entry = {
-            "Model Version": model_version.strip(),
-            "Solver Version": solver_version.strip(),
-            "Result Reference": result_ref.strip(),
-            "Data Hash": artifact_fingerprint(reg) if not reg.empty else "",
-            "Recorded By": username,
-            "Recorded At": _now(),
-        }
-        catalog = st.session_state.setdefault("model_reproducibility_catalog", [])
-        catalog.insert(0, entry)
-        st.session_state["model_reproducibility_catalog"] = catalog[:200]
-        record_artifact("Model Snapshot", model_version, entry, "Engineering Model Registry", username, "model_reproducibility_catalog")
-        st.success("Reproducibility snapshot recorded.")
-    data = pd.DataFrame(st.session_state.get("model_reproducibility_catalog", []))
-    if not data.empty:
-        st.dataframe(data, use_container_width=True, hide_index=True)
-    _render_universal_viz("Engineering Model Registry", "model_registry_governance_df")
-
-
 def render_jobs_extension(username: str = "unknown", module: str = "Industrial Simulation Lab") -> None:
     from shoir_enterprise_layer import create_job_record, update_job_record, list_jobs, request_job_action
 
