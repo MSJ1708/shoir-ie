@@ -81,7 +81,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | aced810d | Freight and warehouse plans checked by a second calculation (tests only) |
 | d4ed8865 | An ID is taken before a tag in the comparison; stronger check of the warehouse plan |
 | 2fd3e214 | The five safety-related methods without a second calculation, and the facility plan, have one (tests only) |
-| next commit | Eleven quality, planning and research methods have a second calculation (tests only) |
+| d89517bc | Eleven quality, planning and research methods have a second calculation (tests only) |
 
 ## Changes customers will see (owner to confirm before release)
 
