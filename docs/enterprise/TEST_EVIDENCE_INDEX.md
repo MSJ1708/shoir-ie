@@ -4,7 +4,9 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
-| V11.4 full suite | two halves of tests/, `-n 2 --dist worksteal`, clean `git archive` copy | 8a097fc9 | 3,765 passed, 14 skipped, 0 failed (1,953 and 1,812). All 14 need PostgreSQL |
+| V11.4 full suite | two halves of tests/, `-n 2 --dist worksteal`, clean `git archive` copy | a6330235 | 3,805 passed, 14 skipped, 0 failed (2,180 and 1,625). All 14 need PostgreSQL |
+| V11.4 PostgreSQL | five files with those 14 tests on a disposable server on this machine | a6330235 | 14 passed |
+| V11.4 full suite | the same | 8a097fc9 | 3,765 passed, 14 skipped, 0 failed (1,953 and 1,812). All 14 need PostgreSQL |
 | V11.4 PostgreSQL | five files with those 14 tests on a disposable server on this machine | c548f97c | 14 passed |
 | V11.4 full suite | the same | 85df70d2 | 3,745 passed, 14 skipped, 0 failed (1,688 and 2,057). The 14 need PostgreSQL and were not run on this commit |
 | V11.4 full suite | the same | 4b0ca01f | 3,731 passed, 14 skipped, 0 failed (1,687 and 2,044). All 14 need PostgreSQL |

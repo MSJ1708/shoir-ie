@@ -69,6 +69,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 384de886 | Planned connector checks do not repeat a refusal and slow down for a broken source (V11-72); maps of capabilities, sectors and plant-network threats; review dates for open risks |
 | 320c7a46 | Data dictionary 1.1.0: times in UTC when the user names the time zone |
 | c548f97c | Two reads of a source are compared record by record |
+| a6330235 | Findings of round 30: filter texts are no patterns, formulas have limits, two export patterns rewritten (V11-73, V11-74) |
 
 ## Changes customers will see (owner to confirm before release)
 
