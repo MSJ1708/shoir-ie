@@ -60,7 +60,7 @@ def _text(record: Mapping[str, Any], *names: str) -> str:
 
 def _count_up(quantity: float) -> int:
     """Round up to whole pieces. 0.1 + 0.2 is slightly more than 0.3 in a computer, and must not cost a whole piece."""
-    return math.ceil(quantity - 1e-9 * max(1.0, abs(quantity)))
+    return math.ceil(quantity - 1e-12 * max(1.0, abs(quantity)))
 
 
 def _names(found: Sequence[str], most: int = 10) -> str:
@@ -3174,7 +3174,7 @@ def optimize_warehouse_slotting(
         "unassigned_items": pd.DataFrame(unassigned),
         "method": "Exact assignment of one slot to each SKU: as many SKUs as possible, then the least picks/day × distance, where a SKU left out counts as twice the farthest distance.",
         "warning": ("No compatibility groups were entered, so every SKU was allowed in every slot. " if no_groups else "") + (
-            f"The change in walking distance leaves out the SKUs without a slot: {_names([row['SKU'] for row in unassigned])}. " if unassigned else "") + (f"The change in walking distance is not given in total, because the current distance is missing for {_names(unknown)}. " if unknown else "") + (
+            f"The change in walking distance leaves out the SKUs without a slot: {_names([row['SKU'] for row in unassigned])}. " if unassigned and assignments and not unknown else "") + (f"The change in walking distance is not given in total, because the current distance is missing for {_names(unknown)}. " if unknown else "") + (
             "Distance change uses the entered current and proposed one-way distances and assumes a round trip per pick. Validate dimensions, access/safety, zoning, co-picking, replenishment and actual travel paths before implementing a slot change."),
     }
 
@@ -3243,7 +3243,7 @@ def compare_energy_performance_scenarios(
         if energy < 0 or output <= 0 or rate < 0 or factor < 0:
             raise ValueError(f"Energy and factors cannot be negative and output must be positive for {label}.")
         return energy, output, rate, factor
-    base_name = str(baseline.get("name", "Baseline")).strip() or "Baseline"
+    base_name = _text(baseline, "name") or "Baseline"
     base_energy, base_output, base_rate, base_factor = read_metrics(baseline, base_name)
     if base_energy <= 0:
         raise ValueError("Baseline energy must be greater than zero to compare intensity savings.")
@@ -4132,9 +4132,9 @@ def analyze_crossed_gage_rr(
         missing = [field for field in fields if field not in item]
         if missing:
             raise ValueError(f"Observation {index} is missing fields: {', '.join(missing)}.")
-        part = str(item[part_field]).strip()
-        operator = str(item[operator_field]).strip()
-        trial = str(item[trial_field]).strip()
+        part = _text(item, part_field)
+        operator = _text(item, operator_field)
+        trial = _text(item, trial_field)
         if not part or not operator or not trial:
             raise ValueError(f"Observation {index} must have non-empty part, operator and trial identifiers.")
         key = (part, operator, trial)

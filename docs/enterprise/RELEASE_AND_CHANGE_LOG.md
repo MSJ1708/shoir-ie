@@ -61,7 +61,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | a5d4dbe0 | Complete readings from Laravel, Spring and similar sources are recognised |
 | dac82e32 | Workbench tools name assumed values and no longer count missing ones as zero; exact slotting (V11-65, V11-66) |
 | bfaceb1b | Findings of the engineering validator: no extra lot from a rounding error, and nine tools name what was not entered (V11-65, V11-67) |
-| the code commit after bfaceb1b | Missing entries are no longer counted as real ones in six other files (V11-68) |
+| 6e9a748b | Missing entries are no longer counted as real ones in six other files (V11-68) |
 
 ## Changes customers will see (owner to confirm before release)
 

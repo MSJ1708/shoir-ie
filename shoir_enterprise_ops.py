@@ -203,6 +203,8 @@ def run_twin_what_if(
     held_wip = 0.0
     stations = {str(q.at[i, "station"]).strip().casefold(): i for i in usable} if "station" in q.columns else {}
     stock = _numeric(b["current_wip"]).fillna(0).clip(lower=0) if "current_wip" in b.columns else pd.Series(0.0, index=b.index)
+    not_stated = _numeric(b["current_wip"]).isna() if "current_wip" in b.columns else pd.Series(True, index=b.index)
+    no_stock = ", ".join(str(b.at[i, "buffer_id"]) if "buffer_id" in b.columns else f"Buffer {n + 1}" for n, i in enumerate(b.index) if not_stated[i])
     for row, amount in stock.items():
         target = stations.get(str(b.at[row, "to_ws"]).strip().casefold()) if "to_ws" in b.columns else None
         if target is None and "to_ws" not in b.columns and len(q) == 1 and usable:
@@ -241,6 +243,7 @@ def run_twin_what_if(
             "WIP": sum(queue_wip.values()) + held_wip,
             "WIP Outside Simulated Queues": held_wip,
             "Queues Not Simulated": skipped,
+            "Buffers Without a Stock Entry": no_stock,
             "AGV Avg Battery %": battery,
             "Active AGVs": active_agv0,
             "Downtime Shock": bool(disruptions),

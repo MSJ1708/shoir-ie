@@ -513,12 +513,20 @@ def _constraint_system(constraints: pd.DataFrame, variables: Sequence[str]) -> l
     for _, r in constraints.iterrows():
         coeffs = {}
         for v in variables:
-            raw = pd.to_numeric(r.get(v, 0), errors="coerce")
-            coeffs[v] = float(raw) if pd.notna(raw) else 0.0
+            entry = r.get(v)
+            if entry is None or pd.isna(entry) or not str(entry).strip():
+                coeffs[v] = 0.0  # An empty cell means that the variable is not in this constraint.
+                continue
+            coeffs[v] = float(pd.to_numeric(entry, errors="coerce"))
+            if not np.isfinite(coeffs[v]):
+                raise ValueError(f"The number of {v} in constraint {r['Constraint']} cannot be read: {entry}.")
         sense = str(r["Sense"]).strip()
         if sense not in {"<=", ">=", "="}:
             raise ValueError("Constraint Sense must be <=, >= or =.")
-        rows.append((str(r["Constraint"]), sense, float(r["RHS"]), coeffs))
+        limit = float(pd.to_numeric(r["RHS"], errors="coerce"))
+        if not np.isfinite(limit):
+            raise ValueError(f"Constraint {r['Constraint']} needs a number in RHS.")
+        rows.append((str(r["Constraint"]), sense, limit, coeffs))
     return rows
 
 

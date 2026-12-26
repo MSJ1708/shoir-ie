@@ -19,7 +19,8 @@
   merged ranges, repeated texts, half-empty exports refused). db01689f: APPROVED WITH NOTES (twenty-fifth round; it
   includes the fixes of rounds 21 to 24). 0bfcf1d0: APPROVED. e386098d: CHANGES REQUIRED (twenty-sixth round:
   connector pages called complete too early). c370d159: APPROVED WITH NOTES (twenty-seventh round).
-  The commits after c370d159 need a review before they are accepted
+  Engineering validator (separate agent): dac82e32 CHANGES REQUIRED; bfaceb1b APPROVED WITH NOTES, fixed later.
+  a5d4dbe0 and the commits after bfaceb1b need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

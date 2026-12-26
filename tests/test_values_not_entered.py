@@ -323,3 +323,43 @@ def test_an_empty_target_is_saved_as_empty(tmp_path, monkeypatch):
     product._save_implementation("S", pd.DataFrame([{"Action": "Measure", "Baseline": 5.0, "Target": 0.0, "Actual": None}]))
     saved = product._implementation_df("S").iloc[0]
     assert (saved["Baseline"], saved["Target"]) == (5, 0) and pd.isna(saved["Actual"])
+
+
+@pytest.mark.parametrize("need, lot, order", [(1_000_000_000, 1, 1_000_000_000), (5_000_000_000, 7, 5_000_000_005), (1, 1_000_000_000, 1_000_000_000)])
+def test_very_large_orders_are_not_rounded_down(need, lot, order):
+    bom = [{"component": "Pin", "qty_per_parent": 1, "lead_time_periods": 0, "lot_size_multiple": lot}]
+    assert plan_material_requirements(bom, need)["components"]["Planned order receipt"].tolist() == [order]
+
+
+def test_slotting_does_not_describe_a_total_that_is_not_given():
+    warning = optimize_warehouse_slotting([without(ITEM, "current_distance_m"), {**ITEM, "sku": "B", "picks_per_day": 1}], [SLOT])["warning"]
+    assert "not given in total" in warning and "leaves out" not in warning
+
+
+def test_a_measurement_without_a_part_is_refused():
+    from shoir_target_engines import analyze_crossed_gage_rr
+
+    rows = [{"part": part, "operator": person, "trial": trial, "measurement": 1 + trial / 10 + (part is None)} for part in ("A", None) for person in ("X", "Y") for trial in (1, 2)]
+    with pytest.raises(ValueError):
+        analyze_crossed_gage_rr(rows, part_field="part", operator_field="operator", trial_field="trial", measurement_field="measurement")
+
+
+def test_an_unreadable_number_in_a_constraint_is_not_zero():
+    from shoir_engine_studio import _constraint_system
+
+    row = {"Constraint": "Steel", "Sense": "<=", "RHS": 10, "x": 2, "y": None}
+    assert _constraint_system(pd.DataFrame([row]), ["x", "y"])[0][3] == {"x": 2, "y": 0}
+    with pytest.raises(ValueError, match="number of x in constraint Steel cannot be read: 2,5"):
+        _constraint_system(pd.DataFrame([{**row, "x": "2,5"}]), ["x", "y"])
+    with pytest.raises(ValueError, match="needs a number in RHS"):
+        _constraint_system(pd.DataFrame([{**row, "RHS": None}]), ["x"])
+
+
+def test_the_twin_names_a_buffer_without_a_stock_entry():
+    from shoir_enterprise_ops import run_twin_what_if
+
+    queues = pd.DataFrame([{"queue_id": "Q", "station": "S", "arrival_rate": 5, "service_rate": 6}])
+    buffers = pd.DataFrame([{"buffer_id": "B1", "to_ws": "S", "current_wip": 4}, {"buffer_id": "B2", "to_ws": "S", "current_wip": None}])
+    result = run_twin_what_if(queues, buffers, pd.DataFrame(), ticks=2)
+    table = result if isinstance(result, pd.DataFrame) else next(value for value in (result.values() if isinstance(result, dict) else result) if isinstance(value, pd.DataFrame))
+    assert set(table["Buffers Without a Stock Entry"]) == {"B2"}
