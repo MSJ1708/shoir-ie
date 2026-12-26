@@ -130,7 +130,19 @@ def _canonical_field(column: str) -> str:
         "measurement": "Measurement", "value": "Value", "carbon": "Carbon",
         "co2": "Carbon", "energy": "Energy", "risk": "Risk",
     }
-    return aliases.get(s, "Unmapped")
+    if s in aliases:
+        return aliases[s]
+    from shoir_data_dictionary import match_column
+    field = match_column(column).field
+    if field == "demand_qty":
+        return "Demand" if "demand" in s else "Quantity"
+    if field == "cost" and "cost" not in s:
+        return "Unmapped"  # The dictionary has one field for all money. Revenue is not a cost here.
+    return {
+        "sku": "SKU", "timestamp": "Date", "due_date": "Required Date", "machine": "Machine", "supplier": "Supplier",
+        "facility": "Facility", "cost": "Cost", "unit_cost": "Unit Cost", "lead_time": "Lead Time", "cycle_time": "Cycle Time",
+        "operator": "Operator", "energy": "Energy", "risk": "Risk",
+    }.get(field, "Unmapped")
 
 
 def data_contract(df: pd.DataFrame) -> dict[str, Any]:

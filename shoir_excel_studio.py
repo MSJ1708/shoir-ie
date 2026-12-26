@@ -761,20 +761,15 @@ _PERCENT_NAME_HINTS = {
     "percent", "percentage", "pct", "rate", "ratio", "yield", "oee", "utilization",
     "availability", "performance", "quality", "fpy", "service level",
 }
-_ENTITY_HINTS = {
-    "asset": ("Asset", ("asset", "equipment", "machine", "workcenter", "work centre")),
-    "process": ("Process", ("process", "operation", "step", "routing")),
-    "product": ("Product", ("product", "sku", "part", "item")),
-    "material": ("Material", ("material", "component", "raw material")),
-    "order": ("Order", ("order", "work order", "wo")),
-    "workforce": ("Workforce", ("employee", "operator", "worker", "workforce")),
-    "quality": ("Quality", ("quality", "defect", "scrap", "yield", "fpy")),
-    "maintenance": ("Maintenance", ("maintenance", "failure", "repair", "mtbf", "mttr")),
-    "energy": ("Energy", ("energy", "electricity", "gas", "kwh", "mwh")),
-    "cost": ("Cost", ("cost", "price", "expense", "capex", "opex")),
-    "customer": ("Customer", ("customer", "client", "account")),
-    "supplier": ("Supplier", ("supplier", "vendor")),
-    "time": ("Time", ("date", "datetime", "timestamp", "time", "created", "updated")),
+# Words of this studio that the shared data dictionary does not have.
+_MORE_ENTITY_WORDS = {
+    "Process": ("routing",),
+    "Order": ("wo",),
+    "Quality": ("fpy",),
+    "Maintenance": ("repair",),
+    "Energy": ("gas",),
+    "Customer": ("account",),
+    "Time": ("created", "updated"),
 }
 
 
@@ -870,11 +865,8 @@ def _column_role(name: str, series: pd.Series) -> str:
 
 
 def _canonical_entity_hint(name: str) -> str:
-    low = str(name).casefold()
-    for entity, (label, hints) in _ENTITY_HINTS.items():
-        if any(h in low for h in hints):
-            return label
-    return "—"
+    from shoir_data_dictionary import entity_of
+    return entity_of(name, _MORE_ENTITY_WORDS)[0] or "—"
 
 
 def _unit_hint(name: str) -> str:
@@ -3422,53 +3414,22 @@ def _excel_remediation_preview(df: pd.DataFrame, action: str, field: str = "") -
     return out
 
 def _excel_semantic_mapping(df: pd.DataFrame) -> list[dict[str, Any]]:
+    """A proposal for each column from the shared data dictionary. Nobody has approved it yet."""
+    from shoir_data_dictionary import EXACT, FIELDS, UNMAPPED, match_column
     mappings = []
-    canonical = [
-        ("Asset ID", "Asset", "asset_id"),
-        ("Machine / Equipment", "Asset", "asset_name"),
-        ("Process", "Process", "process_name"),
-        ("SKU / Product", "Product", "product_id"),
-        ("Material", "Material", "material_id"),
-        ("Order / Work Order", "Order", "order_id"),
-        ("Employee / Operator", "Workforce", "employee_id"),
-        ("Defect / Scrap", "Quality", "defect_metric"),
-        ("Failure / Downtime", "Maintenance", "failure_metric"),
-        ("Energy", "Energy", "energy_value"),
-        ("Cost / Price", "Cost", "cost_value"),
-        ("Date / Timestamp", "Time", "timestamp"),
-    ]
     for col in df.columns:
-        text = str(col).casefold()
-        scored = []
-        for label, entity, field_name in canonical:
-            tokens = re.findall(r"[a-z0-9]+", label.casefold())
-            score = sum(1 for token in tokens if token in text)
-            if _canonical_entity_hint(str(col)) == entity:
-                score += 2
-            if score:
-                scored.append((score, label, entity, field_name))
-        scored.sort(reverse=True)
-        if scored:
-            score, label, entity, field_name = scored[0]
-            confidence = "High" if score >= 3 else "Medium"
-            mappings.append({
-                "Source field": str(col),
-                "Canonical field": field_name,
-                "Canonical entity": entity,
-                "Suggested mapping": label,
-                "Confidence": confidence,
-                "Approved": False,
-            })
-        else:
-            mappings.append({
-                "Source field": str(col),
-                "Canonical field": "",
-                "Canonical entity": _canonical_entity_hint(str(col)),
-                "Suggested mapping": "",
-                "Confidence": "Low",
-                "Approved": False,
-            })
+        match = match_column(col)
+        known = match.field != UNMAPPED
+        mappings.append({
+            "Source field": str(col),
+            "Canonical field": match.field if known else "",
+            "Canonical entity": _canonical_entity_hint(str(col)),
+            "Suggested mapping": FIELDS[match.field].meaning if known else "",
+            "Confidence": "Low" if not known else "High" if match.confidence == EXACT else "Medium",
+            "Approved": False,
+        })
     return mappings
+
 
 def _excel_persist_result(username: str, result: dict[str, Any]) -> bool:
     try:

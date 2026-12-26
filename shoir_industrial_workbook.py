@@ -704,30 +704,14 @@ def evaluate_workbook_formulas(
     return result, pd.DataFrame(audit)
 
 def infer_semantic_roles(df: pd.DataFrame) -> pd.DataFrame:
-    try:
-        from shoir_digital_thread import CANONICAL_FIELD_ALIASES
-    except Exception:
-        CANONICAL_FIELD_ALIASES = {
-            "Asset":("asset","machine","equipment"),"Process":("process","operation"),
-            "Product":("product","sku","part"),"Material":("material","component"),
-            "Order":("order","work_order"),"Workforce":("operator","employee","worker"),
-            "Quality":("quality","defect","scrap"),"Maintenance":("maintenance","failure","downtime"),
-            "Energy":("energy","kwh","power"),"Cost":("cost","price","opex","capex"),
-            "Scenario":("scenario","variant","alternative"),"Decision":("decision","recommendation"),
-            "Outcome":("outcome","actual","result"),
-        }
+    """A proposal for each column: what it is about, in the words of the Digital Thread. No match is "Dataset" with 0."""
+    from shoir_digital_thread import thread_type
     rows=[]
     for column in df.columns:
-        name=str(column).lower().replace("_"," ").replace("-"," ")
-        candidates=[]
-        for canonical,aliases in CANONICAL_FIELD_ALIASES.items():
-            score=sum(2 if str(alias).replace("_"," ").lower()==name else 1 for alias in aliases if str(alias).replace("_"," ").lower() in name)
-            if score: candidates.append((score,canonical))
-        candidates.sort(key=lambda x:(-x[0],x[1]))
-        rows.append({"Column":str(column),"Suggested Role":candidates[0][1] if candidates else "Dataset",
-                     "Confidence":min(1.0,candidates[0][0]/2.0) if candidates else 0.25,
+        role,sure=thread_type(column)
+        rows.append({"Column":str(column),"Suggested Role":role or "Dataset","Confidence":sure,
                      "Unit Hints":", ".join(infer_units(str(column)))})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows,columns=["Column","Suggested Role","Confidence","Unit Hints"])
 
 def semantic_relationships(mapping_df: pd.DataFrame, sheet: str) -> pd.DataFrame:
     if mapping_df.empty: return pd.DataFrame(columns=["Source","Source Type","Relation","Target","Target Type"])

@@ -406,6 +406,18 @@ def dictionary_frame(pack: str = "") -> pd.DataFrame:
                          for name, item in fields_of(pack).items()])
 
 
+def entity_of(name: Any, more: Mapping[str, Sequence[str]] | None = None) -> tuple[str, float]:
+    """What a column is about, such as Asset or Order, and how sure that is. Empty when nothing fits.
+
+    The dictionary decides. ``more`` holds further words by entity for a screen that needs them. Whole words are compared.
+    """
+    match = match_column(name)
+    if match.field != UNMAPPED:
+        return FIELDS[match.field].entity, match.confidence
+    found = _best(_tokens(_written_unit(name)[0]), {entity: Field(entity, "", tuple(words)) for entity, words in (more or {}).items()})
+    return found or ("", 0.0)
+
+
 # Fields that name one thing each, so that a value in one table can point to a row of another.
 IDENTIFIERS = ("customer_id", "supplier", "facility", "sku", "material", "machine", "order_id", "operator")
 LINK_COLUMNS = ["Field", "List", "Used in", "Rows", "Blank", "Rows not in the list", "Values not in the list", "Only spelling differs", "Examples"]

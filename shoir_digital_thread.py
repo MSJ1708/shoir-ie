@@ -19,6 +19,7 @@ import sqlite3
 import zipfile
 from datetime import datetime, timezone
 from typing import Any, Iterable
+from shoir_data_dictionary import IDENTIFIERS, UNMAPPED, entity_of, match_column
 from shoir_records import connect_records
 from shoir_table_view import show_first
 
@@ -58,21 +59,30 @@ CANONICAL_LIFECYCLE = [
     "Quality", "Maintenance", "Energy", "Cost", "Scenario", "Decision", "Outcome",
 ]
 
-CANONICAL_FIELD_ALIASES = {
-    "Asset": ("asset", "asset_id", "machine", "equipment", "facility", "workcenter", "work_center", "node"),
-    "Process": ("process", "operation", "activity", "route", "workcenter", "work_center"),
-    "Product": ("product", "product_id", "sku", "part", "part_number", "item"),
-    "Material": ("material", "material_id", "component", "raw_material", "bom"),
-    "Order": ("order", "order_id", "work_order", "workorder", "sales_order", "purchase_order"),
-    "Workforce": ("operator", "employee", "employee_id", "worker", "technician", "staff", "workforce"),
-    "Quality": ("quality", "defect", "failure", "scrap", "yield", "inspection", "nonconformance"),
-    "Maintenance": ("maintenance", "failure", "downtime", "mtbf", "mttr", "rul", "reliability"),
-    "Energy": ("energy", "kwh", "electricity", "power", "water"),
-    "Cost": ("cost", "price", "opex", "capex", "expense", "revenue"),
-    "Scenario": ("scenario", "case", "variant", "alternative"),
-    "Decision": ("decision", "recommendation", "action"),
-    "Outcome": ("outcome", "actual", "result", "verification", "impact"),
+# Words of the thread that the shared data dictionary does not have.
+_MORE_WORDS = {
+    "Asset": ("node",),
+    "Material": ("bom",),
+    "Quality": ("nonconformance", "fpy"),
+    "Maintenance": ("rul", "reliability"),
+    "Energy": ("water",),
+    "Scenario": ("case",),
+    "Decision": ("action",),
+    "Outcome": ("result", "verification", "impact"),
 }
+_THINGS = {"Asset", "Process", "Product", "Material", "Order", "Workforce"}
+
+
+def thread_type(column: Any) -> tuple[str, float]:
+    """The type of this thread that a column belongs to, and how sure that is. Empty when none fits."""
+    entity, sure = entity_of(column, _MORE_WORDS)
+    entity = "Asset" if entity == "Site" else entity  # The thread has no type of its own for places.
+    return (entity, sure) if entity in CANONICAL_LIFECYCLE else ("", 0.0)
+
+
+def _names_a_thing(column: Any) -> bool:
+    """Order numbers name orders. An ordered quantity is about an order too, but 14 is not the name of one."""
+    return match_column(column).field in {*IDENTIFIERS, "process", "batch", UNMAPPED}
 
 
 
@@ -284,14 +294,15 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
         _upsert_edge(dataset_id, process_id, "feeds process")
 
         canonical_by_type: dict[str, list[str]] = {}
-        for node_type, aliases in CANONICAL_FIELD_ALIASES.items():
+        types = {col: thread_type(col)[0] for col in df.columns}
+        for node_type in CANONICAL_LIFECYCLE:
             if node_type == "Process":
                 values = [module]
                 matched_cols = []
             else:
                 matched_cols = [
                     col for col in df.columns
-                    if any(alias in str(col).lower().replace("-", "_").replace(" ", "_") for alias in aliases)
+                    if types[col] == node_type and (node_type not in _THINGS or _names_a_thing(col))
                 ]
                 values = []
                 for col in matched_cols[:4]:
@@ -317,7 +328,7 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
                 _upsert_edge(process_id, node_id, f"uses {node_type.lower()}")
 
         lowered = {str(c).lower(): c for c in df.columns}
-        asset_cols = [c for c in df.columns if any(k in str(c).lower() for k in ("asset", "machine", "facility", "workcenter", "equipment", "node"))]
+        asset_cols = [c for c in df.columns if types[c] == "Asset" and _names_a_thing(c)]
         for col in asset_cols[:3]:
             vals = df[col].dropna().astype(str).drop_duplicates().head(40)
             for value in vals:

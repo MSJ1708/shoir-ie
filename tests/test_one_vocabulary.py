@@ -1,0 +1,62 @@
+"""All screens decide with the shared data dictionary what a column is about."""
+from __future__ import annotations
+
+import pandas as pd
+import pytest
+
+import shoir_commercial as commercial
+import shoir_excel_studio as studio
+from shoir_digital_thread import thread_type
+from shoir_industrial_workbook import infer_semantic_roles
+
+
+@pytest.mark.parametrize(("name", "studio_word", "thread_word"), [
+    ("Department", "—", ""), ("Partner", "—", ""), ("Work Center", "Asset", "Asset"), ("Item Cost", "Cost", "Cost"),
+    ("Downtime (min)", "Maintenance", "Maintenance"), ("Order Date", "Time", ""), ("Plant", "Site", "Asset"), ("Created", "Time", ""),
+    ("Water m3", "—", "Energy"), ("Employee ID", "Workforce", "Workforce"),
+])
+def test_whole_words_decide_on_every_screen(name, studio_word, thread_word):
+    assert studio._canonical_entity_hint(name) == studio_word
+    assert thread_type(name)[0] == thread_word
+    row = infer_semantic_roles(pd.DataFrame(columns=[name])).iloc[0]
+    assert row["Suggested Role"] == (thread_word or "Dataset")
+    assert (row["Confidence"] > 0) == bool(thread_word)
+
+
+def test_the_studio_proposes_fields_of_the_dictionary():
+    rows = studio._excel_semantic_mapping(pd.DataFrame(columns=["Machine", "Order Date", "Department"]))
+    assert [(row["Canonical field"], row["Confidence"]) for row in rows] == [("machine", "High"), ("timestamp", "Medium"), ("", "Low")]
+    assert not any(row["Approved"] for row in rows)
+
+
+def test_commercial_labels():
+    assert [commercial._canonical_field(name) for name in ("Order Qty", "Weekly demand", "Item Cost", "Revenue", "Department", "Order Date")] == \
+        ["Quantity", "Demand", "Cost", "Unmapped", "Unmapped", "Order Date"]
+
+
+def _thread():
+    import pandas as pd
+    import streamlit as st
+
+    import shoir_digital_thread as thread
+
+    frame = pd.DataFrame({"Machine": ["M1", "M2"], "Department": ["Paint", "Press"], "Order Qty": [14, 15], "Order No": ["A-1", "A-2"]})
+    thread._safe_workspace_frames = lambda: [("Orders", frame)]
+    thread.sync_workspace_to_thread("alice")
+    st.dataframe(thread.node_frame())
+
+
+def test_the_thread_holds_names_and_not_quantities(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    import shoir_digital_thread as thread
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(thread, "_safe_workspace_frames", thread._safe_workspace_frames)
+    at = AppTest.from_function(_thread, default_timeout=60)
+    at.session_state["current_user"] = "alice"
+    at.run()
+    assert not at.exception, [item.value for item in at.exception]
+    nodes = at.dataframe[0].value
+    names = nodes.groupby("node_type")["name"].apply(set).to_dict()
+    assert names["Asset"] == {"M1", "M2"} and names["Order"] == {"A-1", "A-2"} and "Product" not in names

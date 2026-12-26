@@ -31,9 +31,10 @@ Mid-Tier users lose six Professional modules in the Workbench (they had been sho
 - Several columns for one field: nothing is guessed, the user chooses.
 - Five packs (discrete, batch, warehouse, utilities, healthcare operations) are data in the same file. All are **PROTOTYPE**: tested with made-up tables, not checked by an expert or a customer.
 
+- The Excel Studio, the Industrial Workbook, the Commercial workspace and the Digital Thread take their matches from this dictionary too (`entity_of`), with a few further words of their own. Before, they searched for parts of words: "Department" and "Partner" were products, "Work Center" an order. The thread takes names only from columns that name a thing, so an ordered quantity is not the name of an order.
 - Links between the sheets of a workbook: `links_between` compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. A sheet is the list when its column is filled and never repeats. The result names the rows to look at and changes nothing.
 
-Not done: links between tables of different modules, one identifier for a thing across customers' systems, customer-specific packs, roles and approval paths for each pack. The Excel Studio and the Commercial workspace still name fields in their own way.
+Not done: links between tables of different modules, one identifier for a thing across customers' systems, customer-specific packs, roles and approval paths for each pack. The Commercial workspace still shows labels of its own for the fields of the dictionary; the facility layout and ShadowShift imports have their own column lists.
 
 ## Sector matrix (Annex 12.6 and 12.26)
 
