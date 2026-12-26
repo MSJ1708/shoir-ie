@@ -16,14 +16,16 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from industrial_platform import _is_current, _run_result
 from industrial_experience import FEATURES_60, ensure_experience_db, feature_stats, log_copilot_action
 from shoir_page_access import require_sign_in, require_tier
 from shoir_table_view import show_first
 from research_quality import (
     audit_code, bootstrap_mean_ci, fit_surrogate, hypothesis_test,
-    peer_review_diagnostics, reproducibility_manifest, shock_matrix,
+    peer_review_diagnostics, regression_analysis, reproducibility_manifest, shock_matrix,
     verify_manifest,
 )
+from research_statistics import groups_from_column
 
 st.set_page_config(page_title="Shoir-IE Research Quality Center", page_icon="🔬", layout="wide")
 USER = require_sign_in()
@@ -67,64 +69,62 @@ with tabs[0]:
     if test == "One-sample t-test":
         value_col = st.selectbox("Measurement", [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])])
         target = st.number_input("Reference mean", value=10.0)
+        asked = (df, test, alpha, value_col, target)
         if st.button("▶ Compute test", type="primary", key="rq_t1"):
-            try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, expected=[target])
-            except Exception as exc: st.error(f"Statistical test failed: {exc}")
+            _run_result("rq_test", "The test was not calculated.", lambda: hypothesis_test(df, test, alpha, value_col=value_col, expected=[target]), *asked)
     else:
         value_col = st.selectbox("Measurement", [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])], key="rq_val")
         group_col = st.selectbox("Group", list(df.columns), key="rq_group")
-        groups = [str(x) for x in df[group_col].dropna().unique()]
+        groups = [str(x) for x in groups_from_column(df, group_col).dropna().unique()]
+        asked = (df, test, alpha, value_col, group_col)
         if test == "One-way ANOVA":
             ready = len(groups) >= 2
             if st.button("▶ Compute ANOVA", type="primary", disabled=not ready, key="rq_anova"):
-                try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col)
-                except Exception as exc: st.error(f"ANOVA failed: {exc}")
+                _run_result("rq_test", "ANOVA was not calculated.", lambda: hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col), *asked)
         else:
             g1,g2 = st.columns(2)
             ga = g1.selectbox("Group A", groups, key="rq_ga")
-            gb = g2.selectbox("Group B", groups, index=min(1,len(groups)-1), key="rq_gb")
+            gb = g2.selectbox("Group B", groups, index=min(1,max(0,len(groups)-1)), key="rq_gb")
+            asked += (ga, gb)
             if st.button("▶ Compute comparison", type="primary", key="rq_comp"):
-                try: st.session_state.rq_test = hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col, group_a=ga, group_b=gb)
-                except Exception as exc: st.error(f"Comparison failed: {exc}")
-    result = st.session_state.get("rq_test")
-    if result:
+                _run_result("rq_test", "The comparison was not calculated.", lambda: hypothesis_test(df, test, alpha, value_col=value_col, group_col=group_col, group_a=ga, group_b=gb), *asked)
+    if _is_current("rq_test", *asked):
+        result = st.session_state["rq_test"]
         r1,r2,r3,r4 = st.columns(4)
         r1.metric("Statistic", f"{result['statistic']:.4g}")
         r2.metric("p-value", f"{result['p_value']:.5g}")
         r3.metric("α", f"{result['alpha']:.3f}")
-        r4.metric("Evidence", "SIGNAL" if result["significant_at_alpha"] else "NO SIGNAL")
+        r4.metric("Below α", "Yes" if result["significant_at_alpha"] else "No")
+        if result.get("left_out"): st.warning(f"Left out, because a group needs two or more numbers: {', '.join(result['left_out'])}.")
         st.dataframe(pd.DataFrame([result]), use_container_width=True, hide_index=True)
 
 with tabs[1]:
     st.subheader("Regression diagnostics + surrogate validation")
     rng = np.random.default_rng(2026)
-    demo = pd.DataFrame({"X1":np.arange(1,31), "X2":np.linspace(5,35,30), "Response":20 + 2.2*np.arange(1,31) - .4*np.linspace(5,35,30) + rng.normal(0,2,30)})
+    demo = pd.DataFrame({"X1":np.arange(1,31), "X2":rng.uniform(5,35,30).round(1)})
+    demo["Response"] = 20 + 2.2*demo["X1"] - .4*demo["X2"] + rng.normal(0,2,30)
     reg = st.data_editor(demo, num_rows="dynamic", use_container_width=True, hide_index=True, key="rq_reg_df")
     features = st.multiselect("Features", [c for c in reg.columns if c != "Response"], default=[c for c in reg.columns if c != "Response"])
     degree = st.slider("Polynomial degree", 1, 3, 1)
     if st.button("📈 Fit regression", type="primary", key="rq_reg"):
-        try:
-            from research_quality import regression_analysis
-            coef, metrics, residuals = regression_analysis(reg, "Response", features, degree)
-            st.session_state.rq_reg = (coef, metrics, residuals)
-        except Exception as exc: st.error(f"Regression failed: {exc}")
-    if st.session_state.get("rq_reg"):
-        coef, metrics, residuals = st.session_state.rq_reg
+        _run_result("rq_reg_result", "Regression was not calculated.", lambda: regression_analysis(reg, "Response", features, degree), reg, features, degree)
+    if _is_current("rq_reg_result", reg, features, degree):
+        coef, metrics, residuals = st.session_state["rq_reg_result"]
         x1,x2,x3 = st.columns(3)
+        if metrics["rows_left_out"]: st.warning(f"{metrics['rows_left_out']} row(s) without a number in every chosen column were left out.")
         x1.metric("R²", f"{metrics['R2']:.3f}"); x2.metric("MAE", f"{metrics['MAE']:.3f}"); x3.metric("RMSE", f"{metrics['RMSE']:.3f}")
         c1,c2=st.columns(2)
         with c1: st.dataframe(coef, use_container_width=True, hide_index=True)
-        with c2: st.plotly_chart(px.scatter(residuals, x="Predicted", y="Residual", trendline="ols", title="Residual diagnostics"), use_container_width=True)
+        with c2: st.plotly_chart(px.scatter(residuals, x="Predicted", y="Residual", title="Residuals should scatter evenly around zero").add_hline(y=0, line_dash="dash"), use_container_width=True)
     st.markdown("#### Surrogate hold-out validation")
     if len(features) >= 1 and st.button("🧠 Fit Random Forest surrogate", key="rq_surrogate"):
-        try:
-            pred, metrics = fit_surrogate(reg[features], reg["Response"], seed=2026)
-            st.session_state.rq_surrogate=(pred,metrics)
-        except Exception as exc: st.error(f"Surrogate fit failed: {exc}")
-    if st.session_state.get("rq_surrogate"):
-        pred,metrics=st.session_state.rq_surrogate
+        _run_result("rq_surrogate_result", "The surrogate was not fitted.", lambda: fit_surrogate(reg[features], reg["Response"], seed=2026), reg, features)
+    if _is_current("rq_surrogate_result", reg, features):
+        pred,metrics=st.session_state["rq_surrogate_result"]
         st.dataframe(pd.DataFrame([metrics]), use_container_width=True, hide_index=True)
-        st.plotly_chart(px.scatter(pred,x="Observed",y="Predicted",trendline="ols",title="Observed vs predicted hold-out"),use_container_width=True)
+        low, high = float(pred[["Observed","Predicted"]].min().min()), float(pred[["Observed","Predicted"]].max().max())
+        chart = px.scatter(pred,x="Observed",y="Predicted",title="Held-back rows: points on the dashed line are predicted exactly")
+        st.plotly_chart(chart.add_shape(type="line",x0=low,y0=low,x1=high,y1=high,line_dash="dash"),use_container_width=True)
 
 with tabs[2]:
     st.subheader("Adversarial shock matrix")

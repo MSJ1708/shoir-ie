@@ -18,10 +18,12 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import PolynomialFeatures
+
+from research_statistics import cohens_d, groups_from_column, split_groups
+from shoir_app_calculations import ordinary_least_squares, rank_biserial
+from shoir_target_engines import run_one_way_anova, run_welch_t_test
 
 
 @dataclass
@@ -56,63 +58,71 @@ def hypothesis_test(
     name = str(test).strip().lower()
     if not isinstance(df, pd.DataFrame) or df.empty:
         raise ValueError("A non-empty DataFrame is required.")
+    if name in {"one-sample t-test", "one sample t-test", "ttest_1samp"} and value_col is None:
+        raise ValueError("value_col is required.")
+    extra: dict[str, Any] = {}
+
+    def pair() -> tuple[np.ndarray, np.ndarray]:
+        if value_col is None or group_col is None or group_a is None or group_b is None:
+            raise ValueError("value_col, group_col, group_a and group_b are required.")
+        if str(group_a) == str(group_b):
+            raise ValueError("Choose two different groups.")
+        names = groups_from_column(df, group_col)
+        return tuple(_finite_series(df.loc[(names == str(group)).fillna(False), value_col]) for group in (group_a, group_b))
 
     if name in {"one-sample t-test", "one sample t-test", "ttest_1samp"}:
-        if value_col is None:
-            raise ValueError("value_col is required.")
         sample = _finite_series(df[value_col])
         target = float(expected[0]) if expected else 0.0
-        result = stats.ttest_1samp(sample, popmean=target)
-        dof = sample.size - 1
-        effect = float((sample.mean() - target) / sample.std(ddof=1)) if sample.std(ddof=1) else 0.0
+        if np.ptp(sample) <= 1e-12 * np.abs(sample).max():
+            raise ValueError("All values are the same, so the test cannot be calculated.")
+        found = stats.ttest_1samp(sample, popmean=target)
+        statistic, p, dof, n = float(found.statistic), float(found.pvalue), int(sample.size - 1), int(sample.size)
+        measure, effect = "Cohen's d", float((sample.mean() - target) / sample.std(ddof=1))
     elif name in {"independent two-sample t-test", "two-sample t-test", "ttest_ind"}:
-        if value_col is None or group_col is None or group_a is None or group_b is None:
-            raise ValueError("value_col, group_col, group_a and group_b are required.")
-        a = _finite_series(df.loc[df[group_col].astype(str) == str(group_a), value_col])
-        b = _finite_series(df.loc[df[group_col].astype(str) == str(group_b), value_col])
-        result = stats.ttest_ind(a, b, equal_var=False)
-        dof = max(1, int(a.size + b.size - 2))
-        pooled = np.sqrt(((a.size - 1) * a.var(ddof=1) + (b.size - 1) * b.var(ddof=1)) / dof)
-        effect = float((a.mean() - b.mean()) / pooled) if pooled else 0.0
+        a, b = pair()
+        welch = run_welch_t_test(a.tolist(), b.tolist(), alpha=alpha)
+        statistic, p, dof, n = welch["t_statistic"], welch["p_value"], welch["degrees_of_freedom"], int(a.size + b.size)
+        measure, effect = "Cohen's d", cohens_d(a, b)
     elif name in {"mann-whitney u", "mann-whitney", "mannwhitneyu"}:
-        if value_col is None or group_col is None or group_a is None or group_b is None:
-            raise ValueError("value_col, group_col, group_a and group_b are required.")
-        a = _finite_series(df.loc[df[group_col].astype(str) == str(group_a), value_col])
-        b = _finite_series(df.loc[df[group_col].astype(str) == str(group_b), value_col])
-        result = stats.mannwhitneyu(a, b, alternative="two-sided")
-        dof = None
-        effect = float(1 - (2 * result.statistic) / (a.size * b.size)) if a.size and b.size else 0.0
+        a, b = pair()
+        if np.ptp(np.concatenate([a, b])) == 0:
+            raise ValueError("All values are the same, so the test cannot be calculated.")
+        found = stats.mannwhitneyu(a, b, alternative="two-sided")
+        statistic, p, dof, n = float(found.statistic), float(found.pvalue), None, int(a.size + b.size)
+        measure, effect = "Rank-biserial correlation", rank_biserial(statistic, int(a.size), int(b.size))
     elif name in {"one-way anova", "anova", "f_oneway"}:
         if value_col is None or group_col is None:
             raise ValueError("value_col and group_col are required.")
-        groups = [_finite_series(g[value_col]) for _, g in df.groupby(group_col)]
-        if len(groups) < 2:
-            raise ValueError("ANOVA requires at least two groups.")
-        result = stats.f_oneway(*groups)
-        dof = len(groups) - 1
-        effect = float(result.statistic)
+        groups, left_out = split_groups(df, group_col, value_col)
+        anova = run_one_way_anova({key: values.tolist() for key, values in groups.items()}, alpha=alpha)
+        statistic, p, dof, n = anova["f_statistic"], anova["p_value"], anova["df_between"], anova["observation_count"]
+        measure, effect = "Eta squared", anova["eta_squared"]
+        extra = {"residual_degrees_of_freedom": anova["df_within"], "left_out": left_out}
     elif name in {"chi-square", "chi square", "chi2"}:
-        if expected is None:
-            raise ValueError("expected counts are required for chi-square.")
-        observed = _finite_series(df[value_col]) if value_col else np.array([], dtype=float)
-        if observed.size != len(expected):
+        if expected is None or value_col is None:
+            raise ValueError("Observed and expected counts are required for chi-square.")
+        observed = pd.to_numeric(df[value_col], errors="coerce").to_numpy(dtype=float)
+        wanted = np.asarray(expected, dtype=float)
+        if observed.shape != wanted.shape:
             raise ValueError("Observed and expected counts must have the same length.")
-        result = stats.chisquare(observed, f_exp=np.asarray(expected, dtype=float))
-        dof = int(observed.size - 1)
-        effect = float(result.statistic)
+        if len(observed) < 2 or not (np.isfinite(observed).all() and (observed >= 0).all() and np.isfinite(wanted).all() and (wanted > 0).all()):
+            raise ValueError("Every observed count must be zero or more and every expected count above zero.")
+        found = stats.chisquare(observed, f_exp=wanted)
+        statistic, p, dof, n = float(found.statistic), float(found.pvalue), int(observed.size - 1), int(observed.sum())
+        measure, effect = "Chi-square divided by the number of observations", statistic / n
     else:
         raise ValueError(f"Unsupported test: {test}")
-
-    p = float(result.pvalue)
     return {
         "test": str(test),
-        "statistic": float(result.statistic),
+        "statistic": statistic,
         "p_value": p,
         "alpha": float(alpha),
         "degrees_of_freedom": dof,
+        **extra,
         "significant_at_alpha": bool(p < alpha),
+        "effect_measure": measure,
         "effect_metric": effect,
-        "n": int(sum(len(x) for x in locals().values() if isinstance(x, np.ndarray))) if name in {"anova"} else None,
+        "n": n,
         "evidence_status": "Computed from supplied data",
     }
 
@@ -123,34 +133,29 @@ def regression_analysis(
     features: Sequence[str],
     polynomial_degree: int = 1,
 ) -> tuple[pd.DataFrame, dict[str, Any], pd.DataFrame]:
+    """Least squares on the features, or on all their products up to a degree. The first coefficient is the intercept."""
     if target not in df.columns or not features:
         raise ValueError("Target and at least one feature are required.")
-    cols = [target, *features]
-    clean = df[cols].apply(pd.to_numeric, errors="coerce").dropna()
-    if len(clean) < max(4, len(features) + 2):
-        raise ValueError("Not enough complete numeric observations for regression.")
-    X = clean[list(features)].to_numpy(dtype=float)
-    y = clean[target].to_numpy(dtype=float)
+    clean = df[[target, *features]].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
+    if clean.empty:
+        raise ValueError("No row has a number in every chosen column.")
+    terms = clean[list(features)].astype(float)
     if polynomial_degree > 1:
-        model = make_pipeline(PolynomialFeatures(degree=polynomial_degree, include_bias=False), LinearRegression())
-    else:
-        model = LinearRegression()
-    model.fit(X, y)
-    pred = model.predict(X)
-    coefs = model[-1].coef_ if hasattr(model, "__getitem__") else model.coef_
-    if np.ndim(coefs) > 1:
-        coefs = np.ravel(coefs)
-    coef_df = pd.DataFrame({"Feature": list(features), "Coefficient": np.asarray(coefs, dtype=float)})
-    residuals = pd.DataFrame({"Observed": y, "Predicted": pred, "Residual": y - pred})
+        powers = PolynomialFeatures(degree=polynomial_degree, include_bias=False).fit(terms)
+        terms = pd.DataFrame(powers.transform(terms), columns=powers.get_feature_names_out())
+    fit = ordinary_least_squares(terms, clean[target].to_numpy(dtype=float))
+    points = fit["points"].rename(columns={"Actual": "Observed", "Residuals": "Residual"})
+    coefficients = fit["coefficients"].reset_index().rename(columns={"Term": "Feature"})[["Feature", "Coefficient", "Std Error", "P-Value"]]
     metrics = {
-        "R2": float(r2_score(y, pred)),
-        "MAE": float(mean_absolute_error(y, pred)),
-        "RMSE": float(np.sqrt(mean_squared_error(y, pred))),
+        "R2": fit["r_squared"],
+        "MAE": float(points["Residual"].abs().mean()),
+        "RMSE": float(np.sqrt((points["Residual"] ** 2).mean())),
         "n": int(len(clean)),
+        "rows_left_out": int(len(df.dropna(how="all")) - len(clean)),
         "polynomial_degree": int(polynomial_degree),
         "evidence_status": "Computed from supplied data",
     }
-    return coef_df, metrics, residuals
+    return coefficients, metrics, points
 
 
 def bootstrap_mean_ci(values: Iterable[Any], confidence: float = 0.95, resamples: int = 3000, seed: int = 2026) -> dict[str, float]:

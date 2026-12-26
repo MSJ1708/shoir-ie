@@ -214,7 +214,7 @@ def factorial_effects(
         "SSE": sse,
         "RMSE": float(math.sqrt(mse)) if np.isfinite(mse) and mse >= 0 else float("nan"),
         # With no spare runs the model passes through every point, so R2 would always be 1.
-        "R2": float(1.0 - sse / max(np.sum((y - y.mean()) ** 2), 1e-12)) if df_resid > 0 else float("nan"),
+        "R2": float(1.0 - sse / np.sum((y - y.mean()) ** 2)) if df_resid > 0 and np.ptp(y) > 1e-12 * np.abs(y).max() else float("nan"),
         "confidence": float(confidence),
         "bootstrap_replicates": int(bootstrap),
         "seed": int(seed),

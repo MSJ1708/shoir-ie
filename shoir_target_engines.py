@@ -3694,6 +3694,11 @@ def score_supplier_performance(
 # Each method is intentionally scoped to a documented baseline; unsupported
 # assumptions are surfaced in result metadata rather than silently inferred.
 
+def _negligible(spread: float, values: Any) -> bool:
+    """A spread that is only rounding error for numbers of this size. A fixed limit would depend on the unit."""
+    return bool(spread <= 1e-12 * float(np.max(np.abs(np.asarray(values, dtype=float)), initial=0.0)))
+
+
 def _finite_vector(values: Sequence[Any], field: str, *, minimum: int = 2) -> list[float]:
     if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
         raise ValueError(f"{field} must be a sequence of numeric observations.")
@@ -3732,7 +3737,7 @@ def fit_simple_linear_regression(
     x_mean = float(np.mean(x))
     y_mean = float(np.mean(y))
     sxx = float(np.sum((x - x_mean) ** 2))
-    if sxx <= np.finfo(float).eps:
+    if _negligible(math.sqrt(sxx / len(x)), x):
         raise ValueError("Predictor x must contain at least two distinct values.")
     slope = float(np.sum((x - x_mean) * (y - y_mean)) / sxx)
     intercept = float(y_mean - slope * x_mean)
@@ -3740,7 +3745,7 @@ def fit_simple_linear_regression(
     residuals = y - fitted
     sse = float(np.sum(residuals ** 2))
     sst = float(np.sum((y - y_mean) ** 2))
-    if sst <= np.finfo(float).eps:
+    if _negligible(math.sqrt(sst / len(y)), y):
         raise ValueError("Response y must vary; R-squared is undefined for a constant response.")
     ssr = max(0.0, sst - sse)
     n = len(x)
@@ -3749,7 +3754,8 @@ def fit_simple_linear_regression(
     mse = sse / df_residual
     residual_se = math.sqrt(max(mse, 0.0))
     slope_se = residual_se / math.sqrt(sxx)
-    if slope_se <= np.finfo(float).eps:
+    perfect = _negligible(math.sqrt(sse / n), y)
+    if perfect:
         t_stat = math.copysign(math.inf, slope) if slope != 0 else 0.0
         p_value = 0.0 if slope != 0 else 1.0
         slope_ci = (slope, slope)
@@ -3758,7 +3764,7 @@ def fit_simple_linear_regression(
         p_value = float(2 * t.sf(abs(t_stat), df_residual))
         margin = float(t.ppf(1 - level / 2, df_residual) * slope_se)
         slope_ci = (slope - margin, slope + margin)
-    if sse <= np.finfo(float).eps and ssr > 0:
+    if perfect and ssr > 0:
         f_stat = math.inf
         f_p_value = 0.0
     elif mse > 0:
@@ -3832,8 +3838,8 @@ def run_one_way_anova(
         raise ValueError("ANOVA needs residual degrees of freedom.")
     ms_between = ss_between / df_between
     ms_within = ss_within / df_within
-    if ms_within <= np.finfo(float).eps:
-        raise ValueError("Within-group variance is zero; the classical F statistic is undefined for this fixture.")
+    if _negligible(math.sqrt(ms_within), all_values):
+        raise ValueError("Within-group variance is zero: the values in each group are all the same, so F cannot be calculated.")
     f_stat = ms_between / ms_within
     p_value = float(f.sf(f_stat, df_between, df_within))
     ss_total = ss_between + ss_within
@@ -3880,7 +3886,7 @@ def run_welch_t_test(
     var_a, var_b = float(np.var(arr_a, ddof=1)), float(np.var(arr_b, ddof=1))
     component_a, component_b = var_a / len(a), var_b / len(b)
     standard_error = math.sqrt(component_a + component_b)
-    if standard_error <= np.finfo(float).eps:
+    if _negligible(standard_error, [*a, *b]):
         raise ValueError("Both samples have zero estimated uncertainty; a finite Welch test is undefined.")
     df_denominator = (component_a ** 2) / (len(a) - 1) + (component_b ** 2) / (len(b) - 1)
     if df_denominator <= 0:
@@ -4064,7 +4070,7 @@ def simulate_monte_carlo_net_value(
     component_rows = []
     for item in normalized:
         signed = signed_draws[item["name"]]
-        if float(np.std(signed)) <= np.finfo(float).eps or float(np.std(outcomes)) <= np.finfo(float).eps:
+        if _negligible(float(np.std(signed)), signed) or _negligible(float(np.std(outcomes)), outcomes):
             correlation = None
         else:
             correlation = float(np.corrcoef(signed, outcomes)[0, 1])
@@ -4196,7 +4202,7 @@ def analyze_crossed_gage_rr(
     )
     part_variance = variance_components["Part-to-part variance"]
     total_variance = grr_variance + part_variance
-    if total_variance <= np.finfo(float).eps:
+    if _negligible(math.sqrt(total_variance), frame["measurement"]):
         raise ValueError("No measurable variation was found; variance-component ratios cannot be estimated.")
     tolerance_value = None if tolerance is None else _finite_number(tolerance, "Study tolerance")
     if tolerance_value is not None and tolerance_value <= 0:
@@ -4344,7 +4350,7 @@ def analyze_full_factorial_2level(
     sst = float(np.sum((y - grand_mean) ** 2))
     df_residual = len(y) - x.shape[1]
     mse = sse / df_residual if df_residual > 0 else None
-    covariance = np.linalg.pinv(x.T @ x) * mse if mse is not None and mse > np.finfo(float).eps else None
+    covariance = np.linalg.pinv(x.T @ x) * mse if mse is not None and not _negligible(math.sqrt(mse), y) else None
     term_rows: list[dict[str, Any]] = []
     for i, (name, _) in enumerate(terms):
         if name == "Intercept":
@@ -4352,7 +4358,7 @@ def analyze_full_factorial_2level(
         coefficient = float(coefficients[i])
         effect = 2.0 * coefficient
         standard_error = None if covariance is None else math.sqrt(max(0.0, float(covariance[i, i])))
-        if standard_error is None or standard_error <= np.finfo(float).eps:
+        if standard_error is None:
             t_stat = None
             p_value = None
         else:
@@ -4374,7 +4380,7 @@ def analyze_full_factorial_2level(
         "minimum_replicates_per_combination": min(combo_counts.values()),
         "residual_degrees_of_freedom": df_residual,
         "model_rank": int(rank),
-        "r_squared": (1 - sse / sst) if sst > np.finfo(float).eps else None,
+        "r_squared": (1 - sse / sst) if not _negligible(math.sqrt(sst / len(y)), y) else None,
         "residual_standard_error": math.sqrt(mse) if mse is not None else None,
         "effects": pd.DataFrame(term_rows).sort_values("Estimated effect (high − low)", key=lambda series: series.abs(), ascending=False).reset_index(drop=True),
         "run_results": pd.DataFrame({
@@ -4432,16 +4438,16 @@ def detect_equipment_anomalies(
     mad = float(np.median(deviations))
     iqr = float(np.percentile(values, 75) - np.percentile(values, 25))
     warnings: list[str] = []
-    if mad > np.finfo(float).eps:
+    if not _negligible(mad, values):
         score = 0.67448975 * (values - median) / mad
         method = "Robust modified z-score using median absolute deviation"
-    elif iqr > np.finfo(float).eps:
+    elif not _negligible(iqr, values):
         robust_scale = iqr / 1.349
         score = (values - median) / robust_scale
         method = "IQR-scaled robust deviation (MAD was zero)"
         warnings.append("MAD was zero; an IQR-scaled fallback was used. Review distribution shape before applying a maintenance threshold.")
     else:
-        score = np.where(deviations > np.finfo(float).eps, np.sign(values - median) * (limit + 1.0), 0.0)
+        score = np.where(deviations > 1e-12 * float(np.max(np.abs(values))), np.sign(values - median) * (limit + 1.0), 0.0)
         method = "Stable-baseline deviation fallback (MAD and IQR were zero)"
         warnings.append("Most readings are identical; any distinct reading is flagged as a deviation from the stable baseline. Verify sensor resolution and known operating modes.")
     frame["Robust score"] = score
@@ -4999,7 +5005,7 @@ def simulate_discrete_event_process(
         "station_replication_details": station_frame,
         "limitations": [
             "Every job follows the stations in the supplied order and queues FCFS; alternate routing, priorities, setups, breakdowns, rework and shared labor resources are not modeled.",
-            "Warm-up is excluded by dropping the first N completed job IDs from performance metrics; it is not a time-based warm-up deletion.",
+            "Warm-up is excluded by dropping the first N jobs to arrive from performance metrics; it is not a time-based warm-up deletion.",
             "Utilization includes all simulated jobs, including warm-up jobs. Service-time distributions are limited to deterministic and exponential.",
             "Simulation outputs are model-derived; calibrate process assumptions against measured data and validate before operational decisions.",
         ],

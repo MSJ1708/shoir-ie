@@ -209,11 +209,27 @@ def groupable_columns(df: pd.DataFrame, max_unique: int = 30) -> list[str]:
 
 
 def groups_from_column(df: pd.DataFrame, group_col: str) -> pd.Series:
-    """Create a stable categorical representation of a group column."""
+    """Create a stable categorical representation of a group column. Different numbers never get the same name."""
     s = df[group_col]
-    if pd.api.types.is_numeric_dtype(s):
-        return s.map(lambda x: f"{x:g}" if pd.notna(x) else np.nan)
-    return s.astype("string").str.strip()
+    if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+        return s.map(lambda x: np.nan if pd.isna(x) else str(int(x)) if float(x).is_integer() else repr(float(x)))
+    return s.astype("string").str.strip().replace("", pd.NA)
+
+
+def split_groups(df: pd.DataFrame, group_col: str, value_col: str) -> tuple[dict[str, np.ndarray], list[str]]:
+    """The numbers of every group with two or more of them, and the names of the groups that have fewer."""
+    names, values = groups_from_column(df, group_col), pd.to_numeric(df[value_col], errors="coerce")
+    values = values.where(np.isfinite(values.astype(float)))
+    usable, left_out = {}, []
+    for name in sorted(names.dropna().unique().tolist(), key=str):
+        numbers = values[(names == name).fillna(False)].dropna().to_numpy(dtype=float)
+        if len(numbers) >= 2:
+            usable[str(name)] = numbers
+        else:
+            left_out.append(f"{name} ({len(numbers)} value{'' if len(numbers) == 1 else 's'})")
+    if len(usable) < 2:
+        raise ValueError("At least two groups with two or more numbers are needed." + (f" Too few numbers: {', '.join(left_out[:10])}." if left_out else ""))
+    return usable, left_out
 
 
 def paired_from_long(
@@ -228,7 +244,7 @@ def paired_from_long(
     work = df[[pair_col, condition_col, outcome_col]].copy()
     work[outcome_col] = pd.to_numeric(work[outcome_col], errors="coerce")
     work = work.dropna(subset=[pair_col, condition_col, outcome_col])
-    work[condition_col] = work[condition_col].astype(str).str.strip()
+    work[condition_col] = groups_from_column(work, condition_col)
     work = work[work[condition_col].isin([condition_1, condition_2])]
     if work.empty:
         return pd.DataFrame(columns=[condition_1, condition_2])

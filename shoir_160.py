@@ -1195,12 +1195,13 @@ def render_160_command_center(username: str,tier: str) -> None:
             if st.button("▶ Preview approved-safe tools",key="os160_copilot_preview"):
                 preview=copilot_execute_preview(prompt,st.session_state.get("os160_cleaned_df",pd.DataFrame()))
                 if preview.get("safe"):
-                    st.session_state["os160_copilot_preview"]=preview
+                    st.session_state["os160_copilot_preview_result"]=(prompt,preview)
                     st.success(f"Preview complete: {len(preview.get('outputs',{}))} local outputs generated.")
                 else:
                     st.error(preview.get("blocked_reason","Copilot preview blocked."))
-        if st.session_state.get("os160_copilot_preview"):
-            preview=st.session_state["os160_copilot_preview"]
+        # The result has its own key: Streamlit refuses a write to the key of a button.
+        if st.session_state.get("os160_copilot_preview_result",(None,))[0]==prompt:
+            preview=st.session_state["os160_copilot_preview_result"][1]
             for key,value in preview.get("outputs",{}).items():
                 st.markdown(f"**{key.replace('_',' ').title()}**")
                 if isinstance(value,pd.DataFrame):

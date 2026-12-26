@@ -238,11 +238,13 @@ def solve_stochastic_linear_program(
     scenarios=np.asarray(scenario_objectives,dtype=float)
     if scenarios.ndim != 2 or scenarios.shape[0] < 2: raise ValueError("Need at least two stochastic scenarios.")
     probs=np.asarray(probabilities if probabilities is not None else np.full(scenarios.shape[0],1.0/scenarios.shape[0]),dtype=float)
-    if len(probs)!=len(scenarios) or probs.sum()<=0: raise ValueError("Scenario probabilities are invalid.")
+    if probs.shape!=(len(scenarios),) or not np.isfinite(probs).all() or (probs<0).any() or probs.sum()<=0:
+        raise ValueError("Enter one probability of zero or more for each scenario. At least one must be above zero.")
+    if not (np.isfinite(risk_aversion) and risk_aversion>=0): raise ValueError("Risk aversion must be a number of zero or more.")
     probs=probs/probs.sum()
     expected=np.sum(scenarios*probs[:,None],axis=0)
     sd=np.sqrt(np.sum(((scenarios-expected)**2)*probs[:,None],axis=0))
-    effective=expected+float(max(0.0,risk_aversion))*sd
+    effective=expected+float(risk_aversion)*sd
     result=solve_linear_program(effective,A_ub=A_ub,b_ub=b_ub,A_eq=A_eq,b_eq=b_eq,bounds=bounds)
     result.update({"expected_coefficients":expected,"scenario_std":sd,"risk_aversion":float(risk_aversion),"probabilities":probs})
     return result

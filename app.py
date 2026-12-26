@@ -293,7 +293,7 @@ def _shoir_module_stop():
     st.stop()
 from shoir_venture_studio import render_venture_studio
 import shoir_app_calculations as calc
-from shoir_target_engines import analyze_mm1_queue, plan_inventory_policy, simulate_mm1_discrete_event
+from shoir_target_engines import analyze_mm1_queue, plan_inventory_policy, run_one_way_anova, simulate_mm1_discrete_event
 from shoir_160 import init_160_platform, render_160_command_center
 from shoir_enterprise_ops import (
     render_digital_twin_extension, render_control_tower_extension,
@@ -4603,7 +4603,7 @@ if selected_module == "Statistical Hypothesis Testing":
         groupable_columns,
         groups_from_column,
         paired_from_long,
-        eta_squared,
+        split_groups,
         cohens_d,
         tukey_hsd_table,
         holm_adjust,
@@ -5008,6 +5008,7 @@ if selected_module == "Statistical Hypothesis Testing":
             effect_label = ""
             effect_value = np.nan
             detail_rows = []
+            groups_left_out = []
             posthoc_df = pd.DataFrame()
 
             try:
@@ -5035,7 +5036,7 @@ if selected_module == "Statistical Hypothesis Testing":
                     if test_type == "Independent Two-Sample t-Test":
                         res = stats.ttest_ind(x, y, equal_var=False, alternative=alternative)
                         stat_value, p_value = float(res.statistic), float(res.pvalue)
-                        df_value = np.nan
+                        df_value = float(res.df)
                         effect_label, effect_value = "Cohen's d", cohens_d(x, y)
                     else:
                         res = stats.mannwhitneyu(x, y, alternative=alternative)
@@ -5095,24 +5096,12 @@ if selected_module == "Statistical Hypothesis Testing":
                     ]
 
                 elif test_type in ["One-Way ANOVA", "Kruskal-Wallis H-Test"]:
-                    gser = groups_from_column(df, cfg["group_col"])
-                    group_arrays = {}
-                    for name in sorted(gser.dropna().unique().tolist(), key=lambda v: str(v)):
-                        vals = pd.to_numeric(
-                            df.loc[gser == name, cfg["val_col"]], errors="coerce"
-                        ).dropna().to_numpy(dtype=float)
-                        if len(vals) >= 2:
-                            group_arrays[str(name)] = vals
-
-                    if len(group_arrays) < 2:
-                        raise ValueError("At least two groups with two or more valid observations are required.")
-
+                    group_arrays, groups_left_out = split_groups(df, cfg["group_col"], cfg["val_col"])
                     arrays = list(group_arrays.values())
                     if test_type == "One-Way ANOVA":
-                        res = stats.f_oneway(*arrays)
-                        stat_value, p_value = float(res.statistic), float(res.pvalue)
-                        df_value = len(arrays) - 1
-                        effect_label, effect_value = "Eta squared (η²)", eta_squared(arrays)
+                        res = run_one_way_anova({name: vals.tolist() for name, vals in group_arrays.items()})
+                        stat_value, p_value, df_value = res["f_statistic"], res["p_value"], res["df_between"]
+                        effect_label, effect_value = "Eta squared (η²)", res["eta_squared"]
                     else:
                         res = stats.kruskal(*arrays)
                         stat_value, p_value = float(res.statistic), float(res.pvalue)
@@ -5132,17 +5121,14 @@ if selected_module == "Statistical Hypothesis Testing":
                     stat_value, p_value, df_value = float(res[0]), float(res[1]), float(res[2])
 
                 else:
-                    gser = groups_from_column(df, cfg["levene_group"])
-                    arrays = [
-                        pd.to_numeric(df.loc[gser == name, cfg["levene_val"]], errors="coerce").dropna().to_numpy(dtype=float)
-                        for name in sorted(gser.dropna().unique().tolist(), key=lambda v: str(v))
-                    ]
-                    arrays = [a for a in arrays if len(a) >= 2]
-                    if len(arrays) < 2:
-                        raise ValueError("At least two groups with two or more observations are required.")
+                    group_arrays, groups_left_out = split_groups(df, cfg["levene_group"], cfg["levene_val"])
+                    arrays = list(group_arrays.values())
                     res = stats.levene(*arrays, center="median")
                     stat_value, p_value = float(res.statistic), float(res.pvalue)
                     df_value = len(arrays) - 1
+
+                if not (np.isfinite(stat_value) and np.isfinite(p_value)):
+                    raise ValueError("The test cannot be calculated from these values. They may all be the same.")
 
                 decision = (
                     "Reject H₀ — statistically significant at the selected α."
@@ -5160,10 +5146,13 @@ if selected_module == "Statistical Hypothesis Testing":
                     "Effect Size": effect_value,
                     "Effect Metric": effect_label,
                     "Final Conclusion": decision,
+                    "Groups Left Out": ", ".join(groups_left_out),
                     "Source Dataset": source_name,
                 }])
 
                 st.success(f"**Result:** {decision} | p = {p_value:.8f}")
+                if groups_left_out:
+                    st.warning(f"Left out, because a group needs two or more numbers: {', '.join(groups_left_out)}.")
                 m1, m2, m3, m4 = st.columns(4)
                 m1.metric("Test statistic", "N/A" if np.isnan(stat_value) else f"{stat_value:.4f}")
                 m2.metric("p-value", "N/A" if np.isnan(p_value) else f"{p_value:.6f}")
@@ -5211,28 +5200,23 @@ if selected_module == "Statistical Hypothesis Testing":
             )
             scan_candidates = [c for c in grouping_candidates if c != scan_outcome]
             if scan_candidates and st.button("Run Exploratory Factor Scan", key="stats_scan_run"):
-                scan_rows = []
+                scan_rows, scan_skipped = [], []
                 for factor in scan_candidates:
-                    gs = groups_from_column(df, factor)
-                    arrays = []
-                    for name in sorted(gs.dropna().unique().tolist(), key=lambda v: str(v)):
-                        vals = pd.to_numeric(df.loc[gs == name, scan_outcome], errors="coerce").dropna().to_numpy(dtype=float)
-                        if len(vals) >= 2:
-                            arrays.append(vals)
-                    if len(arrays) < 2:
-                        continue
                     try:
-                        r = stats.f_oneway(*arrays)
-                        scan_rows.append({
-                            "Factor": factor,
-                            "Groups": len(arrays),
-                            "N": int(sum(len(a) for a in arrays)),
-                            "F statistic": float(r.statistic),
-                            "Raw p-value": float(r.pvalue),
-                            "Eta squared": eta_squared(arrays),
-                        })
-                    except Exception:
+                        groups, few = split_groups(df, factor, scan_outcome)
+                        r = run_one_way_anova({name: vals.tolist() for name, vals in groups.items()})
+                    except ValueError as exc:
+                        scan_skipped.append(f"{factor}: {exc}")
                         continue
+                    scan_rows.append({
+                        "Factor": factor,
+                        "Groups": r["group_count"],
+                        "N": r["observation_count"],
+                        "F statistic": r["f_statistic"],
+                        "Raw p-value": r["p_value"],
+                        "Eta squared": r["eta_squared"],
+                        "Groups left out": ", ".join(few),
+                    })
                 if scan_rows:
                     scan_df = pd.DataFrame(scan_rows)
                     scan_df["Holm adjusted p-value"] = holm_adjust(
@@ -5242,6 +5226,8 @@ if selected_module == "Statistical Hypothesis Testing":
                         scan_df.sort_values("Holm adjusted p-value").reset_index(drop=True),
                         use_container_width=True,
                     )
+                if scan_skipped:
+                    st.warning("Not tested:\n\n" + "\n\n".join(f"- {reason}" for reason in scan_skipped))
 
         if st.button("↩️ Reset Statistical Analysis", use_container_width=True, key="stats_reset"):
             for key in list(st.session_state.keys()):

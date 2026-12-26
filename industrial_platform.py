@@ -34,7 +34,9 @@ from industrial_experience import (
 from shoir_enterprise_services import record_workspace_artifact
 from shoir_upgrade import align_imported_table
 from shoir_forecasting import engineering_forecast, infer_forecast_target, FORECAST_TARGETS
-from shoir_target_engines import IRR_SEARCH_PCT, analyze_engineering_economics, analyze_spc_individuals, balance_production_line
+from shoir_target_engines import IRR_SEARCH_PCT, analyze_engineering_economics, analyze_spc_individuals, balance_production_line, run_one_way_anova
+from research_quality import regression_analysis
+from research_statistics import split_groups
 from shoir_optimization import (
     solve_linear_program, solve_quadratic_program, solve_robust_linear_program,
     solve_stochastic_linear_program, pareto_weight_sweep,
@@ -475,17 +477,16 @@ def slotting_velocity_match(skus: pd.DataFrame, sku_col="SKU", velocity_col="Vel
     }
 
 def one_way_anova(df: pd.DataFrame, group_col: str, value_col: str) -> dict:
-    groups=[g[value_col].dropna().values for _,g in df.groupby(group_col)]
-    if len(groups)<2: raise ValueError("Need at least two groups.")
-    stat,p=stats.f_oneway(*groups); return {"F":float(stat),"p_value":float(p),"groups":len(groups)}
+    """One-way analysis of variance. Groups with fewer than two numbers are left out and named."""
+    groups,left_out=split_groups(df,group_col,value_col)
+    r=run_one_way_anova({name:values.tolist() for name,values in groups.items()})
+    return {"F":r["f_statistic"],"p_value":r["p_value"],"groups":r["group_count"],"values":r["observation_count"],"eta_squared":r["eta_squared"],"left_out":left_out}
 
 def regression_fit(df: pd.DataFrame, target: str, features: Sequence[str]) -> tuple[pd.DataFrame,dict]:
-    d=df.dropna(subset=[target]+list(features)).copy()
-    X=d[list(features)].apply(pd.to_numeric,errors="coerce"); y=pd.to_numeric(d[target],errors="coerce")
-    mask=X.notna().all(axis=1)&y.notna(); X=X.loc[mask]; y=y.loc[mask]
-    if len(X)<3: raise ValueError("Need at least three complete observations.")
-    model=LinearRegression().fit(X,y); pred=model.predict(X); metrics={"R2":float(r2_score(y,pred)),"MAE":float(mean_absolute_error(y,pred)),"RMSE":float(math.sqrt(mean_squared_error(y,pred)))}
-    coef=pd.DataFrame({"Feature":list(features),"Coefficient":model.coef_}); metrics["Intercept"]=float(model.intercept_); return coef,metrics
+    """Least squares through the shared calculation. Rows without a number in every chosen column are left out."""
+    coef,m,_=regression_analysis(df,target,features)
+    slopes=coef[coef["Feature"]!="Intercept"].reset_index(drop=True)
+    return slopes,{"R2":m["R2"],"MAE":m["MAE"],"RMSE":m["RMSE"],"Intercept":float(coef["Coefficient"].iloc[0]),"rows":m["n"],"rows left out":m["rows_left_out"]}
 
 def fmea_score(df: pd.DataFrame, severity="Severity", occurrence="Occurrence", detection="Detection") -> pd.DataFrame:
     """Risk priority number for each failure mode. Every score is a whole number from 1 to 10."""
@@ -1613,9 +1614,13 @@ def render_module(module: str, tier: str, username: str):
                     st.json(msa_result)
         with tabs[2]:
             anova=st.data_editor(st.session_state.setdefault("anova_df",pd.DataFrame({"Group":["A","A","B","B","C","C"],"Value":[1.0,1.1,1.8,1.7,2.2,2.1],"X1":[1,2,3,4,5,6]})),num_rows="dynamic",use_container_width=True,key="anova_editor")
-            if st.button("🧪 Run ANOVA",use_container_width=True,key="anova_run"): st.json(one_way_anova(anova,"Group","Value"))
+            if st.button("🧪 Run ANOVA",use_container_width=True,key="anova_run"): _run_result("anova_result","ANOVA was not calculated.",lambda: one_way_anova(anova,"Group","Value"),anova)
+            if _is_current("anova_result",anova):
+                anova_result=st.session_state["anova_result"]; st.json(anova_result)
+                if anova_result["left_out"]: st.warning(f"Left out, because a group needs two or more numbers: {', '.join(anova_result['left_out'])}.")
             target=st.selectbox("Regression target",list(anova.columns),key="quality_reg_target"); feats=st.multiselect("Regression features",[c for c in anova.columns if c!=target],key="quality_reg_feats")
-            if feats and st.button("📐 Fit Regression",use_container_width=True,key="reg_run"): coef,met=regression_fit(anova,target,feats); st.dataframe(coef); st.json(met)
+            if feats and st.button("📐 Fit Regression",use_container_width=True,key="reg_run"): _run_result("reg_result","Regression was not calculated.",lambda: regression_fit(anova,target,feats),anova,target,feats)
+            if _is_current("reg_result",anova,target,feats): st.dataframe(st.session_state["reg_result"][0]); st.json(st.session_state["reg_result"][1])
         with tabs[3]:
             fmea=st.data_editor(st.session_state.setdefault("fmea_df",pd.DataFrame({"Failure Mode":["Bearing wear","Loose fastener"],"Severity":[8,6],"Occurrence":[5,4],"Detection":[3,5]})),num_rows="dynamic",use_container_width=True,key="fmea_editor")
             if st.button("⚠️ Calculate RPN",use_container_width=True,key="fmea_run"): _run_result("fmea_result","RPN was not calculated.",lambda: fmea_score(fmea),fmea)
