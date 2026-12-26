@@ -477,7 +477,7 @@ def run_shoir_script(
 def extract_formula_dependencies(formula: str, sheet: str) -> list[dict[str, str]]:
     raw = str(formula or "").strip()
     dependencies: list[dict[str, str]] = []
-    for match in re.finditer(r"'([^']+)'!\$?([A-Za-z]{1,3})\$?(\d+)|([A-Za-z_][A-Za-z0-9_]*)!\$?([A-Za-z]{1,3})\$?(\d+)|(?<![A-Za-z0-9_])\$?([A-Za-z]{1,3})\$?(\d+)", raw):
+    for match in re.finditer(r"'([^']+)'!\$?([A-Za-z]{1,3})\$?(\d+)|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)!\$?([A-Za-z]{1,3})\$?(\d+)|(?<![A-Za-z0-9_])\$?([A-Za-z]{1,3})\$?(\d+)", raw):
         target_sheet = match.group(1) or match.group(4) or sheet
         column = match.group(2) or match.group(5) or match.group(7)
         row = match.group(3) or match.group(6) or match.group(8)

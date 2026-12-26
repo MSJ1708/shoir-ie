@@ -446,7 +446,11 @@ def clean_dataset(df: pd.DataFrame, remove_repeats: bool=False) -> tuple[pd.Data
         if i in codes or pd.api.types.is_numeric_dtype(bare[i]): continue
         entries=[v.strip() for v in bare[i] if isinstance(v,str) and v.strip()]
         drop=r"[$€£﷼]|SAR|USD|EUR|GBP|AED"+("|%" if entries and all(v.endswith("%") for v in entries) else "")  # Among plain numbers, 45% could be 45 or 0.45.
-        bare[i]=bare[i].map(lambda v,drop=drop: re.sub(r"^\(\s*(.*?)\s*\)$",r"-\1",re.sub(r"\s+"," ",re.sub(drop,"",v)).strip()) if isinstance(v,str) else v)
+        def plain(v,drop=drop):
+            if not isinstance(v,str): return v
+            v=" ".join(re.sub(drop,"",v).split())
+            return "-"+v[1:-1].strip() if v.startswith("(") and v.endswith(")") else v
+        bare[i]=bare[i].map(plain)
     bare.columns=out.columns
     styles=comma_styles(bare,codes)
     for position,col in enumerate(list(out.columns)):

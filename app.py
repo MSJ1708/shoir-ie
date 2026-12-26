@@ -683,7 +683,7 @@ def is_valid_username(username):
     place the name is later displayed."""
     return bool(username) and bool(_USERNAME_RE.match(username.strip()))
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_EMAIL_RE = re.compile(r"^(?=.{3,254}$)[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 def is_valid_email(email):
     return bool(email) and bool(_EMAIL_RE.match(email.strip()))
@@ -1729,7 +1729,7 @@ if not st.session_state.get("current_user"):
         reg_tier = st.selectbox("Choose Subscription Tier", list(PLAN_LABELS.values()))
         st.caption(f"The Research Pack is an add-on to any plan (+${RESEARCH_PACK_PRICE}). Once your account is active, add it under Subscription & Renewal.")
         reg_name = st.text_input("Name / Username", key="reg_name")
-        reg_email = st.text_input("Email Address", placeholder="name@company.com", key="reg_email")
+        reg_email = st.text_input("Email Address", placeholder="name@company.com", key="reg_email", max_chars=254)
         reg_pass = st.text_input("Password", type="password", key="reg_pass")
         reg_ticket_code = st.text_input("Activation / Ticket Code (If you already have one)", placeholder="Enter ticket code here", key="reg_ticket")
         reg_referral_code = st.text_input("Referral code (optional)", placeholder="Enter a referral code if someone invited you", key="reg_referral_code")
@@ -4389,8 +4389,9 @@ elif selected_module == "Literature & Citation Matrix":
         
         bib_parts, bib_incomplete = [], 0
         for idx, row in df_export.fillna("").iterrows():
-            bib_match = re.fullmatch(r"\s*(.*?)\s*\((\d{4})\)\s*", str(row.get("Authors (Year)", "")))
-            bib_authors, bib_year = bib_match.groups() if bib_match else ("", "")
+            bib_text = str(row.get("Authors (Year)", "")).strip()
+            bib_match = re.search(r"\((\d{4})\)$", bib_text)
+            bib_authors, bib_year = (bib_text[:bib_match.start()].strip(), bib_match[1]) if bib_match else ("", "")
             bib_incomplete += not (bib_authors and str(row.get("Title", "")).strip())
             bib_parts.append(calc.bibtex_entry(str(row.get("Paper ID", "")) or f"paper_{idx + 1}", {"author": bib_authors, "title": row.get("Title", ""), "year": bib_year, "doi": row.get("DOI", "")}))
         bib_content = "\n".join(bib_parts)
@@ -5285,8 +5286,13 @@ if selected_module == "AGV Fleet Dispatcher":
         st.session_state.restricted_nodes = [{"x": 4, "y": 4}, {"x": 4, "y": 5}]
 
     # The Digital Twin page keeps the same fleet under "agv_id" and may lack the fields used here.
+    from industrial_platform import _known_number
     for unit in st.session_state.agv_fleet:
         unit.setdefault("id", unit.get("agv_id", "AMR"))
+        for field in ("x", "y", "battery", "dist_traveled"):
+            if field in unit:
+                number = _known_number(unit[field])
+                unit[field] = int(number) if number is not None and number.is_integer() else number
         for field, default in (("x", None), ("y", None), ("status", "IDLE"), ("battery", None), ("payload", "None"), ("destination", ""), ("dist_traveled", 0.0)):
             if unit.get(field) is None or unit[field] != unit[field]:
                 unit[field] = default
@@ -7551,8 +7557,10 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                 agv_name = st.text_input("AGV Identifier", value="AGV-03")
                 agv_task = st.text_input("Current Mission", value="Staging Raw Materials")
                 agv_batt = st.slider("Battery Level (%)", 10.0, 100.0, 95.0, 5.0)
+                agv_x = st.slider("X Position (%)", 5, 90, 50, key="agv_new_x")
+                agv_y = st.slider("Y Position (%)", 5, 90, 45, key="agv_new_y")
                 if st.form_submit_button("📥 Dispatch AGV", use_container_width=True):
-                    st.session_state.agv_fleet.append({"agv_id": agv_name, "task": agv_task, "battery": float(agv_batt), "status": "Active", "x": None, "y": None})
+                    st.session_state.agv_fleet.append({"agv_id": agv_name, "task": agv_task, "battery": float(agv_batt), "status": "Active", "x": agv_x, "y": agv_y})
                     st.session_state.event_logs.insert(0, {"timestamp": datetime.datetime.now().strftime("%H:%M:%S"), "category": "AGV Fleet", "message": f"Dispatched {agv_name} for mission: {agv_task}."})
                     st.rerun()
 

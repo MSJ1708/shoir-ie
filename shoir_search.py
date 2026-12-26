@@ -298,7 +298,7 @@ def _stem(word: str) -> str:
     The same rules are applied to the catalogue and to the query, so a stem does not have to be a real word.
     """
     word = _MISSPELLINGS.get(word, word)
-    if len(word) < 4 or not word.isalpha() or not word.isascii() or word == "mape":  # not a form of "map"
+    if not 4 <= len(word) <= 40 or not word.isalpha() or not word.isascii() or word == "mape":  # not a form of "map"
         return word
     if len(word) > 4 and word.endswith("ies"):
         word = word[:-3] + "y"

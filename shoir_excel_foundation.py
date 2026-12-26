@@ -116,7 +116,7 @@ def classify_field(field: str, series: pd.Series) -> dict[str, Any]:
     is_measure = is_numeric or bool(set(re.findall(r"[a-z]+", str(field).casefold())) & MEASURE_HINTS)
     role = "Key" if is_key else "Time" if is_time else "Measure" if is_measure else "Dimension"
     unit = ""
-    match = re.search(r"[\(\[]\s*([^\)\]]+)\s*[\)\]]", str(field))
+    match = re.search(r"[\(\[]([^\)\]]+)[\)\]]", str(field)[:500])
     if match:
         unit = match.group(1).strip()
     confidence = max(entity_score, 0.9 if is_key and n.endswith("id") else 0.72 if is_measure else 0.60)

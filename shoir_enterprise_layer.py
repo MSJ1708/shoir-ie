@@ -1068,6 +1068,8 @@ def _kept_address(value: str) -> str:
         return start + user + host + path + ("?" + "&".join(settings) if settings else "")
     if "://" in value:
         return ADDRESS_NOT_KEPT
+    if "=" in value and len(value) > 4000:
+        return ADDRESS_NOT_KEPT
     if "=" in value:  # A list of settings, such as "host=db user=u password=p" or "Server=db;Pwd=p".
         if value.count('"') % 2:
             return ADDRESS_NOT_KEPT
@@ -2716,7 +2718,7 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
     for position, column in enumerate(df.columns):
         name = str(column)
         lname = name.lower()
-        unit_match = re.search(r"(?:^|[ _])(?:unit|units)\s*[:=]\s*([^,]+)$|\(([^()]+)\)$", name)
+        unit_match = re.search(r"(?:^|[ _])(?:unit|units)\s*[:=]\s*([^,]+)$|\(([^()]+)\)$", name[-200:])
         if unit_match:
             units[name] = str(unit_match.group(1) or unit_match.group(2) or "").strip()
         series = df.iloc[:, position]

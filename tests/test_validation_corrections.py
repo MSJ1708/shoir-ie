@@ -308,6 +308,28 @@ def test_a_vehicle_without_a_place_or_battery_gets_none(open_app):  # noqa: F811
     assert [(u["x"], u["y"], u["battery"]) for u in at.session_state["agv_fleet"]] == [(None, None, None)] * 2
 
 
+def test_a_new_vehicle_gets_the_place_that_was_chosen(open_app):  # noqa: F811
+    at = open_app("Digital Twin & Discrete-Event Simulation")
+    at.slider(key="agv_new_x").set_value(20)
+    at.slider(key="agv_new_y").set_value(70)
+    next(b for b in at.button if "Dispatch AGV" in b.label).click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    added = at.session_state["agv_fleet"][-1]
+    assert (added["agv_id"], added["x"], added["y"]) == ("AGV-03", 20, 70)
+    assert "AGV-03" in next(m.value for m in at.markdown if "<svg" in m.value)
+
+
+def test_a_place_stored_as_text_does_not_stop_a_simulation_step(open_app):  # noqa: F811
+    at = open_app("AGV Fleet Dispatcher")
+    at.session_state["agv_fleet"] = [{"agv_id": "V1", "status": "NAVIGATING", "x": "3", "y": "4", "battery": "80", "dist_traveled": "2.5", "destination": "S1"},
+                                     {"agv_id": "V2", "status": "IDLE", "x": "left", "y": 4, "battery": 50}]
+    at.run()
+    next(b for b in at.button if "Step Simulation Tick" in b.label).click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    first, second = at.session_state["agv_fleet"]
+    assert all(isinstance(first[name], (int, float)) for name in ("x", "y", "battery", "dist_traveled")) and second["x"] is None
+
+
 def test_mrp_goes_through_every_level_of_the_bill_of_materials():
     demand = pd.DataFrame({"Product": ["P"], "DemandQty": [10]})
     bom = pd.DataFrame({"Parent": ["P", "C1"], "Component": ["C1", "R"], "QtyPer": [2, 4]})

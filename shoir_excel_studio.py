@@ -810,7 +810,7 @@ def _normalise_accounting_numbers(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
             if not isinstance(value, str):
                 return value
             text = _normalise_text(value).strip()
-            m = re.fullmatch(r"[$€£]?\s*\(\s*[$€£]?\s*(\d[\d,.]*)\s*\)", text)
+            m = re.fullmatch(r"[$€£]?\s*\(\s*(?:[$€£]\s*)?(\d[\d,.]*)\s*\)", text)
             if not m:
                 return value
             changed += 1
@@ -2288,7 +2288,7 @@ def _written_out(series: pd.Series) -> list[str]:
 
 def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
     rules = [
-        ("Email address", re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")),
+        ("Email address", re.compile(r"^(?=.{3,254}$)[^\s@]+@[^\s@]+\.[^\s@]+$")),
         ("Phone-like value", re.compile(r"^(?!\d{4}-\d\d?-\d\d?(?:\s|$)|\d+\.\d+$)\+?[0-9][0-9\s().-]{7,}$")),
         ("Government-ID-like", re.compile(r"^\d{9,12}$")),
     ]
@@ -3130,7 +3130,7 @@ def _excel_formula_dependencies(formula_inventory: list[dict[str, Any]]) -> list
         if not formula:
             continue
         external = "[" in formula or "]" in formula or re.search(r"https?://", formula, flags=re.I)
-        refs = re.findall(r"(?:(?:'([^']+)'|([A-Za-z_][A-Za-z0-9_ ]*))!)?\$?([A-Za-z]{1,3})\$?\d+", formula)
+        refs = re.findall(r"(?:(?:'([^']+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))!)?\$?([A-Za-z]{1,3})\$?\d+", formula)
         for sheet_a, sheet_b, cell in refs:
             source_sheet = sheet_a or sheet_b or item.get("Sheet", "")
             rows.append({

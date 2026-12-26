@@ -204,8 +204,12 @@ def numbers_in(values: pd.Series) -> pd.Series:
 
 def _written_unit(name: Any) -> tuple[str, str]:
     """The column name without its bracket, and the text in the bracket."""
-    found = re.search(r"[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$", str(name))
-    return (str(name)[:found.start()], found.group(1)) if found else (str(name), "")
+    text = str(name)
+    start = max(text.rfind("("), text.rfind("["))
+    inside = text[start + 1:].rstrip()
+    if start >= 0 and inside[-1:] in {")", "]"} and not {")", "]"} & set(inside[:-1]) and inside[:-1].strip():
+        return text[:start], inside[:-1].strip()
+    return text, ""
 
 
 def match_column(name: Any, pack: str = "") -> Match:

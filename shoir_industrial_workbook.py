@@ -1367,8 +1367,9 @@ def instant_runtime_profile(df:pd.DataFrame)->dict[str,Any]:
             "execution_note":"Use vectorized pandas operations and query pipelines for large tables; keep cell-level formula editing for interactive workbooks."}
 
 def _copilot_edit(prompt:str,workbook:dict[str,pd.DataFrame],sheet:str)->tuple[dict[str,pd.DataFrame],str]:
-    text=str(prompt or "").strip()
+    text=re.sub(r"\s{3,}","  ",str(prompt or "")[:1001]).strip()  # Long gaps would keep the patterns below busy for minutes.
     if not text: raise ValueError("Describe the workbook edit.")
+    if len(str(prompt))>1000: raise ValueError("Describe the edit in at most 1,000 characters.")
     df=workbook[sheet].copy(deep=True)
     patterns=[
         (r"rename\s+(?:column\s+)?['\"]?([^'\"]+?)['\"]?\s+(?:to|as)\s+['\"]?([^'\"]+)['\"]?$","rename"),

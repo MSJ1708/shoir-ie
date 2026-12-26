@@ -167,7 +167,7 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
         low = name.lower()
         if any(token in low for token in ("id", "code", "sku", "asset", "order", "serial", "part")):
             id_like_columns.append(name)
-        match = re.search(r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$", name)
+        match = re.search(r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$", name[-200:])
         if match:
             unit_hints.append({"Column": name, "Unit": next(x for x in match.groups() if x)})
 

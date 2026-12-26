@@ -240,7 +240,7 @@ def dependency_graph(
             fid = f"formula:{sheet}!{str(cell).upper()}"
             node(fid, f"{sheet}!{str(cell).upper()}", "Formula", str(expr))
             edge(sid, fid, "defines")
-            for target in re.findall(r"(?:(?:'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))!)?\$?([A-Za-z]{1,3})\$?\d+", str(expr)):
+            for target in re.findall(r"(?:(?:'([^']+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))!)?\$?([A-Za-z]{1,3})\$?\d+", str(expr)):
                 target_sheet = target[0] or target[1] or sheet
                 ref = target[2]
                 rid = f"cell:{target_sheet}!{ref.upper()}"

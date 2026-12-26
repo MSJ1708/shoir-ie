@@ -1186,7 +1186,7 @@ def render_reporting_extension(module: str, tables: Sequence[tuple[str, pd.DataF
 # Data Intelligence
 # ---------------------------------------------------------------------------
 
-_UNIT_RE = re.compile(r"(?:\(|\[)?\s*(kg|g|mg|lb|ton|t|m|km|cm|mm|l|ml|m3|m²|m2|s|sec|min|hr|h|day|days|%)\s*(?:\)|\])?$", re.I)
+_UNIT_RE = re.compile(r"(kg|g|mg|lb|ton|t|m|km|cm|mm|l|ml|m3|m²|m2|s|sec|min|hr|h|day|days|%)\s*(?:\)|\])?$", re.I)
 
 
 def infer_data_intelligence(df: pd.DataFrame, previous: pd.DataFrame | None = None) -> pd.DataFrame:

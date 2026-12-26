@@ -143,7 +143,7 @@ def data_intelligence_profile(df: pd.DataFrame, reference: pd.DataFrame | None =
             id_like.append(name)
         if any(tok in low for tok in ("date", "time", "timestamp")) or pd.api.types.is_datetime64_any_dtype(df[col]):
             date_like.append(name)
-        unit = re.search(r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$", name)
+        unit = re.search(r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$", name[-200:])
         if unit:
             unit_hints.append({"Column": name, "Unit": next(x for x in unit.groups() if x)})
     outliers, unknown_series = fenced_outliers(df)
