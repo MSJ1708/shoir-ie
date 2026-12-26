@@ -4602,12 +4602,20 @@ if selected_module == "Statistical Hypothesis Testing":
         read_research_upload,
         groupable_columns,
         groups_from_column,
+        chi_square_independence,
+        finite_numbers,
+        levene_test,
+        one_sample_t_test,
         paired_from_long,
+        paired_t_test,
+        rank_test,
+        rows_not_used,
         split_groups,
         cohens_d,
         tukey_hsd_table,
         holm_adjust,
     )
+    from shoir_target_engines import run_welch_t_test
 
     st.title("📊 Research-Grade Statistical Hypothesis Testing Suite")
     st.caption(
@@ -5009,41 +5017,45 @@ if selected_module == "Statistical Hypothesis Testing":
             effect_value = np.nan
             detail_rows = []
             groups_left_out = []
+            unused = 0
             posthoc_df = pd.DataFrame()
 
             try:
                 if test_type == "One-Sample t-Test":
-                    x = pd.to_numeric(df[cfg["target_col"]], errors="coerce").dropna()
-                    res = stats.ttest_1samp(x, cfg["pop_mean"], alternative=alternative)
-                    stat_value, p_value, df_value = float(res.statistic), float(res.pvalue), len(x) - 1
-                    effect_label = "Cohen's d vs μ₀"
-                    effect_value = float((x.mean() - cfg["pop_mean"]) / x.std(ddof=1)) if len(x) > 1 and x.std(ddof=1) > 0 else np.nan
+                    res = one_sample_t_test(finite_numbers(df[cfg["target_col"]]), cfg["pop_mean"], alternative)
+                    stat_value, p_value, df_value = res["statistic"], res["p_value"], res["df"]
+                    effect_label, effect_value = "Cohen's d vs μ₀", res["effect"]
+                    unused = rows_not_used(df, [cfg["target_col"]])
 
                 elif test_type in ["Independent Two-Sample t-Test", "Mann-Whitney U Test"]:
                     if cfg["mode"] == "group":
+                        if cfg["group_1"] == cfg["group_2"]:
+                            raise ValueError("Choose two different groups.")
                         gser = groups_from_column(df, cfg["group_col"])
-                        x = pd.to_numeric(df.loc[gser == cfg["group_1"], cfg["target_col"]], errors="coerce").dropna()
-                        y = pd.to_numeric(df.loc[gser == cfg["group_2"], cfg["target_col"]], errors="coerce").dropna()
+                        x = finite_numbers(df.loc[(gser == cfg["group_1"]).fillna(False), cfg["target_col"]])
+                        y = finite_numbers(df.loc[(gser == cfg["group_2"]).fillna(False), cfg["target_col"]])
+                        unused = rows_not_used(df, [cfg["target_col"]], [cfg["group_col"]])
                         label_x, label_y = cfg["group_1"], cfg["group_2"]
                     else:
-                        x = pd.to_numeric(df[cfg["col_a"]], errors="coerce").dropna()
-                        y = pd.to_numeric(df[cfg["col_b"]], errors="coerce").dropna()
+                        if cfg["col_a"] == cfg["col_b"]:
+                            raise ValueError("Choose two different columns.")
+                        x, y = finite_numbers(df[cfg["col_a"]]), finite_numbers(df[cfg["col_b"]])
+                        unused = rows_not_used(df, [cfg["col_a"]]) + rows_not_used(df, [cfg["col_b"]])
                         label_x, label_y = cfg["col_a"], cfg["col_b"]
 
                     if len(x) < 2 or len(y) < 2:
                         raise ValueError("Each comparison group needs at least two valid observations.")
 
                     if test_type == "Independent Two-Sample t-Test":
-                        res = stats.ttest_ind(x, y, equal_var=False, alternative=alternative)
-                        stat_value, p_value = float(res.statistic), float(res.pvalue)
-                        df_value = float(res.df)
+                        res = run_welch_t_test(x.tolist(), y.tolist(), alternative=alternative)
+                        stat_value, p_value, df_value = res["t_statistic"], res["p_value"], res["degrees_of_freedom"]
                         effect_label, effect_value = "Cohen's d", cohens_d(x, y)
                     else:
-                        res = stats.mannwhitneyu(x, y, alternative=alternative)
-                        stat_value, p_value = float(res.statistic), float(res.pvalue)
+                        res = rank_test([x, y], alternative)
+                        stat_value, p_value = res["statistic"], res["p_value"]
                         df_value = np.nan
                         effect_label = "Rank-biserial effect"
-                        effect_value = calc.rank_biserial(float(res.statistic), len(x), len(y))
+                        effect_value = calc.rank_biserial(stat_value, len(x), len(y))
 
                     detail_rows = [
                         {"Group": label_x, "N": len(x), "Mean": float(x.mean()), "SD": float(x.std(ddof=1))},
@@ -5052,15 +5064,21 @@ if selected_module == "Statistical Hypothesis Testing":
 
                 elif test_type == "Paired t-Test":
                     if cfg["mode"] == "columns":
+                        if cfg["col_a"] == cfg["col_b"]:
+                            raise ValueError("Choose two different columns.")
                         aligned = pd.concat(
                             [pd.to_numeric(df[cfg["col_a"]], errors="coerce"),
                              pd.to_numeric(df[cfg["col_b"]], errors="coerce")],
                             axis=1,
-                        ).dropna()
+                        ).replace([np.inf, -np.inf], np.nan).dropna()
+                        unused = rows_not_used(df, [cfg["col_a"], cfg["col_b"]])
                         label_x, label_y = cfg["col_a"], cfg["col_b"]
                         x = aligned.iloc[:, 0].to_numpy(dtype=float)
                         y = aligned.iloc[:, 1].to_numpy(dtype=float)
                     else:
+                        if cfg["condition_1"] == cfg["condition_2"]:
+                            raise ValueError("Choose two different conditions.")
+                        unused = rows_not_used(df, [cfg["target_col"]], [cfg["pair_col"], cfg["condition_col"]])
                         pivot = paired_from_long(
                             df,
                             cfg["target_col"],
@@ -5075,20 +5093,10 @@ if selected_module == "Statistical Hypothesis Testing":
                         y = pivot.iloc[:, 1].to_numpy(dtype=float)
                         label_x, label_y = cfg["condition_1"], cfg["condition_2"]
 
-                    if len(x) < 2:
-                        raise ValueError("At least two matched observations are required.")
-                    diff = x - y
-                    diff_sd = float(np.std(diff, ddof=1))
-                    mean_diff = float(np.mean(diff))
-                    if diff_sd == 0:
-                        if np.isclose(mean_diff, 0.0):
-                            raise ValueError("The paired differences are all exactly zero. The t-statistic is not estimable because the paired-difference variance is zero.")
-                        raise ValueError("The paired differences have zero variance, so the t-statistic is not estimable.")
-
-                    res = stats.ttest_rel(x, y, alternative=alternative)
-                    stat_value, p_value, df_value = float(res.statistic), float(res.pvalue), len(x) - 1
-                    effect_label = "Paired Cohen's d"
-                    effect_value = mean_diff / diff_sd
+                    res = paired_t_test(x, y, alternative)
+                    mean_diff = float(np.mean(x - y))
+                    stat_value, p_value, df_value = res["statistic"], res["p_value"], res["df"]
+                    effect_label, effect_value = "Paired Cohen's d", res["effect"]
                     detail_rows = [
                         {"Condition": label_x, "N matched": len(x), "Mean": float(x.mean()), "SD": float(np.std(x, ddof=1))},
                         {"Condition": label_y, "N matched": len(y), "Mean": float(y.mean()), "SD": float(np.std(y, ddof=1))},
@@ -5097,14 +5105,15 @@ if selected_module == "Statistical Hypothesis Testing":
 
                 elif test_type in ["One-Way ANOVA", "Kruskal-Wallis H-Test"]:
                     group_arrays, groups_left_out = split_groups(df, cfg["group_col"], cfg["val_col"])
+                    unused = rows_not_used(df, [cfg["val_col"]], [cfg["group_col"]])
                     arrays = list(group_arrays.values())
                     if test_type == "One-Way ANOVA":
                         res = run_one_way_anova({name: vals.tolist() for name, vals in group_arrays.items()})
                         stat_value, p_value, df_value = res["f_statistic"], res["p_value"], res["df_between"]
                         effect_label, effect_value = "Eta squared (η²)", res["eta_squared"]
                     else:
-                        res = stats.kruskal(*arrays)
-                        stat_value, p_value = float(res.statistic), float(res.pvalue)
+                        res = rank_test(arrays, kruskal=True)
+                        stat_value, p_value = res["statistic"], res["p_value"]
                         df_value = len(arrays) - 1
 
                     detail_rows = [
@@ -5116,16 +5125,17 @@ if selected_module == "Statistical Hypothesis Testing":
 
                 elif test_type == "Chi-Square Test of Independence":
                     refuse_large_pivot(df, [cfg["cat_1"], cfg["cat_2"]], 1)
-                    table = pd.crosstab(df[cfg["cat_1"]], df[cfg["cat_2"]])
-                    res = stats.chi2_contingency(table)
-                    stat_value, p_value, df_value = float(res[0]), float(res[1]), float(res[2])
+                    res = chi_square_independence(df, cfg["cat_1"], cfg["cat_2"])
+                    stat_value, p_value, df_value = res["statistic"], res["p_value"], float(res["df"])
+                    unused = rows_not_used(df, [], [cfg["cat_1"], cfg["cat_2"]])
+                    if res["low_expected"]:
+                        st.warning(f"{res['low_expected']} of {res['cells']} cells have an expected count below 5. The p-value is only approximate.")
 
                 else:
                     group_arrays, groups_left_out = split_groups(df, cfg["levene_group"], cfg["levene_val"])
-                    arrays = list(group_arrays.values())
-                    res = stats.levene(*arrays, center="median")
-                    stat_value, p_value = float(res.statistic), float(res.pvalue)
-                    df_value = len(arrays) - 1
+                    unused = rows_not_used(df, [cfg["levene_val"]], [cfg["levene_group"]])
+                    res = levene_test(list(group_arrays.values()))
+                    stat_value, p_value, df_value = res["statistic"], res["p_value"], res["df"]
 
                 if not (np.isfinite(stat_value) and np.isfinite(p_value)):
                     raise ValueError("The test cannot be calculated from these values. They may all be the same.")
@@ -5139,7 +5149,7 @@ if selected_module == "Statistical Hypothesis Testing":
                 summary = pd.DataFrame([{
                     "Test Performed": test_type,
                     "Significance Level (α)": alpha,
-                    "Alternative Hypothesis": alternative,
+                    "Alternative Hypothesis": alternative if test_type in {"One-Sample t-Test", "Independent Two-Sample t-Test", "Mann-Whitney U Test", "Paired t-Test"} else "not used by this test",
                     "Test Statistic": round(stat_value, 6) if not np.isnan(stat_value) else np.nan,
                     "P-Value": round(p_value, 8) if not np.isnan(p_value) else np.nan,
                     "Degrees of Freedom": df_value,
@@ -5147,10 +5157,13 @@ if selected_module == "Statistical Hypothesis Testing":
                     "Effect Metric": effect_label,
                     "Final Conclusion": decision,
                     "Groups Left Out": ", ".join(groups_left_out),
+                    "Rows Not Used": unused,
                     "Source Dataset": source_name,
                 }])
 
-                st.success(f"**Result:** {decision} | p = {p_value:.8f}")
+                st.success(f"**Result:** {decision} | " + (f"p = {p_value:.8f}" if p_value >= 1e-8 else "p is below 0.00000001"))
+                if unused:
+                    st.warning(f"{unused} row(s) without a usable number or name in the chosen columns were not used.")
                 if groups_left_out:
                     st.warning(f"Left out, because a group needs two or more numbers: {', '.join(groups_left_out)}.")
                 m1, m2, m3, m4 = st.columns(4)
@@ -5216,6 +5229,7 @@ if selected_module == "Statistical Hypothesis Testing":
                         "Raw p-value": r["p_value"],
                         "Eta squared": r["eta_squared"],
                         "Groups left out": ", ".join(few),
+                        "Rows not used": rows_not_used(df, [scan_outcome], [factor]),
                     })
                 if scan_rows:
                     scan_df = pd.DataFrame(scan_rows)

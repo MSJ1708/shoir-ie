@@ -156,8 +156,8 @@ def solve_transport_allocation(
     suppliers, demands = _filled_rows(suppliers), _filled_rows(demands)
     s = _clean_table(suppliers, supplier_required)
     d = _clean_table(demands, demand_required)
-    # A blank cost, risk or carbon value must not make a supplier look best: rank it as the worst one known.
-    unknown = {field: _reading(suppliers, field).isna().to_numpy() for field in ("Unit Cost", "Risk %", "Carbon kg/unit")}
+    # A blank cost, lead time, risk or carbon value must not make a supplier look best: rank it as the worst one known.
+    unknown = {field: _reading(suppliers, field).isna().to_numpy() for field in ("Unit Cost", "Lead Days", "Risk %", "Carbon kg/unit")}
     for field, missing in unknown.items():
         if missing.any() and not missing.all():
             s.loc[missing, field] = s.loc[~missing, field].max()

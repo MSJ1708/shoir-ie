@@ -9,7 +9,17 @@ from __future__ import annotations
 from collections.abc import Collection
 from numbers import Number
 
+import numpy as np
 import pandas as pd
+
+
+def negligible(spread: float, values: object) -> bool:
+    """A spread that is only rounding error for numbers of this size. A fixed limit would depend on the unit.
+
+    A single value is exact to about 1e-16 of its size; sums and differences of a few values stay below 1e-14.
+    """
+    return bool(spread <= 1e-14 * float(np.max(np.abs(np.asarray(values, dtype=float)), initial=0.0)))
+
 
 _SIGN = r"[-+]?\s*"
 _GROUPED = _SIGN + r"(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3})(?:\.\d+)?"  # 1,250,000.5 and 12,50,000

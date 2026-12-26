@@ -215,6 +215,123 @@ def test_the_statistics_screen_says_what_was_not_calculated(signed_in, rows, sai
     assert ("Fail to reject" in words(at)) == ("could" not in said)
 
 
+def test_repeated_decimals_give_no_conclusion():
+    """0.1 is not exact in a computer: the mean of equal values differs from them in the last digit."""
+    with pytest.raises(ValueError, match="same"):
+        research.one_sample_t_test([0.1] * 6, 0.2)
+    with pytest.raises(ValueError, match="zero variance"):
+        research.paired_t_test([0.3, 0.7, 1.1], [0.2, 0.6, 1.0])
+    with pytest.raises(ValueError, match="exactly zero"):
+        research.paired_t_test([0.1 + 0.2] * 4, [0.3] * 4)
+    with pytest.raises(ValueError, match="same"):
+        research.rank_test([[0.1 + 0.2] * 5, [0.3] * 5])
+    with pytest.raises(ValueError, match="two values in a group"):
+        research.levene_test([[1.1, 2.3], [3.3, 5.9], [4.1, 4.2]])
+    with pytest.raises(ValueError):
+        engines.run_welch_t_test([0.1] * 3, [0.3] * 3)
+    design = pd.DataFrame({"A": [0, 0, 0, 1, 1, 1], "Y": [0.7, 0.7, 0.7, 0.9, 0.9, 0.9]})
+    effects, _ = experiment.factorial_effects(design, "Y", ["A"], bootstrap=0)
+    assert effects["Effect"].iloc[0] == pytest.approx(0.2) and effects["p-value"].isna().all() and not effects["Significant @ alpha"].any()
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("alternative", ["two-sided", "less", "greater"])
+def test_the_tests_of_the_statistics_screen_agree_with_the_density_of_t(seed, alternative):
+    rng = np.random.default_rng(seed)
+    x, y = rng.normal(5, 1, 7), rng.normal(5.4, 2, 7)
+
+    def share(statistic, freedom):
+        scale = math.exp(special.gammaln((freedom + 1) / 2) - special.gammaln(freedom / 2)) / math.sqrt(freedom * math.pi)
+        below = 0.5 + integrate.quad(lambda t: scale * (1 + t * t / freedom) ** (-(freedom + 1) / 2), 0, statistic)[0]
+        return {"two-sided": 2 * min(below, 1 - below), "less": below, "greater": 1 - below}[alternative]
+
+    def spread(values):
+        middle = math.fsum(values) / len(values)
+        return middle, math.fsum((value - middle) ** 2 for value in values) / (len(values) - 1)
+
+    middle, variance = spread(x)
+    found = research.one_sample_t_test(x, 5.2, alternative)
+    assert found["statistic"] == pytest.approx((middle - 5.2) / math.sqrt(variance / 7)) and found["p_value"] == pytest.approx(share(found["statistic"], 6), abs=1e-8)
+    middle, variance = spread([one - two for one, two in zip(x, y)])
+    found = research.paired_t_test(x, y, alternative)
+    assert found["statistic"] == pytest.approx(middle / math.sqrt(variance / 7)) and found["p_value"] == pytest.approx(share(found["statistic"], 6), abs=1e-8)
+    found = engines.run_welch_t_test(x.tolist(), y.tolist(), alternative=alternative)
+    assert found["p_value"] == pytest.approx(share(found["t_statistic"], found["degrees_of_freedom"]), abs=1e-8)
+    distances = {name: [abs(value - sorted(values)[3]) for value in values] for name, values in {"x": x.tolist(), "y": y.tolist()}.items()}
+    anova = engines.run_one_way_anova(distances)
+    found = research.levene_test([x, y])
+    assert (found["statistic"], found["p_value"]) == (pytest.approx(anova["f_statistic"]), pytest.approx(anova["p_value"]))
+
+
+def test_small_spread_on_large_numbers_is_real():
+    result = engines.run_one_way_anova({"a": [1e12, 1e12 + 1, 1e12 + 2], "b": [1e12 + 5, 1e12 + 6, 1e12 + 7]})
+    assert result["f_statistic"] == pytest.approx(37.5)
+
+
+def test_one_absurd_reading_does_not_hide_the_others():
+    readings = 50 + np.random.default_rng(1).normal(0, 1, 30)
+    readings[5], readings[9] = 90, 1e20
+    rows = [{"timestamp": f"2026-01-{day + 1:02d}", "value": value} for day, value in enumerate(readings)]
+    found = engines.detect_equipment_anomalies(rows)
+    assert {90, 1e20} <= set(found["anomaly_table"]["Value"])
+    assert "median absolute deviation" in found["method"] and found["anomaly_count"] < 6
+
+
+def test_blanks_around_a_name_make_no_new_group():
+    frame = pd.DataFrame({"Shift": ["A"] * 6 + ["A "] * 6 + ["B"] * 12, "Result": ["ok"] * 6 + ["bad"] * 6 + ["ok", "bad"] * 6})
+    found = research.chi_square_independence(frame, "Shift", "Result")
+    assert (found["df"], found["n"], found["p_value"]) == (1, 24, pytest.approx(1))
+    with pytest.raises(ValueError, match="two different names"):
+        research.chi_square_independence(frame.assign(Shift="A"), "Shift", "Result")
+
+
+def test_rows_that_are_not_used_are_counted():
+    frame = pd.DataFrame({"G": ["a", "a", "b", "b", None, " ", "a", None], "V": [1, 2, 3, 5, 90, 95, "1,5", None]})
+    assert research.rows_not_used(frame, ["V"], ["G"]) == 3
+    assert quality.hypothesis_test(frame, "One-way ANOVA", 0.05, "V", "G")["rows_not_used"] == 3
+    assert platform.one_way_anova(frame, "G", "V")["rows_not_used"] == 3
+
+
+@pytest.mark.parametrize(("settings", "degree", "left_out", "kept"), [
+    ([0, 1], 2, ["A^2"], ["A"]), ([-1, 1], 3, ["A^2", "A^3"], ["A"]), ([1, 2, 3], 3, ["A^3"], ["A", "A^2"])])
+def test_powers_that_say_nothing_new_are_left_out_and_named(settings, degree, left_out, kept):
+    a = np.array(settings * 6, dtype=float)
+    y = 2 + 3 * a + np.random.default_rng(2).normal(0, 0.1, len(a))
+    coefficients, metrics, _ = quality.regression_analysis(pd.DataFrame({"A": a, "Y": y}), "Y", ["A"], degree)
+    assert metrics["terms_left_out"] == left_out and coefficients["Feature"].tolist()[1:] == kept
+
+
+LONG = {"stats_ind_layout": 1}
+
+
+@pytest.mark.parametrize(("test", "header", "rows", "choose", "said"), [
+    ("One-Sample t-Test", "Team,Score", "a,0.1\n" * 3 + "b,0.1\n" * 3, {}, "All values are the same"),
+    ("Independent Two-Sample t-Test", "Team,Score", "a,0.1\n" * 3 + "b,0.3\n" * 3, LONG, "zero estimated uncertainty"),
+    ("Independent Two-Sample t-Test", "Team,Score", "a,1\na,2\nb,3\nb,5\n", {**LONG, "stats_ind_g2": "a"}, "two different groups"),
+    ("Independent Two-Sample t-Test", "Team,Score", "a,1\na,2\nb,3\nb,5\n,90\n,95\n", LONG, "2 row(s)"),
+    ("Paired t-Test", "Before,After", "0.3,0.2\n0.7,0.6\n1.1,1.0\n", {}, "zero variance"),
+    ("Paired t-Test", "Before,After", "1,2\n3,5\n4,9\n5,\n", {}, "1 row(s)"),
+    ("Mann-Whitney U Test", "Team,Score", "a,1\na,2\nb,3\nb,5\n,90\n", LONG, "1 row(s)"),
+    ("Kruskal-Wallis H-Test", "Team,Score", "a,1\na,2\nb,3\nb,5\n,90\n", {}, "1 row(s)"),
+    ("Levene's Homogeneity Test", "Team,Score", "a,1.1\na,2.3\nb,3.3\nb,5.9\nc,4.1\nc,4.2\n", {}, "two values in a group"),
+    ("Chi-Square Test of Independence", "Shift,Result", "A,ok\nA,ok\nA ,bad\nA ,bad\nB,ok\nB,bad\nB,ok\nB,bad\n,bad\n", {}, "1 row(s)"),
+])
+def test_the_statistics_screen_uses_the_guarded_tests(signed_in, test, header, rows, choose, said):
+    at = signed_in("app.py", _shoir_requested_module="Statistical Hypothesis Testing", shoir_shell_section="RESEARCH")
+    at.file_uploader(key="stats_upload").upload("runs.csv", (header + "\n" + rows).encode(), "text/csv").run()
+    category = {"M": "Non-Parametric", "K": "Non-Parametric", "L": "Variance & Goodness", "C": "Variance & Goodness"}.get(test[0], "Parametric")
+    at.selectbox(key="stats_category").set_value(category).run()
+    at.selectbox(key="stats_test_type").set_value(test).run()
+    for key, value in choose.items():
+        if key == "stats_ind_layout":
+            at.radio(key=key).set_value(at.radio(key=key).options[value]).run()
+        else:
+            at.selectbox(key=key).set_value(value).run()
+    at.button(key="stats_run").click().run()
+    assert not at.exception and said in words(at), words(at)
+    assert ("H₀" in words(at)) == ("row(s)" in said)
+
+
 def test_no_screen_writes_to_the_key_of_a_button():
     """Streamlit refuses such a write, so the result of the button could never be shown."""
     fixed = {"button", "form_submit_button", "download_button", "file_uploader", "data_editor"}

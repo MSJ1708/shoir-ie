@@ -13,7 +13,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
-from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
+from shoir_numbers import UNCLEAR, comma_notes, comma_styles, negligible, plain_numbers
 
 
 _HEADER_KEYWORDS = {
@@ -230,6 +230,92 @@ def split_groups(df: pd.DataFrame, group_col: str, value_col: str) -> tuple[dict
     if len(usable) < 2:
         raise ValueError("At least two groups with two or more numbers are needed." + (f" Too few numbers: {', '.join(left_out[:10])}." if left_out else ""))
     return usable, left_out
+
+
+def finite_numbers(values: pd.Series) -> np.ndarray:
+    """The usable numbers of a column. Blanks, words and infinity are left out."""
+    numbers = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
+    return numbers[np.isfinite(numbers)]
+
+
+def rows_not_used(df: pd.DataFrame, number_cols: Sequence[str], name_cols: Sequence[str] = ()) -> int:
+    """How many rows hold something in the chosen columns and still lack a usable number or a group name."""
+    chosen = df[list(dict.fromkeys([*number_cols, *name_cols]))]
+    filled = chosen.notna() & chosen.astype("string").apply(lambda column: column.str.strip()).ne("").fillna(False)
+    usable = pd.Series(True, index=df.index)
+    for col in number_cols:
+        usable &= np.isfinite(pd.to_numeric(df[col], errors="coerce").astype(float))
+    for col in name_cols:
+        usable &= filled[col]
+    return int((filled.any(axis=1) & ~usable).sum())
+
+
+def _t_test(differences: np.ndarray, sizes: Sequence[float], alternative: str) -> dict[str, float]:
+    spread = float(np.std(differences, ddof=1))
+    if negligible(spread, sizes):
+        raise ValueError("no spread")
+    found = stats.ttest_1samp(differences, 0.0, alternative=alternative)
+    return {"statistic": float(found.statistic), "p_value": float(found.pvalue), "df": len(differences) - 1, "effect": float(differences.mean() / spread)}
+
+
+def one_sample_t_test(values: Sequence[float], mean: float, alternative: str = "two-sided") -> dict[str, float]:
+    """Student's t-test of the mean against a fixed value. The effect is Cohen's d."""
+    x = np.asarray(values, dtype=float)
+    if len(x) < 2:
+        raise ValueError("At least two valid observations are required.")
+    try:
+        return _t_test(x - float(mean), [*x, float(mean)], alternative)
+    except ValueError as exc:
+        raise ValueError("All values are the same, so the test cannot be calculated.") from exc
+
+
+def paired_t_test(first: Sequence[float], second: Sequence[float], alternative: str = "two-sided") -> dict[str, float]:
+    """Student's t-test of the differences first minus second. The effect is Cohen's d of the differences."""
+    x, y = np.asarray(first, dtype=float), np.asarray(second, dtype=float)
+    if len(x) != len(y) or len(x) < 2:
+        raise ValueError("At least two matched observations are required.")
+    try:
+        return _t_test(x - y, [*x, *y], alternative)
+    except ValueError as exc:
+        if negligible(abs(float((x - y).mean())), [*x, *y]):
+            raise ValueError("The paired differences are all exactly zero. The t-statistic is not estimable because the paired-difference variance is zero.") from exc
+        raise ValueError("The paired differences have zero variance, so the t-statistic is not estimable.") from exc
+
+
+def rank_test(groups: Sequence[Sequence[float]], alternative: str = "two-sided", *, kruskal: bool = False) -> dict[str, float]:
+    """Mann-Whitney U for two groups, or Kruskal-Wallis H for two and more."""
+    arrays = [np.asarray(group, dtype=float) for group in groups]
+    everything = np.concatenate(arrays)
+    if negligible(float(np.ptp(everything)), everything):
+        raise ValueError("All values are the same, so the test cannot be calculated.")
+    found = stats.kruskal(*arrays) if kruskal else stats.mannwhitneyu(*arrays, alternative=alternative)
+    return {"statistic": float(found.statistic), "p_value": float(found.pvalue)}
+
+
+def levene_test(groups: Sequence[Sequence[float]]) -> dict[str, float]:
+    """Levene's test with the median (Brown-Forsythe): do the groups spread equally?"""
+    arrays = [np.asarray(group, dtype=float) for group in groups]
+    distances = [np.abs(values - np.median(values)) for values in arrays]
+    within = np.concatenate([values - values.mean() for values in distances])
+    if negligible(float(np.sqrt((within ** 2).mean())), np.concatenate(arrays)):
+        raise ValueError(
+            "In every group all values lie equally far from the median, so the test cannot be calculated. "
+            "With two values in a group this is always so. Use groups with three or more different values."
+        )
+    found = stats.levene(*arrays, center="median")
+    return {"statistic": float(found.statistic), "p_value": float(found.pvalue), "df": len(arrays) - 1}
+
+
+def chi_square_independence(df: pd.DataFrame, first: str, second: str) -> dict[str, float]:
+    """Chi-square test on the counts of two columns. Names that differ only in outer blanks are one name."""
+    table = pd.crosstab(groups_from_column(df, first), groups_from_column(df, second))
+    if min(table.shape) < 2:
+        raise ValueError("Each of the two columns needs at least two different names in the rows that are filled in both.")
+    found = stats.chi2_contingency(table)
+    return {
+        "statistic": float(found[0]), "p_value": float(found[1]), "df": int(found[2]), "n": int(table.to_numpy().sum()),
+        "low_expected": int((found[3] < 5).sum()), "cells": int(table.size),
+    }
 
 
 def paired_from_long(

@@ -21,7 +21,7 @@ from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.preprocessing import PolynomialFeatures
 
-from research_statistics import cohens_d, groups_from_column, split_groups
+from research_statistics import cohens_d, groups_from_column, one_sample_t_test, rank_test, rows_not_used, split_groups
 from shoir_app_calculations import ordinary_least_squares, rank_biserial
 from shoir_target_engines import run_one_way_anova, run_welch_t_test
 
@@ -73,11 +73,9 @@ def hypothesis_test(
     if name in {"one-sample t-test", "one sample t-test", "ttest_1samp"}:
         sample = _finite_series(df[value_col])
         target = float(expected[0]) if expected else 0.0
-        if np.ptp(sample) <= 1e-12 * np.abs(sample).max():
-            raise ValueError("All values are the same, so the test cannot be calculated.")
-        found = stats.ttest_1samp(sample, popmean=target)
-        statistic, p, dof, n = float(found.statistic), float(found.pvalue), int(sample.size - 1), int(sample.size)
-        measure, effect = "Cohen's d", float((sample.mean() - target) / sample.std(ddof=1))
+        found = one_sample_t_test(sample, target)
+        statistic, p, dof, n = found["statistic"], found["p_value"], found["df"], int(sample.size)
+        measure, effect = "Cohen's d", found["effect"]
     elif name in {"independent two-sample t-test", "two-sample t-test", "ttest_ind"}:
         a, b = pair()
         welch = run_welch_t_test(a.tolist(), b.tolist(), alpha=alpha)
@@ -85,10 +83,8 @@ def hypothesis_test(
         measure, effect = "Cohen's d", cohens_d(a, b)
     elif name in {"mann-whitney u", "mann-whitney", "mannwhitneyu"}:
         a, b = pair()
-        if np.ptp(np.concatenate([a, b])) == 0:
-            raise ValueError("All values are the same, so the test cannot be calculated.")
-        found = stats.mannwhitneyu(a, b, alternative="two-sided")
-        statistic, p, dof, n = float(found.statistic), float(found.pvalue), None, int(a.size + b.size)
+        found = rank_test([a, b])
+        statistic, p, dof, n = found["statistic"], found["p_value"], None, int(a.size + b.size)
         measure, effect = "Rank-biserial correlation", rank_biserial(statistic, int(a.size), int(b.size))
     elif name in {"one-way anova", "anova", "f_oneway"}:
         if value_col is None or group_col is None:
@@ -112,6 +108,8 @@ def hypothesis_test(
         measure, effect = "Chi-square divided by the number of observations", statistic / n
     else:
         raise ValueError(f"Unsupported test: {test}")
+    if value_col is not None:
+        extra["rows_not_used"] = rows_not_used(df, [value_col], [group_col] if group_col is not None else [])
     return {
         "test": str(test),
         "statistic": statistic,
@@ -127,6 +125,28 @@ def hypothesis_test(
     }
 
 
+def _without_repeated_powers(terms: pd.DataFrame, features: int) -> tuple[pd.DataFrame, list[str]]:
+    """Leave out powers that say nothing new: with the settings 0 and 1 the square of a column is the column itself.
+
+    The first columns, which the user chose, always stay.
+    """
+    basis = np.full((len(terms), 1), 1 / np.sqrt(len(terms)))
+    left_out = []
+    for position, name in enumerate(terms.columns):
+        column = terms[name].to_numpy(dtype=float)
+        column = column / max(float(np.abs(column).max()), 1e-300)
+        size = float(np.linalg.norm(column - column.mean()))
+        rest = column - basis @ (basis.T @ column)
+        rest = rest - basis @ (basis.T @ rest)
+        length = float(np.linalg.norm(rest))
+        if length <= 1e-9 * max(size, 1e-3):
+            if position >= features:
+                left_out.append(str(name))
+            continue
+        basis = np.column_stack([basis, rest / length])
+    return terms.drop(columns=left_out), left_out
+
+
 def regression_analysis(
     df: pd.DataFrame,
     target: str,
@@ -139,10 +159,11 @@ def regression_analysis(
     clean = df[[target, *features]].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna()
     if clean.empty:
         raise ValueError("No row has a number in every chosen column.")
-    terms = clean[list(features)].astype(float)
+    terms, repeated = clean[list(features)].astype(float), []
     if polynomial_degree > 1:
         powers = PolynomialFeatures(degree=polynomial_degree, include_bias=False).fit(terms)
         terms = pd.DataFrame(powers.transform(terms), columns=powers.get_feature_names_out())
+        terms, repeated = _without_repeated_powers(terms, len(features))
     fit = ordinary_least_squares(terms, clean[target].to_numpy(dtype=float))
     points = fit["points"].rename(columns={"Actual": "Observed", "Residuals": "Residual"})
     coefficients = fit["coefficients"].reset_index().rename(columns={"Term": "Feature"})[["Feature", "Coefficient", "Std Error", "P-Value"]]
@@ -152,6 +173,7 @@ def regression_analysis(
         "RMSE": float(np.sqrt((points["Residual"] ** 2).mean())),
         "n": int(len(clean)),
         "rows_left_out": int(len(df.dropna(how="all")) - len(clean)),
+        "terms_left_out": repeated,
         "polynomial_degree": int(polynomial_degree),
         "evidence_status": "Computed from supplied data",
     }

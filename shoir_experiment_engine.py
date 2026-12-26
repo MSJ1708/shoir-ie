@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
+from shoir_numbers import negligible
 from shoir_table_editor import keeping_editor
 
 
@@ -134,9 +135,10 @@ def factorial_effects(
     residual = y - fitted
     df_resid = max(0, len(y) - X.shape[1])
     sse = float(np.sum(residual ** 2))
-    mse = sse / df_resid if df_resid > 0 else float("nan")
+    # Repeats that agree to the last digit leave only rounding error, which is no measure of noise.
+    mse = sse / df_resid if df_resid > 0 and not negligible(math.sqrt(sse / df_resid), y) else float("nan")
     try:
-        cov = mse * np.linalg.pinv(X.T @ X) if df_resid > 0 else np.full((X.shape[1], X.shape[1]), np.nan)
+        cov = mse * np.linalg.pinv(X.T @ X) if np.isfinite(mse) else np.full((X.shape[1], X.shape[1]), np.nan)
         se_beta = np.sqrt(np.maximum(np.diag(cov), 0.0))
     except Exception:
         se_beta = np.full(len(beta), np.nan)

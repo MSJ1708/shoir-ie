@@ -36,7 +36,7 @@ from shoir_upgrade import align_imported_table
 from shoir_forecasting import engineering_forecast, infer_forecast_target, FORECAST_TARGETS
 from shoir_target_engines import IRR_SEARCH_PCT, analyze_engineering_economics, analyze_spc_individuals, balance_production_line, run_one_way_anova
 from research_quality import regression_analysis
-from research_statistics import split_groups
+from research_statistics import rows_not_used, split_groups
 from shoir_optimization import (
     solve_linear_program, solve_quadratic_program, solve_robust_linear_program,
     solve_stochastic_linear_program, pareto_weight_sweep,
@@ -480,7 +480,7 @@ def one_way_anova(df: pd.DataFrame, group_col: str, value_col: str) -> dict:
     """One-way analysis of variance. Groups with fewer than two numbers are left out and named."""
     groups,left_out=split_groups(df,group_col,value_col)
     r=run_one_way_anova({name:values.tolist() for name,values in groups.items()})
-    return {"F":r["f_statistic"],"p_value":r["p_value"],"groups":r["group_count"],"values":r["observation_count"],"eta_squared":r["eta_squared"],"left_out":left_out}
+    return {"F":r["f_statistic"],"p_value":r["p_value"],"groups":r["group_count"],"values":r["observation_count"],"eta_squared":r["eta_squared"],"left_out":left_out,"rows_not_used":rows_not_used(df,[value_col],[group_col])}
 
 def regression_fit(df: pd.DataFrame, target: str, features: Sequence[str]) -> tuple[pd.DataFrame,dict]:
     """Least squares through the shared calculation. Rows without a number in every chosen column are left out."""

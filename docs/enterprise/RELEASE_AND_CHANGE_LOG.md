@@ -84,6 +84,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | d89517bc | Eleven quality, planning and research methods have a second calculation (tests only) |
 | 04734e43 | One calculation for comparing groups on every screen; Research page regression works (V11-78) |
 | 616da174 | Twelve optimisation, site, simulation and forecast methods have a second calculation; similar variable names solved (V11-79) |
+| d4ef5820 | Digital Thread links names by row; wrong entries can be removed and put back (V11-80) |
+| (next commit) | Every test of the statistics screen refuses rounding error; unused rows are counted (V11-81) |
 
 ## Changes customers will see (owner to confirm before release)
 

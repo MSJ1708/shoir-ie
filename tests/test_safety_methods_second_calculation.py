@@ -67,6 +67,62 @@ def test_supply_allocation(seed, late_allowed):
     assert late_allowed or metrics["late_units"] == 0
 
 
+def supply(**changes):
+    suppliers = pd.DataFrame({"Supplier": ["S1", "S2"], "Capacity": [10.0, 10.0], "Unit Cost": [5.0, 7.0], "Lead Days": [2.0, 2.0], "Risk %": 0.0, "Carbon kg/unit": 0.0, "Local Share %": 0.0})
+    places = pd.DataFrame({"Destination": ["D1", "D2"], "Demand": [8.0, 6.0], "Priority": [3.0, 3.0], "Due Days": [3.0, 3.0]})
+    for (table, row, column), value in changes.pop("cells", {}).items():
+        (suppliers if table == "S" else places).loc[row, column] = value
+    result = resilience.solve_transport_allocation(suppliers, places, **changes)
+    sent = {}
+    for row in result["routes"].to_dict("records"):
+        sent[row["Supplier"]] = sent.get(row["Supplier"], 0) + row["Allocated units"]
+    return result, sent, result["shortages"].set_index("Destination")
+
+
+def test_a_disruption_makes_the_supply_plan_worse_and_says_so():
+    result, sent, places = supply()
+    assert sent == {"S1": 10, "S2": 4} and result["metrics"]["modeled_cost"] == 10 * 5 + 4 * 7 and result["metrics"]["service_level_pct"] == 100
+    result, sent, places = supply(capacity_scale=0.5)
+    assert sent == {"S1": 5, "S2": 5} and result["metrics"]["unmet_demand"] == 4 and result["metrics"]["service_level_pct"] == pytest.approx(100 * 10 / 14)
+    assert places["Shortage"].sum() == 4 and result["metrics"]["capacity_total"] == 10
+    result, sent, _ = supply(disabled_suppliers=["S1"])
+    assert sent == {"S2": 10} and result["metrics"]["unmet_demand"] == 4
+    result, sent, places = supply(demand_scale=1.3)
+    assert places["Demand"].tolist() == [11, 8] and result["metrics"]["unmet_demand"] == 0  # 10.4 and 7.8 are rounded up.
+
+
+def test_late_and_unknown_dates_are_never_service():
+    result, sent, places = supply(allow_late_routes=True, cells={("D", 0, "Due Days"): 1, ("D", 1, "Due Days"): np.nan})
+    assert places["Service %"].tolist() == [0, 0] and places["Delivered %"].tolist() == [100, 100] and places.loc["D1", "Late"] == 8
+    assert set(result["routes"].loc[result["routes"]["Destination"] == "D1", "Arrival"]) == {"Late"}
+    assert set(result["routes"].loc[result["routes"]["Destination"] == "D2", "Arrival"]) == {"Timing unknown"}
+    assert result["unreachable_on_time"] == ["D1", "D2"] and result["metrics"]["late_units"] == 8 and result["metrics"]["timing_unknown_units"] == 6
+    result, sent, _ = supply(cells={("D", 0, "Due Days"): 1, ("D", 1, "Due Days"): np.nan})
+    assert not sent and result["metrics"]["unmet_demand"] == 14
+
+
+@pytest.mark.parametrize("column", ["Unit Cost", "Lead Days", "Risk %", "Carbon kg/unit"])
+def test_a_blank_supplier_value_never_looks_best(column):
+    cells = {("S", 0, "Unit Cost"): 5, ("S", 1, "Unit Cost"): 5, ("D", 0, "Demand"): 4, ("D", 1, "Demand"): 4, ("D", 0, "Due Days"): 1, ("D", 1, "Due Days"): 1}
+    # The second supplier is a little cheaper, or equal, and lacks one value. The first one has a good known value.
+    for name, value in (("Unit Cost", 5), ("Lead Days", 6), ("Risk %", 6), ("Carbon kg/unit", 6)):
+        cells["S", 0, name] = cells["S", 1, name] = value
+    cells["S", 1, column] = np.nan
+    cells["S", 1, "Risk %" if column != "Risk %" else "Carbon kg/unit"] = 6.1
+    result, sent, _ = supply(allow_late_routes=True, cells=cells, cost_weight=1.0, lead_weight=1.0, risk_weight=1.0, carbon_weight=1.0)
+    assert sent == {"S1": 8} and f"S2: {column}" in result["data_gaps"]
+
+
+def test_a_blank_demand_is_not_a_full_service():
+    result, _, places = supply(cells={("D", 1, "Demand"): np.nan})
+    assert math.isnan(places.loc["D2", "Service %"]) and math.isnan(result["metrics"]["service_level_pct"]) and "D2: Demand" in result["data_gaps"]
+
+
+def test_priority_above_five_counts_as_five():
+    _, _, places = supply(cells={("D", 0, "Priority"): 50})
+    assert places.loc["D1", "Priority"] == 5
+
+
 # M-02, M-17 ------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("seed", range(30))
@@ -97,6 +153,18 @@ def test_trend_reaches_the_limit_on_the_stated_day(seed):
         assert result["days_left"] is None and result["note"]
     else:
         assert average + slope * (max(days) + result["days_left"] - middle) == pytest.approx(limit)
+
+
+def test_a_last_reading_at_the_limit_counts_although_the_line_is_below():
+    result = calc.trend_to_limit([0, 1, 2, 3, 4], [1, 1, 1, 1, 10], 10)
+    assert result["line_today"] < 10 and result["days_left"] == 0
+    assert calc.trend_to_limit([0, 1, 2, 3, 4, 4], [1, 1, 1, 1, 10, 1], 10)["days_left"] == 0  # The higher one of two readings of the day.
+
+
+@pytest.mark.parametrize("limit", [1.5, 1.0, 0, -2])
+def test_no_rest_time_for_an_average_at_or_below_rest(limit):
+    with pytest.raises(ValueError, match="above 1.5"):
+        calc.murrell_rest_minutes_per_hour(5, limit)
 
 
 # M-03 ------------------------------------------------------------------------------------------------
@@ -133,6 +201,22 @@ def test_maintenance_condition(seed):
         score = result.loc[row["Asset"], "Risk Score"]
         assert score == pytest.approx(100 * max(value / own[action] for value, _, action in parts)) if complete else math.isnan(score)
     assert len(seen) >= 4
+
+
+def test_a_known_alert_is_told_beside_a_missing_reading_and_comes_first():
+    limits = pd.DataFrame({"AssetClass": ["pump"], "Temperature Alert": [60], "Temperature Action": [80], "Vibration Alert": [4.5], "Vibration Action": [7.1], "Service Hours": [4000]})
+    table = pd.DataFrame({"Asset": ["quiet", "alert", "negative"], "AssetClass": "pump", "Temperature": [20, 65, 20], "Vibration": [np.nan, np.nan, 1], "RuntimeHours": [10, 10, -5]})
+    result = platform.predictive_maintenance_score(table, limits)
+    assert result["Asset"].iloc[0] == "alert" and set(result["Condition"]) == {"Insufficient data"}
+    first = result.iloc[0]
+    assert first["Reason"].startswith("Temperature at or above the alert limit") and "Vibration" in first["Reason"]
+    assert platform._MAINTENANCE_ACTIONS["Alert limit reached"] in first["Maintenance Action"]
+
+
+def test_the_limit_breach_starts_right_above_the_limit():
+    table = pd.DataFrame({"Asset": "P1", "Vibration": [5.0, 5.01, np.nan, 4.9]})
+    breach = ops.build_realtime_monitoring(table, threshold=5.0, series_by=["Asset"])["Threshold Breach"]
+    assert breach.iloc[[0, 1, 3]].tolist() == [False, True, False] and pd.isna(breach.iloc[2])
 
 
 # M-04 ------------------------------------------------------------------------------------------------

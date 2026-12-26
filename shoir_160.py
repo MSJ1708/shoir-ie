@@ -1189,18 +1189,20 @@ def render_160_command_center(username: str,tier: str) -> None:
                 with st.expander("AI knowledge base preview",expanded=False):
                     st.dataframe(pd.DataFrame(platform_context["capabilities"])[["id","name","area","coverage","state"]],use_container_width=True,hide_index=True,height=360)
 
+        preview_data=st.session_state.get("os160_cleaned_df",pd.DataFrame())
+        preview_of=(prompt,dataframe_fingerprint(preview_data))
         if not focus_mode:
             st.markdown("**Deterministic execution preview**")
             st.caption("Preview mode is non-destructive. Saving, sending or changing external systems still requires an explicit action and deployment integration.")
             if st.button("▶ Preview approved-safe tools",key="os160_copilot_preview"):
-                preview=copilot_execute_preview(prompt,st.session_state.get("os160_cleaned_df",pd.DataFrame()))
+                preview=copilot_execute_preview(prompt,preview_data)
                 if preview.get("safe"):
-                    st.session_state["os160_copilot_preview_result"]=(prompt,preview)
+                    st.session_state["os160_copilot_preview_result"]=(preview_of,preview)
                     st.success(f"Preview complete: {len(preview.get('outputs',{}))} local outputs generated.")
                 else:
                     st.error(preview.get("blocked_reason","Copilot preview blocked."))
         # The result has its own key: Streamlit refuses a write to the key of a button.
-        if st.session_state.get("os160_copilot_preview_result",(None,))[0]==prompt:
+        if st.session_state.get("os160_copilot_preview_result",(None,))[0]==preview_of:
             preview=st.session_state["os160_copilot_preview_result"][1]
             for key,value in preview.get("outputs",{}).items():
                 st.markdown(f"**{key.replace('_',' ').title()}**")

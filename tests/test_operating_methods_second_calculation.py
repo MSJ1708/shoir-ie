@@ -101,6 +101,7 @@ def test_line_balance_is_possible(seed):  # M-21
     loads = [sum(task["duration"] for task in tasks if place[task["task_id"]][0] == station + 1) for station in range(result["station_count"])]
     assert min(loads) > 0 and max(loads) <= cycle
     assert all(one + two > cycle for one, two in zip(loads, loads[1:]))  # Two neighbours never fit into one station.
+    assert result["station_summary"].filter(like="Idle time").iloc[:, 0].tolist() == pytest.approx([cycle - load for load in loads])
     assert result["efficiency_pct"] == pytest.approx(100 * sum(loads) / (cycle * len(loads)))
     assert result["theoretical_minimum_stations"] == math.ceil(sum(loads) / cycle) <= len(loads)
 
@@ -164,6 +165,12 @@ def test_schedule_minute_by_minute(seed):  # M-28: move each order forward one m
     assert about["on_time_rate"] == pytest.approx(100 * sum(late == 0 for _, _, late in expected.values()) / count)
 
 
+def test_an_order_without_a_due_date_is_not_on_time():
+    orders = pd.DataFrame({"Order": ["a", "b"], "Product": "A", "Qty": 1, "Priority": 1, "DueDate": [pd.Timestamp(2026, 1, 9), pd.NaT], "ProcessingMin": 10, "SetupMin": 0, "Machine": "M1"})
+    _, about = excellence.constrained_schedule(orders, start_time=datetime(2026, 1, 5, 6))
+    assert not about["feasible"]
+
+
 @pytest.mark.parametrize(("arrival", "service"), [(1, 10), (5, 10), (8, 10), (9, 10), (0.3, 0.4), (47, 50)])
 def test_single_queue(arrival, service):  # M-29: the balance of a queue of up to 2,000, solved state by state.
     share = np.cumprod(np.r_[1.0, np.full(2000, arrival / service)])
@@ -172,6 +179,12 @@ def test_single_queue(arrival, service):  # M-29: the balance of a queue of up t
     result = engines.analyze_mm1_queue(arrival, service)
     assert [result[key] for key in ("mean_customers_in_system", "mean_customers_waiting", "mean_time_in_system", "mean_waiting_time_in_queue")] == \
         pytest.approx([inside, waiting, inside / arrival, waiting / arrival])
+
+
+@pytest.mark.parametrize("arrival", [10, 10.5])
+def test_a_queue_that_cannot_keep_up_gives_no_numbers(arrival):
+    with pytest.raises(ValueError, match="unstable"):
+        engines.analyze_mm1_queue(arrival, 10)
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -230,4 +243,6 @@ def test_acceptance_sampling(good, bad, producer, consumer):  # M-50: exact bino
     size, limit = next((n, c) for n in range(1, 200) for c in range(min(n, 9) + 1) if accepted(n, c, good) >= 1 - Fraction(str(producer)) and accepted(n, c, bad) <= Fraction(str(consumer)))
     result = engines.plan_acceptance_sampling(good, bad, producer, consumer)
     assert (result["sample_size"], result["acceptance_number"]) == (size, limit)
+    assert result["reject_if_defectives_at_least"] == limit + 1
+    assert result["actual_producer_risk_at_aql"] == pytest.approx(float(1 - accepted(size, limit, good)), abs=1e-12)
     assert result["probability_of_acceptance_at_ltpd"] == pytest.approx(float(accepted(size, limit, bad)))

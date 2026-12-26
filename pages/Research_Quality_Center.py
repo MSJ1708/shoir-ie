@@ -96,6 +96,7 @@ with tabs[0]:
         r3.metric("α", f"{result['alpha']:.3f}")
         r4.metric("Below α", "Yes" if result["significant_at_alpha"] else "No")
         if result.get("left_out"): st.warning(f"Left out, because a group needs two or more numbers: {', '.join(result['left_out'])}.")
+        if result.get("rows_not_used"): st.warning(f"{result['rows_not_used']} row(s) without a usable number or group name were not used.")
         st.dataframe(pd.DataFrame([result]), use_container_width=True, hide_index=True)
 
 with tabs[1]:
@@ -112,6 +113,7 @@ with tabs[1]:
         coef, metrics, residuals = st.session_state["rq_reg_result"]
         x1,x2,x3 = st.columns(3)
         if metrics["rows_left_out"]: st.warning(f"{metrics['rows_left_out']} row(s) without a number in every chosen column were left out.")
+        if metrics["terms_left_out"]: st.info(f"Left out, because they repeat other terms for these data: {', '.join(metrics['terms_left_out'])}. A column with two settings, for example, has no curve to fit.")
         x1.metric("R²", f"{metrics['R2']:.3f}"); x2.metric("MAE", f"{metrics['MAE']:.3f}"); x3.metric("RMSE", f"{metrics['RMSE']:.3f}")
         c1,c2=st.columns(2)
         with c1: st.dataframe(coef, use_container_width=True, hide_index=True)

@@ -34,6 +34,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from shoir_numbers import negligible as _negligible
 import pulp
 from scipy.stats import f, nct, norm, t
 from shoir_safe_export import safe_csv
@@ -3694,11 +3695,6 @@ def score_supplier_performance(
 # Each method is intentionally scoped to a documented baseline; unsupported
 # assumptions are surfaced in result metadata rather than silently inferred.
 
-def _negligible(spread: float, values: Any) -> bool:
-    """A spread that is only rounding error for numbers of this size. A fixed limit would depend on the unit."""
-    return bool(spread <= 1e-12 * float(np.max(np.abs(np.asarray(values, dtype=float)), initial=0.0)))
-
-
 def _finite_vector(values: Sequence[Any], field: str, *, minimum: int = 2) -> list[float]:
     if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
         raise ValueError(f"{field} must be a sequence of numeric observations.")
@@ -3872,9 +3868,11 @@ def run_one_way_anova(
 
 
 def run_welch_t_test(
-    sample_a: Sequence[Any], sample_b: Sequence[Any], *, alpha: float = 0.05
+    sample_a: Sequence[Any], sample_b: Sequence[Any], *, alpha: float = 0.05, alternative: str = "two-sided"
 ) -> dict[str, Any]:
-    """Welch two-sided t-test for two independent numeric samples."""
+    """Welch t-test for two independent numeric samples. "less" means that the mean of A is smaller. The interval is always two-sided."""
+    if alternative not in {"two-sided", "less", "greater"}:
+        raise ValueError("The alternative must be two-sided, less or greater.")
     a = _finite_vector(sample_a, "Sample A", minimum=2)
     b = _finite_vector(sample_b, "Sample B", minimum=2)
     level = _finite_number(alpha, "Alpha")
@@ -3894,13 +3892,13 @@ def run_welch_t_test(
     degrees_freedom = (component_a + component_b) ** 2 / df_denominator
     difference = mean_a - mean_b
     statistic = difference / standard_error
-    p_value = float(2 * t.sf(abs(statistic), degrees_freedom))
+    p_value = float({"two-sided": 2 * t.sf(abs(statistic), degrees_freedom), "less": t.cdf(statistic, degrees_freedom), "greater": t.sf(statistic, degrees_freedom)}[alternative])
     margin = float(t.ppf(1 - level / 2, degrees_freedom) * standard_error)
     pooled_descriptive_sd = math.sqrt((var_a + var_b) / 2)
     effect_size = difference / pooled_descriptive_sd if pooled_descriptive_sd > 0 else None
     return {
         "status": "CALCULATED",
-        "method": "Welch independent two-sample t-test (two-sided)",
+        "method": f"Welch independent two-sample t-test ({alternative})",
         "n_a": len(a),
         "n_b": len(b),
         "mean_a": mean_a,
@@ -4437,17 +4435,18 @@ def detect_equipment_anomalies(
     deviations = np.abs(values - median)
     mad = float(np.median(deviations))
     iqr = float(np.percentile(values, 75) - np.percentile(values, 25))
+    typical = np.median(np.abs(values))  # One absurd reading must not decide what counts as rounding error.
     warnings: list[str] = []
-    if not _negligible(mad, values):
+    if not _negligible(mad, typical):
         score = 0.67448975 * (values - median) / mad
         method = "Robust modified z-score using median absolute deviation"
-    elif not _negligible(iqr, values):
+    elif not _negligible(iqr, typical):
         robust_scale = iqr / 1.349
         score = (values - median) / robust_scale
         method = "IQR-scaled robust deviation (MAD was zero)"
         warnings.append("MAD was zero; an IQR-scaled fallback was used. Review distribution shape before applying a maintenance threshold.")
     else:
-        score = np.where(deviations > 1e-12 * float(np.max(np.abs(values))), np.sign(values - median) * (limit + 1.0), 0.0)
+        score = np.where(deviations > 1e-14 * typical, np.sign(values - median) * (limit + 1.0), 0.0)
         method = "Stable-baseline deviation fallback (MAD and IQR were zero)"
         warnings.append("Most readings are identical; any distinct reading is flagged as a deviation from the stable baseline. Verify sensor resolution and known operating modes.")
     frame["Robust score"] = score
