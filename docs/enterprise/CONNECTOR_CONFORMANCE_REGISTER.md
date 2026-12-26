@@ -25,6 +25,7 @@ SAP, Oracle, WMS, MES and ERP are names of a profile, not connectors.
 | Mapping to the shared data dictionary | Suggested, nothing renamed | Same | `test_data_dictionary.py` |
 | Paging | Next addresses in the Link header, OData and common JSON fields. At most 50 pages, 25 MB (looked at after each page) and 60 seconds. At most 1.5 million values, and 5 million cells in the table. A stated last page, page number or offset that does not fit makes the result incomplete | Not needed; one bounded query | `test_connector_pages.py`, `test_sql_connector_postgres.py` |
 | Passing failures (429, 502, 503, 504, lost connection) | Two more tries with a growing random pause; `Retry-After` up to 10 seconds | No second try | `test_connector_pages.py` |
+| Planned checks of a source that keeps failing | The wait grows with the time of failure, at most a day; one good answer brings the interval back. A refused password is not tried again at once | Same | `test_connector_schedule.py` |
 | Failure on a later page | Earlier pages stay, marked as incomplete | - | `test_connector_pages.py` |
 | Comparison with the total of the source | Yes, if the source states one | One row more than the limit is asked for | `test_connector_pages.py`, `test_connector_sample_completeness.py` |
 | Same record on two pages | Counted and told, not removed | - | `test_connector_pages.py` |
@@ -34,6 +35,6 @@ SAP, Oracle, WMS, MES and ERP are names of a profile, not connectors.
 ## Not done
 
 - Time zones and units of source fields are kept as text; nothing is converted.
-- Incremental reads, deletion marks, ordering, replay, a pause after repeated failures (circuit breaker) and version checks of a source.
+- Incremental reads, deletion marks, ordering, replay and version checks of a source.
 - Rotation of keys and a named owner for each connector.
 - Any vendor sandbox (C3) or customer system (C4). Both need the owner.

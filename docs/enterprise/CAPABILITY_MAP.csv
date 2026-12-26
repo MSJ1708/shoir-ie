@@ -1,0 +1,88 @@
+family,capability,module_ids,modules,method_ids,evidence_level,gap
+A Production and manufacturing,OEE and loss analysis,T026; M064; M057,OEE and Loss Analysis; Manufacturing Execution System; Lean Manufacturing & Shop Floor Operations,M-06; M-07,Method on record,
+A Production and manufacturing,"Planning, sequencing and scheduling",T053; M072; M006,Finite-Capacity Production Scheduler; Production Planning & Control (PPC); Advanced Planning & Scheduling,M-26; M-28,Method on record,Schedules follow entered rules; no proof of the best order
+A Production and manufacturing,Bottleneck and constraint identification,T025; M071,Bottleneck and Constraint Analyzer; Production Bottleneck & Capacity Recovery Study,,Tool without a method on record,
+A Production and manufacturing,Capacity planning and utilisation,T023; M072,Takt Time and Capacity Calculator; Production Planning & Control (PPC),M-20; M-26,Method on record,
+A Production and manufacturing,"Takt time, cycle time and throughput",T023; M057,Takt Time and Capacity Calculator; Lean Manufacturing & Shop Floor Operations,M-20,Method on record,
+A Production and manufacturing,Line balancing and work allocation,T024; M091,Production Line Balancer; Workforce Engineering,M-21,Method on record,
+A Production and manufacturing,Work measurement and time studies,T021; T022; M022,Time Study and Standard Time; Work Sampling Analyzer; Core IE Tools,M-18; M-19,Method on record,
+A Production and manufacturing,Standard work and method improvement,T030,Kaizen and A3 Improvement Manager,,Tool without a method on record,No standard-work sheet
+A Production and manufacturing,Setup and changeover (SMED),T027,Value Stream Mapping Studio,,Tool without a method on record,No SMED worksheet; the value stream shows only what changeover time adds
+A Production and manufacturing,Labour and machine productivity,T021; T026,Time Study and Standard Time; OEE and Loss Analysis,M-06; M-18,Method on record,No productivity trend of its own
+A Production and manufacturing,"Yield, scrap, rework and first-pass yield",T040; T026,Quality Cost and Defect Analyzer; OEE and Loss Analysis,M-06,Method on record,No rolled yield over several steps
+A Production and manufacturing,Production flow and WIP,T027; M057; T025; T076,Value Stream Mapping Studio; Lean Manufacturing & Shop Floor Operations; Bottleneck and Constraint Analyzer; Process Mining Analyzer,M-08,Method on record,
+A Production and manufacturing,Discrete-event simulation,T071; M025; M050,Discrete-Event Simulation; Digital Twin & Discrete-Event Simulation; Industrial Simulation Lab,M-29; M-30,Method on record,Serial lines and queues; no replacement for a full simulation package
+A Production and manufacturing,Facility layout and material flow,T065; M037; M001,Facility Layout and SLP Studio; Facility Layout & Warehousing; 3D Factory Designer,,Tool without a method on record,
+A Production and manufacturing,Production cost and variance,T082,Industrial Costing and Variance Analyzer,M-43,Method on record,
+A Production and manufacturing,Constraint-based scenario optimisation,T061; T062; M063; M078,Linear and Mixed-Integer Optimization; Constraint and Solver Diagnostics; MILP Solvers; Robust & Resilient Optimization,M-31; M-33,Method on record,
+B Supply chain and logistics,Demand forecasting and forecast error,T051; M005,Demand Forecasting Studio; Advanced ML Demand Forecasting,M-45,Method on record,
+B Supply chain and logistics,"Safety stock, reorder point and order quantity",T055; M062,Inventory Policy Optimizer; MEIO Matrix,M-23; M-24; M-25,Method on record,
+B Supply chain and logistics,Multi-echelon inventory,M062,MEIO Matrix,M-24,Method on record,Assumptions are stated on the screen; not proven for networks with shared stock
+B Supply chain and logistics,Spare parts criticality and service level,T045,Spare Parts and Criticality Planner,M-55,Method on record,
+B Supply chain and logistics,"Supplier performance, risk and lead time",T058; M086,Supplier Performance and Risk Scorecard; Supplier Risk Matrix,M-38,Method on record,
+B Supply chain and logistics,"Spend, sourcing and purchase orders",,,,Not available,No spend or purchase-order analysis
+B Supply chain and logistics,"Receipt, inspection and usable stock",T034,Acceptance Sampling Planner,M-50,Method on record,No receiving process
+B Supply chain and logistics,"Warehouse slotting, picking and layout",T059; M083; M089,Warehouse Slotting and Picking Optimizer; Slotting & Gantt; Warehouse Heatmap,M-56,Method on record,No replenishment plan
+B Supply chain and logistics,Distribution network and transport,T060; T069; M041,Supply Chain Network Planner; Network Flow and Location Optimization; Geospatial Network Designer,M-35; M-36; M-37,Method on record,
+B Supply chain and logistics,Route and load optimisation,M039,Fleet Routing,M-37,Method on record,T064 is not implemented; no load building
+B Supply chain and logistics,S&OP and scenarios,T052; M079; M080,Sales and Operations Planning; Scenario Versioning & Comparison; Scenarios,M-26,Method on record,
+B Supply chain and logistics,Disruption and resilience,T080; M015; M009,Industrial Disruption Simulator; Autonomous Global Supply Chain & Resilient Logistics Network; Adversarial Chaos & Shock Injector,M-52,Method on record,
+B Supply chain and logistics,Order fulfilment and service level,T094,KPI Dashboard and Alert Center,,Tool without a method on record,A KPI from entered values only
+B Supply chain and logistics,Reverse logistics and working capital,,,,Not available,Not available
+C Maintenance and reliability,Reliability-centred maintenance,T044,Reliability-Centered Maintenance Assistant,,Tool without a method on record,A guided worksheet
+C Maintenance and reliability,FMEA and failure analysis,T038,FMEA Manager,M-14,Method on record,
+C Maintenance and reliability,Root cause and corrective action,T028; T039,Root-Cause Analysis Toolkit; CAPA and 8D Manager,,Tool without a method on record,"Structured records, no calculation"
+C Maintenance and reliability,"MTBF, MTTR and availability",T042,MTBF and MTTR Analyzer,M-16,Method on record,
+C Maintenance and reliability,Preventive and predictive planning,T043; M070; M069,Preventive Maintenance Planner; Predictive Maintenance Hub; Predictive Maintenance Digital Twin,M-03; M-17,Method on record,Limits are entered by the user
+C Maintenance and reliability,Asset criticality and risk,T045; T038,Spare Parts and Criticality Planner; FMEA Manager,M-14; M-55,Method on record,
+C Maintenance and reliability,Weibull and life data,T041,Weibull Reliability Analyzer,M-15,Method on record,
+C Maintenance and reliability,Backlog and workforce capacity,T049,Maintenance Backlog Optimizer,,Tool without a method on record,
+C Maintenance and reliability,Spare-parts planning,T045,Spare Parts and Criticality Planner,M-55,Method on record,
+C Maintenance and reliability,Total cost of ownership and lifecycle,M019; T081,Capital Investment & Engineering Economics; Engineering Economics Calculator,M-40,Method on record,
+C Maintenance and reliability,Condition monitoring,T048; M070,Equipment Anomaly Monitor; Predictive Maintenance Hub,M-03; M-04,Method on record,
+C Maintenance and reliability,Strategy comparison,T044,Reliability-Centered Maintenance Assistant,,Tool without a method on record,No cost comparison of strategies
+C Maintenance and reliability,Asset performance and lifecycle investment,M019,Capital Investment & Engineering Economics,M-40; M-41,Method on record,
+D Quality,Statistical process control,T031; M073; M057,"Statistical Process Control; Quality Control, Six Sigma & Reliability; Lean Manufacturing & Shop Floor Operations",M-09; M-10; M-11,Method on record,
+D Quality,Measurement systems and Gage R&R,T033,Measurement Systems Analysis,M-13,Method on record,
+D Quality,Process capability,T032,Process Capability Analyzer,M-12,Method on record,
+D Quality,Acceptance sampling,T034,Acceptance Sampling Planner,M-50,Method on record,
+D Quality,Control plans,M052,Industrial Workbook,,Tool without a method on record,A workbook template only
+D Quality,FMEA,T038,FMEA Manager,M-14,Method on record,
+D Quality,8D and problem solving,T039; T030,CAPA and 8D Manager; Kaizen and A3 Improvement Manager,,Tool without a method on record,"Structured records, no calculation"
+D Quality,Corrective and preventive action,T039,CAPA and 8D Manager,,Tool without a method on record,Structured records
+D Quality,Lean waste and Kaizen,M057; T027; T029; T030,Lean Manufacturing & Shop Floor Operations; Value Stream Mapping Studio; 5S and Workplace Audit; Kaizen and A3 Improvement Manager,M-08,Method on record,
+D Quality,Six Sigma analysis,M073; T035; T036,"Quality Control, Six Sigma & Reliability; Design of Experiments; Regression and ANOVA Studio",M-12; M-47; M-48,Method on record,
+D Quality,Cost of poor quality,T040,Quality Cost and Defect Analyzer,,Tool without a method on record,
+D Quality,Audit and nonconformance,T029; T039,5S and Workplace Audit; CAPA and 8D Manager,,Tool without a method on record,5S audit only; no quality-system audit
+D Quality,Supplier quality and traceability,T058; M047,Supplier Performance and Risk Scorecard; Industrial Data Model & Digital Thread,M-38,Method on record,Links between records; no lot genealogy
+D Quality,Document and revision control,,,,Not available,Not available
+E Economics,Capital expenditure,M019; T081,Capital Investment & Engineering Economics; Engineering Economics Calculator,M-40,Method on record,
+E Economics,"NPV, IRR, payback, discounted cash flow",T081; M019,Engineering Economics Calculator; Capital Investment & Engineering Economics,M-40,Method on record,
+E Economics,Cost-benefit and lifecycle cost,M019; M027,Capital Investment & Engineering Economics; Engineering Economics & Finance,M-40; M-42,Method on record,
+E Economics,Make versus buy,,,,Not available,No tool of its own
+E Economics,"Downtime, quality, labour and machine cost",T082; T040,Industrial Costing and Variance Analyzer; Quality Cost and Defect Analyzer,M-43,Method on record,
+E Economics,Scenario and sensitivity,T068; T073; M081,Sensitivity and Robust Optimization; What-If Scenario Manager; Sensitivity Analysis,M-33; M-51,Method on record,
+E Economics,Risk-adjusted investment,T072; M065,Monte Carlo Risk Simulator; Monte Carlo Sim,M-25,Method on record,No ready-made investment case
+E Economics,Budget versus actual,T082,Industrial Costing and Variance Analyzer,M-43,Method on record,
+E Economics,Benefits tracking,T083,Evidence-Based ROI Tracker,,Tool without a method on record,"Entered values, no proof of a benefit"
+E Economics,"Currency, inflation, discount rate and tax",M061; T081,Localization & Multi-Currency; Engineering Economics Calculator,M-40,Method on record,Tax and inflation are left out and the screen says so
+F Human factors and safety,Ergonomic risk screening,T046; M044,Ergonomics Assessment Toolkit; Human Factors & Ergonomics (NIOSH),M-01,Method on record,Lifting only
+F Human factors and safety,Manual material handling,T046; M044,Ergonomics Assessment Toolkit; Human Factors & Ergonomics (NIOSH),M-01,Method on record,"Lifting only: no pushing, pulling or carrying"
+F Human factors and safety,Workstation design,,,,Not available,Not available
+F Human factors and safety,Anthropometric and reach analysis,,,,Not available,Not available
+F Human factors and safety,Workload and fatigue,M022; M044,Core IE Tools; Human Factors & Ergonomics (NIOSH),M-02,Method on record,
+F Human factors and safety,Shift and workforce planning,M091,Workforce Engineering,M-21,Method on record,T057 is not implemented
+F Human factors and safety,Job hazard analysis,T047,Job Safety and Hazard Register,,Tool without a method on record,"A register, not an assessment"
+F Human factors and safety,Safety risk assessment support,T047; T050,Job Safety and Hazard Register; Safety Incident Trend Analyzer,,Tool without a method on record,"A register and counts, not an assessment"
+F Human factors and safety,Human reliability analysis,,,,Not available,Not available
+F Human factors and safety,Safe operating boundaries,M070,Predictive Maintenance Hub,M-03,Method on record,Limits are entered by the user
+G Energy and environment,Energy intensity and consumption,T077; M043,Energy Performance Optimizer; Green IE & Sustainability,,Tool without a method on record,
+G Energy and environment,Efficiency opportunities,T077,Energy Performance Optimizer,,Tool without a method on record,
+G Energy and environment,Greenhouse gas accounting,T078; M020,Carbon Emissions Calculator; Carbon Accounting,M-44,Method on record,Factors are entered by the user
+G Energy and environment,Water,T079,Water and Waste Efficiency Analyzer,,Tool without a method on record,
+G Energy and environment,"Waste, scrap and material loss",T079; T040,Water and Waste Efficiency Analyzer; Quality Cost and Defect Analyzer,,Tool without a method on record,
+G Energy and environment,Resource utilisation,T079,Water and Waste Efficiency Analyzer,,Tool without a method on record,
+G Energy and environment,Lifecycle assessment support,M051,Industrial Sustainability & LCA,,Tool without a method on record,Entered factors; not an ISO 14040 study
+G Energy and environment,Energy-project investment,T081; T077,Engineering Economics Calculator; Energy Performance Optimizer,M-40,Method on record,
+G Energy and environment,Sustainability KPIs,M043; T094,Green IE & Sustainability; KPI Dashboard and Alert Center,,Tool without a method on record,
+G Energy and environment,Emission factor source and version,T078,Carbon Emissions Calculator,M-44,Method on record,Source is a text of the user; no library of factors

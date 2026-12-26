@@ -31,3 +31,29 @@ Mid-Tier users lose six Professional modules in the Workbench (they had been sho
 - Five packs (discrete, batch, warehouse, utilities, healthcare operations) are data in the same file. All are **PROTOTYPE**: tested with made-up tables, not checked by an expert or a customer.
 
 Not done: relations and identifiers between entities, a choice of time zone, customer-specific packs, roles and approval paths for each pack. The Excel Studio and the Commercial workspace still name fields in their own way.
+
+## Sector matrix (Annex 12.6 and 12.26)
+
+States of the Annex: assessed, discovery required, pack in development, pilot-ready, production-ready, restricted, not supported. **No sector is ready for a pilot or for production:** no expert of any sector and no customer has checked a pack. The standards are the ones that Annex 12.26 names, or a kind of rule; their current editions were not checked, and naming them claims no conformity.
+
+| Sector | State | Pack in the code | What it lacks first | Rules to check with an expert | Never decided here |
+|---|---|---|---|---|---|
+| Manufacturing | Pack in development | Discrete manufacturing | A customer's data; automotive traceability | IATF 16949 for automotive | Release of parts |
+| Oil, gas, petrochemicals, chemicals | Restricted | Process and batch manufacturing (batches only) | Turnaround planning, an expert | Process safety, asset integrity | Process safety, operation of plant |
+| Energy and utilities | Pack in development | Utilities and energy | An expert; demand data | Rules of the utility | Grid control, protection |
+| Supply chain and logistics | Pack in development | Warehouse and logistics | Load building, returns | Customs and transport law | Bookings, customs |
+| Ports and maritime | Discovery required | - | Berth and yard model | Port and maritime rules | Vessel safety |
+| Aviation and aerospace | Restricted | - | Traceability, an expert | AS9100, airworthiness rules | Airworthiness |
+| Construction and infrastructure | Discovery required | - | Project network, cost structure | Local building rules | Structural safety |
+| Mining and minerals | Restricted | - | Haulage model, an expert | Mine safety | Ground and gas safety |
+| Food, beverage, agriculture | Discovery required | - | Lot tracing, cold chain | Food safety rules | Release of food |
+| Pharmaceuticals and life sciences | Restricted | Process and batch manufacturing (batches only) | Electronic records and signatures, validation | GxP, electronic records | Batch release |
+| Healthcare operations | Restricted | Healthcare operations (waiting and rooms only) | An expert; privacy review | Privacy, clinical boundaries | Diagnosis, treatment, triage |
+| Rail and transportation | Discovery required | - | Timetable model | Railway RAMS | Signalling, fitness to run |
+| Water and wastewater | Discovery required | - | Network and quality data | Water quality rules | Drinking-water safety |
+| Telecommunications and data centres | Discovery required | - | Load and cooling model | Rules of the operator | Network control |
+| Recycling and environmental services | Discovery required | - | Material balance with grades | Waste rules | Hazardous waste |
+| Retail distribution, public infrastructure | Discovery required | - | Demand evidence | - | - |
+| Defence supply chains | Not supported | - | Decision of the owner | Export control, security clearance | Everything |
+
+"Restricted" means that the general tools can be used for planning, never for the decisions in the last column. The next step for every sector is the same: one customer or expert with a real data set, a list of the terms and limits, and a benchmark case.

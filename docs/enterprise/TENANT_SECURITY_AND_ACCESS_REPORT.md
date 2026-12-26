@@ -43,6 +43,39 @@ Server side (Supabase): 18 migration files; RLS is on for every public table wit
 | Set-up data in the source | Removed from the code (b3259393) | SEC-33 | One step with the owner |
 | Uploaded payment proof image | none yet | DEP-01 | Pillow advisory has no fixed release |
 
+## Industrial networks: threat model (Annex 12.18)
+
+Written from the code by the engineering agent; no industrial network and no specialist was involved. A specialist and the customer's own network team must check it before any connection to a plant.
+
+```
+Plant: machines, PLC, SCADA -> historian or broker -> industrial DMZ (run by the customer) -> firewall -> internet
+                                                                                                          |
+SHOIR-IE server (hosted): shoir_connector_guard -> HTTPS, TLS PostgreSQL, MQTT, OPC UA: outbound, reading only
+```
+
+- **There is no edge gateway, agent or device of ours in a plant.** Nothing is installed there, so updates, rollback and buffering of an edge part do not exist either. A lost connection means that no new data is read.
+- **The way in.** SHOIR-IE asks; it opens no port for plants. The customer should publish a read-only copy (historian, broker or report server) in the DMZ, never a controller. Internal addresses are refused, so a controller on a plant network cannot be reached from the hosted app.
+- **Reading only.** The code has no call that publishes, writes a value, calls a method or changes a setting on another system. `test_reading_only.py` looks through all files for such calls and fails when one is added.
+
+| Threat | What limits it now | What is open |
+|---|---|---|
+| Stolen connector password or key | Kept in the settings of the server, given out only to a named owner and an approved host, never stored with the connection | Rotation has no schedule; the customer should use a user who may only read |
+| Compromised gateway or broker | Its answers are data: never run, bounded in size, time and number of values | False values look like true ones |
+| Replayed or forged readings | None. The time stamp of the source is believed | Signed messages or a check in the DMZ, by the customer |
+| Malformed messages | Size and value limits; no search pattern slows down with long texts (V11-71) | The MQTT and OPC UA libraries read their own messages; not tested with broken ones |
+| Moving on from the app into the plant | Internal, link-local and hosting addresses are refused; the checked address is the one used | An address that the customer opens to the internet can be reached by everyone, not only by us |
+| Misuse of remote access | None is offered | - |
+| Expired or wrong certificate | HTTPS refuses it, and so does PostgreSQL unless the customer writes `sslmode=require` in the address | No warning before the date |
+| Wrong clock at the source | Times that cannot be read are refused or reported | A clock that is wrong but readable is not noticed; no time-zone choice |
+| Too many messages or answers | One read at a time with a time limit; planned checks slow down for a source that keeps failing | No queue exists |
+| Poisoned data | Outliers are shown per machine, and a customer sees only their own data | A slow, plausible change is not detected |
+| Loss of the network | The error is shown. Nothing is filled in | No buffering |
+| Failed update of an edge part | Not applicable: there is none | - |
+
+**Who does what:** the customer owns the plant network, the DMZ, the accounts at the source and every action on a machine. SHOIR-IE owns the app, the stored secrets and the error messages. After a suspected incident the customer blocks the account at the source first; that works without us. Then the secret is removed here (runbook, incident process).
+
+**Never part of this programme:** writing to a controller, set points, commands, interlocks. That would be a product of its own with a hazard analysis and the owner's and customer's written approval.
+
 ## Entries from the gap register
 
 | ID | Severity | Status | Component | Evidence |

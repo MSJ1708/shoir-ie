@@ -72,3 +72,19 @@ machine only, with a fake account service or a disposable database: browser jour
   as a part. No real vendor system was tested.
 - **Missing values (V11-65, V11-68):** the calculation tools refuse, leave out or name what was not entered. Vehicles that an earlier version saved
   can still hold a battery of 100 % and the place 50, 45 that nobody entered. They cannot be told from entered values.
+
+## Open risks and their next review (Annex 15)
+
+The dates are proposals. Nobody has accepted a risk; that is for the owner.
+
+| Risk | Rating | Who decides | Next review | Review earlier when |
+|---|---|---|---|---|
+| Server fixes and migrations wait for deployment (SEC-15/20/23/35/36/37/41, R2-16) | High | Owner | 2027-01-09 | A deployment is planned |
+| A backup of the live project was never restored | High | Owner | 2027-01-09 | Before the first paying customer |
+| One process for all customers: slow with more than about five simultaneous clicks (ARC-08, V11-43) | High | Owner and engineering | 2027-01-23 | A pilot with more than five people |
+| Calculations were checked by software agents, not by a licensed engineer | High | Owner | 2027-01-23 | A customer wants to rely on a result |
+| No outside security test | High | Owner | 2027-01-23 | Before the first paying customer |
+| Legal texts were not read by a lawyer | High | Owner | 2027-01-23 | Before a contract or personal data of a customer |
+| Most packages have no version limit (ARC-09) | Medium | Engineering | 2027-01-23 | A deployment is planned |
+| No two-step sign-in, no account deletion | Medium | Owner | 2027-02-06 | A customer asks, or a law requires it |
+| No connector has met a vendor's system | Medium | Owner | 2027-02-06 | A test account is available |

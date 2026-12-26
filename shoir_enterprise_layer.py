@@ -1320,7 +1320,10 @@ def _connector_sql_test(endpoint: str, timeout: float = 8.0) -> tuple[str, float
     except connector_guard.ConnectorBlocked as exc:
         status, detail = "Configuration Error", str(exc)
     except Exception as exc:
-        status, detail = "Offline", f"The database could not be reached or refused the login ({type(exc).__name__})."
+        reason = _error_text(exc)
+        # A refused password stays refused: it is not "Offline", so it is not tried again at once.
+        status = "Attention" if "refused the user name" in reason else "Offline"
+        detail = f"The database could not be reached or refused the login ({reason})"
     return status, (datetime.now(timezone.utc) - started).total_seconds() * 1000.0, detail, records
 
 
@@ -2108,13 +2111,33 @@ def _update_connector_schedule_after_run(
             conn.commit()
 
 
+def _minutes_until_next_check(username: str, connector_id: str, workspace: str, interval: int) -> int:
+    """The planned interval, or for a source that keeps failing the time it has failed so far, at most a day.
+
+    Each wait doubles the time of failure, so a broken source is asked less and less often. One good answer ends this.
+    """
+    runs = connector_run_frame(username, workspace, 1000)
+    runs = runs[runs["connector_id"].astype(str).eq(connector_id)] if "connector_id" in runs.columns else runs.iloc[0:0]
+    times = pd.to_datetime(runs["started_at"], errors="coerce", utc=True) if len(runs) else pd.Series(dtype="datetime64[ns, UTC]")
+    good = times[runs["status"].astype(str).eq("Healthy")] if len(runs) else times
+    failing = times[times > good.max()] if good.notna().any() else times
+    if not failing.notna().any():
+        return interval
+    failed_for = (datetime.now(timezone.utc) - failing.min()).total_seconds() / 60
+    return max(interval, int(min(failed_for, 24 * 60)))
+
+
 def run_due_connector_syncs(
     username: str,
     workspace: str = "default",
     max_attempts: int = 3,
     require_approval: bool = True,
 ) -> pd.DataFrame:
-    """Execute due connector health checks with bounded retry and no secret persistence."""
+    """Check the connectors that are due. No secret is stored.
+
+    Only a failure that can pass by itself is tried again, after a pause. A refused password or address is not: repeated
+    sign-ins can lock the account at the source.
+    """
     if require_approval:
         enforce_action_gate(username, "connector_sync", workspace, require_approval=True)
     schedules = connector_schedule_frame(username, workspace)
@@ -2151,10 +2174,15 @@ def run_due_connector_syncs(
             )
             status = str(result.get("status","Review"))
             detail = str(result.get("detail",""))
-            if status == "Healthy":
+            if status != "Offline" and detail not in {"HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}:
                 break
+            if attempt < max(1, int(max_attempts)):
+                _wait(0.5 * 2 ** (attempt - 1) + random.random() / 2)
         interval = int(row.get("interval_minutes", 60) or 60)
-        _update_connector_schedule_after_run(str(row["schedule_id"]), username, status, workspace, interval)
+        wait = interval if status == "Healthy" else _minutes_until_next_check(username, connector_id, workspace, interval)
+        if wait > interval:
+            detail += f" The source keeps failing, so the next check is in {wait} minutes in place of {interval}."
+        _update_connector_schedule_after_run(str(row["schedule_id"]), username, status, workspace, wait)
         record_canonical_event(
             username, "connector_sync",
             {"schedule_id":str(row["schedule_id"]),"connector_id":connector_id,"status":status,"attempts":attempts,"detail":detail[:300]},
