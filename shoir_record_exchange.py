@@ -638,6 +638,16 @@ def waiting(workspace: str, *, db_path: str = DB) -> pd.DataFrame:
     return _frame("SELECT r.run_id, r.row_no, r.reason, r.original_json, e.contract, e.source FROM exchange_rejects r JOIN exchange_runs e ON e.run_id=r.run_id WHERE r.workspace=? AND r.state='Open' ORDER BY e.started_at, r.row_no", (workspace,), db_path)
 
 
+def next_extract(workspace: str, contract: str, source: str, *, overlap_hours: float = 24, db_path: str = DB) -> tuple[str, str]:
+    """(column, time) from which the next extract should ask for changes, or ("", ""). The overlap catches rows that arrive late: a repeated row changes nothing."""
+    every = runs(workspace, db_path=db_path)
+    own = every[(every["contract"] == contract) & (every["source"] == source) & (every["newest_change"].fillna("") != "")]
+    if own.empty:
+        return "", ""
+    newest = max(_time_value(text) for text in own["newest_change"]) - pd.Timedelta(hours=overlap_hours)
+    return json.loads(own.iloc[0]["settings_json"])["columns"][CHANGED_AT], newest.floor("s").isoformat().replace("+00:00", "Z")
+
+
 def records(workspace: str, contract: str, source: str, *, db_path: str = DB) -> pd.DataFrame:
     """The accepted records under the names of the contract, units in the headings. Records that disappeared are marked, not removed."""
     rows = _frame("SELECT values_json, missing_since_run, last_run_id FROM exchange_records WHERE workspace=? AND contract=? AND source=? ORDER BY record_key", (workspace, contract, source), db_path)

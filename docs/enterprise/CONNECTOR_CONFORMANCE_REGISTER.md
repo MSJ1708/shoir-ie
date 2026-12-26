@@ -67,6 +67,6 @@ Purchase order lines, stock balances, production confirmations, downtime events,
 ## Not done
 
 - Time zones and units of source fields are kept as text; nothing is converted.
-- Incremental reads by a connector itself. Order, deletion marks and replay exist for record runs (above).
+- Incremental reads by a connector itself: the screen names the column and time from which to ask, and the user puts them into the address or the extract. Order, deletion marks and replay exist for record runs (above).
 - Rotation of keys and a named owner for each connector.
 - Any vendor sandbox (C3) or customer system (C4). Both need the owner.

@@ -109,6 +109,9 @@ def _bring_in(workspace: str, username: str, known: pd.DataFrame) -> None:
     one, two = st.columns(2)
     source = one.selectbox("From system", known["source"], key="exchange_source")
     name = two.selectbox("Kind of record", list(exchange.CONTRACTS), format_func=lambda key: exchange.CONTRACTS[key].title, key="exchange_kind")
+    column, since = exchange.next_extract(workspace, name, source)
+    if since:
+        st.caption(f"For the next extract, ask the system only for rows with {column} from {since} on. One day of overlap is in it; repeated rows change nothing. An extract of changes is not a whole extract.")
     contract, columns = exchange.CONTRACTS[name], [str(column) for column in table.columns]
     table = table.set_axis(columns, axis=1)
     chosen, units = exchange.suggest(name, columns)

@@ -168,6 +168,17 @@ def test_an_error_halfway_stores_nothing_and_the_next_run_starts_clean(monkeypat
     assert stored() == {"1/10": 99, "2/10": 6, "3/10": 7}
 
 
+def test_the_next_extract_starts_a_day_before_the_newest_change_of_that_kind_and_system():
+    assert exchange.next_extract("W", "purchase_order_line", "ERP") == ("", "")
+    register("MES")
+    store(changed(orders(("1", 10, 5), ("2", 10, 5)), "2026-04-02 08:00", "2026-04-05 08:00"), TIMED)
+    store(changed(orders(("3", 10, 5)), "2026-04-01 08:00"), TIMED)  # A late part does not move the start back.
+    store(changed(orders(("3", 10, 5)), "2026-04-09 08:00"), TIMED, source="MES")
+    store(orders(("4", 10, 5)))  # A run without times of change says nothing.
+    assert exchange.next_extract("W", "purchase_order_line", "ERP") == ("Changed", "2026-04-04T08:00:00Z")
+    assert exchange.next_extract("W", "item", "ERP") == ("", "")
+
+
 def test_a_store_that_changed_since_the_look_is_noticed():
     table = orders(("1", 10, 5))
     plan = exchange.preview("W", "purchase_order_line", "ERP", table, settings())
