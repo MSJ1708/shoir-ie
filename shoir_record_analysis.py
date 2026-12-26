@@ -202,6 +202,59 @@ def repair_figures(jobs: Sequence[Record], machine: str, operating_hours: float)
                   found["formula"], "Enter the operating hours of the same period as the jobs. " + found["warning"], table, notes)
 
 
+def work_centre_load(steps: Sequence[Record], demand: Sequence[Record], first: date, last: date, available: Mapping[str, float]) -> Result:
+    """The time that the demand of a period needs at each work centre, against the time that is there."""
+    if first > last:
+        raise ValueError("The period must end after it starts.")
+    wanted = [row for row in demand if first <= date.fromisoformat(row["due_date"]) <= last and row["demand_qty"] > 0]
+    if not wanted:
+        raise ValueError("No demand is due in this period.")
+    needed: Counter[str] = Counter()
+    for row in wanted:
+        needed[row["sku"]] += row["demand_qty"]
+    bare = sorted(set(needed) - {row["sku"] for row in steps})
+    if bare:
+        raise ValueError(f"No routing for: {', '.join(bare[:10])}. The load would be too low without it.")
+    running: Counter[str] = Counter()
+    setting: Counter[str] = Counter()
+    notes = []
+    for sku, good in sorted(needed.items()):
+        own = [row for row in steps if row["sku"] == sku]
+        units = {row["unit_of_measure"] for row in (*own, *(row for row in wanted if row["sku"] == sku))}
+        if len(units) > 1:
+            raise ValueError(f"Routing and demand of {sku} use several units: {', '.join(sorted(units))}.")
+        try:
+            own.sort(key=lambda row: float(row["step"]), reverse=True)
+        except ValueError:
+            raise ValueError(f"The steps of {sku} need numbers, so that their order is clear.") from None
+        amount = good  # From the last step back to the first: what a step must start with to deliver enough good units.
+        for row in own:
+            share = row.get("yield_pct", 100.0)
+            if not 0 < share <= 100:
+                raise ValueError(f"The yield of {sku}, step {row['step']}, must be above 0 and at most 100 %.")
+            amount = amount / (share / 100)
+            running[row["work_centre"]] += amount * row["run_time"]
+            if row.get("setup_time", 0) > 0:
+                if not row.get("lot_qty", 0) > 0:
+                    raise ValueError(f"{sku}, step {row['step']}, has a set-up time but no lot size, so the number of set-ups is not known.")
+                setting[row["work_centre"]] += math.ceil(amount / row["lot_qty"] - 1e-9) * row["setup_time"]
+    centres = sorted(set(running) | set(setting))
+    unknown = [name for name in centres if not (available.get(name) or 0) > 0]
+    if unknown:
+        raise ValueError(f"Enter the available time of: {', '.join(unknown[:10])}.")
+    rows = [{"Work centre": name, "Running (min)": running[name], "Set-up (min)": setting[name], "Needed (min)": running[name] + setting[name], "Available (min)": float(available[name]),
+             "Load (%)": (running[name] + setting[name]) / available[name] * 100, "Missing (min)": max(0.0, running[name] + setting[name] - available[name])} for name in centres]
+    rows.sort(key=lambda row: (-row["Load (%)"], row["Work centre"]))
+    over = [row["Work centre"] for row in rows if row["Missing (min)"] > 1e-9]
+    if blank := sum("yield_pct" not in row for row in steps if row["sku"] in needed):
+        notes.append(f"{blank:,} steps have no yield. They count as 100 %, so the load can be too low.")
+    if len(rows) > 1 and rows[0]["Load (%)"] - rows[1]["Load (%)"] < 5:
+        notes.append(f"{rows[0]['Work centre']} and {rows[1]['Work centre']} are less than 5 points apart. The bottleneck can move with the mix or a small stop.")
+    return Result("Capacity and bottleneck", {"Bottleneck": rows[0]["Work centre"], "Its load (%)": rows[0]["Load (%)"], "Work centres above 100 %": ", ".join(over) or "None", "Demand lines": len(wanted), "Products": len(needed)},
+                  "Needed time = units started × time for one unit + set-ups × set-up time. Units started grow backwards through the yield of each later step. Load = needed ÷ available time. The bottleneck has the highest load.",
+                  "A load below 100 % does not prove that every due date can be met: the order of the work, waiting and transport are not in it. Check it with the scheduler.", pd.DataFrame(rows), notes)
+
+
 def report(result: Result, records: Sequence[Records], entered: Mapping[str, Any], *, made_at: str, release: str) -> bytes:
     """The result as an Excel file, with its records, its rule and the values that a person entered."""
     import io

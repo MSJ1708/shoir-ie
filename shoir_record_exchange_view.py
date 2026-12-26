@@ -243,7 +243,7 @@ def _accepted(workspace: str, known: pd.DataFrame) -> None:
     two.download_button("Records (CSV)", safe_csv(table, index=False).encode("utf-8-sig"), f"{name}.csv", "text/csv", key="exchange_records_csv")
 
 
-LOSSES, DELIVERY, ORDER, CHART, REPAIR = "Production losses and OEE", "Supplier delivery", "Should an item be ordered now?", "Control chart of a measurement", "MTBF and MTTR of a machine"
+LOSSES, LOAD, DELIVERY, ORDER, CHART, REPAIR = "Production losses and OEE", "Capacity and bottleneck", "Supplier delivery", "Should an item be ordered now?", "Control chart of a measurement", "MTBF and MTTR of a machine"
 
 
 def _system_for(contract: str, known: pd.DataFrame, place: Any) -> str:
@@ -254,7 +254,7 @@ def _system_for(contract: str, known: pd.DataFrame, place: Any) -> str:
 
 def _analyse(workspace: str, known: pd.DataFrame) -> None:
     st.markdown("#### Get a result from accepted records")
-    question = st.selectbox("Question", [LOSSES, DELIVERY, ORDER, CHART, REPAIR], key="exchange_question")
+    question = st.selectbox("Question", [LOSSES, LOAD, DELIVERY, ORDER, CHART, REPAIR], key="exchange_question")
     columns = st.columns(3)
 
     def load(contract: str, place: Any) -> analysis.Records:
@@ -280,6 +280,17 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
                 if planned:
                     begin = pd.Timestamp(first, tz="UTC")
                     work = lambda: analysis.production_losses(made.rows, stops.rows, machine, begin, pd.Timestamp(last, tz="UTC") + pd.Timedelta(days=1), planned, cycles)  # noqa: E731
+    elif question == LOAD:
+        steps, demand = load("routing_step", columns[0]), load("demand", columns[1])
+        used, days = [steps, demand], values(demand, "due_date")
+        if days and steps.rows:
+            first = columns[0].date_input("Due from", pd.Timestamp(days[0]).date(), key="exchange_load_first")
+            last = columns[1].date_input("Due to", pd.Timestamp(days[-1]).date(), key="exchange_load_last")
+            due = {row["sku"] for row in demand.rows if str(first) <= row["due_date"] <= str(last)}
+            centres = sorted({row["work_centre"] for row in steps.rows if row["sku"] in due})
+            free = {name: columns[at % 3].number_input(f"Available time of {name} in this period (min)", min_value=0.0, value=None, help="Shift time of all its machines, without planned stops.", key=f"exchange_free_{name}") for at, name in enumerate(centres[:60])}
+            entered = {"Due from": first, "Due to": last, **{f"Available time of {name} (min)": value for name, value in free.items()}}
+            work = (lambda: analysis.work_centre_load(steps.rows, demand.rows, first, last, free)) if free and None not in free.values() else None
     elif question == DELIVERY:
         orders = load("purchase_order_line", columns[0])
         used, day = [orders], columns[1].date_input("Due by", key="exchange_due")

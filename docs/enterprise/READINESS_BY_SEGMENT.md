@@ -20,7 +20,7 @@ Updated 2026-12-26 for the follow-up prompt V2 (14, 18, 19.A, 21, 31 to 34). Eve
 | Engineering | Second calculations with planted errors for the main methods | No licensed engineer has read them |
 | Security | Two-account tests for files, records, connections and exports; internal reviews | No outside test |
 | Persistence | Saved work comes back in a new session and on another machine in tests; restore drill on a disposable database | The live project was never restored |
-| Workflows | Five of the six below run in tests from the extract to the saved report | No intended user has tried them |
+| Workflows | Four of the six below run in tests from the extract to the saved report | No intended user has tried them |
 | Reliability | Measured on one small machine | No load target from a pilot, no alarm |
 | Operations | Runbook, incident steps, change log | No named support person |
 | Adoption | Value is measured against the customer's own starting point | No pilot, so no claim |
@@ -32,7 +32,7 @@ The path of A to D is the Record Exchange tab: bring in records, see what is ref
 | Workflow | Steps that run | Proof | Not there |
 |---|---|---|---|
 | A. Losses and OEE | Confirmations and stops, checked, OEE and loss table, report | `test_record_analysis.py` (figures by hand; ten refusals), `test_record_exchange.py` | Shift calendar: the planned time is entered. The measured result later is entered under Value evidence |
-| B. Bottleneck and capacity | Separate tools for capacity, balancing and the plan | `test_operating_methods_second_calculation.py`, `test_planning_methods_second_calculation.py` | No contract for routings, so data goes in by table |
+| B. Bottleneck and capacity | Routing steps and demand; units back through the yields, set-ups, load of each work centre | `test_record_analysis.py` | No order of the work: balancing and scheduling are separate tools |
 | C. Stock and replenishment | Items, stock and order lines; free and still open quantities; order decision | `test_record_analysis.py` | Demand is entered. The uncertainty of the lead time is not in the safety stock |
 | C2. Supplier delivery | Order lines; complete and on time, accepted share, lead time | `test_record_analysis.py` | One receipt date for each line |
 | D. Quality | Inspection results; control chart in time order | `test_record_analysis.py` | Capability and Pareto are separate tools that take the active dataset |

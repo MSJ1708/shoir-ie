@@ -93,6 +93,12 @@ CONTRACTS: dict[str, Contract] = {
     "item": Contract("1.0", "Items", ("sku",), (
         _SKU, Item("description", TEXT, "Name of the item"), _UOM, Item("lead_time", DECIMAL, "Time from order to receipt", unit="day"), Item("minimum_order_qty", DECIMAL, "Smallest quantity to order"),
         Item("pack_qty", DECIMAL, "Units in one pack"), Item("unit_cost", DECIMAL, "Cost of one unit"), _CURRENCY, _CHANGED), (), "Order quantity, reorder point"),
+    "routing_step": Contract("1.0", "Routing steps", ("sku", "step"), (
+        _SKU, Item("step", TEXT, "Number of the step. A higher number comes later", True), Item("work_centre", TEXT, "Machine group or work centre that does it", True), _UOM,
+        Item("run_time", DECIMAL, "Time for one unit", True, "min"), Item("setup_time", DECIMAL, "Time to set up one lot", unit="min"), Item("lot_qty", DECIMAL, "Units made with one set-up"),
+        Item("yield_pct", DECIMAL, "Good units out of this step, in percent (0 to 100)"), _CHANGED), (), "Capacity, bottleneck"),
+    "demand": Contract("1.0", "Demand", ("demand_id",), (
+        Item("demand_id", TEXT, "Number of the order or forecast line", True), _SKU, Item("demand_qty", DECIMAL, "Good units needed", True), _UOM, Item("due_date", DAY, "When they are needed", True), _CHANGED), (), "Capacity, bottleneck"),
 }
 
 _DDL = (

@@ -177,6 +177,42 @@ def test_repair_figures_use_only_failures():
         analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M2", 300)
 
 
+STEPS = pd.DataFrame([
+    ("A", "9", "Saw", 2, 30, 50, 80), ("A", "10", "Mill", 3, None, None, 90), ("B", "1", "Saw", 1, None, None, 100),
+], columns=["sku", "step", "work_centre", "run_time", "setup_time", "lot_qty", "yield_pct"]).assign(unit_of_measure="PC")
+NEED = pd.DataFrame([(1, "A", 72, "2026-04-03"), (2, "B", 40, "2026-04-05"), (3, "A", 999, "2026-04-06")], columns=["demand_id", "sku", "demand_qty", "due_date"]).assign(unit_of_measure="PC")
+
+
+def capacity(steps=STEPS, need=NEED, free=None, first=date(2026, 4, 3), last=date(2026, 4, 5)):
+    rows = take("routing_step", steps, {"run_time": "min", **({"setup_time": "min"} if "setup_time" in steps else {})}).rows
+    return analysis.work_centre_load(rows, take("demand", need).rows, first, last, {"Saw": 400, "Mill": 200} if free is None else free)
+
+
+def test_the_load_grows_backwards_through_the_yield():
+    # 72 good A: Mill starts 72 / 0.9 = 80 (240 min), Saw starts 80 / 0.8 = 100 (200 min, 2 set-ups of 30). B adds 40 min at the Saw.
+    result = capacity()
+    mill, saw = result.table.to_dict("records")
+    assert (mill["Work centre"], mill["Needed (min)"], mill["Load (%)"], mill["Missing (min)"]) == ("Mill", pytest.approx(240), pytest.approx(120), pytest.approx(40))
+    assert (saw["Running (min)"], saw["Set-up (min)"], saw["Load (%)"], saw["Missing (min)"]) == (pytest.approx(240), 60, pytest.approx(75), 0)
+    assert result.figures["Bottleneck"] == "Mill" and result.figures["Work centres above 100 %"] == "Mill" and result.figures["Demand lines"] == 2
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"steps": STEPS.iloc[:2]}, "No routing for: B"), ({"free": {"Saw": 400}}, "available time of: Mill"), ({"steps": STEPS.assign(yield_pct=0)}, "above 0"), ({"steps": STEPS.assign(yield_pct=101)}, "at most 100"),
+    ({"steps": STEPS.assign(step=["cut", "mill", "1"])}, "need numbers"), ({"steps": STEPS.drop(columns="lot_qty")}, "no lot size"), ({"need": NEED.assign(unit_of_measure="BOX")}, "several units"),
+    ({"first": date(2027, 1, 1), "last": date(2027, 1, 2)}, "No demand"), ({"first": date(2026, 4, 6)}, "end after"),
+])
+def test_the_load_is_not_given_when_something_is_missing(change, why):
+    with pytest.raises(ValueError, match=why):
+        capacity(**change)
+
+
+def test_two_close_work_centres_and_missing_yields_are_named():
+    notes = capacity(STEPS.drop(columns="yield_pct"), free={"Saw": 244 + 60, "Mill": 216}).notes
+    assert any("3 steps have no yield" in note for note in notes)
+    assert any("less than 5 points apart" in note for note in capacity(free={"Saw": 300, "Mill": 240}).notes)
+
+
 def test_records_that_are_gone_from_the_source_are_not_used():
     take("purchase_order_line", LINES)
     left = take("purchase_order_line", LINES.iloc[:4], whole=True)
@@ -204,12 +240,12 @@ def field(at_test, label):
 
 
 def test_every_question_can_be_answered_on_the_screen():
-    from shoir_record_exchange_view import CHART, DELIVERY, LOSSES, ORDER, REPAIR
+    from shoir_record_exchange_view import CHART, DELIVERY, LOAD, LOSSES, ORDER, REPAIR
 
     at_test = AppTest.from_function(screen, default_timeout=60)
     at_test.session_state["current_user"], at_test.session_state["authenticated"] = "alice", True
     at_test.run()
-    for question in (LOSSES, DELIVERY, ORDER, CHART, REPAIR):
+    for question in (LOSSES, LOAD, DELIVERY, ORDER, CHART, REPAIR):
         at_test.selectbox(key="exchange_question").select(question).run()
         assert not at_test.exception and any("No accepted records yet" in item.value for item in at_test.info), question
     take("production_confirmation", MADE)
@@ -233,6 +269,13 @@ def test_every_question_can_be_answered_on_the_screen():
     field(at_test, "Ideal cycle time of B").set_value(1.5)
     at_test.run()
     assert answered("Availability (%)") == "90"
+    take("routing_step", STEPS, {"run_time": "min", "setup_time": "min"})
+    take("demand", NEED.iloc[:2])
+    at_test.selectbox(key="exchange_question").select(LOAD).run()
+    field(at_test, "Available time of Mill").set_value(200.0)
+    field(at_test, "Available time of Saw").set_value(400.0)
+    at_test.run()
+    assert answered("Its load (%)") == "120"
     at_test.selectbox(key="exchange_question").select(DELIVERY).run()
     assert answered("Complete and on time") == "2"
     at_test.selectbox(key="exchange_question").select(ORDER).run()

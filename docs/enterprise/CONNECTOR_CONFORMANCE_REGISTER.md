@@ -30,7 +30,7 @@ A vendor name moves out of this state only after a run in a sandbox of that exac
 
 ## Record contracts and runs (`shoir_record_exchange.py`, contracts 1.0)
 
-Purchase order lines, stock balances, production confirmations, downtime events, inspection results, maintenance orders, items. The screen offers the field list (CSV), an empty table and a JSON schema for each.
+Purchase order lines, stock balances, production confirmations, downtime events, inspection results, maintenance orders, items, routing steps, demand. The screen offers the field list (CSV), an empty table and a JSON schema for each.
 
 | Question | Rule |
 |---|---|
