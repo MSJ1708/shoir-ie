@@ -13,7 +13,9 @@ import pytest
 import shoir_page_access  # noqa: F401  (switches the limits on, as in the app)
 from shoir_data_import import open_export
 from shoir_enterprise_layer import inspect_upload
-from shoir_safe_archive import SafeZipFile, UnsafeArchive
+from shoir_excel_studio import process_uploaded_workbook
+from shoir_safe_archive import SafeZipFile, UnsafeArchive, UnsafeTable, check_text_table
+from shoir_tool_file_intake import load_uploaded_table
 
 LARGE = 80_000_000
 
@@ -94,3 +96,112 @@ def test_ordinary_workbooks_open_as_before(tmp_path):
         assert pd.read_excel(source).shape == (50, 2)
     assert openpyxl.load_workbook(io.BytesIO(raw), keep_vba=True).active.max_row == 51
     assert SafeZipFile(io.BytesIO(raw)).testzip() is None
+
+
+def with_chart_sheet() -> bytes:
+    from openpyxl.chart import BarChart, Reference
+
+    book = openpyxl.Workbook()
+    for number in range(3):
+        book.active.append([number])
+    chart = BarChart()
+    chart.add_data(Reference(book.active, min_col=1, min_row=1, max_row=3))
+    book.create_chartsheet().add_chart(chart)
+    target = io.BytesIO()
+    book.save(target)
+    return target.getvalue()
+
+
+@pytest.mark.parametrize("part", ["xl/chartsheets/sheet1.xml", "xl/worksheets/sheet1.xml", "xl/workbook.xml", "xl/styles.xml"])
+@pytest.mark.parametrize("read", [lambda raw: pd.read_excel(io.BytesIO(raw)), lambda raw: openpyxl.load_workbook(io.BytesIO(raw))])
+def test_no_part_of_a_workbook_can_lie(part, read):
+    raw = lying(with_chart_sheet(), part, zipfile.ZIP_DEFLATED)
+    assert peak(lambda: read(raw)) < 20_000_000
+    with SafeZipFile(io.BytesIO(raw)) as archive:
+        assert peak(lambda: archive.open(part).read()) < 5_000_000 and peak(lambda: archive.open(part).read(LARGE)) < 5_000_000
+
+
+def sheet(rows: str, dimension: str = "A1") -> bytes:
+    """A workbook with this XML as its only sheet."""
+    target = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(workbook())) as source, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
+        for name in source.namelist():
+            out.writestr(name, source.read(name) if name != "xl/worksheets/sheet1.xml" else
+                         f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="{dimension}"/>'
+                         f"<sheetData>{rows}</sheetData></worksheet>")
+    return target.getvalue()
+
+
+READERS = [lambda raw: pd.read_excel(io.BytesIO(raw)), lambda raw: process_uploaded_workbook(raw, "a.xlsx", make_files=False),
+           lambda raw: load_uploaded_table("a.xlsx", raw)]
+
+
+@pytest.mark.parametrize("read", READERS)
+@pytest.mark.parametrize("rows", [
+    '<row r="1"><c r="A1"><v>1</v></c><c r="GJF1"><v>1</v></c></row><row r="10000"><c r="A10000"><v>1</v></c></row>',
+    '<row r="1"><c r="XFD1"><v>1</v></c></row><row r="1048576"><c r="A1048576"><v>1</v></c></row>',
+    '<row r="99999999999"><c r="A99999999999"/></row>',
+])
+def test_cells_far_apart_are_refused_with_advice(rows, read):
+    def refused() -> None:
+        with pytest.raises(ValueError, match="cells far away from the table"):
+            read(sheet(rows))
+
+    raised: list[BaseException] = []
+
+    def action() -> None:
+        try:
+            refused()
+        except BaseException as exc:
+            raised.append(exc)
+
+    assert peak(action) < 150_000_000 and not raised
+
+
+def test_several_sheets_count_together():
+    from shoir_safe_archive import _checked_rows
+
+    class Source:
+        sheets = {"other": (1_500_000, 10, 100)}
+        part_name = "this"
+
+    class Parser:
+        source = Source()
+
+    rows = [(1, [{"column": 1000, "value": 1}]), (1000, [{"column": 1, "value": 1}])]
+    with pytest.raises(UnsafeTable):
+        list(_checked_rows(lambda _: iter(rows))(Parser()))
+    Source.sheets = {"this": (9_000_000, 0, 0)}  # The same sheet read again does not count twice.
+    assert len(list(_checked_rows(lambda _: iter(rows))(Parser()))) == 2
+
+
+def test_a_wrong_stated_size_is_not_walked():
+    raw = sheet("".join(f'<row r="{n}"><c r="A{n}"><v>{n}</v></c></row>' for n in range(1, 2001)), "A1:XFD1048576")
+    assert peak(lambda: process_uploaded_workbook(raw, "a.xlsx", make_files=False)) < 60_000_000
+    assert len(process_uploaded_workbook(raw, "a.xlsx", make_files=False)["raw_sheets"]["Sheet1"]) == 2000
+
+
+def test_a_stated_size_that_is_too_small_loses_no_rows():
+    raw = sheet("".join(f'<row r="{n}"><c r="A{n}"><v>{n}</v></c><c r="B{n}"><v>{n}</v></c></row>' for n in range(1, 11)), "A1:A2")
+    assert process_uploaded_workbook(raw, "a.xlsx", make_files=False)["raw_sheets"]["Sheet1"].shape == (10, 2)
+
+
+def test_a_csv_with_one_very_long_row_is_refused_wherever_it_is_read():
+    raw = (",".join(["x"] * 5000) + "\n" + "1\n" * 2000).encode()
+    for read in (lambda: pd.read_csv(io.BytesIO(raw)), lambda: pd.read_csv(io.StringIO(raw.decode()), sep=","), lambda: load_uploaded_table("a.csv", raw),
+                 lambda: process_uploaded_workbook(raw, "a.csv", make_files=False)):
+        with pytest.raises(ValueError, match="cells far away from the table"):
+            read()
+
+
+def test_real_tables_are_not_refused():
+    note = "a, " * 500
+    check_text_table("id,text\n" + f'1,"{note}"\n' * 10_000)  # Commas inside a text are not columns.
+    check_text_table(("1," * 20 + "\n") * 150_000)
+    wide = pd.DataFrame({f"c{n}": range(1500) for n in range(40)})
+    target = io.BytesIO()
+    wide.to_excel(target, index=False)
+    assert pd.read_excel(io.BytesIO(target.getvalue())).equals(wide)
+    source = io.BytesIO(b"skip\na,b\n1,2\n")
+    source.readline()
+    assert pd.read_csv(source).shape == (1, 2)

@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
+from shoir_safe_archive import UnsafeArchive, UnsafeTable
 from shoir_lineage import activate_dataset, release
 from shoir_table_view import show_first
 from shoir_series_identity import identify
@@ -107,6 +108,8 @@ def _read_raw_sheets(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
                 "This text file could not be read as a table. Check that every row has the same number of columns, that every quotation mark "
                 "is closed and that the file is saved as UTF-8. Or open it in Excel, save it as .xlsx and import that copy."
             ) from exc
+        except (UnsafeArchive, UnsafeTable) as exc:
+            raise ValueError(str(exc)) from exc
         except (zipfile.BadZipFile, KeyError) as exc:  # Not a workbook inside, whatever the file is called.
             raise ValueError(
                 "This file could not be opened as an Excel workbook. It may be damaged, protected by a password, or another kind of file "

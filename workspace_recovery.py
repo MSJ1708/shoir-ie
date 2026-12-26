@@ -33,6 +33,7 @@ _SIGN_OUT = "_workspace_sign_out_requested"
 _PROBLEMS = {"failed", "conflict", "blocked"}
 _OPEN_EARLIER = "_workspace_open_earlier"
 _CSV_FOR = "_workspace_csv_for"
+_NOT_REPLACED = "_workspace_not_replaced"
 PREVIEW_ROWS = 200
 MAX_LISTED = 50
 
@@ -52,8 +53,10 @@ def reload_saved_workspace() -> None:
 def _overwrite() -> None:
     try:
         keep_stored_seals(str(st.session_state.get("current_user") or ""), st.session_state)
-    except Exception:  # The save itself then says what is wrong.
-        st.session_state.pop("_shoir_persist_change_signature", None)
+    except Exception:  # Nothing is replaced: data files made in the other tab could not be brought back any more.
+        st.session_state[_NOT_REPLACED] = True
+        return
+    st.session_state.pop(_NOT_REPLACED, None)
     st.session_state.pop(_REVISION, None)
     st.session_state.pop(SAVE_STATUS, None)
 
@@ -199,6 +202,8 @@ class StatusRibbon:
         (st.error if state != "blocked" else st.warning)(f"Not saved. {message}")
         draw = self._draws  # A redraw in the same run needs its own button keys.
         if state == "conflict":
+            if st.session_state.get(_NOT_REPLACED):
+                st.error("Your saved workspace could not be reached, so nothing was replaced. Try again.")
             keep, reload = st.columns(2)
             keep.button("Keep what is on this screen", key=f"_workspace_keep_{draw}", on_click=_overwrite,
                         help="Saves this screen over the newer version. Records that this server no longer held are taken from the saved version, and yours are kept under Earlier versions of records.")

@@ -17,6 +17,8 @@ from typing import Any, Mapping
 import numpy as np
 import pandas as pd
 
+from shoir_safe_archive import check_text_table
+
 
 FOUNDATION_VERSION = "2.0"
 
@@ -413,6 +415,7 @@ def scalable_text_reader(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
     # downstream dataframe construction remains predictable.
     chunked = len(raw) >= 8 * 1024 * 1024
     chunk_rows = 100_000
+    check_text_table(text, delimiter)
     rows = csv.reader(io.StringIO(text), delimiter=delimiter)
     chunks: list[list[list[str]]] = []
     current: list[list[str]] = []

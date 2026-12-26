@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from shoir_safe_archive import UnsafeArchive, UnsafeTable
 from shoir_table_view import show_first
 import streamlit as st
 from shoir_numbers import comma_notes, comma_styles, plain_numbers
@@ -353,6 +354,8 @@ def get_excel_sheet_names(file_name: str, file_bytes: bytes) -> tuple[str, ...]:
     try:
         workbook = pd.ExcelFile(io.BytesIO(file_bytes))
         return tuple(str(name) for name in workbook.sheet_names)
+    except (UnsafeArchive, UnsafeTable) as exc:
+        raise ValueError(str(exc)) from exc
     except Exception as exc:
         raise ValueError(f"Could not inspect workbook sheets: {type(exc).__name__}. Check that the file is a valid Excel workbook.") from exc
 
@@ -390,6 +393,8 @@ def load_uploaded_table(
             frame = _records_from_json_document(document)
     except ValueError:
         raise
+    except (UnsafeArchive, UnsafeTable) as exc:
+        raise ValueError(str(exc)) from exc
     except Exception as exc:
         raise ValueError(f"Could not read uploaded file: {type(exc).__name__}. Check the file format and column headers.") from exc
 

@@ -7,6 +7,7 @@ archive and an auditable record of every automatic transformation.
 
 from __future__ import annotations
 
+from shoir_safe_archive import all_rows, check_text_table
 from shoir_plain_errors import plain_reason
 from shoir_table_view import show_first
 import hashlib
@@ -1218,6 +1219,7 @@ def _extract_source_metadata(raw: bytes, filename: str, raw_sheets: dict[str, pd
                 formula_count = 0
                 formula_limit = 10000
                 if ws is not None:
+                    ws.reset_dimensions()  # The size that the file states can be wrong, and all of it would be walked.
                     for row in ws.iter_rows():
                         for cell in row:
                             value = cell.value
@@ -2578,7 +2580,7 @@ def _definitive_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.Dat
         book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
         try:
             return {
-                str(name): pd.DataFrame(list(ws.values), dtype=object)
+                str(name): pd.DataFrame(all_rows(ws), dtype=object)
                 for name, ws in ((ws.title, ws) for ws in book.worksheets)
             }
         finally:
@@ -3149,8 +3151,8 @@ def _excel_source_fidelity(raw: bytes, filename: str) -> list[dict[str, Any]]:
         book = openpyxl.load_workbook(io.BytesIO(raw), read_only=False, data_only=False, keep_vba=keep_vba, keep_links=False)
         for ws in book.worksheets:
             table_count = len(getattr(ws, "_tables", {}) or {})
-            hyperlink_count = sum(1 for row in ws.iter_rows() for cell in row if getattr(cell, "hyperlink", None))
-            comment_count = sum(1 for row in ws.iter_rows() for cell in row if getattr(cell, "comment", None))
+            hyperlink_count = sum(1 for cell in ws._cells.values() if getattr(cell, "hyperlink", None))  # Only cells that exist.
+            comment_count = sum(1 for cell in ws._cells.values() if getattr(cell, "comment", None))
             validation_count = len(getattr(ws, "data_validations", []).dataValidation) if getattr(ws, "data_validations", None) else 0
             results.append({
                 "Sheet": ws.title,
@@ -3692,6 +3694,7 @@ def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
         else:
             delimiter = _choose_csv_delimiter(text)
         import csv
+        check_text_table(text, delimiter)
         rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
         width = max((len(row) for row in rows), default=0)
         frame = pd.DataFrame(
@@ -3707,7 +3710,7 @@ def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
         book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False, keep_vba=keep_vba)
         try:
             return {
-                str(ws.title): pd.DataFrame(list(ws.values), dtype=object)
+                str(ws.title): pd.DataFrame(all_rows(ws), dtype=object)
                 for ws in book.worksheets
             }
         finally:

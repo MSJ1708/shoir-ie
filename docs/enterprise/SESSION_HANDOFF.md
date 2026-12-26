@@ -14,7 +14,8 @@
   NOTES (nineteenth round, 2 medium, 4 low). 90974211: APPROVED. 2db76ad8: APPROVED WITH NOTES. 76ed1b52: CHANGES
   REQUIRED (the rehearsal did not test the way back; twentieth round). c0c41f4c: APPROVED. 0fca3564: CHANGES REQUIRED (bringing
   data back; twenty-first round: 2 high, 2 medium). 11802c44: CHANGES REQUIRED (twenty-second round: files that lie
-  about their size). The commits after 11802c44 need a review before they are accepted
+  about their size). 21e3a209: CHANGES REQUIRED (twenty-third round: chart
+  sheets, cells far apart). The commits after 21e3a209 need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

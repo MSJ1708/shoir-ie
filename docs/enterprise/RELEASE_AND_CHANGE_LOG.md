@@ -52,7 +52,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | c0c41f4c | The twentieth review: the rehearsal really goes back after a wrong save; fewer answers are called complete without proof |
 | 0fca3564 | A customer can bring tables and settings back from their own export, and undo it; approvals, logs and records are not taken from a file |
 | 11802c44 | Only an unchanged file from the same account can be brought back (a seal on each export); Undo goes back to before the first step |
-| the code commit after 11802c44 | Every Excel and zip upload is read with limits (V11-61); a data file stays usable after one tab replaces the other |
+| 21e3a209 | Every Excel and zip upload is read with limits (V11-61); a data file stays usable after one tab replaces the other |
+| the code commit after 21e3a209 | Excel and CSV files with cells far apart are refused with advice; Excel Studio reads all rows of a sheet whose stated size is wrong (V11-63) |
 
 ## Changes customers will see (owner to confirm before release)
 
