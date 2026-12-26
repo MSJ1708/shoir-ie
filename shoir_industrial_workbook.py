@@ -1661,12 +1661,12 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     if len(wb)>1:
         with st.expander("🔗 Links between sheets"):
             st.caption("Compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. Each pair is compared both ways: a machine on the orders that is missing on the machine list is worth a look, a machine without an order may be normal. The columns are recognised by their names, and nothing is changed. Press the button again after a change.")
-            if st.button("Compare the sheets",key="iw_check_links"):
+            if st.button("Compare the sheets",key="iw_compare_sheets"):
                 from shoir_data_dictionary import links_between
                 links,left_out=links_between(wb)
                 if len(links): st.dataframe(links,use_container_width=True,hide_index=True)
                 else: st.info("No two sheets could be compared.")
-                if left_out: st.text("Not compared, because it is not clear which column to take:\n"+"\n".join(left_out[:20]))
+                if left_out: st.text("Not compared:\n"+"\n".join(left_out[:20]))
     tabs=st.tabs(["📊 Workbook","⚡ Instant Analyze","🔧 Query Studio","🧰 Templates","🧬 Semantic Thread","🤖 Copilot Edit","🎓 Learn & Extend"])
 
     with tabs[0]:

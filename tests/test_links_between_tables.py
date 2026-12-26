@@ -42,7 +42,8 @@ def test_the_number_is_taken_before_the_name():
 def test_columns_that_hold_different_things_are_said_to():
     links, _ = rows({"Suppliers": pd.DataFrame({"Supplier": ["Acme"]}), "Purchases": pd.DataFrame({"Supplier ID": ["S1"]})})
     assert all(row["Note"] == NOTHING_SHARED for row in links.values()) and len(links) == 2
-    assert not rows({"A": MACHINES, "B": pd.DataFrame({"Machine Hours": [5, 6]}), "C": pd.DataFrame()})[0]
+    links, left_out = rows({"A": MACHINES, "B": pd.DataFrame({"Machine Hours": [5, 6]}), "C": pd.DataFrame()})
+    assert not links and left_out == ["B: no column seems to name the machine; not used: Machine Hours"]
 
 
 @pytest.mark.parametrize("columns", [["Machine", "Machine Speed"], ["MachineID", "Order Line"], ["SKU", "SKU Name", "machineno"], ["Order Value", "Machine", "Machine Type"]])
@@ -77,6 +78,6 @@ def test_the_workbook_shows_the_links(tmp_path, monkeypatch):
     at.session_state["current_user"] = "alice"
     at.run()
     assert not at.exception, [item.value for item in at.exception]
-    at.button(key="iw_check_links").click().run()
+    at.button(key="iw_compare_sheets").click().run()
     assert not at.exception
     assert any("Rows not found there" in table.value.columns and table.value["Examples"].tolist() == ["", "M9"] for table in at.dataframe)

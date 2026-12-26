@@ -161,7 +161,7 @@ def _spaced(text: str) -> str:
     return re.sub(r"(?<=[a-z]{2})(?=[A-Z])", " ", text)
 
 
-_ENDINGS = ("id", "no", "nr", "code", "name", "number", "key", "qty", "rate", "date", "cost", "price", "pct", "min", "kwh")
+_ENDINGS = ("id", "ids", "no", "num", "nr", "ref", "tag", "code", "name", "number", "key", "qty", "rate", "date", "cost", "price", "pct", "min", "kwh")
 
 
 @lru_cache(maxsize=1)
@@ -450,7 +450,7 @@ IDENTIFIERS = {"customer_id": "Customer", "supplier": "Supplier", "facility": "S
                "machine": "Machine", "order_id": "Order", "operator": "Person"}
 LINK_COLUMNS = ["About", "Column", "Compared with", "Rows", "Blank", "Rows not found there", "Values not found there", "Perhaps only written differently", "Examples", "Note"]
 _OTHER_UNITS = {"%", "pcs", "m", "mm", "cm", "km", "m2", "m3", "l", "g", "kg", "t", "lb"}
-_CODE_WORDS = {"id", "code", "no", "number", "nr", "key"}
+_CODE_WORDS = {"id", "ids", "code", "no", "nos", "num", "number", "nr", "key", "ref", "reference", "tag", "serial", "barcode", "badge"}
 NOTHING_SHARED = "No value is on both sheets. The columns probably hold different things, such as a name and a number."
 
 
@@ -471,8 +471,10 @@ def names_a_thing(name: Any, more: Sequence[str] = (), pack: str = "") -> bool:
     tokens = _head(_tokens(text))
     while len(tokens) > 1 and tokens[-1].isdigit():  # "Machine 2"
         tokens = tokens[:-1]
-    if not tokens or _unit_key(bracket) in {*_UNITS, *_OTHER_UNITS} or ("line" in tokens and {"order", "item", "invoice", "product"} & set(tokens)):
+    if not tokens or _unit_key(bracket) in {*_UNITS, *_OTHER_UNITS}:
         return False
+    if "line" in tokens[-1:] + (tokens[-2:-1] if tokens[-1] in _CODE_WORDS else []) and {"order", "item", "invoice", "product"} & set(tokens):
+        return False  # A position on an order, or a family of products.
     field_name = match_column(name, pack).field
     if field_name != UNMAPPED and field_name not in {*IDENTIFIERS, "process", "batch"}:
         return False
@@ -481,23 +483,26 @@ def names_a_thing(name: Any, more: Sequence[str] = (), pack: str = "") -> bool:
     return tokens[-1] in last or (tokens[-1] in {*_CODE_WORDS, "name"} and bool(last & set(tokens)))
 
 
-def _naming_columns(columns: Sequence[Any], pack: str) -> tuple[dict[str, int], list[str]]:
-    """For each field that names a thing the place of its column. A number is taken before a name, "SKU" before "SKU Name"."""
+def _naming_columns(columns: Sequence[Any], pack: str) -> tuple[dict[str, int], list[str], dict[str, list[str]]]:
+    """For each field that names a thing the place of its column; what is unclear; and columns that only seem to fit. A number is taken before a name, "SKU" before "SKU Name"."""
     found: dict[str, list[int]] = {}
+    other: dict[str, list[str]] = {}
     for place, column in enumerate(columns):
         name = match_column(column, pack).field
         if name in IDENTIFIERS and names_a_thing(column, pack=pack):
             found.setdefault(name, []).append(place)
+        elif name in IDENTIFIERS:
+            other.setdefault(name, []).append(str(column)[:40])
     chosen, unclear = {}, []
     for name, places in found.items():
-        codes = [place for place in places if _CODE_WORDS & set(_tokens(columns[place]))]
+        codes = [place for place in places if _CODE_WORDS & set(_tokens(columns[place])[-1:])]
         exact = [place for place in places if match_column(columns[place], pack).confidence == EXACT]
         best = next((one for one in (places, codes, exact) if len(one) == 1), None)
         if best:
             chosen[name] = best[0]
         else:
             unclear.append(f"{len(places)} columns could name the {IDENTIFIERS[name].lower()}: {', '.join(str(columns[place])[:40] for place in places[:5])}")
-    return chosen, unclear
+    return chosen, unclear, {name: names for name, names in other.items() if name not in found}
 
 
 def links_between(tables: Mapping[str, pd.DataFrame], pack: str = "") -> tuple[pd.DataFrame, list[str]]:
@@ -511,15 +516,18 @@ def links_between(tables: Mapping[str, pd.DataFrame], pack: str = "") -> tuple[p
 
     columns: dict[str, list[tuple[str, list[str | None]]]] = {}
     left_out: list[str] = []
+    unused: list[tuple[str, str]] = []
     for sheet, frame in tables.items():
         if not isinstance(frame, pd.DataFrame) or frame.empty:
             continue
-        chosen, unclear = _naming_columns(list(frame.columns), pack)
+        chosen, unclear, other = _naming_columns(list(frame.columns), pack)
+        unused += [(name, f"{str(sheet)[:40]}: no column seems to name the {IDENTIFIERS[name].lower()}; not used: {', '.join(names[:5])}") for name, names in other.items()]
         left_out += [f"{str(sheet)[:40]}: {reason}" for reason in unclear]
         for name, place in chosen.items():
             plain = [_plain_value(value) for value in frame.iloc[:, place]]
             columns.setdefault(name, []).append((f"{str(sheet)[:60]} · {str(frame.columns[place])[:60]}", [None if value is None else str(value) for value in plain]))
 
+    left_out += [reason for name, reason in unused if name in columns]  # Only where another sheet has something to compare with.
     rows = []
     for name, places in columns.items():
         known = [{value for value in values if value is not None} for _, values in places]

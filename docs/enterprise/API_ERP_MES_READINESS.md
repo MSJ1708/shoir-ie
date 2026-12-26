@@ -34,7 +34,7 @@ There are two interfaces today. Neither is public.
 | Interface | Who uses it | Contract | What protects it |
 |---|---|---|---|
 | Account service (edge function) | This app only | Actions and fields in `supabase/functions/shoir-persistence/index.ts` | `test_account_service_contract.py`: for each action the app sends the fields that the service reads, and both sides have the same policy versions. The answers of the service and its own database are not compared |
-| Files that a customer takes away and brings back | The customer | Version in the data file and the snapshot; data dictionary 1.1.0 | Older snapshots are read in tests. A data file that was edited, or has another version, is refused. Only one snapshot version is in use; a later one needs a check that older apps refuse it |
+| Files that a customer takes away and brings back | The customer | Version in the data file and the snapshot; data dictionary 1.2.0 | Older snapshots are read in tests. A data file that was edited, or has another version, is refused. Only one snapshot version is in use; a later one needs a check that older apps refuse it |
 
 The app and the service are deployed apart, so one is always older for a time. The rules:
 
