@@ -31,6 +31,7 @@ from shoir_numbers import LEFT_AS_TEXT, UNCLEAR, comma_notes, comma_styles, plai
 from shoir_operations import record_failure
 from shoir_table_checks import duplicated_rows
 from shoir_safe_export import chart_text, excel_writer, safe_csv
+import shoir_notices
 
 
 ERROR_TOKENS = {"#N/A", "#VALUE!", "#DIV/0!", "#REF!", "#NAME?", "#NULL!", "#NUM!"}
@@ -4045,7 +4046,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 _rebuild_excel_result(result)
                 st.session_state["excel_studio_result"] = result
                 _excel_persist_result(username, result)
-                st.success("Remediation applied and governance metrics refreshed.")
+                shoir_notices.success("Remediation applied and governance metrics refreshed.")
                 st.rerun()
         except Exception as exc:
             st.error(f"Remediation preview failed: {exc}")
@@ -4369,7 +4370,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                             _rebuild_excel_result(result)
                             st.session_state["excel_studio_result"] = result
                             _excel_persist_result(username, result)
-                            st.success("Contract exception approved and recorded.")
+                            shoir_notices.success("Contract exception approved and recorded.")
                             st.rerun()
                         except Exception as exc:
                             st.error(f"Contract exception could not be recorded: {plain_reason(exc)}")
@@ -4460,7 +4461,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 _rebuild_excel_result(result)
                 st.session_state["excel_studio_result"] = result
                 _excel_persist_result(username, result)
-                st.success("Transformation applied, logged and re-profiled.")
+                shoir_notices.success("Transformation applied, logged and re-profiled.")
                 st.rerun()
             st.markdown("#### Transformation history")
             st.dataframe(pd.DataFrame(result.get("remediation_log", [])), use_container_width=True, hide_index=True)

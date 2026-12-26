@@ -19,6 +19,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 
 from shoir_enterprise_layer import (
     build_control_tower_health,
@@ -810,7 +811,7 @@ def _render_plant_controls(username: str) -> None:
                 },
                 username,
             )
-            st.success("Plant state updated. Downstream results have been cleared for re-analysis.")
+            shoir_notices.success("Plant state updated. Downstream results have been cleared for re-analysis.")
             st.rerun()
     with b:
         if st.button("⚠️ Compressor deterioration", use_container_width=True, key=f"{DEMO_KEY}_preset_bad"):

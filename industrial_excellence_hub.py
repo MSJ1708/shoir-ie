@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+import shoir_notices
 
 from industrial_experience import (
     FEATURES_60,
@@ -356,7 +357,7 @@ def _digital_thread(username: str) -> None:
                     conn.execute("INSERT INTO excellence_entities VALUES(?,?,?,?,?,?,?,?)",
                                  (eid, etype, name.strip(), status, "{}", username, _now(), _now()))
                     conn.commit()
-                st.success(f"Created {eid}")
+                shoir_notices.success(f"Created {eid}")
                 st.rerun()
 
     st.info("Impact tracing is relationship-based: the same entity ID can be reused by optimization, simulation, quality, sustainability and reporting workflows.")
@@ -450,7 +451,7 @@ def _governance(username: str, tier: str) -> None:
             if st.button("➡️ Transition decision", type="primary", use_container_width=True):
                 try:
                     transition_decision(did, username, next_state, comment, require_owner=True)
-                    st.success(f"Decision moved to {next_state}.")
+                    shoir_notices.success(f"Decision moved to {next_state}.")
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Transition blocked: {plain_reason(exc)}")
@@ -461,7 +462,7 @@ def _governance(username: str, tier: str) -> None:
             did = create_decision("Platform Excellence decision", "Platform Excellence",
                                   {"verification": "Pending"}, {"tier": tier},
                                   {"uncertainty": "Document in review"}, username)
-            st.success(f"Created {did}")
+            shoir_notices.success(f"Created {did}")
             st.rerun()
         if b.button("💬 Add workspace comment", use_container_width=True):
             add_comment(None, st.session_state.get("px_selected_decision"), username, "Operator comment captured from Excellence Hub.")
@@ -527,7 +528,7 @@ def _governance(username: str, tier: str) -> None:
                         conn.execute("INSERT INTO excellence_memory VALUES(?,?,?,?,?,?)",
                                      (mid, problem.strip(), decision.strip(), outcome.strip(), lesson.strip(), username, _now()))
                         conn.commit()
-                    st.success(f"Lesson saved · {mid}")
+                    shoir_notices.success(f"Lesson saved · {mid}")
                     st.rerun()
 
 
@@ -667,7 +668,7 @@ def _platform_health(username: str) -> None:
                             "Cancelled by operator",
                             actor=username,
                         )
-                        st.success("Your queued job was cancelled.")
+                        shoir_notices.success("Your queued job was cancelled.")
                         st.rerun()
                     except PermissionError:
                         st.error("The job could not be updated because it is not owned by this account.")

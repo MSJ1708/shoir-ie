@@ -196,7 +196,7 @@ def test_what_the_lead_time_leaves_out_is_said():
     found = ask_with(*old, *part, *undated, *never)
     assert found.figures["Lead time (day)"] == 9 and found.figures["Safety stock"] == pytest.approx(43.58898943540674)
     text = " ".join(found.notes)
-    assert "1 received order lines have no order date" in text and "1 received order lines arrived only in part" in text and "suppliers" not in text
+    assert "1 received order lines have no order date" in text and "1 received order lines arrived before the last 365 days or after 2026-04-30" in text and "1 received order lines arrived only in part" in text and "suppliers" not in text
     # 5 January to 30 April: 26 + 28 + 31 + 30 = 115 days. The part delivery was ordered on 1 January: 119 days.
     assert "2 order lines are open for longer than the longest of these deliveries, 11 days; the oldest for 119 days" in text
     recent = [{**row, "order_date": "2026-04-19"} for row in never]  # Open for 11 days, as long as the longest delivery.
@@ -377,9 +377,11 @@ def test_the_report_names_records_rule_and_entered_values():
 
 
 def screen():
+    import streamlit as st
+
     from shoir_record_exchange_view import render_record_exchange
 
-    render_record_exchange("W", "alice")
+    render_record_exchange(st.session_state.get("workspace", "W"), "alice")
 
 
 def field(at_test, label):
@@ -484,14 +486,24 @@ def test_a_night_shift_belongs_to_the_day_in_which_it_began():
     at_test.session_state["current_user"], at_test.session_state["authenticated"] = "alice", True
     at_test.run()
     at_test.selectbox(key="exchange_question").select(LOSSES).run()
-    at_test.selectbox(key="exchange_plant_zone").select("UTC")
-    at_test.time_input(key="exchange_day_begins").set_value(time(6)).run()
+    at_test.selectbox(key="exchange_plant_zone_W").select("UTC")
+    at_test.time_input(key="exchange_day_begins_W").set_value(time(6)).run()
     assert [next(box for box in at_test.date_input if box.label == label).value for label in ("From", "To the end of")] == [date(2026, 4, 1), date(2026, 4, 3)]
     # Another question does not show the clock of the plant. It is still set afterwards.
     at_test.selectbox(key="exchange_question").select(DELIVERY).run()
     at_test.selectbox(key="exchange_question").select(LOSSES).run()
-    assert at_test.selectbox(key="exchange_plant_zone").value == "UTC" and at_test.time_input(key="exchange_day_begins").value == time(6)
+    assert at_test.selectbox(key="exchange_plant_zone_W").value == "UTC" and at_test.time_input(key="exchange_day_begins_W").value == time(6)
     assert [next(box for box in at_test.date_input if box.label == label).value for label in ("From", "To the end of")] == [date(2026, 4, 1), date(2026, 4, 3)]
+    # Another workspace can belong to another plant.
+    exchange.register_source("V", "ERP", "Synthetic ERP 1.0", "Test", "Sam", 0, "alice")
+    exchange.run("V", "production_confirmation", "ERP", nights, exchange.Settings({name: name for name in nights.columns}, {}), "alice")
+    at_test.session_state["workspace"] = "V"
+    at_test.run()
+    assert at_test.selectbox(key="exchange_plant_zone_V").value is None
+    at_test.session_state["workspace"] = "W"
+    at_test.run()
+    at_test.selectbox(key="exchange_plant_zone_W").select("UTC")
+    at_test.time_input(key="exchange_day_begins_W").set_value(time(6)).run()
     # A planned time that was entered for three days does not stay when the period is one day.
     field(at_test, "Planned production").set_value(1440.0).run()
     next(box for box in at_test.date_input if box.label == "To the end of").set_value(date(2026, 4, 1)).run()
@@ -510,7 +522,7 @@ def test_every_question_can_be_answered_on_the_screen():
     at_test.session_state["current_user"], at_test.session_state["authenticated"] = "alice", True
     at_test.run()
     assert any("Choose the time zone" in item.value for item in at_test.info)
-    at_test.selectbox(key="exchange_plant_zone").select("UTC").run()
+    at_test.selectbox(key="exchange_plant_zone_W").select("UTC").run()
     for question in (LOSSES, PLACES, LOAD, DELIVERY, ORDER, CHART, REPAIR):
         at_test.selectbox(key="exchange_question").select(question).run()
         assert not at_test.exception and any("No accepted records yet" in item.value for item in at_test.info), question
@@ -560,9 +572,9 @@ def test_every_question_can_be_answered_on_the_screen():
     assert answered("Unplanned downtime (min)") == "0"  # Both unplanned stops were before 10:00.
     at_test.text_input(key="exchange_shifts_M1").set_value("06:00-14:00/60").run()
     # At midnight in Riyadh (21:00 UTC on the day before) the same confirmations are still on 3 April.
-    at_test.selectbox(key="exchange_plant_zone").select("Asia/Riyadh").run()
+    at_test.selectbox(key="exchange_plant_zone_W").select("Asia/Riyadh").run()
     assert answered("Planned time (min)") == "420"
-    at_test.time_input(key="exchange_day_begins").set_value(time(6))
+    at_test.time_input(key="exchange_day_begins_W").set_value(time(6))
     at_test.text_input(key="exchange_shifts_M1").set_value("06:00-14:00/60, 22:00-06:00/60").run()  # The night fits only into a day that begins at 06:00.
     assert answered("Planned time (min)") == "840"
     at_test.multiselect(key="exchange_weekdays_M1").set_value(["Sunday"]).run()
@@ -599,9 +611,9 @@ def test_the_screen_proposes_production_days_of_the_plant():
     def proposed():
         return tuple(next(box for box in at_test.date_input if box.label == label).value for label in ("Stops from", "Stops to the end of"))
 
-    at_test.selectbox(key="exchange_plant_zone").select("UTC").run()
+    at_test.selectbox(key="exchange_plant_zone_W").select("UTC").run()
     assert proposed() == (date(2026, 4, 2), date(2026, 4, 5))
-    at_test.selectbox(key="exchange_plant_zone").select("Asia/Riyadh").run()
+    at_test.selectbox(key="exchange_plant_zone_W").select("Asia/Riyadh").run()
     assert proposed() == (date(2026, 4, 3), date(2026, 4, 5))
-    at_test.time_input(key="exchange_day_begins").set_value(time(6)).run()
+    at_test.time_input(key="exchange_day_begins_W").set_value(time(6)).run()
     assert proposed() == (date(2026, 4, 2), date(2026, 4, 5)) and not at_test.exception

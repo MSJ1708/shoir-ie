@@ -513,6 +513,13 @@ def test_a_record_that_was_missing_before_and_is_still_missing_later_stays_missi
     assert [values["order_id"] for values, missing, _run in exchange.stored_values("W", "purchase_order_line", "ERP") if not missing] == ["2", "3"]
 
 
+def test_a_later_whole_extract_counts_even_if_all_its_rows_were_refused():
+    old = store(orders(("4", 10, "x")))
+    store(orders(("2", 10, "x")), settings(whole=True))
+    exchange.replay("W", old, orders(("4", 10, 5)).set_axis([1]), "alice", "Typo")
+    assert stored() == {}
+
+
 def test_a_whole_extract_from_before_says_nothing_about_a_correction():
     store(orders(("1", 10, 5)), settings(whole=True))
     old = store(orders(("4", 10, "x")))

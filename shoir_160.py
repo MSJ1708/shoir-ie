@@ -31,6 +31,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_enterprise_layer import ADDRESS_NOT_KEPT, redact_connector_endpoint
@@ -1043,7 +1044,7 @@ def render_160_command_center(username: str,tier: str) -> None:
         with d2:
             if st.button("🌱 Seed demo graph",key="os160_seed_graph"):
                 ids=demo_entities(username); st.session_state["os160_demo_entity"]=ids.get("Machine")
-                st.success("DEMO graph added; existing data was not removed."); st.rerun()
+                shoir_notices.success("DEMO graph added; existing data was not removed."); st.rerun()
         with d3:
             if st.button("📈 Run demo engineering study",key="os160_demo_study"):
                 rid=run_engineering_job("Industrial Operating System","demo-study",{"source":"Sample inputs, not your data: normal demand, mean 100, standard deviation 10, 1,200 trials"},username,work=lambda: monte_carlo_summary(100,10,trials=1200))
@@ -1228,7 +1229,7 @@ def render_160_command_center(username: str,tier: str) -> None:
                 next_state=st.selectbox("Move decision to",["Validated","Proposed","Review","Approved","Implemented","Verified"],key="os160_dec_state")
                 note=st.text_input("Transition note",value="Evidence reviewed.",key="os160_dec_note")
                 if st.button("↪ Transition decision",key="os160_transition"):
-                    try: transition_os_decision(did,username,next_state,note); st.success(f"{did} → {next_state}"); st.rerun()
+                    try: transition_os_decision(did,username,next_state,note); shoir_notices.success(f"{did} → {next_state}"); st.rerun()
                     except Exception as exc: st.error(f"Transition failed: {exc}")
                 if st.button("💬 Add implementation note",key="os160_comment"):
                     add_os_comment(None,did,username,"Implementation verification scheduled after baseline comparison."); st.success("Implementation note stored.")

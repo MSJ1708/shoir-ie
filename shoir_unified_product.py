@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+import shoir_notices
 from shoir_table_checks import duplicated_rows
 from shoir_table_view import show_first
 from shoir_records import connect_records
@@ -716,15 +717,15 @@ def render_global_product_dock(module: str, tier: str, username: str) -> None:
                 tbl["Status"] = tbl["status"].map(lambda x: "✓ PASS" if x else "⚠ REVIEW")
                 st.dataframe(tbl[["name","Status","detail"]].rename(columns={"name":"Check","detail":"Details"}), use_container_width=True, hide_index=True)
             elif action == "decision":
-                st.info("Open the Unified Study & Decision Center → Decision tab to create the governed Decision Card.")
+                shoir_notices.info("Open the Unified Study & Decision Center → Decision tab to create the governed Decision Card.")
                 st.session_state["force_unified_workspace"] = True
                 st.rerun()
             elif action == "implementation":
-                st.info("Open the Unified Study & Decision Center → Implementation tab to track owners, dates and actual KPIs.")
+                shoir_notices.info("Open the Unified Study & Decision Center → Implementation tab to track owners, dates and actual KPIs.")
                 st.session_state["force_unified_workspace"] = True
                 st.rerun()
             elif action == "memory":
-                st.info("Open the Unified Study & Decision Center → Memory tab to search prior lessons.")
+                shoir_notices.info("Open the Unified Study & Decision Center → Memory tab to search prior lessons.")
                 st.session_state["force_unified_workspace"] = True
                 st.rerun()
             elif action == "health":

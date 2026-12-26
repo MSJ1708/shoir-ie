@@ -1,6 +1,7 @@
 from shoir_plain_errors import plain_reason
 from shoir_table_view import show_first
 import streamlit as st
+import shoir_notices
 from shoir_first_steps import render_first_steps
 from shoir_table_editor import keeping_editor
 
@@ -1608,6 +1609,7 @@ if not st.session_state.get("current_user"):
         """,
         unsafe_allow_html=True,
     )
+    shoir_notices.show()
     auth_tab1, auth_tab2, auth_tab3 = st.tabs(["🔑 Sign In", "📝 Get Ticket & Register", "🧭 Explore the Modules"])
 
     # ------------------------------------------
@@ -1719,7 +1721,7 @@ if not st.session_state.get("current_user"):
                 except Exception:
                     pass
 
-                st.success(f"Welcome back, {username}!")
+                shoir_notices.success(f"Welcome back, {username}!")
                 st.rerun()
     # ------------------------------------------
     # TAB 2: GET TICKET & REGISTER
@@ -1949,10 +1951,10 @@ if not st.session_state.get("current_user"):
                         conn.close()
                         if _durable_accounts_ready:
                             if _registration_result.get("legal_acceptance_recorded") is not True:
-                                st.warning("The account service did not confirm the versioned legal-acceptance record. Check the deployment before relying on that record.")
+                                shoir_notices.warning("The account service did not confirm the versioned legal-acceptance record. Check the deployment before relying on that record.")
                             if referral_code and _registration_result.get("referral_attributed") is not True:
-                                st.warning(str(_registration_result.get("referral_warning") or "The account service did not confirm referral attribution. No reward or discount is implied."))
-                        st.success("Request received. Account activation still requires manual payment review.")
+                                shoir_notices.warning(str(_registration_result.get("referral_warning") or "The account service did not confirm referral attribution. No reward or discount is implied."))
+                        shoir_notices.success("Request received. Account activation still requires manual payment review.")
                         st.session_state.show_qr = False
                         st.session_state.pop("_registration_accepted_terms_version", None)
                         st.session_state.pop("_registration_accepted_policy_versions", None)
@@ -2570,6 +2572,7 @@ if _shell_surface == "logout" or sign_out_requested():
 LEGACY_MODULE_SELECTOR_KEY = "enterprise_module_selector"
 st.session_state[LEGACY_MODULE_SELECTOR_KEY] = selected_module
 st.session_state["selected_module"] = selected_module
+shoir_notices.show()  # What the last run said just before it started again.
 # The last check before any module runs. The menus above only decide what is offered.
 if selected_module not in allowed_modules:
     if selected_module and "admin" not in str(selected_module).casefold():
@@ -3045,7 +3048,7 @@ elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine
                 new_row = {"Domain": new_dom_name, "Core Topology": new_dom_topo, "Math Signature": new_dom_sig, "Active": True}
                 st.session_state['ucmie_domains_registry'] = pd.concat([st.session_state['ucmie_domains_registry'], pd.DataFrame([new_row])], ignore_index=True)
                 log_ucmie_event(f"Injected domain: {new_dom_name}")
-                st.success(f"Added {new_dom_name}.")
+                shoir_notices.success(f"Added {new_dom_name}.")
                 st.rerun()
 
     with tab_match:
@@ -3081,7 +3084,7 @@ elif selected_module in ["Universal Cross-Domain Mathematical Isomorphism Engine
                     "Match ID": new_id, "Source Domain": custom_source, "Target IE Problem": selected_target_ie,
                     "Structural Homology": custom_homology, "Evidence": custom_conf.strip() or "None yet"
                 })
-                st.success(f"Added {new_id}.")
+                shoir_notices.success(f"Added {new_id}.")
                 st.rerun()
 
     with tab_trans:
@@ -4083,7 +4086,7 @@ elif selected_module == "Advanced Regression Analysis":
                 else:
                     new_col_name = f"{trans_col}_squared"
                     df_reg[new_col_name] = values ** 2
-                st.success(f"Created transformed feature: {new_col_name}")
+                shoir_notices.success(f"Created transformed feature: {new_col_name}")
                 st.rerun()
 
         with col_f2:
@@ -4094,7 +4097,7 @@ elif selected_module == "Advanced Regression Analysis":
                 if st.button("Create Interaction Term ($A \times B$)"):
                     inter_name = f"{int_col1}_x_{int_col2}"
                     df_reg[inter_name] = df_reg[int_col1] * df_reg[int_col2]
-                    st.success(f"Created interaction feature: {inter_name}")
+                    shoir_notices.success(f"Created interaction feature: {inter_name}")
                     st.rerun()
 
     with tab_model:
@@ -4263,7 +4266,7 @@ elif selected_module == "Literature & Citation Matrix":
             if st.button("➕ Add Custom Column") and new_col_name:
                 if new_col_name not in st.session_state.lit_matrix_df.columns:
                     st.session_state.lit_matrix_df[new_col_name] = ""
-                    st.success(f"Added column: {new_col_name}")
+                    shoir_notices.success(f"Added column: {new_col_name}")
                     st.rerun()
         with col_ctrl2:
             base_cols = lit_columns
@@ -4272,7 +4275,7 @@ elif selected_module == "Literature & Citation Matrix":
                 col_to_drop = st.selectbox("Select Custom Column to Delete", custom_cols)
                 if st.button("🗑️ Delete Selected Column"):
                     st.session_state.lit_matrix_df = st.session_state.lit_matrix_df.drop(columns=[col_to_drop])
-                    st.success(f"Removed column: {col_to_drop}")
+                    shoir_notices.success(f"Removed column: {col_to_drop}")
                     st.rerun()
             else:
                 st.info("No removable custom columns.")
@@ -5469,7 +5472,7 @@ if selected_module == "AGV Fleet Dispatcher":
                     st.session_state.facility_name = new_fn
                     st.session_state.grid_size_x = int(gx)
                     st.session_state.grid_size_y = int(gy)
-                    st.success("Facility layout updated successfully!")
+                    shoir_notices.success("Facility layout updated successfully!")
                     st.rerun()
 
             st.markdown("##### 2. Add New Workstation / Node")
@@ -5480,7 +5483,7 @@ if selected_module == "AGV Fleet Dispatcher":
                 stype = st.selectbox("Station Type", ["Pickup", "Dropoff", "Charging", "Buffer"])
                 if st.form_submit_button("➕ Add Station", use_container_width=True):
                     st.session_state.facility_stations.append({"name": sn, "x": int(sx), "y": int(sy), "type": stype})
-                    st.success(f"Workstation **{sn}** added!")
+                    shoir_notices.success(f"Workstation **{sn}** added!")
                     st.rerun()
 
         with col_set2:
@@ -5496,7 +5499,7 @@ if selected_module == "AGV Fleet Dispatcher":
                         "id": amr_id, "x": int(amr_x), "y": int(amr_y), "status": "IDLE", 
                         "battery": int(amr_batt), "payload": amr_payload, "destination": "Home Dock", "dist_traveled": 0.0
                     })
-                    st.success(f"AMR unit **{amr_id}** added.")
+                    shoir_notices.success(f"AMR unit **{amr_id}** added.")
                     st.rerun()
 
         st.markdown("---")
@@ -5527,7 +5530,7 @@ if selected_module == "AGV Fleet Dispatcher":
                 st.session_state.task_queue.insert(0, {
                     "task_id": new_task_id, "priority": task_prio, "pickup": pickup_stn, "dropoff": drop_stn, "unit": assign_agv, "status": "Queued"
                 })
-                st.success(f"Task **{new_task_id}** added.")
+                shoir_notices.success(f"Task **{new_task_id}** added.")
                 st.rerun()
 
         st.markdown("##### Tasks")
@@ -5578,12 +5581,12 @@ if selected_module == "AGV Fleet Dispatcher":
                 if st.button("🚧 Block Node", use_container_width=True):
                     if {"x": obs_x, "y": obs_y} not in st.session_state.restricted_nodes:
                         st.session_state.restricted_nodes.append({"x": obs_x, "y": obs_y})
-                        st.success(f"Blocked node ({obs_x}, {obs_y}).")
+                        shoir_notices.success(f"Blocked node ({obs_x}, {obs_y}).")
                         st.rerun()
             with col_btn2:
                 if st.button("🧹 Clear All", use_container_width=True):
                     st.session_state.restricted_nodes = []
-                    st.success("Cleared obstacles.")
+                    shoir_notices.success("Cleared obstacles.")
                     st.rerun()
 
         with c_d2:
@@ -5845,7 +5848,7 @@ if selected_module == "Geospatial Network Designer":
                         "lat": float(nh_lat), "lon": float(nh_lon), 
                         "capacity_tons": int(nh_cap)
                     })
-                    st.success(f"Facility **{nh_name}** successfully added to the network!")
+                    shoir_notices.success(f"Facility **{nh_name}** successfully added to the network!")
                     st.rerun()
 
         with c_n2:
@@ -6063,7 +6066,7 @@ if selected_module == "Predictive Maintenance Hub":
                         "status": "Open"
                     }
                     st.session_state.maintenance_work_orders.append(new_wo)
-                    st.success(f"Work order added for **{wo_asset}**.")
+                    shoir_notices.success(f"Work order added for **{wo_asset}**.")
                     st.rerun()
 
         with col_w2:
@@ -6099,7 +6102,7 @@ if selected_module == "Predictive Maintenance Hub":
                         "vibration_mm_s": float(new_vibe), "temp_c": float(new_temp),
                         "rul_hours": int(new_rul)
                     })
-                    st.success(f"Asset **{new_name}** added.")
+                    shoir_notices.success(f"Asset **{new_name}** added.")
                     st.rerun()
 
         with col_r2:
@@ -6107,7 +6110,7 @@ if selected_module == "Predictive Maintenance Hub":
             selected_to_remove = st.selectbox("Asset to Remove", [a["name"] for a in st.session_state.maintenance_assets])
             if st.button("🗑️ Remove Asset", type="secondary"):
                 st.session_state.maintenance_assets = [a for a in st.session_state.maintenance_assets if a["name"] != selected_to_remove]
-                st.success(f"Asset **{selected_to_remove}** removed.")
+                shoir_notices.success(f"Asset **{selected_to_remove}** removed.")
                 st.rerun()
 
     _render_post_module_layers("Predictive Maintenance Hub")
@@ -6222,7 +6225,7 @@ if selected_module == "Production Planning & Control (PPC)":
                     for row in st.session_state.mps_data:
                         if row["period"] == target_period:
                             row["mps_production"] = int(new_mps_val)
-                    st.success(f"MPS updated for **{target_period}**!")
+                    shoir_notices.success(f"MPS updated for **{target_period}**!")
                     st.rerun()
 
         # Visual Chart for MPS
@@ -6263,7 +6266,7 @@ if selected_module == "Production Planning & Control (PPC)":
                         "component_id": b_id, "description": b_desc, "level": int(b_lvl),
                         "gross_req": int(b_gross), "on_hand": int(b_stock), "lead_time_wks": int(b_lt)
                     })
-                    st.success(f"Component **{b_desc}** successfully added to BOM!")
+                    shoir_notices.success(f"Component **{b_desc}** successfully added to BOM!")
                     st.rerun()
 
         fig_mrp = px.bar(
@@ -6299,7 +6302,7 @@ if selected_module == "Production Planning & Control (PPC)":
                     st.session_state.job_shop_tasks.append({
                         "task": g_task, "start": g_start, "finish": g_finish, "machine": g_machine
                     })
-                    st.success("Task scheduled successfully!")
+                    shoir_notices.success("Task scheduled successfully!")
                     st.rerun()
 
     # TAB 4: Aggregate Planning Strategies
@@ -6458,7 +6461,7 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
                         st.session_state.lean_elements.append({
                             "element": el_name, "time_sec": int(el_time), "station": el_station
                         })
-                        st.success("Work element added successfully!")
+                        shoir_notices.success("Work element added successfully!")
                         st.rerun()
                         
             with action_tab_del:
@@ -6471,7 +6474,7 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
                             st.session_state.lean_elements = [
                                 item for item in st.session_state.lean_elements if item["element"] != target_to_delete
                             ]
-                            st.success(f"Successfully removed **{target_to_delete}**!")
+                            shoir_notices.success(f"Successfully removed **{target_to_delete}**!")
                             st.rerun()
                         else:
                             st.warning("No tasks available to delete.")
@@ -6487,7 +6490,7 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
                             st.session_state.lean_elements = [
                                 item for item in st.session_state.lean_elements if item["station"] != target_station
                             ]
-                            st.success(f"Workstation **{target_station}** successfully decommissioned!")
+                            shoir_notices.success(f"Workstation **{target_station}** successfully decommissioned!")
                             st.rerun()
                         else:
                             st.warning("No active stations available to decommission.")
@@ -6789,7 +6792,7 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
                             "process_step": f_step, "failure_mode": f_mode, "cause": f_cause,
                             "sev": int(f_sev), "occ": int(f_occ), "det": int(f_det)
                         })
-                        st.success("New FMEA risk registered successfully!")
+                        shoir_notices.success("New FMEA risk registered successfully!")
                         st.rerun()
                         
             with fmea_action_del:
@@ -6802,7 +6805,7 @@ if selected_module == "Quality Control, Six Sigma & Reliability":
                             st.session_state.fmea_records = [
                                 item for item in st.session_state.fmea_records if item["failure_mode"] != target_fmea
                             ]
-                            st.success("Successfully resolved and removed risk!")
+                            shoir_notices.success("Successfully resolved and removed risk!")
                             st.rerun()
                         else:
                             st.warning("No records available to remove.")
@@ -8583,7 +8586,7 @@ else:
                         cleaned,audit=clean_dataframe(df)
                         workbook[selected_sheet]=cleaned
                         st.session_state.copilot_clean_audit.extend(audit)
-                        st.success("Automatic cleaning completed.")
+                        shoir_notices.success("Automatic cleaning completed.")
                         st.rerun()
                 with b:
                     if st.button("▶ Apply Function", use_container_width=True, key="copilot_apply_function"):
@@ -8596,7 +8599,7 @@ else:
                             new_df,message=apply_excel_function(df,function,**kwargs)
                             workbook[selected_sheet]=new_df
                             st.session_state.copilot_clean_audit.append({"function":function,"details":message,"sheet":selected_sheet})
-                            st.success(message)
+                            shoir_notices.success(message)
                             st.rerun()
                         except Exception as exc:
                             st.error(f"{function} could not be applied: {exc}")
@@ -9495,7 +9498,7 @@ elif mod == "Fleet Routing":
             
             if st.button("➕ Add Truck to Fleet", key="btn_add_truck"):
                 st.session_state.fleet_list.append({"id": new_t_id, "capacity": new_t_cap, "type": new_t_type, "status": "Idle", "driver": "Assigned Driver"})
-                st.success(f"Successfully added truck {new_t_id}!")
+                shoir_notices.success(f"Successfully added truck {new_t_id}!")
                 st.rerun()
 
         with col_rem_t:
@@ -9506,7 +9509,7 @@ elif mod == "Fleet Routing":
                 rem_t_id = st.selectbox("Select Truck ID to Remove", fleet_df["id"].tolist(), key="select_remove_truck_id")
                 if st.button("🗑️ Remove Selected Truck", key="btn_remove_truck"):
                     st.session_state.fleet_list = [f for f in st.session_state.fleet_list if f["id"] != rem_t_id]
-                    st.success(f"Successfully removed truck {rem_t_id}!")
+                    shoir_notices.success(f"Successfully removed truck {rem_t_id}!")
                     st.rerun()
 
     with tab_landmarks:
@@ -9519,7 +9522,7 @@ elif mod == "Fleet Routing":
             
             if st.button("➕ Add Landmark Location", key="btn_add_landmark"):
                 st.session_state.landmarks_list.append({"name": new_l_name, "lat": new_l_lat, "lon": new_l_lon})
-                st.success(f"Successfully added landmark {new_l_name}!")
+                shoir_notices.success(f"Successfully added landmark {new_l_name}!")
                 st.rerun()
 
         with col_rem_l:
@@ -9531,7 +9534,7 @@ elif mod == "Fleet Routing":
                 rem_l_name = st.selectbox("Select Landmark to Remove", landmark_names, key="select_remove_landmark_name")
                 if st.button("🗑️ Remove Selected Landmark", key="btn_remove_landmark"):
                     st.session_state.landmarks_list = [l for l in st.session_state.landmarks_list if l["name"] != rem_l_name]
-                    st.success(f"Successfully removed landmark {rem_l_name}!")
+                    shoir_notices.success(f"Successfully removed landmark {rem_l_name}!")
                     st.rerun()
 
     # =====================================================================
@@ -10595,7 +10598,7 @@ if mod == "Admin Panel":
 
                             email_success = send_tier_email(row['email'], row['username'], t_code, row['tier'])
                             if email_success:
-                                st.success(f"Payment approved! Code **{t_code}** generated and successfully emailed to **{row['email']}**.")
+                                shoir_notices.success(f"Payment approved! Code **{t_code}** generated and successfully emailed to **{row['email']}**.")
                                 st.balloons()
                                 st.rerun()
                             else:
@@ -10639,7 +10642,7 @@ if mod == "Admin Panel":
                             )
                             conn.commit()
                             conn.close()
-                            st.warning(f"Request from **{row['username']}** has been declined.")
+                            shoir_notices.warning(f"Request from **{row['username']}** has been declined.")
                             st.rerun()
 
         st.markdown("---")
@@ -10773,7 +10776,7 @@ if mod == "Admin Panel":
                                    ("sho", f"Manually created code {custom_code_input.strip().upper()} for tier {gen_tier} ({duration_days} days)"))
                     conn.commit()
                     conn.close()
-                    st.success(f"Successfully generated code: **{custom_code_input.strip().upper()}** for **{gen_tier}** valid for **{duration_days} days**!")
+                    shoir_notices.success(f"Successfully generated code: **{custom_code_input.strip().upper()}** for **{gen_tier}** valid for **{duration_days} days**!")
                     st.rerun()
                 except Exception as e:
                     st.error(f"Error creating code: {e}")

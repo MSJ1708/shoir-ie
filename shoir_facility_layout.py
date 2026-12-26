@@ -19,6 +19,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 from shoir_safe_export import excel_writer, safe_csv
 from shoir_numbers import plain_number
 
@@ -972,7 +973,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                     elif did in set(depts["id"].astype(str)): st.error(f"Department ID {did} already exists.")
                     else:
                         _save_departments(owner,workspace,[{"id":did,"name":name,"x":x,"y":y,"area_sqm":area}])
-                        st.success(f"{name} ({did}) is now part of the live department registry. It will appear in From-To and SLP immediately.")
+                        shoir_notices.success(f"{name} ({did}) is now part of the live department registry. It will appear in From-To and SLP immediately.")
                         st.rerun()
             elif action=="Edit":
                 ids=depts["id"].astype(str).tolist()
@@ -987,7 +988,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                         save=st.form_submit_button("💾 Save department",type="primary",use_container_width=True)
                     if save:
                         _save_departments(owner,workspace,[{"id":selected,"name":name,"x":x,"y":y,"area_sqm":area}])
-                        st.success("Department updated. Connected flows and SLP read the same persistent registry.")
+                        shoir_notices.success("Department updated. Connected flows and SLP read the same persistent registry.")
                         st.rerun()
                 else: st.info("Add a department first.")
             else:
@@ -999,7 +1000,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                         conn.execute("UPDATE facility_departments SET active=0,updated_at=? WHERE owner=? AND workspace=? AND dept_id=?",( _now(),owner,workspace,target))
                         conn.execute("DELETE FROM facility_flows WHERE owner=? AND workspace=? AND (from_id=? OR to_id=?)",(owner,workspace,target,target))
                         conn.commit()
-                    st.success("Department and dependent connections removed from the active process model.")
+                    shoir_notices.success("Department and dependent connections removed from the active process model.")
                     st.rerun()
 
     with tabs[1]:
@@ -1037,7 +1038,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                             (owner,workspace,flow_id,frm,to,loads,distance,rel,reason,transport,_now()),
                         )
                         conn.commit()
-                    st.success(f"Connected {frm} → {to}. The live From-To and SLP surfaces are updated.")
+                    shoir_notices.success(f"Connected {frm} → {to}. The live From-To and SLP surfaces are updated.")
                     st.rerun()
         with b:
             st.plotly_chart(_flow_process_figure(depts,flows),use_container_width=True,config={"displayModeBar":False})
@@ -1090,13 +1091,13 @@ def render_facility_layout(tier: str, username: str) -> None:
                                 (frm2,to2,loads2,dist2,rel2,reason2,mode2,_now(),owner,workspace,fid),
                             )
                             conn.commit()
-                        st.success("Connection updated; all dependent views use the new edge.")
+                        shoir_notices.success("Connection updated; all dependent views use the new edge.")
                         st.rerun()
             if st.button("🗑️ Remove connection",use_container_width=True,key="fl_delete_flow"):
                 with _db() as conn:
                     conn.execute("DELETE FROM facility_flows WHERE owner=? AND workspace=? AND flow_id=?",(owner,workspace,fid))
                     conn.commit()
-                st.success("Connection removed.")
+                shoir_notices.success("Connection removed.")
                 st.rerun()
             flow_view=flows.copy()
             st.dataframe(flow_view.rename(columns={"flow_id":"Flow ID","from_id":"From","to_id":"To","loads_day":"Loads/day","distance_m":"Distance (m)","relationship":"REL","reason":"Reason","transport":"Handling"}),use_container_width=True,hide_index=True)

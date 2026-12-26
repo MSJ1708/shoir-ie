@@ -315,8 +315,8 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
     zone, begins, clock = "UTC", calendar.MIDNIGHT, {}
     if question in (LOSSES, PLACES, REPAIR):
         kept, kept_begins = st.session_state.get("exchange_clock_kept", {}).get(workspace, (None, calendar.MIDNIGHT))  # Streamlit forgets a field that another question does not show.
-        zone = columns[0].selectbox("Time zone of the plant", TIME_ZONES, index=TIME_ZONES.index(kept) if kept in TIME_ZONES else None, placeholder="Choose", key="exchange_plant_zone", help="Days begin and end in this time. Records are stored in UTC.")
-        begins = columns[1].time_input("The production day begins at", kept_begins, step=900, key="exchange_day_begins")
+        zone = columns[0].selectbox("Time zone of the plant", TIME_ZONES, index=TIME_ZONES.index(kept) if kept in TIME_ZONES else None, placeholder="Choose", key=f"exchange_plant_zone_{workspace}", help="Days begin and end in this time. Records are stored in UTC.")
+        begins = columns[1].time_input("The production day begins at", kept_begins, step=900, key=f"exchange_day_begins_{workspace}")
         if not zone:
             st.info("Choose the time zone of the plant. Without it nobody knows where a day begins.")
             return

@@ -18,6 +18,7 @@ from shoir_records import connect_records
 
 import pandas as pd
 from shoir_safe_export import safe_csv
+import shoir_notices
 
 MODULE_NAME = "ShadowShift — Micro-Loss & Recovery Intelligence"
 DB_PATH = "enterprise_full_workspace.db"
@@ -728,7 +729,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                         "Notes": "Measured by ShadowShift stopwatch; add recovery separately in editable log.",
                     })
                     st.session_state.pop(timer_key, None)
-                    st.success(f"Recorded {duration:.2f} interruption minutes. Recovery remains separate.")
+                    shoir_notices.success(f"Recorded {duration:.2f} interruption minutes. Recovery remains separate.")
                     st.rerun()
 
             with st.form(f"shadowshift_manual_event_{study_id}"):
@@ -751,7 +752,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                         "Recovery min": recovery, "People affected": people, "Suspected cause": cause,
                         "Evidence strength (1-5)": strength, "Evidence source": source, "Notes": notes,
                     })
-                    st.success("Event recorded.")
+                    shoir_notices.success("Event recorded.")
                     st.rerun()
 
             events = load_events(study_id, owner)
@@ -762,7 +763,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                 if save_col.button("💾 Save log edits", type="primary", use_container_width=True, key=f"shadowshift_save_{study_id}"):
                     try:
                         count = replace_events(study_id, owner, edited)
-                        st.success(f"Saved {count} event rows to this account's study.")
+                        shoir_notices.success(f"Saved {count} event rows to this account's study.")
                         st.rerun()
                     except Exception as exc:
                         st.error(f"The edits were not saved. {plain_reason(exc)}")
@@ -798,7 +799,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                                 raise ValueError(f"Correct the events that are already in this study first. {problem}") from None
                         combined = pd.concat([saved_log, normalized], ignore_index=True)
                         replace_events(study_id, owner, combined)
-                        st.success(f"Imported {len(normalized):,} rows. Review the mappings in the editable log.")
+                        shoir_notices.success(f"Imported {len(normalized):,} rows. Review the mappings in the editable log.")
                         st.rerun()
                     except Exception as exc:
                         st.error(f"The log was not imported. {plain_reason(exc)}")
@@ -868,7 +869,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                         "test_condition": treatment, "primary_metric": metric, "unit": unit, "target_n": target_n,
                         "planned_minutes": effort, "expected_direction": direction,
                     })
-                    st.success(f"Experiment {eid} registered.")
+                    shoir_notices.success(f"Experiment {eid} registered.")
                     st.rerun()
 
             experiments = list_experiments(study_id, owner)
@@ -898,7 +899,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                             st.error(f"The result was not saved. {plain_reason(exc)}")
                         else:
                             if saved:
-                                st.success("Result saved. It is evidence for review, not by itself causal proof.")
+                                shoir_notices.success("Result saved. It is evidence for review, not by itself causal proof.")
                                 st.rerun()
                             st.error("Experiment not found in this study.")
 
@@ -959,7 +960,7 @@ def render_shadowshift(tier: str, username: str) -> None:
                     update_study(study_id, owner, {"name": name, "process_name": process,
                         "observation_window_min": window, "shift_window_min": shift, "shifts_per_year": shifts,
                         "loaded_hourly_rate_sar": rate, "downstream_stress_factor": stress, "notes": notes})
-                    st.success("Study settings saved.")
+                    shoir_notices.success("Study settings saved.")
                     st.rerun()
             st.markdown("#### Calculation definitions")
             st.markdown(

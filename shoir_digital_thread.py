@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 from shoir_safe_export import safe_csv
 
 
@@ -1142,7 +1143,7 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
     if st.button("🔄 Sync Entire Workspace into Digital Thread", type="primary", use_container_width=True, key="global_thread_sync"):
         with st.spinner("Harvesting datasets, assets, KPIs, models, experiments and decisions..."):
             stats = sync_workspace_to_thread(username)
-        st.success("Digital Thread synchronized: " + ", ".join(f"{k}={v}" for k, v in stats.items()))
+        shoir_notices.success("Digital Thread synchronized: " + ", ".join(f"{k}={v}" for k, v in stats.items()))
         st.rerun()
 
     missing = [f"{node['module']}: {text}" for node in raw_nodes if node["node_type"] == "Dataset" for text in (node.get("metadata") or {}).get("left_out") or []]

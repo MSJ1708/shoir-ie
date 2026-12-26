@@ -51,6 +51,7 @@ from industrial_platform_excellence import capability_extended, emissions_table,
 from shoir_tier_capabilities import normalize_tier, tier_allows  # noqa: F401 - other modules import these from here.
 from shoir_workspace_rbac import list_workspace_members, save_workspace_members, WORKSPACE_ROLES
 from shoir_table_editor import keeping_editor
+import shoir_notices
 
 PLATFORM_CATALOG = [
     {"tier":"Starter","category":"AI & Automation","name":"Excel Data Cleaning & Import",
@@ -1038,7 +1039,7 @@ def render_module_data_exchange(module: str, st, tier: str, username: str) -> No
                                 applied += 1
                         if applied:
                             activate_dataset(st.session_state, imported, source=source)
-                            st.success(f"Imported data applied to {applied} compatible module table(s).")
+                            shoir_notices.success(f"Imported data applied to {applied} compatible module table(s).")
                             st.rerun()
                         else:
                             st.warning("The uploaded columns do not match this module's editable tables.")
@@ -1369,7 +1370,7 @@ def render_module(module: str, tier: str, username: str):
                 try:
                     if id_col not in df.columns: raise ValueError(f"Identity column '{id_col}' is missing.")
                     n=upsert_entities(df,entity_type,id_col)
-                    st.success(f"{n:,} {entity_type} record(s) persisted to the Digital Thread.")
+                    shoir_notices.success(f"{n:,} {entity_type} record(s) persisted to the Digital Thread.")
                     st.rerun()
                 except Exception as exc: st.error(f"Entity registration failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
@@ -1387,7 +1388,7 @@ def render_module(module: str, tier: str, username: str):
             if st.button("💾 Save explicit relationships",type="primary",use_container_width=True,key="thread_rel_save_v2"):
                 try:
                     n=upsert_relationships(rel)
-                    st.success(f"{n:,} relationship(s) persisted.")
+                    shoir_notices.success(f"{n:,} relationship(s) persisted.")
                     st.rerun()
                 except Exception as exc: st.error(f"Relationship save blocked: {plain_reason(exc)}")
             show_first(persisted_rel, 500, use_container_width=True,hide_index=True)
@@ -1493,7 +1494,7 @@ def render_module(module: str, tier: str, username: str):
                         with connect_records("enterprise_full_workspace.db") as con:
                             con.execute("INSERT INTO mes_work_orders(work_order,product,quantity,due_date,status,machine,operator,updated_at) VALUES(?,?,?,?,?,?,?,?)",(new_wo.strip(),new_product,float(new_qty),str(new_due),"Released",new_machine,"",_now()))
                             con.commit()
-                        st.success(f"Created {new_wo} and released it."); st.rerun()
+                        shoir_notices.success(f"Created {new_wo} and released it."); st.rerun()
                     except sqlite3.IntegrityError:
                         st.error("That work-order ID already exists.")
                     except Exception as exc:
@@ -1507,7 +1508,7 @@ def render_module(module: str, tier: str, username: str):
                 lifecycle=st.selectbox("Lifecycle action",["Released","Dispatched","Running","Paused","Completed","On Hold","Cancelled"],key="mes_lifecycle")
                 if st.button("⚙️ Apply lifecycle action",type="primary",use_container_width=True,key="mes_transition",disabled=not ids):
                     try:
-                        mes_transition_work_order(selected_wo,lifecycle,operator); st.success(f"{selected_wo} moved to {lifecycle}."); st.rerun()
+                        mes_transition_work_order(selected_wo,lifecycle,operator); shoir_notices.success(f"{selected_wo} moved to {lifecycle}."); st.rerun()
                     except Exception as exc:
                         st.error(f"Lifecycle transition failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
@@ -1531,7 +1532,7 @@ def render_module(module: str, tier: str, username: str):
                         mes_record_event(selected_event_wo,event_type,event_qty,event_reason,event_operator)
                         status_map={"COMPLETE":"Completed","START":"Running","PAUSE":"Paused","RESUME":"Running","HOLD":"On Hold","RELEASE":"Released","DISPATCH":"Dispatched"}
                         if event_type in status_map: mes_transition_work_order(selected_event_wo,status_map[event_type],event_operator)
-                        st.success("Event recorded and work-order state synchronized."); st.rerun()
+                        shoir_notices.success("Event recorded and work-order state synchronized."); st.rerun()
                     except Exception as exc:
                         st.error(f"Event capture failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
@@ -1566,7 +1567,7 @@ def render_module(module: str, tier: str, username: str):
             if st.button("✅ Save quality release",type="primary",use_container_width=True,key="mes_quality_save"):
                 with connect_records("enterprise_full_workspace.db") as con:
                     con.execute("INSERT INTO mes_quality_releases(work_order,lot,status,defect_qty,notes,operator,created_at) VALUES(?,?,?,?,?,?,?)",(qwo,lot,qstatus,float(defect_qty),qnotes,qoperator,_now())); con.commit()
-                st.success("Quality release recorded."); st.rerun()
+                shoir_notices.success("Quality release recorded."); st.rerun()
             with connect_records("enterprise_full_workspace.db") as con:
                 qreleases=pd.read_sql("SELECT * FROM mes_quality_releases ORDER BY id DESC LIMIT 200",con)
             st.dataframe(qreleases,use_container_width=True,hide_index=True)
@@ -1583,7 +1584,7 @@ def render_module(module: str, tier: str, username: str):
                 if st.button("➕ Record genealogy",use_container_width=True,key="mes_genealogy_save"):
                     with connect_records("enterprise_full_workspace.db") as con:
                         con.execute("INSERT INTO mes_genealogy(work_order,lot,parent_lot,material,quantity,created_at) VALUES(?,?,?,?,?,?)",(gwo,glot,parent,material,float(gqty),_now())); con.commit()
-                    st.success("Genealogy link recorded."); st.rerun()
+                    shoir_notices.success("Genealogy link recorded."); st.rerun()
             with connect_records("enterprise_full_workspace.db") as con:
                 genealogy=pd.read_sql("SELECT * FROM mes_genealogy ORDER BY id DESC LIMIT 300",con)
             st.dataframe(genealogy,use_container_width=True,hide_index=True)

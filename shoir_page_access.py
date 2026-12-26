@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+import shoir_notices
 import shoir_safe_archive  # noqa: F401  (Excel files are then read with limits)
 from durable_account_store import account_is_expired
 from shoir_tier_capabilities import tier_allows
@@ -24,6 +25,7 @@ def require_sign_in() -> str:
         _stop("The end date of your subscription is not known. Sign in again. If you see this message once more, contact support.")
     if user.lower() != "sho" and account_is_expired(ends):
         _stop("Your subscription has ended. Sign in again to renew it.")
+    shoir_notices.show()
     return user
 
 

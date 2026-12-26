@@ -37,6 +37,7 @@ from shoir_module_customization import (
 from shoir_safe_export import safe_csv
 from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING
 from shoir_table_editor import keeping_editor
+import shoir_notices
 
 try:
     from durable_account_store import (
@@ -2044,7 +2045,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 study_id, research_id = restore_decision_readiness_study(username)
                 st.session_state["sx_research_study_id"] = study_id
                 st.session_state["sx_research_id"] = research_id
-                st.success("Research study restored and linked to this workspace.")
+                shoir_notices.success("Research study restored and linked to this workspace.")
                 st.rerun()
         else:
             labels = [f"{row['Title']} · {row['Research ID']}" for _, row in studies.iterrows()]
@@ -2064,7 +2065,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             if recovered.empty:
                 st.info("No unrecovered legacy research protocols were found.")
             else:
-                st.success(f"Recovered {len(recovered)} research protocol record(s).")
+                shoir_notices.success(f"Recovered {len(recovered)} research protocol record(s).")
                 st.dataframe(recovered, use_container_width=True, hide_index=True)
                 st.rerun()
 
@@ -2179,7 +2180,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 st.session_state["sx_research_study_id"]=pid
                 st.session_state["sx_research_id"]=rid
                 st.session_state["sx_research_protocol_hash"]=phash
-                st.success(f"Research study saved: {pid} · Protocol {rid}")
+                shoir_notices.success(f"Research study saved: {pid} · Protocol {rid}")
                 st.rerun()
 
     with tabs[2]:
@@ -2238,7 +2239,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                         uploaded=recovery_file,
                         experiment_code=None if recovery_code == "Auto-detect" else recovery_code,
                     )
-                    st.success(
+                    shoir_notices.success(
                         "Recovered {} · {} observations · mean regret {:.5f}".format(
                             summary["experiment_code"],
                             summary["observations"],

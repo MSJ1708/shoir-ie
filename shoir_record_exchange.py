@@ -435,7 +435,7 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
     seen, unreadable, same, replaced, older, undecided, timeless = set(), 0, 0, 0, 0, 0, 0
     later = _runs_after(conn, workspace, name, source, first_run) if first_run else set()
     swept = bool(later) and any(run in later and json.loads(how or "{}").get("whole") for run, how in conn.execute(
-        "SELECT run_id, settings_json FROM exchange_runs WHERE workspace=? AND contract=? AND source=? AND status LIKE 'Complete%'", (workspace, name, source)))
+        "SELECT run_id, settings_json FROM exchange_runs WHERE workspace=? AND contract=? AND source=? AND (status LIKE 'Complete%' OR status='Nothing accepted')", (workspace, name, source)))
 
     def reject(row: dict[str, Any], reason: str) -> None:
         plan.rejected.append({"row": row["row"], "reason": reason, "original": row["original"]})

@@ -28,6 +28,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 
 from industrial_experience import (
     add_comment,
@@ -397,7 +398,7 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                             with _db() as conn:
                                 conn.execute("INSERT INTO commercial_tasks VALUES(?,?,?,?,?,?,?)",(tid,study_id,task.strip(),owner,status,"",_now()))
                                 conn.commit()
-                            st.success("Task added · "+tid)
+                            shoir_notices.success("Task added · "+tid)
                             st.rerun()
             else:
                 st.info("Save the study in Study Control first.")

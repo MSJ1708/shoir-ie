@@ -25,6 +25,7 @@ from shoir_table_view import show_first
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 
 from industrial_experience import ensure_experience_db
 from shoir_value_evidence import render_value_evidence_engine
@@ -619,7 +620,7 @@ def _render_customer(owner: str) -> None:
             conn.commit()
         track_event(owner, "customer_saved", "Customer & Stakeholder Hub")
         _maybe_first_result(owner)
-        st.success(f"Customer evidence saved · {customer_id}")
+        shoir_notices.success(f"Customer evidence saved · {customer_id}")
         st.rerun()
 
 
@@ -684,7 +685,7 @@ def _render_pilots(owner: str) -> None:
             conn.commit()
         track_event(owner, "pilot_saved", "Pilot Manager")
         _maybe_first_result(owner)
-        st.success(f"Pilot saved · {pilot_id}")
+        shoir_notices.success(f"Pilot saved · {pilot_id}")
         st.rerun()
     if selected and not selected.startswith("➕"):
         idx = PILOT_STAGES.index(str(existing.get("stage"))) if str(existing.get("stage")) in PILOT_STAGES else 0
@@ -731,7 +732,7 @@ def _render_hypothesis_evidence(owner: str) -> None:
                     conn.commit()
                 track_event(owner,"hypothesis_saved","Hypothesis & Evidence")
                 _maybe_first_result(owner)
-                st.success(f"Hypothesis saved · {hid}")
+                shoir_notices.success(f"Hypothesis saved · {hid}")
                 st.rerun()
     with h2:
         with st.form("venture_evidence_form"):
@@ -756,7 +757,7 @@ def _render_hypothesis_evidence(owner: str) -> None:
                     conn.commit()
                 track_event(owner,"evidence_saved","Evidence Vault")
                 _maybe_first_result(owner)
-                st.success(f"Evidence preserved · {eid}")
+                shoir_notices.success(f"Evidence preserved · {eid}")
                 st.rerun()
     if not hyp.empty:
         claimed=int((hyp["source_ref"].fillna("").astype(str).str.strip()!="").sum())
@@ -870,7 +871,7 @@ def _render_value_evidence(owner: str) -> None:
         _maybe_first_result(owner)
         msg="Customer-specific value evidence saved."
         if skipped: msg += f" {skipped} incomplete rows were not stored because baseline/post and source reference are required."
-        st.success(msg); st.rerun()
+        shoir_notices.success(msg); st.rerun()
     st.markdown('<div class="venture-note">ROI = (measured annualized economic benefit − implementation cost) / implementation cost. Payback uses the same measured annualized benefit. Mixed currencies are blocked. Replace every input with pilot data before presenting ROI.</div>',unsafe_allow_html=True)
 
 
@@ -912,7 +913,7 @@ def _render_value_evidence(owner: str) -> None:
                 conn.execute("INSERT INTO venture_quality_metrics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",(_id("QLT"),owner,pilot_id,issues_detected,issues_confirmed,baseline_rework,post_rework,q_source[:300],q_date[:32],q_conf,q_notes[:1200],stamp,stamp))
                 conn.commit()
             track_event(owner,"quality_evidence_saved","Value Evidence Center",details={"pilot_id":pilot_id})
-            st.success("Error-detection and rework evidence saved.")
+            shoir_notices.success("Error-detection and rework evidence saved.")
             st.rerun()
 
 def _artifact_df(owner: str) -> pd.DataFrame:
@@ -1063,7 +1064,7 @@ def _render_data_room(owner:str)->None:
             aid=save_artifact(owner,category,title,content,source_url,source_date,confidence)
             track_event(owner,"artifact_saved",category)
             _maybe_first_result(owner)
-            st.success(f"Artifact saved · {aid}"); st.rerun()
+            shoir_notices.success(f"Artifact saved · {aid}"); st.rerun()
     if not artifacts.empty:
         selected_artifact=st.selectbox("Artifact version history",["None"]+list(artifacts["artifact_id"].astype(str)),key="venture_artifact_history")
         if selected_artifact!="None":
@@ -1306,7 +1307,7 @@ def _render_market(owner:str)->None:
             cid=_id("MKT")
             with _db() as conn:
                 conn.execute("INSERT INTO venture_market_claims VALUES(?,?,?,?,?,?,?,?,?,?,?)",(cid,owner,competitor,claim_type,claim[:1200],source_url[:1000],source_date[:32],confidence,notes[:1200],_now(),_now())); conn.commit()
-            track_event(owner,"market_claim_saved","Market & Competitive Intelligence"); _maybe_first_result(owner); st.success(f"Market evidence saved · {cid}"); st.rerun()
+            track_event(owner,"market_claim_saved","Market & Competitive Intelligence"); _maybe_first_result(owner); shoir_notices.success(f"Market evidence saved · {cid}"); st.rerun()
 
 
 def _render_case_study(owner:str)->None:

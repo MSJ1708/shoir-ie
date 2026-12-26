@@ -21,6 +21,7 @@ from shoir_table_view import show_first
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 from shoir_safe_export import excel_writer, safe_csv
 
 
@@ -350,7 +351,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
         with st.form("ei_add_connector"):
             a,b,c=st.columns(3)
             with a:
-                cid=st.text_input("Connector ID",value=f"CON-{len(connectors)+1:03d}")
+                taken = {str(item).casefold() for item in connectors["connector_id"]}
+                free = next(name for name in (f"CON-{number:03d}" for number in range(1, len(taken) + 2)) if name.casefold() not in taken)
+                cid=st.text_input("Connector ID",value=free)
                 name=st.text_input("System name",value="MES Production")
             with b:
                 system=st.selectbox("System / protocol",["SAP","Oracle","SQL","REST","MQTT","OPC-UA","WMS","MES","ERP","Other"])
@@ -358,11 +361,13 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             with c:
                 notes=st.text_input("Notes",placeholder="Purpose, owner, refresh expectation")
                 save=st.form_submit_button("➕ Register connector",type="primary",use_container_width=True)
-        if save:
+        if save and (cid.strip() or free).casefold() in taken:
+            st.warning(f"There is already a connector {cid.strip()}. Choose another ID, or edit the connector below.")
+        elif save:
             endpoint=redact_connector_endpoint(endpoint)  # Passwords are never stored.
             status,detail=_validate_endpoint(endpoint)
             now = _now()
-            connector_id = cid.strip() or f"CON-{len(connectors)+1:03d}"
+            connector_id = cid.strip() or free
             connector_row = {
                 "connector_id": connector_id,
                 "name": name.strip() or "Unnamed system",
@@ -383,9 +388,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             updated = pd.concat([updated, pd.DataFrame([connector_row])], ignore_index=True)
             _write_registry_frame("connectors", owner, workspace, updated)
             durable = _persist_owner_workspace(owner)
-            st.success(f"Connector registered · {status}. {detail}")
+            shoir_notices.success(f"Connector registered · {status}. {detail}")
             if not durable:
-                st.warning("The connector was recorded in this session, but durable workspace storage did not confirm the save. Check your managed persistence configuration.")
+                shoir_notices.warning("The connector was recorded in this session, but durable workspace storage did not confirm the save. Check your managed persistence configuration.")
             st.rerun()
 
         if not connectors.empty:
@@ -426,9 +431,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                         updated.loc[mask, field] = value
                     _write_registry_frame("connectors", owner, workspace, updated)
                     durable = _persist_owner_workspace(owner)
-                    st.success(f"Connector updated · {edit_status}. {detail}")
+                    shoir_notices.success(f"Connector updated · {edit_status}. {detail}")
                     if not durable:
-                        st.warning("The update is in the current session, but durable workspace storage did not confirm the save.")
+                        shoir_notices.warning("The update is in the current session, but durable workspace storage did not confirm the save.")
                     st.rerun()
             if st.button("✓ Validate configuration",type="primary",use_container_width=True,key="ei_validate_btn"):
                 status,detail=_validate_endpoint(selected["endpoint"])
@@ -443,9 +448,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 updated.loc[mask, "updated_at"] = now
                 _write_registry_frame("connectors", owner, workspace, updated)
                 durable = _persist_owner_workspace(owner)
-                st.success(f"{status}: {detail}")
+                shoir_notices.success(f"{status}: {detail}")
                 if not durable:
-                    st.warning("The validation result is in the current session, but durable workspace storage did not confirm the save.")
+                    shoir_notices.warning("The validation result is in the current session, but durable workspace storage did not confirm the save.")
                 st.rerun()
             if st.button("🗑️ Remove connector",use_container_width=True,key="ei_remove_connector"):
                 with _db() as conn:
@@ -454,9 +459,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 updated = connectors[connectors["connector_id"].astype(str) != str(sel)].copy()
                 _write_registry_frame("connectors", owner, workspace, updated)
                 durable = _persist_owner_workspace(owner)
-                st.success("Connector removed.")
+                shoir_notices.success("Connector removed.")
                 if not durable:
-                    st.warning("The removal is in the current session, but durable workspace storage did not confirm the save.")
+                    shoir_notices.warning("The removal is in the current session, but durable workspace storage did not confirm the save.")
                 st.rerun()
         else:
             st.info("No connectors are registered.")
@@ -498,12 +503,12 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                     except Exception:
                         pass
                     durable = _persist_owner_workspace(owner)
-                    st.success(f"{upload.name} · {sheet} is now the shared active dataset.")
+                    shoir_notices.success(f"{upload.name} · {sheet} is now the shared active dataset.")
                     if not durable:
-                        st.warning("The dataset is active in this session, but durable workspace storage did not confirm the save.")
+                        shoir_notices.warning("The dataset is active in this session, but durable workspace storage did not confirm the save.")
                     st.rerun()
                 show_first(df, 18,use_container_width=True,hide_index=True)
-                profile={"rows":len(df),"columns":len(df.columns),"quality_score":0}
+                profile={"rows":len(df),"columns":len(df.columns),"quality_score":None}
                 try:
                     from shoir_enterprise_services import data_intelligence_profile
                     profile=data_intelligence_profile(df)
@@ -512,7 +517,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 x,y,z=st.columns(3)
                 x.metric("Rows",f"{len(df):,}")
                 y.metric("Columns",f"{len(df.columns):,}")
-                z.metric("Quality",f"{profile['quality_score']:.1f}%")
+                z.metric("Quality","Not available" if profile["quality_score"] is None else f"{profile['quality_score']:.1f}%")
             except Exception as exc:
                 st.error(f"Import failed: {exc}")
         if not assets.empty:
@@ -532,7 +537,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 assignee=st.text_input("Assignee",placeholder="engineering")
                 reviewer=st.text_input("Reviewer",placeholder="manager")
                 submit=st.form_submit_button("💬 Add work item",type="primary",use_container_width=True)
-        if submit and subject.strip():
+        if submit and not subject.strip():
+            st.warning("Enter a subject. The work item was not added.")
+        elif submit:
             created_at = _now()
             work_item_id = int(datetime.now(timezone.utc).timestamp() * 1_000_000)
             activity_row = {
@@ -551,18 +558,21 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             updated_activity = pd.concat([pd.DataFrame([activity_row]), activity], ignore_index=True)
             _write_registry_frame("activity", owner, workspace, updated_activity)
             durable = _persist_owner_workspace(owner)
-            st.success("Collaboration item saved to the workspace.")
+            shoir_notices.success("Collaboration item saved to the workspace.")
             if not durable:
-                st.warning("The item is in the current session, but durable workspace storage did not confirm the save.")
+                shoir_notices.warning("The item is in the current session, but durable workspace storage did not confirm the save.")
             st.rerun()
         if not activity.empty:
             st.dataframe(activity,use_container_width=True,hide_index=True)
-            open_ids=activity.loc[activity["status"]=="Open","id"].tolist()
+            open_ids=[int(number) for number in activity.loc[activity["status"]!="Done","id"]]
             if open_ids:
-                pick=st.selectbox("Work item to update",open_ids,key="ei_collab_update_select")
+                subjects={int(number):str(text) for number,text in zip(activity["id"],activity["subject"])}
+                pick=st.selectbox("Work item to update",open_ids,format_func=lambda number: subjects.get(number,str(number)),key="ei_collab_update_select")
                 c1,c2=st.columns(2)
                 with c1:
-                    new_status=st.selectbox("Status",["Open","In Review","Blocked","Done"],key="ei_collab_status")
+                    states=["Open","In Review","Blocked","Done"]
+                    present=str(activity.loc[activity["id"]==pick,"status"].iloc[0])
+                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"ei_collab_status_{pick}")
                 with c2:
                     if st.button("✓ Update status",use_container_width=True,key="ei_collab_update_btn"):
                         with _db() as conn:
@@ -572,9 +582,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                         updated_activity.loc[updated_activity["id"].astype(str) == str(pick), "status"] = new_status
                         _write_registry_frame("activity", owner, workspace, updated_activity)
                         durable = _persist_owner_workspace(owner)
-                        st.success("Work item updated.")
+                        shoir_notices.success("Work item updated.")
                         if not durable:
-                            st.warning("The status change is in the current session, but durable workspace storage did not confirm the save.")
+                            shoir_notices.warning("The status change is in the current session, but durable workspace storage did not confirm the save.")
                         st.rerun()
         else:
             st.info("No collaboration items yet.")

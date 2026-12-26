@@ -37,6 +37,7 @@ from shoir_app_calculations import oee_from_rates
 from shoir_records import connect_records
 from shoir_safe_export import excel_writer, safe_csv
 from shoir_table_editor import keeping_editor
+import shoir_notices
 
 DB_PATH = "enterprise_full_workspace.db"
 WORKBOOK_STATE_KEY = "industrial_workbook"
@@ -1625,7 +1626,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             if st.button("Open saved workbook",type="primary",key="industrial_workbook_open_saved"):
                 try:
                     loaded_wb,loaded_formulas,semantic=load_workbook(choice); loaded_variables=load_workbook_variables(choice); st.session_state[WORKBOOK_STATE_KEY]=loaded_wb; st.session_state[FORMULA_STATE_KEY]=loaded_formulas
-                    st.session_state["industrial_workbook_semantic_map"]=semantic; st.session_state["industrial_workbook_variables"]=loaded_variables; st.session_state["industrial_workbook_id"]=choice; st.success("Workbook loaded."); st.rerun()
+                    st.session_state["industrial_workbook_semantic_map"]=semantic; st.session_state["industrial_workbook_variables"]=loaded_variables; st.session_state["industrial_workbook_id"]=choice; shoir_notices.success("Workbook loaded."); st.rerun()
                 except Exception as exc: st.error(f"Workbook load failed: {exc}")
 
     wb=st.session_state[WORKBOOK_STATE_KEY]; formulas=st.session_state[FORMULA_STATE_KEY]
@@ -1643,7 +1644,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             recalculated,audit=evaluate_workbook_formulas(wb,formulas,variables=variables)
             st.session_state[WORKBOOK_STATE_KEY]=recalculated
             st.session_state["industrial_workbook_formula_audit_df"]=audit
-            st.success("Workbook recalculated and validation refreshed.")
+            shoir_notices.success("Workbook recalculated and validation refreshed.")
             st.rerun()
         except Exception as exc:
             st.error(f"Workbook recalculation failed: {exc}")
@@ -1728,7 +1729,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                                 variables=restored_variables,
                                 version_label=f"Restored from v{selected_version}",
                             )
-                            st.success(f"Version {selected_version} restored as the new current workbook state.")
+                            shoir_notices.success(f"Version {selected_version} restored as the new current workbook state.")
                             st.rerun()
                         except Exception as exc:
                             st.warning(f"Version restore failed: {exc}")
@@ -1738,7 +1739,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                     try:
                         from shoir_adoption_engine import create_scenario_branch
                         branch_id=create_scenario_branch(st.session_state["industrial_workbook_id"],branch_name)
-                        st.success(f"Scenario branch created: {branch_id}")
+                        shoir_notices.success(f"Scenario branch created: {branch_id}")
                         st.rerun()
                     except Exception as exc:
                         st.error(f"Scenario branch could not be created: {plain_reason(exc)}")
@@ -1853,7 +1854,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 st.session_state["industrial_workbook_redo"].clear()
                 wb[current_sheet]=result.copy(deep=True)
                 st.session_state[WORKBOOK_STATE_KEY]=wb
-                st.success(f"Applied pipeline result to {current_sheet}."); st.rerun()
+                shoir_notices.success(f"Applied pipeline result to {current_sheet}."); st.rerun()
             if qb.button("➕ Add result as new sheet",use_container_width=True,key="iw_query_add_sheet"):
                 prior={k:v.copy(deep=True) for k,v in wb.items()}
                 st.session_state["industrial_workbook_undo"].append(prior)
@@ -1861,7 +1862,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 name=f"Query Result {len(wb)+1}"
                 wb[name]=result.copy(deep=True); formulas[name]={}
                 st.session_state[WORKBOOK_STATE_KEY]=wb
-                st.success(f"Created {name}."); st.rerun()
+                shoir_notices.success(f"Created {name}."); st.rerun()
             if qc.button("💾 Save pipeline",key="iw_query_save"):
                 try: pid=save_query_pipeline("Industrial Query Pipeline",current_sheet,st.session_state["industrial_workbook_query_steps"]); st.success(f"Saved pipeline {pid}.")
                 except Exception as exc: st.error(f"Pipeline save failed: {exc}")
@@ -1874,7 +1875,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             if st.button("Use template in current workbook",type="primary",key="iw_template_use"):
                 try:
                     name,template_wb=load_template(choice); st.session_state["industrial_workbook_undo"].append({k:v.copy(deep=True) for k,v in wb.items()})
-                    st.session_state[WORKBOOK_STATE_KEY]=template_wb; st.session_state[FORMULA_STATE_KEY]={k:{} for k in template_wb}; st.success(f"Loaded {name}."); st.rerun()
+                    st.session_state[WORKBOOK_STATE_KEY]=template_wb; st.session_state[FORMULA_STATE_KEY]={k:{} for k in template_wb}; shoir_notices.success(f"Loaded {name}."); st.rerun()
                 except Exception as exc: st.error(f"Template load failed: {exc}")
         st.markdown("#### Publish a reusable workspace template"); p1,p2=st.columns(2); template_name=p1.text_input("Template name",key="iw_template_name"); template_category=p2.text_input("Category",value="Engineering",key="iw_template_category")
         desc=st.text_input("Description",key="iw_template_desc")
@@ -1932,7 +1933,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 st.session_state["industrial_workbook_undo"]=st.session_state["industrial_workbook_undo"][-20:]
                 st.session_state["industrial_workbook_redo"].clear()
                 st.session_state[WORKBOOK_STATE_KEY]=updated
-                st.success(message)
+                shoir_notices.success(message)
                 st.rerun()
             except Exception as exc:
                 st.error(f"Copilot edit was not applied: {exc}")

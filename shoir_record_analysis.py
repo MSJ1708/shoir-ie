@@ -242,7 +242,7 @@ def delivery_days(lines: Sequence[Record], as_of: date, within_days: int) -> tup
     Only order lines that arrived in full in the last ``within_days`` days count. Lines of one order that arrive on
     one day are one delivery.
     """
-    found, part, undated = set(), 0, 0
+    found, part, undated, outside = set(), 0, 0, 0
     for row in lines:
         if row.get("received_qty", 0) <= 0:
             continue
@@ -253,7 +253,9 @@ def delivery_days(lines: Sequence[Record], as_of: date, within_days: int) -> tup
                 part += 1
             else:
                 found.add((row["order_id"], row["supplier"], row["order_date"], row["received_date"]))
-    left_out = [f"{count:,} received order lines {why}. They are not in the lead time." for count, why in ((undated, "have no order date or no receipt date"), (part, "arrived only in part")) if count]
+        else:
+            outside += 1
+    left_out = [f"{count:,} received order lines {why}. They are not in the lead time." for count, why in ((undated, "have no order date or no receipt date"), (part, "arrived only in part"), (outside, f"arrived before the last {within_days:,} days or after {as_of}")) if count]
     if len(who := {supplier for _order, supplier, _placed, _received in found}) > 1:
         left_out.append(f"The deliveries come from {len(who)} suppliers. If you order from one of them, its own lead time can be shorter or longer.")
     return sorted((date.fromisoformat(received) - date.fromisoformat(placed)).days for _order, _supplier, placed, received in found), left_out
@@ -302,7 +304,7 @@ def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record]
     longest = max(took) if from_deliveries else lead
     late = [(as_of - date.fromisoformat(row["order_date"])).days for row, still in zip(ordered, open_lines) if still > 0 and "order_date" in row]
     if late := [age for age in late if age > longest]:
-        notes.append(f"{len(late):,} order lines are open for longer than {'the longest of these deliveries' if from_deliveries else 'the lead time'}, {longest:g} days; the oldest for {max(late):,} days. The real lead time is longer than the one used here, so the reorder point is too low, and their quantity still counts as on order. Check whether they will arrive.")
+        notes.append(f"{len(late):,} order lines are open for longer than {'the longest of these deliveries' if from_deliveries else 'the lead time'}, {longest:g} days; the oldest for {max(late):,} days. If they are really late, the lead time is longer than the one used here and the reorder point is too low. Their quantity counts as on order. Close them in the source system if nothing more will come.")
     if undated := sum(still > 0 and "order_date" not in row for row, still in zip(ordered, open_lines)):
         notes.append(f"{undated:,} open order lines have no order date, so nobody can see whether they are late.")
     if blank := sum("received_qty" not in row for row in ordered):

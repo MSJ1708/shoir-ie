@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping, Sequence
 import pandas as pd
 import plotly.express as px
 import streamlit as st
+import shoir_notices
 from shoir_safe_export import safe_csv
 from shoir_table_checks import table_quality
 from shoir_lineage import NOT_RECORDED, activate_dataset
@@ -953,7 +954,7 @@ def render_data_hub(username: str, tier: str) -> None:
             st.session_state["industrial_workbook_current_df"] = sheets[first_sheet].copy(deep=True)
             st.session_state["industrial_workbook_last_upload_signature"] = signature
             st.session_state.pop("_shoir_data_hub_error_signature", None)
-            st.success(
+            shoir_notices.success(
                 f"Connected {len(sheets):,} cleaned sheet(s) from **{upload.name}**. "
                 "The active dataset is now available to downstream engineering tools."
             )
@@ -1587,7 +1588,7 @@ def render_decision_center(username: str, tier: str) -> None:
                     actual = _parse_json_object(actual_text)
                     oid = record_decision_outcome(str(selected), actual, username, status=status, notes=notes)
                     st.session_state["shoir_latest_outcome_id"] = oid
-                    st.success(f"Outcome {oid} recorded.")
+                    shoir_notices.success(f"Outcome {oid} recorded.")
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Outcome could not be recorded: {plain_reason(exc)}")

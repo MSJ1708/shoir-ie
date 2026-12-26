@@ -21,6 +21,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 from shoir_forecasting import names_each_row, series_key, shown_name
 from shoir_table_view import show_first
 from shoir_records import connect_records
@@ -562,7 +563,7 @@ def render_control_tower_extension() -> None:
                 )
                 con.commit()
             st.session_state["control_tower_last_action"]=action_id
-            st.success(f"Action created · {action_id}")
+            shoir_notices.success(f"Action created · {action_id}")
             st.rerun()
 
     if not actions.empty:
@@ -579,7 +580,7 @@ def render_control_tower_extension() -> None:
                 with connect_records("enterprise_full_workspace.db") as con:
                     con.execute("UPDATE control_tower_actions SET status=?,notes=?,updated_at=? WHERE action_id=? AND workspace=?",(new_status,update_note,_now(),selected_action,workspace))
                     con.commit()
-                st.success(f"{selected_action} updated.")
+                shoir_notices.success(f"{selected_action} updated.")
                 st.rerun()
     elif actions is not None:
         st.info("No control-tower actions have been created yet. Use the form above to turn an observed issue into tracked work.")
