@@ -73,6 +73,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 5dc5c33c, 283bc887, 509c0c80 | Findings of rounds 31 to 33: formulas do not depend on the order of entry, reads of two addresses are kept apart, texts claim less (V11-75, V11-76) |
 | 850734e2 | Contract test between app and account service; rules for service levels, interfaces and ways to run the app |
 | 75926a4c | Links between the sheets of a workbook |
+| ac7cb338 | Waiting formulas keep less; the contract test refuses unseen ways to add fields |
+| 535935c8 | One vocabulary on every screen (V11-77) |
 
 ## Changes customers will see (owner to confirm before release)
 

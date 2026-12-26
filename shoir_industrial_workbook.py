@@ -1660,13 +1660,13 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     a4.download_button("📦 Evidence ZIP",verified_bundle,file_name=f"shoir_ie_{_slug(current_sheet)}_evidence.zip",mime="application/zip",use_container_width=True,key="iw_verified_zip")
     if len(wb)>1:
         with st.expander("🔗 Links between sheets"):
-            st.caption("Finds rows that name a machine, product, order, supplier, customer, site, material or person that the list on another sheet does not have. The columns are recognised by their names. A row found here is one to look at, not proof of a mistake.")
-            if st.button("Check links between sheets",key="iw_check_links"):
+            st.caption("Compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. Each pair is compared both ways: a machine on the orders that is missing on the machine list is worth a look, a machine without an order may be normal. The columns are recognised by their names, and nothing is changed.")
+            if st.toggle("Compare the sheets",key="iw_check_links"):
                 from shoir_data_dictionary import links_between
                 links,left_out=links_between(wb)
                 if len(links): st.dataframe(links,use_container_width=True,hide_index=True)
                 else: st.info("No two sheets could be compared.")
-                if left_out: st.caption("Not compared: "+" ".join(left_out[:20]))
+                if left_out: st.text("Not compared, because it is not clear which column to take:\n"+"\n".join(left_out[:20]))
     tabs=st.tabs(["📊 Workbook","⚡ Instant Analyze","🔧 Query Studio","🧰 Templates","🧬 Semantic Thread","🤖 Copilot Edit","🎓 Learn & Extend"])
 
     with tabs[0]:

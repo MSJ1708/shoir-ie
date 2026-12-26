@@ -71,8 +71,9 @@ def test_the_service_reads_what_the_app_sends_for_each_action():
 
 
 def test_fields_are_only_written_and_read_in_the_ways_that_this_test_sees():
-    assert not re.search(r"\bbody\[|\}\s*=\s*body\b|\.\.\.body\b", SERVICE)
+    assert not re.search(r"\bbody\[|=\s*body\s*[;,]|\.\.\.body\b|\bbody\?\.", SERVICE)
     assert not re.search(r"\b(?:request|payload)\.(?:update|setdefault|pop)\(", STORE)
+    assert not re.search(r"\b(?:request|payload)\s*\|=", STORE)
 
 
 def test_a_difference_is_noticed():

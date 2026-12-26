@@ -3,35 +3,51 @@ from __future__ import annotations
 
 import pandas as pd
 
-from shoir_data_dictionary import links_between
+from shoir_data_dictionary import NOTHING_SHARED, links_between
 
 MACHINES = pd.DataFrame({"Machine": ["M1", "M2", "7"], "Hall": ["A", "A", "B"]})
 ORDERS = pd.DataFrame({"Work Center": ["M1", "m2 ", None, "M9", "M9", 7], "Hours": range(6)}, dtype=object)
 
 
+def rows(tables):
+    links, left_out = links_between(tables)
+    return {(row["Column"], row["Compared with"]): row for row in links.to_dict("records")}, left_out
+
+
 def test_rows_that_name_an_unknown_machine_are_found():
     before = ORDERS.copy(deep=True)
-    links, left_out = links_between({"Machines": MACHINES, "Orders": ORDERS})
-    row = links.iloc[0].to_dict()
-    assert len(links) == 1 and left_out == []
-    assert (row["Field"], row["List"], row["Used in"]) == ("machine", "Machines · Machine", "Orders · Work Center")
-    assert (row["Rows"], row["Blank"], row["Rows not in the list"], row["Values not in the list"], row["Only spelling differs"]) == (6, 1, 3, 2, 1)
-    assert "M9" in row["Examples"]
+    links, left_out = rows({"Machines": MACHINES, "Orders": ORDERS})
+    row = links["Orders · Work Center", "Machines · Machine"]
+    assert len(links) == 2 and left_out == []
+    assert (row["About"], row["Rows"], row["Blank"], row["Rows not found there"], row["Values not found there"], row["Only written differently"]) == ("Machine", 6, 1, 3, 2, 1)
+    assert "M9" in row["Examples"] and row["Note"] == ""
+    assert links["Machines · Machine", "Orders · Work Center"]["Examples"] == "M2"
     pd.testing.assert_frame_equal(ORDERS, before)
 
 
-def test_nothing_is_guessed_without_a_list_or_with_two_columns():
-    twice = pd.DataFrame({"Machine": ["M1", "M1"]})
-    links, left_out = links_between({"A": twice, "B": twice})
-    assert links.empty and "no table names each one exactly once" in left_out[0]
-    links, left_out = links_between({"A": pd.DataFrame({"Machine": ["M1"], "Asset": ["X"]}), "B": MACHINES})
-    assert links.empty and "2 columns look like machine" in left_out[0]
-    assert links_between({"A": MACHINES, "B": pd.DataFrame(), "C": pd.DataFrame({"Hours": [1]})})[0].empty
+def test_a_blank_on_the_machine_list_hides_nothing():
+    links, _ = rows({"Machines": pd.DataFrame({"Machine": ["M1", "M2", None]}), "Orders": pd.DataFrame({"Machine": ["M1", "M9"]})})
+    assert links["Orders · Machine", "Machines · Machine"]["Examples"] == "M9"
 
 
-def test_two_lists_are_compared_both_ways():
-    links, _ = links_between({"A": pd.DataFrame({"SKU": [1, 2]}), "B": pd.DataFrame({"SKU": [2.0, 3.0]})})
-    assert links["Rows not in the list"].tolist() == [1, 1] and links["Examples"].tolist() == ["3", "1"]
+def test_the_number_is_taken_before_the_name():
+    suppliers = pd.DataFrame({"Supplier Name": ["Acme", "Bolt"], "Supplier ID": ["S1", "S2"]})
+    links, left_out = rows({"Suppliers": suppliers, "Purchases": pd.DataFrame({"Supplier ID": ["S1", "S9"]})})
+    assert links["Purchases · Supplier ID", "Suppliers · Supplier ID"]["Examples"] == "S9" and left_out == []
+    links, left_out = rows({"A": pd.DataFrame({"Machine": ["M1"], "Asset": ["X"]}), "B": MACHINES})
+    assert not links and left_out == ["A: 2 columns could name the machine: Machine, Asset"]
+
+
+def test_columns_that_hold_different_things_are_said_to():
+    links, _ = rows({"Suppliers": pd.DataFrame({"Supplier": ["Acme"]}), "Purchases": pd.DataFrame({"Supplier ID": ["S1"]})})
+    assert all(row["Note"] == NOTHING_SHARED for row in links.values()) and len(links) == 2
+    assert not rows({"A": MACHINES, "B": pd.DataFrame({"Machine Hours": [5, 6]}), "C": pd.DataFrame()})[0]
+
+
+def test_the_same_number_written_differently():
+    links, _ = rows({"List": pd.DataFrame({"Order ID": ["007", "8.0", "x 1", "9"]}), "Use": pd.DataFrame({"Order ID": [7, 8, "X  1", "10"]}, dtype=object)})
+    row = links["Use · Order ID", "List · Order ID"]
+    assert (row["Values not found there"], row["Only written differently"], row["Note"]) == (4, 3, "")
 
 
 def _screen():
@@ -54,6 +70,6 @@ def test_the_workbook_shows_the_links(tmp_path, monkeypatch):
     at.session_state["current_user"] = "alice"
     at.run()
     assert not at.exception, [item.value for item in at.exception]
-    at.button(key="iw_check_links").click().run()
+    at.toggle(key="iw_check_links").set_value(True).run()
     assert not at.exception
-    assert any("Rows not in the list" in table.value.columns and table.value["Examples"].tolist() == ["M9", ""] for table in at.dataframe)
+    assert any("Rows not found there" in table.value.columns and table.value["Examples"].tolist() == ["", "M9"] for table in at.dataframe)

@@ -27,7 +27,8 @@
   Thirty-second round: 5dc5c33c CHANGES REQUIRED: chains with an unused IF branch still depended on the order, planning used too much memory (V11-75).
   Thirty-third round: results of 283bc887 right, but totals with two ranges became slow; the contract test of 850734e2 missed differences. Both CHANGES REQUIRED.
   Thirty-fourth round: 509c0c80 APPROVED WITH NOTES (memory of waiting formulas, blind spots of the contract test; both changed after it).
-  The commits after 509c0c80 need a review before they are accepted
+  Thirty-fifth round: ac7cb338 APPROVED; 75926a4c (links between sheets) CHANGES REQUIRED: a guessed list could hide a missing machine. Each pair is compared both ways now.
+  535935c8 and the commits after it need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

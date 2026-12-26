@@ -418,55 +418,73 @@ def entity_of(name: Any, more: Mapping[str, Sequence[str]] | None = None) -> tup
     return found or ("", 0.0)
 
 
-# Fields that name one thing each, so that a value in one table can point to a row of another.
-IDENTIFIERS = ("customer_id", "supplier", "facility", "sku", "material", "machine", "order_id", "operator")
-LINK_COLUMNS = ["Field", "List", "Used in", "Rows", "Blank", "Rows not in the list", "Values not in the list", "Only spelling differs", "Examples"]
+# Fields that name one thing each, so that a value in one table can point to a row of another, and what the screen calls them.
+IDENTIFIERS = {"customer_id": "Customer", "supplier": "Supplier", "facility": "Site", "sku": "Product", "material": "Material",
+               "machine": "Machine", "order_id": "Order", "operator": "Person"}
+LINK_COLUMNS = ["About", "Column", "Compared with", "Rows", "Blank", "Rows not found there", "Values not found there", "Only written differently", "Examples", "Note"]
+_CODE_WORDS = {"id", "code", "no", "number", "nr", "sku", "key"}
+_NOT_A_NAME = {"hour", "minute", "day", "time", "date", "count", "rate", "status", "type", "group", "class", "category", "description", "load", "capacity"}
+NOTHING_SHARED = "No value is on both sheets. The columns probably hold different things, such as a name and a number."
+
+
+def _loosely(value: str) -> str:
+    """The text without what often changes on the way through a spreadsheet: case, spaces, leading zeros, ".0" and midnight."""
+    plain = " ".join(value.split()).casefold()
+    plain = plain.removesuffix(" 00:00:00")
+    whole, _, rest = plain.partition(".")
+    return whole.lstrip("0") or "0" if whole.isdigit() and not rest.strip("0") else plain
+
+
+def _naming_columns(columns: Sequence[Any], pack: str) -> tuple[dict[str, int], list[str]]:
+    """For each field that names a thing the place of its column. A number or code is taken before a name."""
+    found: dict[str, list[int]] = {}
+    for place, column in enumerate(columns):
+        name, words = match_column(column, pack).field, _tokens(_written_unit(column)[0])
+        if name in IDENTIFIERS and words[-1] not in _NOT_A_NAME:
+            found.setdefault(name, []).append(place)
+    chosen, unclear = {}, []
+    for name, places in found.items():
+        codes = [place for place in places if _CODE_WORDS & set(_tokens(columns[place]))]
+        if len(places) == 1 or len(codes) == 1:
+            chosen[name] = (codes or places)[0]
+        else:
+            unclear.append(f"{len(places)} columns could name the {IDENTIFIERS[name].lower()}: {', '.join(str(columns[place])[:40] for place in places[:5])}")
+    return chosen, unclear
 
 
 def links_between(tables: Mapping[str, pd.DataFrame], pack: str = "") -> tuple[pd.DataFrame, list[str]]:
     """Compare the tables that name the same things, for example orders and the list of machines.
 
-    A table is the list for a field when its column is filled in every row and never repeats. The columns come from their
-    names, so this finds rows to look at; it does not prove that a value is wrong. Nothing in the tables is changed.
-    Returns the comparisons and the reasons why a table was left out.
+    Each pair is compared both ways, because the tables do not say which one is the complete list. The columns come from
+    their names, so this finds rows to look at; it does not prove that a value is wrong. Nothing in the tables is changed.
+    Returns the comparisons and the reasons why a column was left out.
     """
-    from shoir_table_checks import _plain_value, key_columns
+    from shoir_table_checks import _plain_value
 
-    columns: dict[str, list[tuple[str, Any]]] = {}
+    columns: dict[str, list[tuple[str, list[str | None]]]] = {}
     left_out: list[str] = []
     for sheet, frame in tables.items():
         if not isinstance(frame, pd.DataFrame) or frame.empty:
             continue
-        mapping = map_columns(list(frame.columns), pack)
-        for name in IDENTIFIERS:
-            found = mapping.loc[mapping["Canonical Field"] == name, "Original Column"].tolist()
-            if len(found) == 1:
-                columns.setdefault(name, []).append((str(sheet), frame[found[0]].rename(found[0])))
-            elif found:
-                left_out.append(f"{sheet}: {len(found)} columns look like {name} ({', '.join(str(one) for one in found[:5])}).")
-
-    def texts(values: pd.Series) -> list[str | None]:
-        plain = [_plain_value(value) for value in values]
-        return [None if value is None else str(value) for value in plain]
+        chosen, unclear = _naming_columns(list(frame.columns), pack)
+        left_out += [f"{str(sheet)[:40]}: {reason}" for reason in unclear]
+        for name, place in chosen.items():
+            plain = [_plain_value(value) for value in frame.iloc[:, place]]
+            columns.setdefault(name, []).append((f"{str(sheet)[:60]} · {str(frame.columns[place])[:60]}", [None if value is None else str(value) for value in plain]))
 
     rows = []
     for name, places in columns.items():
-        if len(places) < 2:
-            continue
-        read = [(sheet, column, texts(column)) for sheet, column in places]
-        lists = [place for place, (_, column, _) in enumerate(read) if key_columns(column.to_frame())]
-        if not lists:
-            left_out.append(f"{name}: no table names each one exactly once ({', '.join(sheet for sheet, _, _ in read)}).")
-        for main in lists:
-            known = {value for value in read[main][2] if value is not None}
-            loose = {" ".join(value.split()).casefold() for value in known}
-            for place, (sheet, column, values) in enumerate(read):
-                if place == main:
+        known = [{value for value in values if value is not None} for _, values in places]
+        loose = [{_loosely(value) for value in one} for one in known]
+        for place, (label, values) in enumerate(places):
+            for other, (other_label, _) in enumerate(places):
+                if other == place:
                     continue
-                missing = [value for value in values if value is not None and value not in known]
+                missing = [value for value in values if value is not None and value not in known[other]]
                 different = list(dict.fromkeys(missing))
-                rows.append({"Field": name, "List": f"{read[main][0]} · {read[main][1].name}", "Used in": f"{sheet} · {column.name}", "Rows": len(values),
-                             "Blank": values.count(None), "Rows not in the list": len(missing), "Values not in the list": len(different),
-                             "Only spelling differs": sum(" ".join(value.split()).casefold() in loose for value in different),
-                             "Examples": ", ".join(value[:40] for value in different[:5])})
+                rows.append({"About": IDENTIFIERS[name], "Column": label, "Compared with": other_label, "Rows": len(values), "Blank": values.count(None),
+                             "Rows not found there": len(missing), "Values not found there": len(different),
+                             "Only written differently": sum(_loosely(value) in loose[other] for value in different),
+                             "Examples": ", ".join(value[:40] for value in different[:5]),
+                             "Note": NOTHING_SHARED if known[place] and known[other] and not loose[place] & loose[other] else ""})
     return pd.DataFrame(rows, columns=LINK_COLUMNS), left_out
