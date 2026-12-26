@@ -63,6 +63,32 @@ def test_a_passing_failure_is_tried_again_after_a_growing_pause(plan):
     assert 58 < following < 61
 
 
+def test_only_checks_of_this_connector_count(plan, monkeypatch):
+    real = ent._minutes_until_next_check
+    start = datetime.now(timezone.utc) - timedelta(hours=20)
+
+    def with_other_runs(username, connector, workspace, interval):
+        ent._record_connector_run(username, connector, "sample", "Attention", 1.0, "syntax", 0, start, start, workspace)
+        first = real(username, connector, workspace, interval)
+        ent._record_connector_run(username, connector, "test", "Offline", 1.0, "no", 0, start, start, workspace)
+        now = datetime.now(timezone.utc)
+        monkeypatch.setattr(ent, "connector_run_frame", lambda *a, real=ent.connector_run_frame: real(a[0], a[1], 5, *a[3:]))
+        for _ in range(5):
+            ent._record_connector_run(username, "OTHER", "test", "Healthy", 1.0, "ok", 1, now, now, workspace)
+        waits.extend([first, real(username, connector, workspace, interval)])
+        return interval
+
+    waits = []
+    monkeypatch.setattr(ent, "_minutes_until_next_check", with_other_runs)
+    plan(("Offline", 1.0, "no", 0))
+    assert waits[0] == 60 and 1_198 < waits[1] < 1_202
+
+
+@pytest.mark.parametrize("text", ["no pg_hba.conf entry for host, SSL off", 'role "x" is not permitted to log in', "Tenant or user not found", "(BadUserAccessDenied)"])
+def test_more_ways_to_refuse_a_user(text):
+    assert "refused the user name" in ent._error_text(OSError(text))
+
+
 @pytest.mark.parametrize("failing_for, expected", [(None, 60), (30, 60), (300, 300), (9000, 1440)])
 def test_a_source_that_stays_broken_is_asked_less_often(plan, failing_for, expected):
     row, _, _, following = plan(("Offline", 1.0, "no", 0), failing_for=failing_for)

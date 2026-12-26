@@ -1292,17 +1292,20 @@ def _record_connector_run(
     return run_id
 
 
-def connector_run_frame(username: str, workspace: str = "default", limit: int = 200) -> pd.DataFrame:
+def connector_run_frame(username: str, workspace: str = "default", limit: int = 200, connector_id: str = "", operation: str = "") -> pd.DataFrame:
+    """The newest runs, of one connector or of one kind if they are named."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
     table = "shoir_internal.connector_runs" if _remote() else "shoir_ent_connector_runs"
     sql = (
         "SELECT * FROM " + table +
-        (" WHERE workspace_id=%s" if _remote() else " WHERE workspace_id=?") +
+        " WHERE workspace_id=?" + (" AND connector_id=?" if connector_id else "") + (" AND operation=?" if operation else "") +
         " ORDER BY started_at DESC LIMIT " + str(max(1, min(1000, int(limit))))
     )
+    if _remote():
+        sql = sql.replace("?", "%s")
     with (_pg_connect() if _remote() else _local_connect()) as conn:
-        return pd.read_sql_query(sql, conn, params=[wid])
+        return pd.read_sql_query(sql, conn, params=[wid, *(value for value in (connector_id, operation) if value)])
 
 
 def _connector_sql_test(endpoint: str, timeout: float = 8.0) -> tuple[str, float, str, int]:
@@ -1379,7 +1382,8 @@ def _connector_opcua_test(endpoint: str, timeout: float = 8.0) -> tuple[str, flo
         return "Healthy", elapsed, "OPC-UA session handshake validated.", 1
     except Exception as exc:
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        return "Offline", elapsed, _error_text(exc), 0
+        reason = _error_text(exc)
+        return ("Attention" if "refused the user name" in reason else "Offline"), elapsed, reason, 0
     finally:
         try:
             if client is not None:
@@ -1937,7 +1941,8 @@ _DRIVER_ERRORS = (
     (r"out of memory", "The server ran out of memory for this query."),
     (r"(?:function|operator) .*does not exist", "The query uses a function, or compares two kinds of values, that the server does not know."),
     (r"translate host name|name or service not known|nodename nor servname|getaddrinfo|name resolution|resolve (?:the )?host", "The name of the server was not found."),
-    (r"password authentication|authentication failed|not authori[sz]ed|bad user ?name|access denied|login failed|no password supplied|role .* does not exist",
+    (r"password authentication|authentication failed|not authori[sz]ed|bad user ?name|access denied|login failed|no password supplied|role .* does not exist|no pg_hba\.conf entry"
+     r"|not permitted to log ?in|tenant or user not found|BadUserAccessDenied|BadIdentityToken",
      "The server refused the user name or the password."),
     (r"database .* does not exist", "The server has no database of that name."),
     (r"certificate|ssl|tls", "The secure connection failed. Check the certificate settings of the server."),
@@ -2114,10 +2119,10 @@ def _update_connector_schedule_after_run(
 def _minutes_until_next_check(username: str, connector_id: str, workspace: str, interval: int) -> int:
     """The planned interval, or for a source that keeps failing the time it has failed so far, at most a day.
 
+    Only checks of the connection count. A sample can also fail because of its own query.
     Each wait doubles the time of failure, so a broken source is asked less and less often. One good answer ends this.
     """
-    runs = connector_run_frame(username, workspace, 1000)
-    runs = runs[runs["connector_id"].astype(str).eq(connector_id)] if "connector_id" in runs.columns else runs.iloc[0:0]
+    runs = connector_run_frame(username, workspace, 1000, connector_id, "test")
     times = pd.to_datetime(runs["started_at"], errors="coerce", utc=True) if len(runs) else pd.Series(dtype="datetime64[ns, UTC]")
     good = times[runs["status"].astype(str).eq("Healthy")] if len(runs) else times
     failing = times[times > good.max()] if good.notna().any() else times
@@ -2181,7 +2186,7 @@ def run_due_connector_syncs(
         interval = int(row.get("interval_minutes", 60) or 60)
         wait = interval if status == "Healthy" else _minutes_until_next_check(username, connector_id, workspace, interval)
         if wait > interval:
-            detail += f" The source keeps failing, so the next check is in {wait} minutes in place of {interval}."
+            detail += f" The source keeps failing, so its check is due again after {wait} minutes in place of {interval}."
         _update_connector_schedule_after_run(str(row["schedule_id"]), username, status, workspace, wait)
         record_canonical_event(
             username, "connector_sync",

@@ -636,6 +636,8 @@ def render_changes_since_last_read(before: Any, frame: pd.DataFrame, complete: b
     counts = {"New": len(found["new"]), "Not in this read": len(found["gone"]), "Changed": found["changed"], "Same": found["same"]}
     for column, (label, count) in zip(st.columns(4), counts.items()):
         column.metric(label, count)
+    if not found["same"] and not found["changed"] and {str(value) for value in found["new"]} & {str(value) for value in found["gone"]}:
+        st.warning("One read holds this column as numbers and the other as text, so no record was found again.")
     if not (complete and before.get("complete")):
         st.caption("At least one of the two reads is incomplete, so a record that is new or not in this read can also have been outside the part that was read.")
     if found["columns_not_compared"]:
@@ -733,6 +735,7 @@ def render_connectivity_extension() -> None:
     if not schedules.empty:
         st.markdown("#### ⏱️ Synchronization schedules")
         st.dataframe(schedules, use_container_width=True, hide_index=True)
+        st.caption("These checks do not run by themselves. A check that is due runs when you press the button.")
         if st.button("▶️ Run due synchronization checks", use_container_width=True, key="conn_run_due"):
             try:
                 result = run_due_connector_syncs(username, workspace, max_attempts=3, require_approval=True)
@@ -757,11 +760,14 @@ def render_connectivity_extension() -> None:
             if st.button("📥 Fetch sample", use_container_width=True, key="conn_sample_fetch"):
                 with st.spinner("Reading the source. Up to 50 pages can take a minute."):
                     result = fetch_connector_sample(username, str(last_test["connector_id"]), protocol, endpoint, secret_ref, sample_query, workspace, int(sample_limit), float(timeout))
-                earlier = st.session_state.get("connector_sample_result")
-                place = [username, workspace, str(last_test["connector_id"]), sample_query]
-                same_source = isinstance(earlier, dict) and earlier.get("read_from") == place and isinstance(earlier.get("frame"), pd.DataFrame)
-                st.session_state["connector_sample_before"] = {"frame": earlier["frame"], "complete": bool(earlier.get("complete"))} if same_source else None
-                st.session_state["connector_sample_result"] = {**result, "read_from": place}
+                # The last read that gave rows, and where it came from. The address can hold a password, so both stay out of the saved workspace.
+                place = [username, workspace, str(last_test["connector_id"]), str(protocol), endpoint, sample_query]
+                earlier = st.session_state.get("connector_sample_latest")
+                same_source = isinstance(earlier, dict) and earlier.get("read_from") == place
+                st.session_state["connector_sample_before"] = earlier if same_source else None
+                if isinstance(result.get("frame"), pd.DataFrame) and not result["frame"].empty:
+                    st.session_state["connector_sample_latest"] = {"frame": result["frame"], "complete": bool(result.get("complete")), "read_from": place}
+                st.session_state["connector_sample_result"] = dict(result)
             sample = st.session_state.get("connector_sample_result")
             if isinstance(sample, dict):
                 (st.caption if sample.get("complete") else st.warning)(str(sample.get("detail", "")))

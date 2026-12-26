@@ -933,7 +933,7 @@ def _render_column_meaning(df: pd.DataFrame, name: str, fingerprint: str) -> Non
     zone=""
     if (map_columns(list(df.columns),pack,chosen)["Canonical Field"]=="timestamp").any():
         as_given="Not known: keep the times as they are"
-        zone=st.selectbox("Time zone of the times in this table",[as_given,*TIME_ZONES],key="os160_zone",
+        zone=st.selectbox("Time zone of the times in this table",[as_given,*TIME_ZONES],key=f"os160_zone_{fingerprint[:12]}",
                           help="Needed to compare tables of different sites. The normalised column is then in UTC.")
         zone="" if zone==as_given else zone
     canonical,mapping=to_canonical(df,pack,chosen,zone)

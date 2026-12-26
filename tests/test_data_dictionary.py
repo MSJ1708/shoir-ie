@@ -235,9 +235,19 @@ def test_the_time_zone_is_asked_for_on_the_screen_only_when_there_are_times():
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_function(_times_page, default_timeout=30).run()
-    assert not at.exception and at.selectbox(key="os160_zone").value.startswith("Not known")
-    at.selectbox(key="os160_zone").select("Asia/Riyadh").run()
+
+    def zone():
+        return next(box for box in at.selectbox if str(box.key).startswith("os160_zone_"))
+
+    assert not at.exception and zone().value.startswith("Not known")
+    zone().select("Asia/Riyadh").run()
     assert not at.exception
     assert any("Asia/Riyadh to UTC" in str(table.value.to_dict()) for table in at.dataframe)
     at = AppTest.from_function(_screen, default_timeout=30).run()
-    assert not [box for box in at.selectbox if box.key == "os160_zone"]
+    assert not [box for box in at.selectbox if str(box.key).startswith("os160_zone_")]
+
+
+def test_no_time_zone_with_a_turned_sign_is_offered():
+    from shoir_data_dictionary import TIME_ZONES
+
+    assert "Asia/Riyadh" in TIME_ZONES and not [name for name in TIME_ZONES if name.startswith("Etc/")]

@@ -22,13 +22,17 @@ def writing_calls(source: str, name: str = "x.py") -> list[str]:
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             owner = node.func.value.id if isinstance(node.func.value, ast.Name) else ""
-            if node.func.attr in WRITING or (node.func.attr in HTTP and owner in {"requests", "httpx", "session", "client"} and name not in HTTP_ALLOWED):
+            sends = any(word.arg in {"data", "json"} for word in node.keywords) or len(node.args) > 1
+            first = node.args[0].value if node.args and isinstance(node.args[0], ast.Constant) else None
+            writes = (node.func.attr in {"urlopen", "Request"} and sends) or (node.func.attr == "request" and str(first).upper() in {"POST", "PUT", "PATCH", "DELETE"})
+            if (writes and name not in HTTP_ALLOWED) or node.func.attr in WRITING or (node.func.attr in HTTP and owner in {"requests", "httpx", "session", "client"} and name not in HTTP_ALLOWED):
                 found.append(f"{name}:{node.lineno} {owner}.{node.func.attr}")
     return found
 
 
 def test_no_code_writes_to_another_system():
     assert writing_calls("client.publish('plant/setpoint', 5)") and writing_calls("node.set_value(1)") and writing_calls("requests.post(url)")
+    assert writing_calls("urllib.request.urlopen(url, data=b'1')") and writing_calls("connection.request('POST', path)") and not writing_calls("connection.request('GET', path)")
     files = [*ROOT.glob("*.py"), *(ROOT / "pages").glob("*.py")]
     assert len(files) > 50
     assert [call for path in files for call in writing_calls(path.read_text(encoding="utf-8"), path.name)] == []
@@ -63,3 +67,12 @@ def test_the_sector_matrix_claims_no_readiness_and_knows_every_pack():
     assert {row[1] for row in table} <= {"Pack in development", "Restricted", "Discovery required", "Not supported"}
     named = {re.sub(r" \(.*", "", row[2]) for row in table} - {"-"}
     assert named == set(PACKS) and all(pack.state == "PROTOTYPE" for pack in PACKS.values())
+
+
+def test_the_method_list_offers_nothing_that_the_map_calls_missing():
+    from shoir_engineering_os import method_library_frame
+
+    methods = method_library_frame().set_index("Method")["Coverage"]
+    missing = {row["capability"] for row in rows("CAPABILITY_MAP.csv") if row["evidence_level"] == "Not available"}
+    assert {"Make versus buy", "Anthropometric and reach analysis"} <= missing
+    assert methods["Make / Buy"] == methods["Anthropometrics"] == "not available"

@@ -21,7 +21,7 @@ from shoir_operations import failure_text
 import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
-from shoir_table_checks import table_quality
+from shoir_table_checks import refuse_large_pivot, table_quality
 from shoir_table_view import show_first
 from shoir_tier_capabilities import tier_allows
 
@@ -191,6 +191,7 @@ def pivot_table(
         except Exception:
             pass
 
+    refuse_large_pivot(work, [*row_fields, *column_fields], len(value_fields))
     result = pd.pivot_table(
         work,
         index=row_fields,

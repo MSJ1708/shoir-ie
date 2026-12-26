@@ -24,7 +24,7 @@ B Supply chain and logistics,"Spend, sourcing and purchase orders",,,,Not availa
 B Supply chain and logistics,"Receipt, inspection and usable stock",T034,Acceptance Sampling Planner,M-50,Method on record,No receiving process
 B Supply chain and logistics,"Warehouse slotting, picking and layout",T059; M083; M089,Warehouse Slotting and Picking Optimizer; Slotting & Gantt; Warehouse Heatmap,M-56,Method on record,No replenishment plan
 B Supply chain and logistics,Distribution network and transport,T060; T069; M041,Supply Chain Network Planner; Network Flow and Location Optimization; Geospatial Network Designer,M-35; M-36; M-37,Method on record,
-B Supply chain and logistics,Route and load optimisation,M039,Fleet Routing,M-37,Method on record,T064 is not implemented; no load building
+B Supply chain and logistics,Route and load optimisation,M039,Fleet Routing,,Tool without a method on record,"Only distances have a method on record (M-37), not the choice of route; T064 is not implemented; no load building"
 B Supply chain and logistics,S&OP and scenarios,T052; M079; M080,Sales and Operations Planning; Scenario Versioning & Comparison; Scenarios,M-26,Method on record,
 B Supply chain and logistics,Disruption and resilience,T080; M015; M009,Industrial Disruption Simulator; Autonomous Global Supply Chain & Resilient Logistics Network; Adversarial Chaos & Shock Injector,M-52,Method on record,
 B Supply chain and logistics,Order fulfilment and service level,T094,KPI Dashboard and Alert Center,,Tool without a method on record,A KPI from entered values only
@@ -62,7 +62,7 @@ E Economics,Cost-benefit and lifecycle cost,M019; M027,Capital Investment & Engi
 E Economics,Make versus buy,,,,Not available,No tool of its own
 E Economics,"Downtime, quality, labour and machine cost",T082; T040,Industrial Costing and Variance Analyzer; Quality Cost and Defect Analyzer,M-43,Method on record,
 E Economics,Scenario and sensitivity,T068; T073; M081,Sensitivity and Robust Optimization; What-If Scenario Manager; Sensitivity Analysis,M-33; M-51,Method on record,
-E Economics,Risk-adjusted investment,T072; M065,Monte Carlo Risk Simulator; Monte Carlo Sim,M-25,Method on record,No ready-made investment case
+E Economics,Risk-adjusted investment,T072; M065,Monte Carlo Risk Simulator; Monte Carlo Sim,,Tool without a method on record,"The recorded simulation is for lead-time demand (M-25), not for investment"
 E Economics,Budget versus actual,T082,Industrial Costing and Variance Analyzer,M-43,Method on record,
 E Economics,Benefits tracking,T083,Evidence-Based ROI Tracker,,Tool without a method on record,"Entered values, no proof of a benefit"
 E Economics,"Currency, inflation, discount rate and tax",M061; T081,Localization & Multi-Currency; Engineering Economics Calculator,M-40,Method on record,Tax and inflation are left out and the screen says so
@@ -71,7 +71,7 @@ F Human factors and safety,Manual material handling,T046; M044,Ergonomics Assess
 F Human factors and safety,Workstation design,,,,Not available,Not available
 F Human factors and safety,Anthropometric and reach analysis,,,,Not available,Not available
 F Human factors and safety,Workload and fatigue,M022; M044,Core IE Tools; Human Factors & Ergonomics (NIOSH),M-02,Method on record,
-F Human factors and safety,Shift and workforce planning,M091,Workforce Engineering,M-21,Method on record,T057 is not implemented
+F Human factors and safety,Shift and workforce planning,M091,Workforce Engineering,,Tool without a method on record,"The recorded method is line balancing (M-21), not shifts; T057 is not implemented"
 F Human factors and safety,Job hazard analysis,T047,Job Safety and Hazard Register,,Tool without a method on record,"A register, not an assessment"
 F Human factors and safety,Safety risk assessment support,T047; T050,Job Safety and Hazard Register; Safety Incident Trend Analyzer,,Tool without a method on record,"A register and counts, not an assessment"
 F Human factors and safety,Human reliability analysis,,,,Not available,Not available

@@ -183,6 +183,11 @@ class CircularReference(ValueError):
     """A formula that needs its own result. As in Excel, IFERROR does not hide it."""
 
 
+class ChainTooDeep(CircularReference):
+    """A formula that needs too many others at once. IFERROR does not hide it, or a right value would become the fallback."""
+
+
+_DEEPEST_CHAIN = 60  # Cells calculated inside each other. Long chains are calculated from their start and do not reach this.
 _LONGEST_TEXT = 32_767  # Characters in one cell, as in Excel.
 
 
@@ -386,15 +391,77 @@ class SafeFormulaEngine:
             if str(k).strip()
         }
         self._stack: set[tuple[str, str]] = set()
+        self._parsed: dict[str, ast.expr] = {}
+        self._places: dict[str, list[tuple[int, int, str]]] = {}
         # Results of formula cells. Without them A3=A2+A2, A2=A1+A1 and so on doubles the work with every row.
         self._known: dict[tuple[str, str], tuple[Any, Exception | None]] = {}
         self._current_sheet = ""
 
     def evaluate(self, expression: str, sheet: str) -> Any:
         if not str(expression or "").strip(): return ""
-        return self._eval_node(self.parse(expression), sheet)
+        try:
+            body = self.parse(expression)
+            if not self._stack:
+                self._calculate_first(body, sheet)
+            value = self._eval_node(body, sheet)
+        except RecursionError:
+            raise ChainTooDeep("The formula is nested too deeply, or needs too many other formulas at once.") from None
+        # A list inside a list could double with every row until the memory is full.
+        if isinstance(value, (list, tuple)) and (len(value) > 1_000 or not all(x is None or isinstance(x, (int, float, np.number)) for x in value)):
+            raise ValueError("The result is a table and not one value. Use a function such as SUM.")
+        return value
+
+    def _needed(self, body: ast.expr, sheet: str) -> list[tuple[str, str]]:
+        """The formula cells that a formula reads."""
+        found = []
+        for node in ast.walk(body):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"_CELL", "_RANGE"}
+                    and len(node.args) == 2 and all(isinstance(x, ast.Constant) for x in node.args)):
+                continue
+            target, ref = str(node.args[0].value or sheet), str(node.args[1].value).upper()
+            entries = self.formulas.get(target, {})
+            if node.func.id == "_CELL" or ":" not in ref:
+                found += [(target, ref)] if ref in entries else []
+                continue
+            if target not in self._places:
+                self._places[target] = [(*_cell_parts(one), one) for one in entries if re.fullmatch(r"[A-Z]{1,3}[0-9]{1,9}", str(one))]
+            (c1, r1), (c2, r2) = (_cell_parts(part) for part in ref.split(":", 1))
+            columns, lines = range(min(c1, c2), max(c1, c2) + 1), range(min(r1, r2), max(r1, r2) + 1)
+            if len(columns) * len(lines) < len(self._places[target]):
+                near = (f"{_excel_col(col)}{row + 1}" for row in lines for col in columns)
+                found += [(target, one) for one in near if one in entries]
+            else:
+                found += [(target, one) for col, row, one in self._places[target] if col in columns and row in lines]
+        return found
+
+    def _calculate_first(self, body: ast.expr, sheet: str) -> None:
+        """Calculate the cells that a formula needs, from the start of the chain. The order in which formulas were entered does not matter then."""
+        entered: set[tuple[str, str]] = set()
+        waiting = [(cell, False) for cell in self._needed(body, sheet)]
+        while waiting:
+            cell, ready = waiting.pop()
+            if cell in self._known or (cell in entered and not ready):
+                continue
+            if ready:
+                try:
+                    self._cell(*cell)
+                except Exception:
+                    pass  # The formula that reads this cell reports the error, or replaces it with IFERROR.
+                continue
+            entered.add(cell)
+            waiting.append((cell, True))
+            try:
+                needs = self._needed(self.parse(self.formulas[cell[0]][cell[1]]), cell[0])
+            except Exception:
+                continue
+            waiting.extend((one, False) for one in needs)
 
     def parse(self, expression: str) -> ast.expr:
+        if expression not in self._parsed:
+            self._parsed[expression] = self._parse(expression)
+        return self._parsed[expression]
+
+    def _parse(self, expression: str) -> ast.expr:
         raw = str(expression).strip()
         if raw.startswith("="): raw = raw[1:].strip()
         raw = " ".join(raw.replace("^", "**").replace("<>", "!=").replace(";", ",").splitlines())
@@ -427,8 +494,7 @@ class SafeFormulaEngine:
                              lambda m: save(f"_RANGE(None,{(m.group(1)+m.group(2)+':'+m.group(3)+m.group(4))!r})"), expression)
         expression = re.sub(r"(?<![A-Za-z0-9_])\$?([A-Za-z]{1,3})\$?(\d+)",
                              lambda m: save(f"_CELL(None,{(m.group(1)+m.group(2))!r})"), expression)
-        for token, replacement in placeholders.items(): expression = expression.replace(token, replacement)
-        return expression
+        return re.sub(r"__REF_[0-9]{1,9}__", lambda m: placeholders.get(m[0], m[0]), expression)
 
     def _cell(self, sheet: str | None, ref: str, blank: Any = 0) -> Any:
         """Value of one cell. As in Excel, a blank reads as 0 on its own and is skipped inside a range."""
@@ -442,12 +508,14 @@ class SafeFormulaEngine:
         formula = str(self.formulas.get(target, {}).get(ref.upper(), "") or "").strip()
         if formula.startswith("="):
             if key not in self._known:
+                if len(self._stack) >= _DEEPEST_CHAIN:
+                    raise ChainTooDeep("Too many formulas need each other, perhaps in a circle.")
                 self._stack.add(key)
                 try:
                     self._current_sheet = target
                     self._known[key] = (self.evaluate(formula, target), None)
-                except (CircularReference, RecursionError):
-                    raise
+                except RecursionError:
+                    self._known[key] = (None, ChainTooDeep("Too many formulas need each other, perhaps in a circle."))
                 except Exception as exc:
                     self._known[key] = (None, exc)
                 finally:
@@ -547,7 +615,7 @@ class SafeFormulaEngine:
             if name == "IFERROR":
                 if len(node.args) < 2: raise ValueError("IFERROR requires a value and fallback.")
                 try: return self._eval_node(node.args[0], sheet)
-                except CircularReference: raise
+                except (CircularReference, RecursionError): raise
                 except Exception: return self._eval_node(node.args[1], sheet)
             args = [self._eval_node(x, sheet) for x in node.args]
             if name in {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}: return _excel_aggregate(name, args)

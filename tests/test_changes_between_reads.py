@@ -88,3 +88,24 @@ def test_the_second_read_of_a_source_is_compared_with_the_first(tmp_path, monkey
     assert not at.exception, [item.value for item in at.exception]
     counts = {metric.label: metric.value for metric in at.metric}
     assert (counts["New"], counts["Not in this read"], counts["Changed"], counts["Same"]) == ("1", "1", "1", "0")
+
+    at.session_state["_connector_tested"] = ["alice", protocol.value, "https://other.example.com/orders"]
+    at.text_input(key="conn_wizard_endpoint").set_value("https://other.example.com/orders").run()
+    at.button(key="conn_sample_fetch").click().run()
+    assert not at.exception and "New" not in [metric.label for metric in at.metric]
+
+
+def test_the_earlier_read_and_its_address_are_not_saved():
+    from workspace_persistence import _EXACT_EXCLUDE
+
+    assert {"connector_sample_before", "connector_sample_latest"} <= _EXACT_EXCLUDE
+
+
+def test_blank_and_rounding_are_no_changes():
+    import numpy as np
+
+    before = pd.DataFrame({"id": [1, 2], "a": [0.3, ""], "b": [np.array([1, 2]), "x"]})
+    after = pd.DataFrame({"id": [1, 2], "a": [0.1 + 0.2, None], "b": [np.array([1, 2]), "x"]})
+    found = compare_by_key(before, after, "id")
+    assert (found["changed"], found["same"]) == (0, 2)
+    assert key_columns(pd.DataFrame({"id": ["x", ""]}), pd.DataFrame({"id": ["x"]})) == []

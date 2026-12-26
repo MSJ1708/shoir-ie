@@ -24,7 +24,7 @@ UNMAPPED = "unmapped"
 PREFIX = "canonical."
 EXACT, WORDS, CHOSEN = 1.0, 0.85, "chosen"
 RENAMED: dict[str, str] = {}
-TIME_ZONES = tuple(dict.fromkeys(("UTC", "Asia/Riyadh", "Asia/Dubai", *sorted(name for name in available_timezones() if "/" in name))))
+TIME_ZONES = tuple(dict.fromkeys(("UTC", "Asia/Riyadh", "Asia/Dubai", *sorted(name for name in available_timezones() if "/" in name and not name.startswith("Etc/")))))
 
 
 @dataclass(frozen=True)

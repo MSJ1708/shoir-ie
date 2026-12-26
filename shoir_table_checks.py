@@ -1,6 +1,7 @@
 """Checks that work on any table a user can load, including tables with nested values."""
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 
@@ -53,24 +54,48 @@ def table_quality(frame: pd.DataFrame) -> dict[str, float | int]:
     }
 
 
+def refuse_large_pivot(frame: pd.DataFrame, fields: list[str], values: int) -> None:
+    """A pivot has a cell for each combination of the values in its fields. A small table can ask for more than the memory holds."""
+    cells = max(1, values)
+    for name in dict.fromkeys(fields):
+        cells *= max(1, different_values(frame[name], dropna=False))
+    if cells > 2_000_000:
+        raise ValueError(f"This pivot would have {cells:,} cells. Choose fields with fewer different values, or filter the table first.")
+
+
 def key_columns(*frames: pd.DataFrame) -> list[str]:
     """The columns that name each row of every table: filled everywhere and never the same twice."""
     shared = [name for name in frames[0].columns if all(list(frame.columns).count(name) == 1 for frame in frames)]
-    shared = [name for name in shared if not any(isinstance(value, (list, dict, set, tuple)) for frame in frames for value in frame[name])]
-    return [name for name in shared if all(len(frame) and frame[name].notna().all() and different_values(frame[name].map(_plain_value)) == len(frame) for frame in frames)]
+    shared = [name for name in shared if not any(isinstance(value, _MANY) for frame in frames for value in frame[name])]
+
+    def names_each_row(column: pd.Series) -> bool:
+        values = [_plain_value(value) for value in column]
+        return bool(values) and None not in values and len(set(values)) == len(values)
+
+    return [name for name in shared if all(names_each_row(frame[name]) for frame in frames)]
+
+
+_MANY = (list, dict, set, tuple, np.ndarray)
 
 
 def _plain_value(value: object) -> object:
-    """The same value written in two ways, such as 5 and 5.0, becomes one. A number and a text stay apart."""
-    if isinstance(value, (list, dict, set, tuple)):
+    """The same value written in two ways, such as 5 and 5.0 or 0.3 and 0.1+0.2, becomes one. A number and a text stay apart."""
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    if isinstance(value, _MANY):
         return repr(value)
+    if isinstance(value, str):
+        return value if value.strip() else None
     if pd.isna(value):
         return None
     if hasattr(value, "item"):
         value = value.item()
     if isinstance(value, bool):
         return repr(value)
-    return int(value) if isinstance(value, float) and value.is_integer() else value
+    if isinstance(value, float):
+        value = float(f"{value:.15g}")
+        return int(value) if value.is_integer() else value
+    return value
 
 
 def compare_by_key(before: pd.DataFrame, after: pd.DataFrame, key: str) -> dict[str, object]:

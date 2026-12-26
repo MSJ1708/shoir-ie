@@ -50,12 +50,12 @@ Written from the code by the engineering agent; no industrial network and no spe
 ```
 Plant: machines, PLC, SCADA -> historian or broker -> industrial DMZ (run by the customer) -> firewall -> internet
                                                                                                           |
-SHOIR-IE server (hosted): shoir_connector_guard -> HTTPS, TLS PostgreSQL, MQTT, OPC UA: outbound, reading only
+SHOIR-IE server (hosted): shoir_connector_guard -> HTTPS, TLS PostgreSQL: outbound, reading only; MQTT, OPC UA: outbound, connection test only
 ```
 
 - **There is no edge gateway, agent or device of ours in a plant.** Nothing is installed there, so updates, rollback and buffering of an edge part do not exist either. A lost connection means that no new data is read.
 - **The way in.** SHOIR-IE asks; it opens no port for plants. The customer should publish a read-only copy (historian, broker or report server) in the DMZ, never a controller. Internal addresses are refused, so a controller on a plant network cannot be reached from the hosted app.
-- **Reading only.** The code has no call that publishes, writes a value, calls a method or changes a setting on another system. `test_reading_only.py` looks through all files for such calls and fails when one is added.
+- **Reading only.** The code has no call that publishes, writes a value, calls a method or changes a setting on another system. `test_reading_only.py` looks through all files for the usual calls of this kind and fails when one is added. A call under another name can escape it, so new connectors are also read by a reviewer.
 
 | Threat | What limits it now | What is open |
 |---|---|---|
@@ -66,7 +66,7 @@ SHOIR-IE server (hosted): shoir_connector_guard -> HTTPS, TLS PostgreSQL, MQTT, 
 | Moving on from the app into the plant | Internal, link-local and hosting addresses are refused; the checked address is the one used | An address that the customer opens to the internet can be reached by everyone, not only by us |
 | Misuse of remote access | None is offered | - |
 | Expired or wrong certificate | HTTPS refuses it, and so does PostgreSQL unless the customer writes `sslmode=require` in the address | No warning before the date |
-| Wrong clock at the source | Times that cannot be read are refused or reported | A clock that is wrong but readable is not noticed; no time-zone choice |
+| Wrong clock at the source | Times that cannot be read are refused or reported | A clock that is wrong but readable is not noticed; the user names the time zone, and a wrong choice is not noticed |
 | Too many messages or answers | One read at a time with a time limit; planned checks slow down for a source that keeps failing | No queue exists |
 | Poisoned data | Outliers are shown per machine, and a customer sees only their own data | A slow, plausible change is not detected |
 | Loss of the network | The error is shown. Nothing is filled in | No buffering |

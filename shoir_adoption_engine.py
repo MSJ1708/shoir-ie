@@ -10,6 +10,7 @@ decision -> implementation -> outcome.
 from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
+from shoir_table_checks import refuse_large_pivot
 from shoir_table_view import show_first
 import ast
 import hashlib
@@ -321,6 +322,7 @@ def industrial_pivot(
     agg = str(aggfunc).lower().strip()
     if agg not in funcs:
         raise ValueError(f"Unsupported pivot aggregation: {aggfunc}. Choose from {sorted(funcs)}.")
+    refuse_large_pivot(work, [*index_cols, *(col_cols or [])], len(value_cols))
     result = pd.pivot_table(
         work,
         index=index_cols,

@@ -155,14 +155,14 @@ METHOD_LIBRARY = [
     ("Facility Layout", "Facilities", "industrial_platform", "workflow"),
     ("RULA / REBA", "Ergonomics", "industrial_platform", "workflow"),
     ("NIOSH Lifting", "Ergonomics", "industrial_platform", "workflow"),
-    ("Anthropometrics", "Ergonomics", "industrial_platform", "workflow"),
+    ("Anthropometrics", "Ergonomics", "-", "not available"),
     # Economics / sustainability / safety
     ("CPM / PERT", "Project Engineering", "industrial_platform", "workflow"),
     ("Gantt", "Project Engineering", "industrial_platform", "native"),
     ("Earned Value", "Project Engineering", "industrial_platform", "workflow"),
     ("NPV / IRR / ROI", "Engineering Economics", "industrial_platform", "native"),
     ("Life-cycle Cost", "Engineering Economics", "industrial_platform", "workflow"),
-    ("Make / Buy", "Engineering Economics", "shoir_engineering_os", "workflow"),
+    ("Make / Buy", "Engineering Economics", "-", "not available"),
     ("Carbon Accounting", "Sustainability", "industrial_platform", "native"),
     ("Life-cycle Assessment", "Sustainability", "industrial_platform", "native"),
     ("FMEA Risk Layer", "Safety & Risk", "industrial_platform", "native"),
@@ -505,7 +505,7 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
             mask = methods.apply(lambda row: all(any(t in str(v).lower() for v in row) for t in terms), axis=1)
             methods = methods.loc[mask]
         st.dataframe(methods, use_container_width=True, hide_index=True)
-        st.caption("Coverage distinguishes native engines from workflow adapters; no unimplemented method is presented as a completed solver.")
+        st.caption("Native and linked methods calculate. Workflow is a name in the plan of steps, not a calculation. Not available has no tool yet.")
 
     with tabs[4]:
         thread = digital_thread_contract(frame)
