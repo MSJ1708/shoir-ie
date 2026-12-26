@@ -82,7 +82,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | d4ed8865 | An ID is taken before a tag in the comparison; stronger check of the warehouse plan |
 | 2fd3e214 | The five safety-related methods without a second calculation, and the facility plan, have one (tests only) |
 | d89517bc | Eleven quality, planning and research methods have a second calculation (tests only) |
-| next commit | One calculation for comparing groups on every screen; Research page regression works (V11-78) |
+| 04734e43 | One calculation for comparing groups on every screen; Research page regression works (V11-78) |
 
 ## Changes customers will see (owner to confirm before release)
 
