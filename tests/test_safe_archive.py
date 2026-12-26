@@ -144,7 +144,7 @@ READERS = [lambda raw: pd.read_excel(io.BytesIO(raw)), lambda raw: process_uploa
 ])
 def test_cells_far_apart_are_refused_with_advice(rows, read):
     def refused() -> None:
-        with pytest.raises(ValueError, match="cells far away from the table"):
+        with pytest.raises(ValueError, match="very large table would be empty"):
             read(sheet(rows))
 
     raised: list[BaseException] = []
@@ -190,7 +190,7 @@ def test_a_csv_with_one_very_long_row_is_refused_wherever_it_is_read():
     raw = (",".join(["x"] * 5000) + "\n" + "1\n" * 2000).encode()
     for read in (lambda: pd.read_csv(io.BytesIO(raw)), lambda: pd.read_csv(io.StringIO(raw.decode()), sep=","), lambda: load_uploaded_table("a.csv", raw),
                  lambda: process_uploaded_workbook(raw, "a.csv", make_files=False)):
-        with pytest.raises(ValueError, match="cells far away from the table"):
+        with pytest.raises(ValueError, match="very large table would be empty"):
             read()
 
 
@@ -224,7 +224,7 @@ def test_ranges_and_repeated_texts_of_a_small_workbook_are_cheap():
 def test_one_long_text_in_many_cells_is_refused(monkeypatch):
     monkeypatch.setattr("shoir_safe_archive.MAX_REPEATED_TEXT", 50_000)
     target = io.BytesIO()
-    pd.DataFrame({"Note": ["x" * 2000] * 40}).to_excel(target, index=False)
+    pd.DataFrame({"Note": ["x" * 900] * 100}).to_excel(target, index=False)
     with pytest.raises(UnsafeTable, match="repeats very long"):
         pd.read_excel(io.BytesIO(target.getvalue()))
     target = io.BytesIO()
@@ -257,7 +257,7 @@ def test_empty_cells_far_to_the_right_are_not_kept():
 def test_other_line_ends_and_quotation_marks_do_not_hide_a_long_row(text):
     for read in (lambda: pd.read_csv(io.BytesIO(text.encode())), lambda: pd.read_csv(io.StringIO(text, newline="")),
                  lambda: process_uploaded_workbook(text.encode(), "a.csv", make_files=False)):
-        with pytest.raises(UnsafeTable, match="far away"):
+        with pytest.raises(UnsafeTable, match="very large table would be empty"):
             read()
 
 
@@ -266,3 +266,12 @@ def test_exports_with_many_unused_columns_are_not_refused(rows, columns, filled)
     line = ",".join("7" if n < filled else "" for n in range(columns)) + "\n"
     check_text_table(",".join(f"c{n}" for n in range(columns)) + "\n" + line * rows)
     check_text_table(",".join(f'"c{n}"' for n in range(columns)) + "\n" + line * (rows // 10))
+
+
+def test_many_links_among_many_merged_cells_are_not_searched(monkeypatch):
+    monkeypatch.setattr("shoir_safe_archive.MAX_LINK_SEARCHES", 99)
+    merges = "".join(f'<mergeCell ref="A{n}:B{n}"/>' for n in range(1, 11))
+    links = "".join(f'<hyperlink ref="B{n}" location="x"/>' for n in range(1, 11))
+    raw = sheet('<row r="1"><c r="A1"><v>1</v></c></row>', after=f"<mergeCells>{merges}</mergeCells><hyperlinks>{links}</hyperlinks>")
+    with pytest.raises(UnsafeTable, match="very many merged cells or links"):
+        openpyxl.load_workbook(io.BytesIO(raw))

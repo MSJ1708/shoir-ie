@@ -24,14 +24,16 @@ MAX_DIRECTORY_BYTES = 5_000_000  # About 50,000 names.
 MAX_UNPACKED_BYTES = 250 * 1024 * 1024
 MAX_ROWS = 1_048_576  # In a sheet of Excel.
 MAX_WALKED = 20_000_000  # Places in the rows of a workbook up to the last cell of each, with or without a value.
-MAX_REPEATED_TEXT = 10_000_000  # Characters of long texts beyond their first use, and of long formulas.
+MAX_REPEATED_TEXT = 50_000_000  # Characters of long texts beyond their first use.
+MAX_FORMULA_TEXT = 10_000_000  # Characters of long formulas, each time one is written out.
+MAX_LINK_SEARCHES = 2_000_000  # openpyxl looks through all merged ranges for each link.
 MAX_RANGE_CELLS = 200_000  # Cells in merged ranges, links and comments: openpyxl makes an object for each.
-_LONG = 1000
+_LONG, _LONG_FORMULA = 250, 1000
 _CHUNK = 65_536
 _REPEATED = "This workbook repeats very long texts or formulas in many cells. Shorten them, or import the sheet as CSV."
-_RANGES = "This workbook has merged cells or links that cover a very large area, so its layout was not checked."
-_FAR_APART = ("This file has cells far away from the table, so nearly all of the table would be empty. Delete the cells outside the table, "
-              "or copy the table into a new file, and import that.")
+_RANGES = "This workbook has very many merged cells or links, or they cover a very large area, so its layout was not checked."
+_FAR_APART = ("Nearly all of this very large table would be empty. If there are cells far away from the table, delete them, or copy the table "
+              "into a new file. If the table itself is mostly empty, import it as a list with one row for each value.")
 _KINDS = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}  # Excel uses only these. The others cannot be unpacked in small steps.
 
 
@@ -186,10 +188,10 @@ def _checked_formula(parse_formula: Any) -> Any:
         part = element.find(_openpyxl_sheet.FORMULA_TAG)
         lengths = self.__dict__.setdefault("_long_formulas", {})
         length = len(part.text or "") or lengths.get(part.get("si"), 0)
-        if length > _LONG:
+        if length > _LONG_FORMULA:
             lengths[part.get("si")] = length
             self._formula_text = getattr(self, "_formula_text", 0) + length
-            if self._formula_text > MAX_REPEATED_TEXT:
+            if self._formula_text > MAX_FORMULA_TEXT:
                 raise UnsafeTable(_REPEATED)
         return parse_formula(self, element)
 
@@ -237,8 +239,12 @@ def _count_range(book: Any, reference: str) -> None:
 
 def _checked_merges(bind_merged_cells: Any) -> Any:
     def merges(self: Any) -> None:
-        for merged in self.parser.merged_cells.mergeCell if self.parser.merged_cells else ():
+        merges = self.parser.merged_cells.mergeCell if self.parser.merged_cells else ()
+        for merged in merges:
             _count_range(self.ws.parent, merged.ref)
+        links = self.parser.hyperlinks.hyperlink if self.parser.hyperlinks else ()
+        if len(links) * len(merges) > MAX_LINK_SEARCHES:
+            raise UnsafeTable(_RANGES)
         bind_merged_cells(self)
 
     return merges

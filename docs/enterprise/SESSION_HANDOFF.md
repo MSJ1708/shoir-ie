@@ -16,7 +16,8 @@
   data back; twenty-first round: 2 high, 2 medium). 11802c44: CHANGES REQUIRED (twenty-second round: files that lie
   about their size). 21e3a209: CHANGES REQUIRED (twenty-third round: chart
   sheets, cells far apart). d3a433b9: CHANGES REQUIRED (twenty-fourth round:
-  merged ranges, repeated texts, half-empty exports refused). The commits after d3a433b9 need a review before they are accepted
+  merged ranges, repeated texts, half-empty exports refused). db01689f: APPROVED WITH NOTES (twenty-fifth round; it
+  includes the fixes of rounds 21 to 24). The commits after db01689f need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

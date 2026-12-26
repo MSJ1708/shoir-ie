@@ -54,7 +54,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 11802c44 | Only an unchanged file from the same account can be brought back (a seal on each export); Undo goes back to before the first step |
 | 21e3a209 | Every Excel and zip upload is read with limits (V11-61); a data file stays usable after one tab replaces the other |
 | d3a433b9 | Excel and CSV files with cells far apart are refused with advice; Excel Studio reads all rows of a sheet whose stated size is wrong (V11-63) |
-| the code commit after d3a433b9 | Exports with many unused columns are read again; merged ranges, repeated texts and repeated sheets of a small file cannot use up the server |
+| db01689f | Exports with many unused columns are read again; merged ranges, repeated texts and repeated sheets of a small file cannot use up the server |
+| the code commit after db01689f | The notes of the twenty-fifth review: shorter repeated texts count, clearer advice for a sparse table |
 
 ## Changes customers will see (owner to confirm before release)
 
