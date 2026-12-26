@@ -1529,7 +1529,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
 
     A field that is not known here makes it unclear: it can say "remaining: 4" in words that nobody foresaw.
     """
-    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "next": False, "before": False, "apart": False, "pages": [], "totals": [], "places": []}
+    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "next": False, "before": False, "apart": False, "second": False, "pages": [], "totals": [], "places": []}
     for key, item in value.items():
         name, number = "odatacount" if key == "__count" else _plain_key(key), _whole_number(item)
         note = str(key).lower().startswith(("@", "odata.", "__"))
@@ -1551,7 +1551,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
             marks["apart"] = True  # There seems to be another page, so this one is not the first or not the last.
         elif item is None or item in ("", []) or item == {} or name == "jsonapi":  # The last one only names the format.
             pass
-        elif name in {"previous", "prev", "hasprevious", "hasprev", "hasprevpage", "haspreviouspage", "previouspage", "prevpage"}:
+        elif name in {"previous", "prev", "hasprevious", "hasprev", "hasprevpage", "haspreviouspage", "previouspage", "prevpage", "prevpageurl", "previouspageurl", "prevurl", "previousurl", "prevcursor", "previouscursor", "prevpagetoken"}:
             marks["before"] |= bool(item)  # Earlier records are missing.
         elif name in _PAGE_COUNT_KEYS and number is not None:
             marks["pages"].append(number)
@@ -1560,6 +1560,10 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
             marks["places"].append((name, number))
             # Counted from 0 or 1? "from: 1, to: 5" counts from 1.
             marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"} and not (name == "from" and "to" in value)
+        elif name == "number" and number is not None and {"size", "totalpages"} & {_plain_key(other) for other in value}:
+            marks["before"] |= number > 1
+            marks["second"] |= number == 1  # Spring counts pages from 0, others from 1.
+            marks["places"].append(("pagenumber", number))
         elif name in {"numberofelements", "to"} and number is not None:
             marks["totals"].append((name, number))
         elif isinstance(item, dict):
@@ -1725,6 +1729,12 @@ def _last_addresses(value: Any, depth: int = 0) -> list[str]:
     return found
 
 
+def _plain_address(address: str) -> str:
+    from urllib.parse import unquote
+
+    return unquote(address)  # "page[number]" and "page%5Bnumber%5D" are the same.
+
+
 def _pages_follow(answers: list[_Answer]) -> bool:
     """Whether page numbers and offsets, where the source states them, leave no gap between the pages that were read."""
     for before, after in zip(answers, answers[1:]):
@@ -1754,10 +1764,12 @@ def _is_whole(answers: list[_Answer], address: str, received: int, read: set[str
     # A plain "count" can be the size of one page. OData version 4 must send a link when more rows follow, and a source that
     # linked its pages stops doing so at the last one. A list alone proves nothing: many services cut it without a word.
     counted = any(name not in _OF_ONE_PAGE and total == received for name, total, _ in totals)
+    counts = [total for name, total, rows in totals if name == "count" and total > rows]
+    counted |= several and len(counts) == len(answers) and set(counts) == {received}  # Larger than each page, so it counts them all.
     denied = any(name not in _OF_ONE_PAGE and total != received for name, total, _ in totals if several) or any(
         name == "numberofelements" and total != rows for name, total, rows in totals)
-    unclear = any(answer.marks["unclear"] for answer in answers) or (first.marks["apart"] and not several)
-    if several and (not _pages_follow(answers) or any(answer.last_address and answer.last_address not in read for answer in answers)):
+    unclear = any(answer.marks["unclear"] for answer in answers) or (first.marks["apart"] and not several) or first.marks["second"]
+    if several and (not _pages_follow(answers) or any(answer.last_address and _plain_address(answer.last_address) not in {_plain_address(one) for one in read} for answer in answers)):
         return None  # A page between them, or the page that the source calls its last, was not read.
     if asked and not (several and counted and asked <= _PAGE_SIZE_QUESTIONS):
         return None
@@ -1794,6 +1806,10 @@ def _get_page(address: str, token: str, timeout: float, until: float) -> Any:
     raise AssertionError("not reached")
 
 
+def _count_values(body: bytes) -> int:
+    return sum(body.count(mark) for mark in (b",", b"[", b"{"))
+
+
 def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[list[_Answer], str, bool, set[str]]:
     """The answer of a source and the pages after it, why the reading stopped early, and whether the source called an answer a part.
 
@@ -1810,7 +1826,11 @@ def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[l
             response = _get_page(current, token, timeout, until)
             if not 200 <= response.status < 300:
                 raise ValueError(f"The endpoint returned HTTP {response.status}.")
-            values += sum(getattr(response, "body", b"").count(mark) for mark in (b",", b"[", b"{"))
+            body = getattr(response, "body", b"")
+            more = _count_values(body)
+            if values + more > MAX_READ_VALUES:
+                more = _count_values(re.sub(rb'"(?:[^"\\]|\\.)*"', b"", body))  # Commas inside texts are no values.
+            values += more
             if values > MAX_READ_VALUES:
                 raise ValueError("the answer holds too many values. Ask the source for fewer records or fields.")
             answer = _read_answer(response.json(), getattr(response, "link", ""), current)

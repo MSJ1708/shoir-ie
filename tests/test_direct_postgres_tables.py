@@ -70,3 +70,34 @@ def test_a_workspace_is_stored_and_read_back(database, monkeypatch):
     assert store.load_remote_workspace("tenant-a") is None
     assert store.save_remote_workspace("Tenant-A", '{"note": 1}') and store.save_remote_workspace("tenant-a", '{"note": 2}')
     assert store.load_remote_workspace("TENANT-A") == '{"note": 2}' and store.load_remote_workspace("tenant-b") is None
+
+
+def test_the_same_artifact_is_kept_once_and_only_its_workspace_can_change_it(database, monkeypatch):
+    import shoir_enterprise_layer as layer
+
+    monkeypatch.setattr(layer, "_remote", lambda: True)
+    monkeypatch.setattr(layer, "_pg_connect", store._pg_connect)
+    monkeypatch.setattr(layer, "ensure_enterprise_schema", lambda: None)
+    with database.cursor() as cur:
+        cur.execute("SELECT to_regnamespace('shoir_internal')")
+        assert cur.fetchone() == (None,), "another test left its tables"
+        cur.execute("""CREATE SCHEMA shoir_internal; CREATE TABLE shoir_internal.artifacts (artifact_id text PRIMARY KEY, workspace_id text NOT NULL,
+            artifact_type text, name text, payload_json text, content_hash text, owner text, created_at timestamptz, updated_at timestamptz)""")
+    stamps = iter(f"2026-01-01T00:00:0{second}+00:00" for second in range(9))
+    monkeypatch.setattr(layer, "now_iso", lambda: next(stamps))
+
+    def kept():
+        with database.cursor() as cur:
+            cur.execute("SELECT payload_json, owner, extract(second FROM updated_at)::int FROM shoir_internal.artifacts")
+            return cur.fetchall()
+    try:
+        layer.record_artifact("tenant-a", "sample", "x", {"n": 1}, artifact_id="ART-1")
+        layer.record_artifact("tenant-a", "sample", "x", {"n": 1}, artifact_id="ART-1")
+        assert kept() == [('{"n":1}', "tenant-a", 0)]
+        layer.record_artifact("tenant-a", "sample", "x", {"n": 1}, artifact_id="ART-1", read_again=True)
+        assert kept() == [('{"n":1}', "tenant-a", 2)]
+        layer.record_artifact("tenant-b", "sample", "x", {"n": 2}, artifact_id="ART-1", read_again=True)
+        assert kept() == [('{"n":1}', "tenant-a", 2)]
+    finally:
+        with database.cursor() as cur:
+            cur.execute("DROP SCHEMA shoir_internal CASCADE")

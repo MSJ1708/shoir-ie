@@ -184,6 +184,39 @@ def test_stated_page_numbers_and_offsets_leave_no_gap(pages, first, second, whol
     assert result["records"] == 8 and result["complete"] is whole
 
 
+def test_common_page_formats_are_recognised(pages):
+    def laravel(number, records):
+        return {"current_page": number, "data": records, "first_page_url": "/a", "from": records[0]["Order"], "last_page": 2, "last_page_url": "/b", "next_page_url": "/b" if number == 1 else None,
+                "path": "/a", "per_page": 5, "prev_page_url": "/a" if number == 2 else None, "to": records[-1]["Order"], "total": 8}
+
+    def spring(number, records):
+        return {"_embedded": {"orders": records}, "_links": {"next": {"href": "/b"}} if number == 0 else {"prev": {"href": "/a"}},
+                "page": {"size": 5, "totalElements": 8, "totalPages": 2, "number": number}}
+
+    for first, second in ((laravel(1, rows(1, 5)), laravel(2, rows(6, 8))), (spring(0, rows(1, 5)), spring(1, rows(6, 8)))):
+        pages.answers.update({"/a": (200, {}, first), "/b": (200, {}, second)})
+        assert sample(pages, "/a")["complete"] is True
+        assert sample(pages, "/b")["complete"] is False  # Only the second page.
+    unknown = spring(1, rows(1, 5))
+    unknown["_links"] = {"next": {"href": "/b"}}
+    pages.answers.update({"/a": (200, {}, unknown), "/b": (200, {}, spring(2, rows(6, 8)))})
+    assert sample(pages, "/a")["complete"] is False  # Page 1 can be the second one.
+    pages.answers.update({"/a?limit=5": (200, {}, {"count": 8, "next": "/b", "results": rows(1, 5)}), "/b": (200, {}, {"count": 8, "next": None, "results": rows(6, 8)})})
+    assert sample(pages, "/a?limit=5")["complete"] is True
+
+
+def test_the_last_address_may_be_written_in_another_way(pages):
+    pages.answers.update({"/a": (200, {}, {"data": rows(1, 5), "links": {"next": "/a?page%5Bnumber%5D=2", "last": "/a?page[number]=2"}}),
+                          "/a?page%5Bnumber%5D=2": (200, {}, {"data": rows(6, 8), "links": {"next": None, "last": "/a?page[number]=2"}})})
+    assert sample(pages, "/a")["complete"] is True
+
+
+def test_commas_in_texts_are_no_values(pages, monkeypatch):
+    monkeypatch.setattr(ent, "MAX_READ_VALUES", 100)
+    pages.answers["/a"] = (200, {}, {"data": [{"Order": 1, "Note": 'He said "a, b", {c}, [d]' * 40}], "total": 1})
+    assert sample(pages, "/a")["complete"] is True
+
+
 @pytest.mark.parametrize("second", [{}, {"faults": [{"text": "quota"}]}, {"messages": [{"text": "quota"}]}, {"data": {"items": rows(6, 8)}}])
 def test_a_later_answer_with_another_layout_adds_no_records(pages, second):
     pages.answers.update({"/a": (200, {}, {"data": rows(1, 5), "next": "/b"}), "/b": (200, {}, second)})
