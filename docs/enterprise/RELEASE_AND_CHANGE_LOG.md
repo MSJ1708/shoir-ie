@@ -77,6 +77,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 535935c8 | One vocabulary on every screen (V11-77) |
 | 5c018620 | Links between sheets: each pair is compared both ways |
 | 8ffd023e | Headings written as one word; one rule for columns that name a thing |
+| f0123a82 | More words for identifiers; the comparison names columns it did not use |
+| next commit | Freight and warehouse plans checked by a second calculation (tests only) |
 
 ## Changes customers will see (owner to confirm before release)
 
