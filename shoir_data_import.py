@@ -1,11 +1,13 @@
 """Bring tables and settings back from the customer's own export (``shoir_data_export.py``).
 
-The customer picks what comes back, and can undo it. The file is not trusted: only names that the app would save for this
-customer are taken, never who is signed in, the plan, a secret or a pressed button. Records, logs, histories and approvals
-are not brought back, because a file that anyone can edit must not become evidence. They stay in the file as CSV.
+The customer picks what comes back, and can undo it. A file is taken only if its seal shows that this account made it and that
+nobody changed it: a list of forbidden names could never stop every made-up result. Who is signed in, the plan and secrets are
+still never taken. Nor are records, logs, histories and approvals, because an old one could stand for something that has since
+been withdrawn. They stay in the file as CSV.
 """
 from __future__ import annotations
 
+import hmac
 import io
 import json
 import re
@@ -16,12 +18,12 @@ import pandas as pd
 import streamlit as st
 
 import workspace_persistence as store
-from shoir_data_export import FORMAT, MAX_BYTES, check_export
+from shoir_data_export import FORMAT, SEAL_KEY, check_export, seal, valid_seal_key
 from shoir_operations import record_failure
 from shoir_records import SNAPSHOT_PREFIX
 from workspace_snapshot import EARLIER_PREFIX, KEPT_PREFIX, is_secret, read_snapshot
 
-MAX_WORKSPACE_BYTES, MAX_MANIFEST_BYTES, MAX_FILES = 64_000_000, 5_000_000, 5_000
+MAX_WORKSPACE_BYTES, MAX_MANIFEST_BYTES = 32_000_000, 5_000_000
 _BEFORE = "_workspace_before_bring_back"  # The prefix keeps these out of the saved workspace.
 _OPENED = "_workspace_opened_export"
 _CHOSEN, _UPLOAD = "shoir_shell_bring_back_choice", "shoir_shell_bring_back_file"
@@ -37,7 +39,7 @@ def _is_proof(key: str) -> bool:
 
 
 def _not_taken(key: str) -> bool:
-    return store._excluded(key) or _is_proof(key) or key.startswith((SNAPSHOT_PREFIX, KEPT_PREFIX, EARLIER_PREFIX))
+    return key == SEAL_KEY or store._excluded(key) or _is_proof(key) or key.startswith((SNAPSHOT_PREFIX, KEPT_PREFIX, EARLIER_PREFIX))
 
 
 def _holds_proof(value: Any, depth: int = 0) -> bool:
@@ -53,30 +55,33 @@ def _filled(value: Any) -> bool:
     return value is not None and value is not False and value not in ("", 0) and not (isinstance(value, (list, tuple, dict, set)) and not value)
 
 
-def open_export(content: bytes) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+def open_export(content: bytes, session_state: Any) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     """Return ``(values, manifest, not_available)``. Raises ``ValueError`` with a reason for the customer."""
+    foreign = "This is not a data file from Shoir-IE."
+    changed = ("This file was changed, or it was made by another account or before this check existed, so nothing is taken from it. "
+               "Import the tables you need from their CSV files.")
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             parts = archive.infolist()
             sizes = {part.filename: part.file_size for part in parts}
-            # A small file can claim to unpack to far more than the server has.
-            if len(parts) > MAX_FILES or sum(part.file_size for part in parts) > 2 * MAX_BYTES:
-                raise ValueError("This file unpacks to more than the app accepts.")
-            if len(sizes) != len(parts) or not {"manifest.json", "workspace.json"} <= set(sizes):
-                raise ValueError("This is not a data file from Shoir-IE.")
-            if sizes["manifest.json"] > MAX_MANIFEST_BYTES or sizes["workspace.json"] > MAX_WORKSPACE_BYTES:
+            if len(sizes) != len(parts) or not {"manifest.json", "workspace.json"} <= set(sizes) or sizes["manifest.json"] > MAX_MANIFEST_BYTES:
+                raise ValueError(foreign)
+            # The seal comes first: until it fits, nothing of the file is unpacked or trusted except its list of files.
+            listing, key = archive.read("manifest.json"), session_state.get(SEAL_KEY)
+            given = archive.read("seal.txt").decode("ascii", "replace") if 0 < sizes.get("seal.txt", 0) < 200 else ""
+            if not valid_seal_key(key) or not hmac.compare_digest(seal(key, listing).encode(), given.encode()):
+                raise ValueError(changed)
+            manifest = json.loads(listing)
+            if manifest.get("format") != FORMAT:
+                raise ValueError("This file comes from another version of Shoir-IE. Import the tables you need from their CSV files.")
+            if sizes != {"manifest.json": len(listing), "seal.txt": sizes["seal.txt"], **{entry["path"]: entry["bytes"] for entry in manifest["files"]}}:
+                raise ValueError(changed)
+            if sizes["workspace.json"] > MAX_WORKSPACE_BYTES:
                 raise ValueError("The workspace in this file is larger than the app accepts. Import the tables you need from their CSV files.")
-            manifest = json.loads(archive.read("manifest.json"))
-            if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
-                raise ValueError("This is not a data file from Shoir-IE, or it comes from another version.")
             if check_export(content):
-                raise ValueError("This file is damaged or was changed after it was made, so nothing is taken from it.")
+                raise ValueError(changed)
             payload = json.loads(archive.read("workspace.json"))
-            if not isinstance(payload, dict):
-                raise ValueError("The workspace in this file cannot be read.")
-    except ValueError as exc:
-        if isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError)):
-            raise ValueError("The workspace in this file cannot be read.") from exc
+    except ValueError:
         raise
     except Exception as exc:
         raise ValueError("This file cannot be opened. Choose the .zip file that you downloaded under Your data.") from exc
@@ -98,7 +103,10 @@ def _kind(value: Any) -> str:
 def bring_back(session_state: MutableMapping[str, Any], values: dict[str, Any], chosen: list[str]) -> None:
     """Put the chosen values on the screen, and keep what they replace for ``undo``."""
     names = [name for name in chosen if name in values and not _not_taken(name) and not is_secret(name, values[name]) and not _holds_proof(values[name])]
-    session_state[_BEFORE] = (session_state.get("current_user"), {name: (name in session_state, session_state.get(name)) for name in names})
+    owner, before = session_state.get(_BEFORE) or (None, {})
+    # After several steps, Undo still goes back to what was there before the first one.
+    kept = before if owner == session_state.get("current_user") else {}
+    session_state[_BEFORE] = (session_state.get("current_user"), {**{name: (name in session_state, session_state.get(name)) for name in names}, **kept})
     for name in names:
         value = values[name]
         session_state[name] = value.copy(deep=True) if isinstance(value, pd.DataFrame) else value
@@ -138,7 +146,7 @@ def render_data_import() -> None:
             if not opened or opened[:2] != (username, upload.file_id):
                 st.session_state.pop(_OPENED, None)
                 try:
-                    opened = (username, upload.file_id, *open_export(upload.getvalue()))
+                    opened = (username, upload.file_id, *open_export(upload.getvalue(), st.session_state))
                 except ValueError as exc:
                     st.error(str(exc))
                     opened = None
@@ -148,22 +156,20 @@ def render_data_import() -> None:
                 if opened:
                     st.session_state[_OPENED] = opened
             if opened:
-                _render_choice(username, *opened[2:])
+                _render_choice(*opened[2:])
         owner, before = st.session_state.get(_BEFORE) or (None, {})
         if before and owner == username:
-            st.success(f"Brought back: {len(before)}. They are on your screen now and become part of your next save. "
-                       "What they replaced is kept until you sign out.")
-            st.button("Undo", key="shoir_shell_bring_back_undo", on_click=undo, args=(st.session_state,))
+            st.success(f"Brought back: {len(before)}. They are on your screen now and become part of your next save, unless the app says "
+                       "that they are too large for it. Undo puts back what was there before, for all of them, until you sign out. "
+                       "Changes you made to them since then are lost.")
+            st.button("Undo all", key="shoir_shell_bring_back_undo", on_click=undo, args=(st.session_state,))
 
 
-def _render_choice(username: str, values: dict[str, Any], manifest: dict[str, Any], missing: list[str]) -> None:
-    maker = str((manifest.get("account") or {}).get("username") or "")
+def _render_choice(values: dict[str, Any], manifest: dict[str, Any], missing: list[str]) -> None:
     st.caption(f"Made {str(manifest.get('created_at', ''))[:16].replace('T', ' ')} UTC.")
-    if maker and maker.lower() != username.lower():
-        st.warning("This file was made by another account. Bring back only what you are allowed to use.")
     if missing:
-        st.warning("Not possible for: " + ", ".join(missing[:20]) + (" and more" if len(missing) > 20 else "")
-                   + ". Import their CSV files from the .zip instead.")
+        st.warning("These cannot be brought back from here. Import their CSV files from the .zip instead.")
+        st.dataframe(pd.DataFrame({"Name": missing}), hide_index=True)
     if not values:
         st.info("There is nothing in this file that can be brought back.")
         return

@@ -1,4 +1,4 @@
-"""Bringing data back from an export: only the customer's own values, only what they pick, and never identity or records."""
+"""Bringing data back from an export: only from the account's own unchanged file, only what is picked, and never identity or records."""
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 import shoir_data_import as back
-from shoir_data_export import build_export
+from shoir_data_export import SEAL_KEY, build_export, seal
 from shoir_records import acting_for, connect_records
 from test_sign_in_and_password import edge, open_app, sign_in  # noqa: F401  (edge is a fixture)
 
@@ -22,12 +22,16 @@ def folder(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
 
-def exported(username: str = "tenant-a", **values) -> bytes:
-    return build_export(username, {"current_user": username, "authenticated": True, **values})[0]
+KEY = "ab" * 32
+MINE = {"current_user": "tenant-a", SEAL_KEY: KEY}
 
 
-def edited(content: bytes, change, honest: bool = True) -> bytes:
-    """The export after someone edited workspace.json, with a manifest that fits it again."""
+def exported(username: str = "tenant-a", key: str = KEY, **values) -> bytes:
+    return build_export(username, {"current_user": username, "authenticated": True, SEAL_KEY: key, **values})[0]
+
+
+def edited(content: bytes, change, honest: bool = True, key: str = "") -> bytes:
+    """The export after someone edited workspace.json, with a manifest that fits it again. Only the app knows the ``key`` for the seal."""
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         files = {name: archive.read(name) for name in archive.namelist()}
     payload = json.loads(files["workspace.json"])
@@ -35,8 +39,11 @@ def edited(content: bytes, change, honest: bool = True) -> bytes:
     files["workspace.json"] = json.dumps(payload).encode()
     if honest:
         manifest = json.loads(files["manifest.json"])
-        next(item for item in manifest["files"] if item["path"] == "workspace.json")["sha256"] = hashlib.sha256(files["workspace.json"]).hexdigest()
+        next(item for item in manifest["files"] if item["path"] == "workspace.json").update(
+            bytes=len(files["workspace.json"]), sha256=hashlib.sha256(files["workspace.json"]).hexdigest())
         files["manifest.json"] = json.dumps(manifest).encode()
+        if key:
+            files["seal.txt"] = seal(key, files["manifest.json"]).encode()
     target = io.BytesIO()
     with zipfile.ZipFile(target, "w") as archive:
         for name, data in files.items():
@@ -45,7 +52,7 @@ def edited(content: bytes, change, honest: bool = True) -> bytes:
 
 
 def test_only_what_is_picked_comes_back_and_undo_restores_the_rest(folder):
-    values, _, missing = back.open_export(exported(downtime=GOOD, book={"Plan": GOOD}, target=0.8))
+    values, _, missing = back.open_export(exported(downtime=GOOD, book={"Plan": GOOD}, target=0.8), MINE)
     assert missing == [] and set(values) == {"downtime", "book", "target"}
     wrong = pd.DataFrame({"x": [0]})
     state = {"current_user": "tenant-a", "downtime": wrong, "target": 0.1}
@@ -57,7 +64,7 @@ def test_only_what_is_picked_comes_back_and_undo_restores_the_rest(folder):
     assert state["downtime"] is wrong and "book" not in state and state["target"] == 0.1
 
 
-def test_an_edited_file_cannot_change_who_is_signed_in_or_the_records(folder):
+def test_even_a_sealed_file_cannot_change_who_is_signed_in_or_the_records(folder):
     with acting_for("tenant-a"), connect_records() as conn:
         conn.execute("CREATE TABLE approvals (who TEXT)")
         conn.execute("INSERT INTO approvals VALUES ('made up')")
@@ -67,11 +74,19 @@ def test_an_edited_file_cannot_change_who_is_signed_in_or_the_records(folder):
            "plan_result": {"rows": 1, "steps": [{"contract_approval_log": ["x"]}]}, "shoir_shell_allowed_modules": ["x"],
            "records:approvals": {}, "kept:records:approvals#1": {}, "earlier:records:approvals#1": {}}
     harmless = {"study": {"contract_approval_log": [], "rows": 3}, "catalog": ["x"], "logistics_table": ["x"]}
-    values, _, missing = back.open_export(edited(exported(target=0.8), lambda payload: payload.update({**bad, **harmless})))
+    values, _, missing = back.open_export(edited(exported(target=0.8), lambda payload: payload.update({**bad, **harmless}), key=KEY), MINE)
     assert set(values) == {"target", *harmless} and missing == ["plan_result"]
     state = {"current_user": "tenant-a", "user_role": "User"}
     back.bring_back(state, {**bad, "target": 0.8}, [*bad, "target"])
     assert state["current_user"] == "tenant-a" and state["user_role"] == "User" and set(state) == {"current_user", "user_role", "target", back._BEFORE}
+
+
+def test_undo_goes_back_to_what_was_there_before_the_first_step():
+    state = {"current_user": "tenant-a", "table": "mine", "target": 1}
+    for names in (["table"], ["target", "new"], ["table"]):
+        back.bring_back(state, {"table": "from file", "target": 2, "new": 3}, names)
+    back.undo(state)
+    assert state == {"current_user": "tenant-a", "table": "mine", "target": 1}
 
 
 def test_undo_never_gives_one_account_the_values_of_another(folder):
@@ -97,23 +112,51 @@ def _zip(**files: bytes) -> bytes:
 ])
 def test_another_file_is_refused_with_a_reason(content):
     with pytest.raises(ValueError, match="[Tt]his file|not a data file"):
-        back.open_export(content)
+        back.open_export(content, MINE)
 
 
-def test_a_changed_or_far_too_large_file_is_refused(folder, monkeypatch):
+def test_only_an_unchanged_file_of_the_same_account_is_taken(folder):
     content = exported(target=0.8)
-    with pytest.raises(ValueError, match="damaged or was changed"):
-        back.open_export(edited(content, lambda payload: payload.update(target=0.9), honest=False))
-    monkeypatch.setattr(back, "MAX_BYTES", 100)
-    with pytest.raises(ValueError, match="unpacks to more"):
-        back.open_export(content)
+    assert back.open_export(content, MINE)[0] == {"target": 0.8}
+    forged = {"connector_last_test": {"status": "Healthy", "message": "made up"}, "conn_df": 3}
+    for file, state in (
+        (edited(content, lambda payload: payload.update(forged)), MINE), (edited(content, lambda payload: payload.update(forged), key="cd" * 32), MINE),
+        (edited(content, lambda payload: payload.update(target=0.9), honest=False), MINE), (exported("tenant-b", "cd" * 32, target=0.8), MINE),
+        (content, {"current_user": "tenant-a"}), (content, {**MINE, SEAL_KEY: ""}), (edited(content, dict, key=""), {**MINE, SEAL_KEY: None}),
+    ):
+        with pytest.raises(ValueError, match="was changed"):
+            back.open_export(file, state)
+
+
+def test_the_seal_value_is_kept_with_the_workspace_and_never_in_the_file(folder):
+    from workspace_persistence import load_user_workspace, save_user_workspace
+
+    state = {"current_user": "tenant-a", "target": 0.8}
+    first = build_export("tenant-a", state)[0]
+    key = state[SEAL_KEY]
+    second = build_export("tenant-a", state)[0]
+    assert state[SEAL_KEY] == key and len(key) == 64
+    for content in (first, second):
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            assert not any(key.encode() in archive.read(name) or SEAL_KEY.encode() in archive.read(name) for name in archive.namelist())
+    assert save_user_workspace("tenant-a", state, "w.db")
+    later = {"current_user": "tenant-a"}
+    assert load_user_workspace("tenant-a", later, "w.db") and back.open_export(first, later)[0] == {"target": 0.8}
+
+
+def test_a_file_that_names_one_large_part_many_times_is_not_unpacked(folder, monkeypatch):
+    manifest = {"format": "shoir-ie-export-1", "files": [{"path": "big", "bytes": 1, "sha256": "x"}] * 50_000}
+    content = _zip(manifest_json=json.dumps(manifest).encode(), workspace_json=b"{}", big=b"0" * 1000)
+    monkeypatch.setattr(back, "check_export", lambda *_: pytest.fail("the file was unpacked"))
+    with pytest.raises(ValueError, match="was changed"):
+        back.open_export(content, MINE)
 
 
 def test_a_table_that_is_only_in_a_csv_file_is_named(folder):
     big = pd.DataFrame({"x": ["y" * 1000] * 400})
-    content, manifest = build_export("tenant-a", {"current_user": "tenant-a", "big": big, "target": 1}, max_bytes=1_500_000)
+    content, manifest = build_export("tenant-a", {**MINE, "big": big, "target": 1}, max_bytes=1_500_000)
     assert any(item["item"] == "big" for item in manifest["left_out"])
-    values, _, missing = back.open_export(content)
+    values, _, missing = back.open_export(content, MINE)
     assert "big" not in values and missing == ["big"]
 
 
@@ -127,6 +170,7 @@ def test_a_customer_brings_a_table_back_in_the_app(edge, monkeypatch):  # noqa: 
     monkeypatch.setattr(st, "file_uploader", lambda *args, **options: SimpleNamespace(file_id="1", getvalue=lambda: content)
                         if options.get("key") == back._UPLOAD else real(*args, **options))
     at = sign_in(open_app())
+    at.session_state[SEAL_KEY] = KEY
     at.session_state["downtime"] = pd.DataFrame({"x": [0]})
     at.button(key="shoir_shell_edit_account").click().run()
     assert not at.exception, [item.value for item in at.exception]
@@ -137,3 +181,17 @@ def test_a_customer_brings_a_table_back_in_the_app(edge, monkeypatch):  # noqa: 
     assert "target" not in at.session_state
     at.button(key="shoir_shell_bring_back_undo").click().run()
     assert not at.exception and list(at.session_state["downtime"].columns) == ["x"]
+
+
+def test_a_network_name_is_shown_as_text(edge):  # noqa: F811
+    from industrial_platform import PLATFORM_CATALOG
+    from shoir_application_shell import _module_target_section
+
+    module = "Geospatial Network Designer"
+    at = sign_in(open_app())
+    at.session_state["geo_network_name"] = "<a href='https://other.example'>Sign in again</a>"
+    at.session_state["_shoir_requested_module"] = module
+    at.session_state["shoir_shell_section"] = _module_target_section(module, {item["name"]: item for item in PLATFORM_CATALOG})
+    at.run().run()
+    page = " ".join(item.value for item in at.markdown)
+    assert "Sign in again" in page and "<a href='https://other.example'>" not in page

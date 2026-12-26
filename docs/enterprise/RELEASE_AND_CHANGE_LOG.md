@@ -50,7 +50,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 76ed1b52 | Draft implementation method with a rehearsal on made-up data, and questions for entering another country (V11A-12.19, 6.5, 11.3) |
 | 2db76ad8 | The notes of the nineteenth review: one decimal no longer hides numbers of people, more complete answers are recognised, clearer server errors |
 | c0c41f4c | The twentieth review: the rehearsal really goes back after a wrong save; fewer answers are called complete without proof |
-| the code commit after c0c41f4c | A customer can bring tables and settings back from their own export, and undo it; approvals, logs and records are not taken from a file |
+| 0fca3564 | A customer can bring tables and settings back from their own export, and undo it; approvals, logs and records are not taken from a file |
+| the code commit after 0fca3564 | Only an unchanged file from the same account can be brought back (a seal on each export); Undo goes back to before the first step |
 
 ## Changes customers will see (owner to confirm before release)
 

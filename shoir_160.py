@@ -12,6 +12,7 @@ No persistent user data is deleted by this layer.
 """
 from __future__ import annotations
 
+import html
 import hashlib
 import io
 import json
@@ -1169,7 +1170,7 @@ def render_160_command_center(username: str,tier: str) -> None:
         with c2:
             st.markdown("**Copilot context**")
             for label,value in context.items():
-                st.markdown(f"<div class='os160-check'>✓ {label}: <b>{value}</b></div>",unsafe_allow_html=True)
+                st.markdown(f"<div class='os160-check'>✓ {html.escape(str(label))}: <b>{html.escape(str(value))}</b></div>",unsafe_allow_html=True)
             st.markdown(f"<div class='os160-check'>✓ AI capability catalog loaded: <b>{platform_context['capability_count']}/160</b></div>",unsafe_allow_html=True)
             st.markdown(f"<div class='os160-check'>✓ AI tool registry loaded: <b>{len(platform_context['tools'])}</b> tools</div>",unsafe_allow_html=True)
             st.markdown("**Trust labels**")

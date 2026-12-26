@@ -5619,7 +5619,7 @@ if selected_module == "Geospatial Network Designer":
         st.session_state.freight_rate_per_ton_km = 0.18 # USD / ton-km
 
     # 2. Astonishing Glassmorphism Header Banner
-    network_title = st.session_state.geo_network_name
+    network_title = html.escape(str(st.session_state.geo_network_name))
     st.markdown(f"""
     <div style="background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #312e81 100%); padding: 30px; border-radius: 16px; color: white; margin-bottom: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.08);">
         <div style="display: flex; align-items: center; justify-content: space-between;">

@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import hmac
 import io
 import json
 import re
+import secrets
 import zipfile
 from typing import Any, MutableMapping
 
@@ -24,6 +26,9 @@ from shoir_safe_export import safe_csv
 from workspace_snapshot import build_snapshot, is_secret, is_widget_event
 
 FORMAT = "shoir-ie-export-1"
+# A random value of this account, saved with its workspace and never shown or exported. The app signs each file with it, so
+# that it can tell its own unchanged file from one that somebody edited (shoir_data_import.py).
+SEAL_KEY = "own_file_seal"
 MAX_BYTES = 150_000_000
 _READY = "_workspace_export_ready"  # The prefix keeps it out of the saved workspace.
 _ACCOUNT_FIELDS = {"username": "current_user", "email": "user_email", "plan": "user_tier", "role": "user_role",
@@ -44,6 +49,8 @@ earlier_versions/  Other versions of records that were changed in two places.
 workspace.json   The exact stored values, including settings and results.
 account.json     Your account details as this session knows them.
 manifest.json    Every file with its size, rows and SHA-256, and what is not in this export.
+seal.txt         Lets the app see that nobody changed the file. You can bring data back only from an unchanged file, and
+                 only into the account that made it. For a changed file, import the CSV files instead.
 
 In the CSV files, text that a spreadsheet would run as a formula starts with an apostrophe. workspace.json has the
 unchanged text, and also tables that are inside other values. All times are UTC.
@@ -168,7 +175,7 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
         long = [str(key) for key, value in session_state.items() if not store._excluded(str(key))
                 and 2 * (_table_bytes(value) or 0) > max_bytes // 2]
         workspace, too_large, unsupported, secret = build_snapshot(
-            session_state, lambda key: store._excluded(key) or key in long, max_bytes // 2, {**stored, **kept})
+            session_state, lambda key: store._excluded(key) or key == SEAL_KEY or key in long, max_bytes // 2, {**stored, **kept})
         write("workspace.json", workspace.encode("utf-8"))
         if _SECRET_TEXT.search(workspace):
             look_at.append("workspace.json: a text that looks like an address with a password, or a token")
@@ -213,8 +220,21 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
             "may_hold_secrets": look_at,
             "never_included": list(NEVER_INCLUDED),
         }
-        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        listing = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+        archive.writestr("manifest.json", listing)
+        if not session_state.get(store.RESTORE_FAILED):  # Then a new value could not be saved either.
+            if not valid_seal_key(session_state.get(SEAL_KEY)):
+                session_state[SEAL_KEY] = secrets.token_hex(32)
+            archive.writestr("seal.txt", seal(session_state[SEAL_KEY], listing))
     return target.getvalue(), manifest
+
+
+def valid_seal_key(value: Any) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value))
+
+
+def seal(key: str, listing: bytes) -> str:
+    return hmac.new(bytes.fromhex(key), listing, hashlib.sha256).hexdigest()
 
 
 def check_export(content: bytes) -> list[str]:
@@ -224,7 +244,7 @@ def check_export(content: bytes) -> list[str]:
         manifest = json.loads(archive.read("manifest.json"))
         names = archive.namelist()
         listed = {entry["path"] for entry in manifest["files"]}
-        problems += [f"Not in the manifest: {name}" for name in names if name not in listed and name != "manifest.json"]
+        problems += [f"Not in the manifest: {name}" for name in names if name not in listed and name not in {"manifest.json", "seal.txt"}]
         for entry in manifest["files"]:
             if entry["path"] not in names:
                 problems.append(f"Missing: {entry['path']}")

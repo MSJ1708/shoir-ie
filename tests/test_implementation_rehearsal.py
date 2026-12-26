@@ -72,7 +72,8 @@ def test_the_rehearsal_from_first_file_to_exit(tmp_path, monkeypatch):
     with acting_for("customer-a"), connect_records() as conn:
         conn.execute("CREATE TABLE line_events (machine TEXT, minutes REAL)")
         conn.execute("INSERT INTO line_events VALUES ('P1', 90)")
-    content, manifest = build_export("customer-a", {"current_user": "customer-a", "authenticated": True, **after_restart})
+    after_restart.update(current_user="customer-a", authenticated=True)
+    content, manifest = build_export("customer-a", after_restart)
     assert check_export(content) == []
     assert {"week_table", "line_events"} <= {item.get("item") for item in manifest["files"]}
     # Then a wrong file is saved over the good table. The defect column is missing, so no rate is given, and the good one is gone.
@@ -83,7 +84,7 @@ def test_the_rehearsal_from_first_file_to_exit(tmp_path, monkeypatch):
     missing, report = dictionary.pack_report(dictionary.to_canonical(overwritten["week_table"], PACK)[0], PACK)
     assert missing == ["defect_qty"] and report["Value"].isna().all()
     # The customer picks the table in their own export, and saves again.
-    values, _, _ = open_export(content)
+    values, _, _ = open_export(content, overwritten)
     bring_back(overwritten, values, ["week_table"])
     assert save_user_workspace("customer-a", overwritten, db)
     final: dict = {}

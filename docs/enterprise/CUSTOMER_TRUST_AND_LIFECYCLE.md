@@ -94,8 +94,10 @@ list of worries with an owner. **Use is measured by** how many named users finis
 file. It does not rehearse people, contracts, training, the acceptance test by users (13), sign-in, the account service or connectors.
 
 **The way back.** A save replaces the one before it, so take the full export (Edit Account > Your data) before every go-live. The same page
-takes that file again: the customer picks the tables and settings to bring back, can undo it, and saves. Records, logs, histories and
-approvals are not taken from a file, because anyone can edit a file. What the file could not hold is imported from its CSV files.
+takes that file again: the customer picks the tables and settings to bring back, can undo it, and saves. Only an unchanged file from the
+same account is taken; the app checks a seal that it put on the file. The value behind the seal is part of the saved workspace, so save after
+making the file. If the workspace itself is lost, or for a file from another account, the tables are imported from their CSV files.
+Records, logs, histories and approvals are not brought back.
 
 ## Entering another country (Annex 6.5, 11.2 and 11.3)
 

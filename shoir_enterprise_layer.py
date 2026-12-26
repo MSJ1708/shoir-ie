@@ -1495,7 +1495,7 @@ _NEXT_PAGE_KEYS = {
 _TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "totalrecords", "totalresults", "totalelements", "totalitems"}
 _PAGE_COUNT_KEYS = {"totalpages", "pagecount", "numpages", "pages", "lastpage"}
 _BEFORE_KEYS = {"page", "pagenumber", "pageindex", "currentpage", "offset", "skip", "startindex", "startat", "start", "from"}
-_TROUBLE_KEYS = {"truncated", "istruncated", "error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
+_TROUBLE_KEYS = {"partialresult", "truncated", "istruncated", "error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
 _HARMLESS_KEYS = {
     "self", "href", "links", "url", "path", "firstpageurl", "lastpageurl", "firsturl", "lasturl", "object", "startcursor", "endcursor", "requestid",
     "traceid", "correlationid", "timestamp", "servertime", "apiversion",
@@ -1539,6 +1539,8 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
                 marks["unclear"] = True
             else:
                 marks["totals"].append((name, stated))
+        elif name in {"last", "lastpageurl"} and isinstance(item, str) and any(value.get(other, item) != item for other in ("first", "first_page_url", "firstPageUrl", "self")):
+            marks["unclear"] = True  # There seems to be another page, so this one is not the first or not the last.
         elif item is None or item in ("", []) or item == {} or name == "jsonapi":  # The last one only names the format.
             pass
         elif name in {"previous", "prev", "hasprevious", "hasprev", "hasprevpage", "haspreviouspage", "previouspage", "prevpage"}:

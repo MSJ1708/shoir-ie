@@ -119,7 +119,8 @@ def test_an_order_with_its_lines_is_one_record(read):
     {"@odata.context": "x", "@odata.error": "timeout", "value": ROWS}, {"data": ROWS, "numberOfElements": 9, "next": None},
     {"data": ROWS, "links": [{"rel": "next", "href": "x"}], "hasMore": False}, {"data": ROWS, "from": 1, "next": None},
     {"@odata.context": "x", "@Microsoft.Dynamics.CRM.morerecords": True, "value": ROWS}, {"@odata.context": "x", "@truncated": True, "value": ROWS},
-    {"data": ROWS, "__more": 4, "next": None}, {"data": ROWS, "from": 1, "to": 900, "next": None}, {"data": ROWS, "numberOfElements": 3, "next": None},
+    {"data": ROWS, "links": {"self": "p1", "last": "p9", "next": None}}, {"data": ROWS, "first_page_url": "p1", "last_page_url": "p9", "next_page_url": None},
+    {"@odata.context": "x", "@Core.PartialResult": True, "value": ROWS}, {"data": ROWS, "__more": 4, "next": None}, {"data": ROWS, "from": 1, "to": 900, "next": None}, {"data": ROWS, "numberOfElements": 3, "next": None},
     {"data": ROWS, "links": [{"rel": ["next"]}], "next": None}, {"data": ROWS, "link": [{"relation": "next"}], "next": None},
     {"data": ROWS, "page": {"number": 1}, "next": None}, {"data": ROWS, "offset": 100, "total": 5}, {"orders": {"1": ROWS[0], "2": ROWS[1]}}, {"columns": ["a"], "rows": [[1], [2]]}, {"data": None}, {"data": "a,b"},
 ])
