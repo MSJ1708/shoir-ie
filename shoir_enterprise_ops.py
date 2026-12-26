@@ -290,6 +290,8 @@ def render_digital_twin_extension(username: str = "unknown") -> None:
                 last = result.iloc[-1]
                 if last["Queues Not Simulated"]:
                     st.warning(f"Not simulated, because an arrival or service rate is missing: {last['Queues Not Simulated']}. The totals leave these queues out.")
+                if last.get("Buffers Without a Stock Entry"):
+                    st.warning(f"No current stock is entered for: {last['Buffers Without a Stock Entry']}. The WIP starts without them.")
                 peak = result["Utilization %"].max()
                 if pd.notna(peak) and peak >= 100:
                     st.error(f"{last['Bottleneck Queue']} is loaded to {peak:.0f}% of its service rate, so its queue does not settle.")

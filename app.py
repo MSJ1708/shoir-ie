@@ -5287,8 +5287,9 @@ if selected_module == "AGV Fleet Dispatcher":
     # The Digital Twin page keeps the same fleet under "agv_id" and may lack the fields used here.
     for unit in st.session_state.agv_fleet:
         unit.setdefault("id", unit.get("agv_id", "AMR"))
-        for field, default in (("x", 0), ("y", 0), ("status", "IDLE"), ("battery", None), ("payload", "None"), ("destination", ""), ("dist_traveled", 0.0)):
-            unit.setdefault(field, default)
+        for field, default in (("x", None), ("y", None), ("status", "IDLE"), ("battery", None), ("payload", "None"), ("destination", ""), ("dist_traveled", 0.0)):
+            if unit.get(field) is None or unit[field] != unit[field]:
+                unit[field] = default
 
     st.markdown(f"### 🚚 AGV Fleet Dispatcher: {st.session_state.facility_name}")
     st.warning(
@@ -5346,6 +5347,8 @@ if selected_module == "AGV Fleet Dispatcher":
                 station_at = {station["name"]: (station["x"], station["y"]) for station in st.session_state.facility_stations}
                 for r in st.session_state.agv_fleet:
                     if r.get("status") == "NAVIGATING":
+                        if r["x"] is None or r["y"] is None:
+                            continue  # Its place is not known, so it cannot be moved.
                         goal_x, goal_y = station_at.get(r["destination"], (r["x"], r["y"]))
                         step_x, step_y = int(np.sign(goal_x - r["x"])), int(np.sign(goal_y - r["y"]))
                         if not step_x and not step_y:
@@ -5360,7 +5363,9 @@ if selected_module == "AGV Fleet Dispatcher":
                             r["status"] = "CHARGING"
                             r["destination"] = "Charging Bay"
                     elif r.get("status") == "CHARGING":
-                        r["battery"] = min(100, (r["battery"] or 0) + 15)
+                        if r["battery"] is None:
+                            continue
+                        r["battery"] = min(100, r["battery"] + 15)
                         if r["battery"] >= 95:
                             r["status"] = "IDLE"
                 st.rerun()
@@ -5394,6 +5399,9 @@ if selected_module == "AGV Fleet Dispatcher":
             ))
 
         # AGV Fleet
+        unplaced = [str(r["id"]) for r in st.session_state.agv_fleet if r["x"] is None or r["y"] is None]
+        if unplaced:
+            st.caption(f"Not drawn, because no position is entered: {', '.join(unplaced)}.")
         if not df_fleet.empty and "x" in df_fleet.columns and "y" in df_fleet.columns:
             fig.add_trace(go.Scatter(
                 x=df_fleet["x"], y=df_fleet["y"],
@@ -7430,6 +7438,7 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
             {"agv_id": "AGV-02", "task": "Returning to Charging Dock", "battery": 24.5, "status": "Charging", "x": 60, "y": 70},
         ]
 
+    from industrial_platform import _known_number
     # Normalize legacy AGV state so old browser sessions cannot crash when a
     # newer screen expects the canonical agv_id schema.
     _fleet = st.session_state.get("agv_fleet", [])
@@ -7446,11 +7455,8 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
         try: _battery = max(0.0, min(100.0, float(_item.get("battery", _item.get("battery_pct")))))
         except (TypeError, ValueError): _battery = None
         if _battery is not None and _battery != _battery: _battery = None
-        try: _x = float(_item.get("x", 50))
-        except Exception: _x = 50.0
-        try: _y = float(_item.get("y", 45))
-        except Exception: _y = 45.0
-        _normalized.append({**_item,"agv_id":_id,"task":str(_item.get("task") or _item.get("mission") or "Unassigned"),"battery":_battery,"status":str(_item.get("status") or "Idle"),"x":_x,"y":_y})
+        _place = [_known_number(_item.get(_axis)) for _axis in ("x", "y")]  # None when nobody entered it.
+        _normalized.append({**_item,"agv_id":_id,"task":str(_item.get("task") or _item.get("mission") or "Unassigned"),"battery":_battery,"status":str(_item.get("status") or "Idle"),"x":_place[0],"y":_place[1]})
     st.session_state.agv_fleet = _normalized
 
     if "des_queues" not in st.session_state:
@@ -7546,7 +7552,7 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                 agv_task = st.text_input("Current Mission", value="Staging Raw Materials")
                 agv_batt = st.slider("Battery Level (%)", 10.0, 100.0, 95.0, 5.0)
                 if st.form_submit_button("📥 Dispatch AGV", use_container_width=True):
-                    st.session_state.agv_fleet.append({"agv_id": agv_name, "task": agv_task, "battery": float(agv_batt), "status": "Active", "x": 50, "y": 45})
+                    st.session_state.agv_fleet.append({"agv_id": agv_name, "task": agv_task, "battery": float(agv_batt), "status": "Active", "x": None, "y": None})
                     st.session_state.event_logs.insert(0, {"timestamp": datetime.datetime.now().strftime("%H:%M:%S"), "category": "AGV Fleet", "message": f"Dispatched {agv_name} for mission: {agv_task}."})
                     st.rerun()
 
@@ -7576,17 +7582,22 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                 <g transform="translate({ws['x']*6.5}, {ws['y']*2.8})">
                     <rect x="0" y="0" width="125" height="50" rx="6" fill="#1e293b" stroke="{color}" stroke-width="2"/>
                     <circle cx="12" cy="12" r="5" fill="{color}"/>
-                    <text x="24" y="15" fill="#ffffff" font-family="sans-serif" font-size="10" font-weight="bold">{ws['id']}</text>
-                    <text x="10" y="32" fill="#94a3b8" font-family="sans-serif" font-size="8">{ws['name'][:16]}</text>
-                    <text x="10" y="42" fill="{color}" font-family="sans-serif" font-size="7" font-weight="600">{ws['status'].upper()}</text>
+                    <text x="24" y="15" fill="#ffffff" font-family="sans-serif" font-size="10" font-weight="bold">{html.escape(str(ws['id']))}</text>
+                    <text x="10" y="32" fill="#94a3b8" font-family="sans-serif" font-size="8">{html.escape(str(ws['name'])[:16])}</text>
+                    <text x="10" y="42" fill="{color}" font-family="sans-serif" font-size="7" font-weight="600">{html.escape(str(ws['status']).upper())}</text>
                 </g>
                 """
+            unplaced_agvs = [str(agv["agv_id"]) for agv in st.session_state.agv_fleet if agv["x"] is None or agv["y"] is None]
+            if unplaced_agvs:
+                st.caption(f"Not drawn, because no position is entered: {', '.join(unplaced_agvs)}.")
             for agv in st.session_state.agv_fleet:
+                if agv["x"] is None or agv["y"] is None:
+                    continue
                 svg_content += f"""
                 <g transform="translate({agv['x']*6.5}, {agv['y']*2.8})">
                     <rect x="0" y="0" width="95" height="36" rx="18" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5"/>
                     <circle cx="12" cy="18" r="4" fill="#0f172a"/>
-                    <text x="22" y="16" fill="#0f172a" font-family="sans-serif" font-size="9" font-weight="bold">{agv['agv_id']}</text>
+                    <text x="22" y="16" fill="#0f172a" font-family="sans-serif" font-size="9" font-weight="bold">{html.escape(str(agv['agv_id']))}</text>
                     <text x="22" y="27" fill="#0f172a" font-family="sans-serif" font-size="7">{"Battery not known" if agv['battery'] is None else f"{int(agv['battery'])}% Batt"}</text>
                 </g>
                 """

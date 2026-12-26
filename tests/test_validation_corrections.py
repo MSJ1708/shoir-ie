@@ -287,6 +287,27 @@ def test_an_unknown_vehicle_battery_is_not_shown_as_full(open_app, module):  # n
         assert next(m.value for m in at.metric if m.label == "Average Battery") == "Not known"
 
 
+def test_a_vehicle_without_a_place_or_battery_gets_none(open_app):  # noqa: F811
+    unit = {"agv_id": "<b>V1</b>", "status": "CHARGING", "x": None, "battery": None, "dist_traveled": None}
+    at = open_app("Digital Twin & Discrete-Event Simulation")
+    at.session_state["agv_fleet"] = [dict(unit)]
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["agv_fleet"][0]["x"] is None and at.session_state["agv_fleet"][0]["y"] is None
+    assert any("no position is entered: <b>V1</b>" in c.value for c in at.caption)
+    at.session_state["agv_fleet"] = [{**unit, "x": 5, "y": 5}]
+    at.session_state["dt_workstations"][0]["name"] = "<i>Lathe</i>"
+    at.run()
+    drawing = next(m.value for m in at.markdown if "<svg" in m.value)
+    assert "&lt;b&gt;V1" in drawing and "&lt;i&gt;Lathe" in drawing and "<b>V1" not in drawing and "<i>" not in drawing
+    at = open_app("AGV Fleet Dispatcher")
+    at.session_state["agv_fleet"] = [dict(unit), {**unit, "agv_id": "V2", "status": "NAVIGATING"}]
+    at.run()
+    next(b for b in at.button if "Step Simulation Tick" in b.label).click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert [(u["x"], u["y"], u["battery"]) for u in at.session_state["agv_fleet"]] == [(None, None, None)] * 2
+
+
 def test_mrp_goes_through_every_level_of_the_bill_of_materials():
     demand = pd.DataFrame({"Product": ["P"], "DemandQty": [10]})
     bom = pd.DataFrame({"Parent": ["P", "C1"], "Component": ["C1", "R"], "QtyPer": [2, 4]})

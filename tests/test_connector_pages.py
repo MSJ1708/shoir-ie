@@ -299,3 +299,21 @@ def test_the_time_limit_holds_for_all_pages_together(pages, monkeypatch):
         pages.answers[f"/a?page={number}"] = (200, {}, {"data": rows(5 * number + 1, 5 * number + 5), "next": f"/a?page={number + 1}"})
     result = sample(pages, "/a?page=0")
     assert 0 < result["records"] < 45 and result["complete"] is False and "time limit" in result["detail"]
+
+
+def test_a_text_that_never_ends_does_not_stop_the_app():
+    """The first way of leaving texts out took 24 s for 1.6 MB and grew with the square of the length. It held up every customer."""
+    import random
+    import time
+
+    start = time.monotonic()
+    ent._without_texts(b"[" + b"," * 1_500_001 + b'"' + b'\\"' * 1_700_000)
+    assert time.monotonic() - start < 2  # Usually 0.02 s.
+    source = random.Random(2)
+    for _ in range(300):
+        words = ["".join(source.choice('a,[{"\\}]') for _ in range(source.randint(0, 9))) for _ in range(source.randint(0, 6))]
+        value = {word: [word, 1, {"x": None}] for word in words}
+        body = json.dumps(value, ensure_ascii=False).encode()
+        # For each word a list, an object and two commas; around them one object and the commas between the words.
+        expected = 4 * len(value) + 1 + max(0, len(value) - 1)
+        assert ent._count_values(ent._without_texts(body)) == expected

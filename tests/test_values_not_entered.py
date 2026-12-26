@@ -323,6 +323,12 @@ def test_an_empty_target_is_saved_as_empty(tmp_path, monkeypatch):
     product._save_implementation("S", pd.DataFrame([{"Action": "Measure", "Baseline": 5.0, "Target": 0.0, "Actual": None}]))
     saved = product._implementation_df("S").iloc[0]
     assert (saved["Baseline"], saved["Target"]) == (5, 0) and pd.isna(saved["Actual"])
+    assert product._implementation_df("S")["Actual"].dtype == float  # The table keeps a number column.
+    with pytest.raises(ValueError, match="Actual needs a number such as 5.5, not: 5,5"):
+        product._save_implementation("S", pd.DataFrame([{"Action": "Measure", "Actual": "5,5"}]))
+    assert product._implementation_df("S").iloc[0]["Baseline"] == 5  # Nothing was lost.
+    product._save_implementation("S", pd.DataFrame([{"Action": "Measure", "Actual": "7"}]))
+    assert product._implementation_df("S").iloc[0]["Actual"] == 7
 
 
 @pytest.mark.parametrize("need, lot, order", [(1_000_000_000, 1, 1_000_000_000), (5_000_000_000, 7, 5_000_000_005), (1, 1_000_000_000, 1_000_000_000)])
@@ -363,3 +369,29 @@ def test_the_twin_names_a_buffer_without_a_stock_entry():
     result = run_twin_what_if(queues, buffers, pd.DataFrame(), ticks=2)
     table = result if isinstance(result, pd.DataFrame) else next(value for value in (result.values() if isinstance(result, dict) else result) if isinstance(value, pd.DataFrame))
     assert set(table["Buffers Without a Stock Entry"]) == {"B2"}
+
+
+@pytest.mark.parametrize("family, rows, name, value", [
+    ("facility", [{"Department": "A", "Flow": 10, "Distance": 2}, {"Department": "B", "Flow": None, "Distance": 3}], "Total weighted flow-distance (flow × metres)", 20.0),
+    ("facility", [{"Department": "A", "Flow": 10, "Distance": None}], "Total weighted flow-distance (flow × metres)", None),
+    ("facility", [{"Department": "A", "Area": None}], "Total listed area (m²)", None),
+    ("workforce", [{"Task": "A", "Cycle_Time": 5, "Headcount": None}], "Total listed headcount", None),
+    ("simulation", [{"Scenario": "A", "Demand": 9, "Capacity": 5}, {"Scenario": "B", "Demand": None, "Capacity": 5}], "Total capacity shortfall units", 4.0),
+    ("production", [{"Line": "A", "Planned_Units": 10, "Good_Units": 9}, {"Line": "B", "Planned_Units": 10, "Good_Units": None}], "Weighted good-unit yield (%)", 90.0),
+    ("logistics", [{"Route": "A", "Distance": None, "Cost_per_km": 2}], "Estimated transport cost (table currency)", None),
+    ("sustainability", [{"Activity": "A", "Baseline_tCO2e": 1, "Scenario_tCO2e": None}], "Baseline total tCO2e", None),
+    ("economics", [{"Project": "A", "CapEx": None, "Annual_Benefit": 5}], "Total initial CapEx", None),
+    ("schedule", [{"Machine": "A", "Processing_Min": None}], "Total work content (min)", None),
+])
+def test_totals_say_what_they_leave_out_and_are_not_zero_without_numbers(family, rows, name, value):
+    metrics = module_table(family, rows)[0]["metrics"]
+    assert metrics[name] == value and metrics["Rows left out (missing numbers)"] == 1
+
+
+def test_rows_left_out_are_counted_once_and_an_unmeasured_part_has_not_failed():
+    rows = [{"Activity": "A", "Quantity": None, "Emission_Factor": 1, "Baseline_tCO2e": 1, "Scenario_tCO2e": 1}, {"Activity": "B", "Quantity": 1, "Emission_Factor": 1, "Baseline_tCO2e": None, "Scenario_tCO2e": 1}]
+    assert module_table("sustainability", rows)[0]["metrics"]["Rows left out (missing numbers)"] == 2
+    _, table = module_table("quality", [{"Part": "A", "Measurement": 5, "LSL": 4, "USL": 6}, {"Part": "B", "Measurement": None, "LSL": 4, "USL": 6}])
+    assert bool(table["Within_Spec"][0]) and pd.isna(table["Within_Spec"][1])
+    _, table = module_table("schedule", [{"Machine": "A", "Processing_Min": 5}, {"Machine": "B", "Processing_Min": None}])
+    assert pd.isna(table["Total_Work_Content_Min"][1])

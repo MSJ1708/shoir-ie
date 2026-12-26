@@ -208,11 +208,23 @@ def _implementation_df(study_id: Optional[str]) -> pd.DataFrame:
             conn,
             params=(study_id,),
         )
+    for column in ("Baseline", "Target", "Actual"):  # A column without any number stays a column for numbers.
+        df[column] = pd.to_numeric(df[column], errors="coerce").astype(float)
     return df
 
 
 def _save_implementation(study_id: str, df: pd.DataFrame) -> None:
     ensure_unified_db()
+    df = df.copy()
+    for column in ("Baseline", "Target", "Actual"):
+        if column in df:
+            text = df[column].map(lambda value: "" if pd.isna(value) else str(value).strip())
+            numbers = pd.to_numeric(text.where(text != ""), errors="coerce").astype(float).replace([float("inf"), float("-inf")], float("nan"))
+            wrong = text[(text != "") & numbers.isna()]
+            if len(wrong):
+                raise ValueError(f"{column} needs a number such as 5.5, not: {wrong.iloc[0]}")
+            df[column] = numbers
+    df = df.astype(object)
     with _db() as conn:
         conn.execute("DELETE FROM unified_implementation_actions WHERE study_id=?", (study_id,))
         for rec in df.fillna("").to_dict("records"):
@@ -546,8 +558,11 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
             tracker = pd.DataFrame([{"Action":"Measure agreed KPI after implementation","Owner":"","Due":"","Status":"Planned","KPI":"Primary KPI","Baseline":float("nan"),"Target":float("nan"),"Actual":float("nan"),"Notes":""}])
         edited = st.data_editor(tracker.drop(columns=["action_id"], errors="ignore"), num_rows="dynamic", use_container_width=True, hide_index=True, key="ui_implementation")
         if study_id and st.button("💾 Save Implementation Plan", type="primary", use_container_width=True, key="ui_save_implementation"):
-            _save_implementation(study_id, edited)
-            st.success("Implementation plan saved.")
+            try:
+                _save_implementation(study_id, edited)
+                st.success("Implementation plan saved.")
+            except ValueError as exc:
+                st.error(f"The plan was not saved. {exc}")
         if not edited.empty:
             status_counts = edited["Status"].value_counts().reset_index(name="Actions")
             status_counts.columns = ["Status", "Actions"]

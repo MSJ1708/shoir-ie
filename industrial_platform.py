@@ -1664,6 +1664,7 @@ def render_module(module: str, tier: str, username: str):
         df=st.data_editor(st.session_state.setdefault("factory3d_df",pd.DataFrame({"Asset":["CNC-01","Assembly","Packing","WIP Buffer"],"Type":["Machine","Station","Station","Storage"],"X":[0,6,12,3],"Y":[0,2,2,5],"Z":[0,0,0,0],"Length":[2,4,4,3],"Width":[2,2,2,3],"Height":[2,3,3,2]})),num_rows="dynamic",use_container_width=True,key="factory3d_editor")
         fig=px.scatter_3d(df,x="X",y="Y",z="Z",color="Type",text="Asset",size="Height",title="3D Factory Model"); st.plotly_chart(fig,use_container_width=True)
         if st.button("📏 Analyze Travel Distances",use_container_width=True,key="factory3d_dist_run"):
+            st.session_state.pop("factory3d_dist_result",None)
             try:
                 placed=df.dropna(how="all").reset_index(drop=True); pts=placed_points(placed,["X","Y","Z"]).to_numpy(); pairs=[]
                 for i in range(len(pts)):

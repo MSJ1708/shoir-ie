@@ -1810,6 +1810,13 @@ def _count_values(body: bytes) -> int:
     return sum(body.count(mark) for mark in (b",", b"[", b"{"))
 
 
+def _without_texts(body: bytes) -> bytes:
+    """The JSON without its texts. One pass, whatever the answer holds: a search with a pattern can take hours on a text that never ends."""
+    marks = np.frombuffer(body.replace(rb"\\", b"").replace(rb'\"', b""), dtype=np.uint8)
+    inside = np.logical_xor.accumulate(marks == ord('"'))
+    return marks[~inside].tobytes()
+
+
 def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[list[_Answer], str, bool, set[str]]:
     """The answer of a source and the pages after it, why the reading stopped early, and whether the source called an answer a part.
 
@@ -1829,7 +1836,7 @@ def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[l
             body = getattr(response, "body", b"")
             more = _count_values(body)
             if values + more > MAX_READ_VALUES:
-                more = _count_values(re.sub(rb'"(?:[^"\\]|\\.)*"', b"", body))  # Commas inside texts are no values.
+                more = _count_values(_without_texts(body))  # Commas inside texts are no values.
             values += more
             if values > MAX_READ_VALUES:
                 raise ValueError("the answer holds too many values. Ask the source for fewer records or fields.")

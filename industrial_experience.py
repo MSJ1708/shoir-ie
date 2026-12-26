@@ -2693,7 +2693,7 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         raise ValueError("Add a non-empty input table before running this module analysis.")
     blueprint = fallback_module_blueprint(module)
     family = blueprint["family"]
-    result = frame.copy(deep=True)
+    result = frame.reset_index(drop=True).copy(deep=True)
     metrics: dict[str, Any] = {}
     chart_x = None
     chart_y = None
@@ -2725,12 +2725,19 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
                 present[field] = present[field] & block[field].astype(str).str.strip().ne("")
         return present.mean(axis=1) * 100.0
 
+    gaps: set[Any] = set()
+
     def whole(*columns: pd.Series) -> pd.Series:
         """Rows with a number in each of these columns. The others are left out of the totals, and counted for the reader."""
         complete = pd.concat(columns, axis=1).notna().all(axis=1)
-        if not complete.all():
-            metrics["Rows left out (missing numbers)"] = max(int((~complete).sum()), metrics.get("Rows left out (missing numbers)", 0))
+        gaps.update(complete.index[~complete])
+        if gaps:
+            metrics["Rows left out (missing numbers)"] = len(gaps)
         return complete
+
+    def total(values: pd.Series, digits: int = 2) -> float | None:
+        """The sum, or None when there is nothing to add up."""
+        return round(float(values.sum()), digits) if values.notna().any() else None
 
     if family == "quality":
         measured = column("Measured_Value", "Measurement", "Value")
@@ -2739,13 +2746,15 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if measured and low_name and high_name:
             val, low, high = numeric(measured), numeric(low_name), numeric(high_name)
             valid = val.notna() & low.notna() & high.notna() & high.ge(low)
-            result["Within_Spec"] = valid & val.ge(low) & val.le(high)
+            result["Within_Spec"] = (val.ge(low) & val.le(high)).astype("boolean").where(valid)
+            whole(val, low, high)
             result["Spec_Deviation"] = np.where(valid, np.maximum(low-val, 0) + np.maximum(val-high, 0), np.nan)
             metrics["Within specification (%)"] = round(float(result.loc[valid, "Within_Spec"].mean() * 100), 2) if valid.any() else None
             chart_x, chart_y = first_categorical("Part", "Workcenter", "Line"), measured
         if defect_name and inspected_name:
             defects, inspected = numeric(defect_name), numeric(inspected_name)
             valid_counts = inspected.gt(0) & defects.notna()
+            whole(defects, inspected)
             result["Defect_Rate_pct"] = np.where(valid_counts, defects / inspected * 100, np.nan)
             result["First_Pass_Yield_pct"] = np.where(valid_counts, 100 - result["Defect_Rate_pct"], np.nan)
             metrics["Defect rate (%)"] = round(float(result.loc[valid_counts, "Defect_Rate_pct"].mean()), 2) if valid_counts.any() else None
@@ -2806,7 +2815,7 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             distance, unit_cost = numeric(distance_name), numeric(cost_name)
             result["Estimated_Transport_Cost"] = distance * unit_cost
             whole(distance, unit_cost)
-            metrics["Estimated transport cost (table currency)"] = round(float(result["Estimated_Transport_Cost"].sum(skipna=True)), 2)
+            metrics["Estimated transport cost (table currency)"] = total(result["Estimated_Transport_Cost"])
             chart_y = chart_y or "Estimated_Transport_Cost"
         if chart_y is None:
             raise ValueError("For logistics analysis, include demand/capacity or distance/cost columns.")
@@ -2816,11 +2825,13 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if flow_name and distance_name:
             flow, distance = numeric(flow_name), numeric(distance_name)
             result["Weighted_Flow_Distance"] = flow * distance
-            metrics["Total weighted flow-distance (flow × metres)"] = round(float(result["Weighted_Flow_Distance"].sum(skipna=True)), 2)
+            metrics["Total weighted flow-distance (flow × metres)"] = total(result["Weighted_Flow_Distance"])
+            whole(flow, distance)
             chart_y = "Weighted_Flow_Distance"
         area_name = column("Area_m2", "Area")
         if area_name:
-            metrics["Total listed area (m²)"] = round(float(numeric(area_name).sum(skipna=True)), 2)
+            metrics["Total listed area (m²)"] = total(numeric(area_name))
+            whole(numeric(area_name))
             chart_y = chart_y or area_name
         if chart_y is None:
             raise ValueError("For facility analysis, include department area or from-to flow and distance fields.")
@@ -2832,6 +2843,7 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             raise ValueError("For production analysis, include Planned_Units and Good_Units.")
         planned, good = numeric(planned_name), numeric(good_name)
         valid = planned.gt(0) & good.notna()
+        whole(planned, good)
         result["Good_Unit_Yield_pct"] = np.where(valid, good/planned*100, np.nan)
         # Use the numeric-coerced series for the weighted calculation. Imported
         # Excel columns often arrive as object/string dtype, whose .sum() may
@@ -2851,7 +2863,7 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             quantity, factor = numeric(quantity_name), numeric(factor_name)
             result["Calculated_tCO2e"] = quantity * factor / 1000.0
             whole(quantity, factor)
-            metrics["Calculated total tCO2e"] = round(float(result["Calculated_tCO2e"].sum(skipna=True)), 4)
+            metrics["Calculated total tCO2e"] = total(result["Calculated_tCO2e"], 4)
             chart_y = "Calculated_tCO2e"
         if baseline_name and scenario_name:
             base, scenario = numeric(baseline_name), numeric(scenario_name)
@@ -2859,8 +2871,8 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             result["Scenario_Change_pct"] = np.where(base.ne(0), (scenario-base)/base.abs()*100, np.nan)
             both = whole(base, scenario)
             base, scenario = base[both], scenario[both]
-            metrics["Baseline total tCO2e"] = round(float(base.sum(skipna=True)), 4)
-            metrics["Scenario total tCO2e"] = round(float(scenario.sum(skipna=True)), 4)
+            metrics["Baseline total tCO2e"] = total(base, 4)
+            metrics["Scenario total tCO2e"] = total(scenario, 4)
             metrics["Scenario change (%)"] = round(float((scenario.sum(skipna=True)-base.sum(skipna=True))/abs(base.sum(skipna=True))*100), 2) if base.sum(skipna=True) else None
             chart_y = chart_y or "Scenario_Change_tCO2e"
         if chart_y is None:
@@ -2877,9 +2889,9 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         result["Simple_Payback_Years"] = np.where(valid, capex/result["Annual_Net_Benefit"], np.nan)
         result["Simple_Annual_Return_pct"] = np.where(capex.gt(0), result["Annual_Net_Benefit"]/capex*100, np.nan)
         capex = capex[whole(capex, result["Annual_Net_Benefit"])]
-        metrics["Total initial CapEx"] = round(float(capex.sum(skipna=True)), 2)
+        metrics["Total initial CapEx"] = total(capex)
         net = result.loc[capex.index, "Annual_Net_Benefit"]
-        metrics["Total annual net benefit"] = round(float(net.sum()), 2)
+        metrics["Total annual net benefit"] = total(net)
         metrics["Weighted simple payback (years)"] = round(float(capex.sum()/net.sum()), 2) if capex.sum()>0 and net.sum()>0 else None
         chart_x, chart_y = first_categorical("Alternative", "Project", "Option"), "Annual_Net_Benefit"
     elif family == "schedule":
@@ -2891,14 +2903,14 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         result["Work_Content_Minutes"] = pd.concat(parts, axis=1).sum(axis=1, skipna=False)
         machine_name = column("Machine", "Workcenter", "Resource")
         if machine_name:
-            grouped = result.groupby(machine_name, dropna=False)["Work_Content_Minutes"].sum().reset_index(name="Total_Work_Content_Min")
+            grouped = result.groupby(machine_name, dropna=False)["Work_Content_Minutes"].sum(min_count=1).reset_index(name="Total_Work_Content_Min")
             chart_x, chart_y = machine_name, "Total_Work_Content_Min"
             result = result.merge(grouped, on=machine_name, how="left")
             metrics["Resources reviewed"] = int(grouped[machine_name].nunique(dropna=False))
-            metrics["Highest resource workload (min)"] = round(float(grouped["Total_Work_Content_Min"].max()), 2) if not grouped.empty else None
+            metrics["Highest resource workload (min)"] = round(float(grouped["Total_Work_Content_Min"].max()), 2) if grouped["Total_Work_Content_Min"].notna().any() else None
         else:
             chart_x, chart_y = first_categorical("Work_Order", "Order", "Product"), "Work_Content_Minutes"
-        metrics["Total work content (min)"] = round(float(result["Work_Content_Minutes"].sum()), 2)
+        metrics["Total work content (min)"] = total(result["Work_Content_Minutes"])
     elif family == "research":
         estimate_name, se_name = column("Effect_Estimate", "Estimate", "Coefficient"), column("Standard_Error", "Std_Error", "SE")
         if estimate_name and se_name:
@@ -2991,7 +3003,8 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             result["Demand_to_Capacity_pct"] = np.where(valid, demand/capacity*100, np.nan)
             result["Capacity_Shortfall_Units"] = np.maximum(demand-capacity, 0)
             metrics["Rows with demand above capacity"] = int((valid & demand.gt(capacity)).sum())
-            metrics["Total capacity shortfall units"] = round(float(result["Capacity_Shortfall_Units"].sum(skipna=True)), 2)
+            metrics["Total capacity shortfall units"] = total(result["Capacity_Shortfall_Units"])
+            whole(demand, capacity)
             chart_y = "Demand_to_Capacity_pct"
         else:
             numeric_columns = [str(c) for c in result.columns if pd.api.types.is_numeric_dtype(result[c])]
@@ -3011,7 +3024,8 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             metrics["Mean recorded ergonomic screening score"] = round(float(score.mean()), 2) if score.notna().any() else None
             chart_y = chart_y or score_name
         if count_name:
-            metrics["Total listed headcount"] = round(float(numeric(count_name).sum(skipna=True)), 2)
+            metrics["Total listed headcount"] = total(numeric(count_name))
+            whole(numeric(count_name))
         if chart_y is None:
             raise ValueError("For workforce review, include cycle time, headcount or an explicitly sourced screening score.")
         chart_x = first_categorical("Task", "Operator", "Workcenter")
