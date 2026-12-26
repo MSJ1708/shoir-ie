@@ -18,18 +18,40 @@ import re._parser as parser
 
 ROOT = Path(__file__).parents[1]
 CALLS = {"compile", "sub", "subn", "search", "match", "fullmatch", "findall", "finditer", "split", "contains", "replace", "extract", "extractall", "count"}
-LENGTH = 10_000
-# Start of the pattern: why it gets short texts only. A new line needs a limit at the place where the pattern is used.
+LENGTH = 15_000
+# Start of the pattern: why it gets short texts only, and every place that uses it. A new use needs a limit there and an entry here.
 SHORT_TEXTS = {
-    r"(\w{3,})ement$": "words up to 40 letters", r"(\w{4,})ment$": "words up to 40 letters", r"(\w{2,}(?:[aeiouc]": "words up to 40 letters",
-    r"[\s,]*([\w-]+)\s*=\s*": "used with match at one place of the text",
-    r"([\w$.-]+)\s*=\s*('": "settings up to 4,000 characters", r"([^=;]+)=(": "settings up to 4,000 characters",
-    r"[\(\[]([^\)\]]+)[\)\]]": "names cut at 500 characters", r"rel\s*=\s*[": "header cut at 8,000 characters",
-    r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$": "names cut at 200 characters", r"(?:^|[ _])(?:unit|units)\s*[:=]": "names cut at 200 characters",
+    r"(\w{3,})ement$": ("words up to 40 letters", ["shoir_search.py"]), r"(\w{4,})ment$": ("words up to 40 letters", ["shoir_search.py"]),
+    r"(\w{2,}(?:[aeiouc]": ("words up to 40 letters", ["shoir_search.py"]),
+    r"[\s,]*([\w-]+)\s*=\s*": ("used with match at one place of the text", ["shoir_app_calculations.py"]),
+    r"([\w$.-]+)\s*=\s*('": ("settings up to 4,000 characters", ["shoir_enterprise_layer.py"]),
+    r"([^=;]+)=(": ("settings up to 4,000 characters", ["shoir_enterprise_layer.py"]),
+    r"[\(\[]([^\)\]]+)[\)\]]": ("names cut at 500 characters", ["shoir_excel_foundation.py"]),
+    r"rel\s*=\s*[": ("header cut at 8,000 characters", ["shoir_enterprise_layer.py"]),
+    r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$": ("names cut at 200 characters", ["shoir_enterprise_services.py", "shoir_module_parity.py"]),
+    r"(?:^|[ _])(?:unit|units)\s*[:=]": ("names cut at 200 characters", ["shoir_enterprise_layer.py"]),
 }
+# Calls whose pattern is put together while the app runs, or stands in a variable. Each was looked at by a person or tried by hand.
+NOT_WRITTEN_OUT = [
+    'shoir_160.py drop',
+    "shoir_connector_guard.py ''.join(piece)",
+    'shoir_enterprise_layer.py f"""\\\\brel\\\\s*=\\\\s*(?:\\\\"[^\\\\"]*\\\\b{word}\\\\b[^\\\\"]*\\\\"|\'?{wo',
+    "shoir_enterprise_layer.py f'(?:\\\\[[0-9a-fA-F:.]{{2,45}}\\\\]|{_LABEL}(?:\\\\.{_LABEL})*\\\\.",
+    "shoir_enterprise_layer.py f'(?:tcp:)?{_LABEL}(?:\\\\.{_LABEL})*(?:\\\\\\\\[\\\\w$]{{1,30}})?(?",
+    "shoir_enterprise_layer.py f'jdbc:oracle:thin:@(?://)?{_HOST.pattern}(?:[:/][\\\\w.]{{1,4",
+    'shoir_enterprise_layer.py pattern',
+    'shoir_excel_studio.py pattern',
+    'shoir_industrial_workbook.py pattern',
+    'shoir_live_visuals.py _DATE_TEXT',
+    'shoir_live_visuals.py pattern',
+    'shoir_numbers.py pattern',
+    "shoir_records.py f'\\\\[{_CELL}(?:, {_CELL}){{{len(columns) - 1}}}\\\\]'",
+    "shoir_shadowshift.py '(?<!\\\\d)' + _AFTER_A_YEAR + '(?=(\\\\d{1,2})[-/., ]+(\\\\d{1,2}",
+]
 
 
-def patterns():
+def patterns(skipped=None):
+    """Each pattern with all its places. The calls without a written-out pattern go into ``skipped``."""
     found = {}
     for path in sorted([*ROOT.glob("*.py"), *(ROOT / "pages").glob("*.py")]):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -38,12 +60,28 @@ def patterns():
             place, first = node.func.value, node.args[0]
             own = isinstance(place, ast.Name) and place.id == "re"
             column = isinstance(place, ast.Attribute) and place.attr == "str" and not any(k.arg == "regex" and getattr(k.value, "value", True) is False for k in node.keywords)
+            if (own or column) and not (isinstance(first, ast.Constant) and isinstance(first.value, str)) and skipped is not None:
+                skipped.append(f"{path.name} {ast.unparse(first)[:60]}")
             if (own or column) and isinstance(first, ast.Constant) and isinstance(first.value, str):
                 flags = 0
                 for name in re.findall(r"\bre\.([A-Z]+)\b", ast.unparse(node)):
                     flags |= getattr(re, name)
-                found.setdefault((first.value, "match" if node.func.attr == "match" else "fullmatch" if node.func.attr == "fullmatch" else "finditer", int(flags)), f"{path.name}:{node.lineno}")
-    return [(*key, place) for key, place in found.items()]
+                how = node.func.attr if node.func.attr in ("match", "fullmatch") else "finditer"
+                if node.func.attr == "compile":  # Used below with the name it is given.
+                    how = how_used(path, node)
+                found.setdefault((first.value, how, int(flags)), []).append(f"{path.name}:{node.lineno}")
+    return [(*key, places) for key, places in found.items()]
+
+
+def how_used(path, node):
+    """Whether a compiled pattern is only used from the start of a text."""
+    text = path.read_text(encoding="utf-8")
+    line = text.splitlines()[node.lineno - 1]
+    name = re.match(r"\s*(\w+) = re\.compile\(", line)
+    if not name:
+        return "finditer"
+    uses = set(re.findall(rf"\b{name[1]}\.(\w+)\(", text))
+    return uses.pop() if len(uses) == 1 and uses <= {"match", "fullmatch"} else "finditer"
 
 
 def pieces(pattern):
@@ -60,6 +98,7 @@ def pieces(pattern):
             elif kind == "ANY":
                 along.append("x")
             elif kind == "IN":
+                known.update(chr(v[1]) for k, v in value if str(k) == "RANGE")
                 ones = [chr(v) if str(k) == "LITERAL" else chr(v[0]) if str(k) == "RANGE" else kinds.get(str(v), "x") for k, v in value if str(k) != "NEGATE"]
                 known.update(ones)
                 along.append("x" if str(value[0][0]) == "NEGATE" else ones[0])
@@ -78,7 +117,8 @@ def pieces(pattern):
                 del along[before:]
 
     walk(parser.parse(pattern))
-    return known, "".join(along)
+    words = re.findall(r"[A-Za-z][\w-]+", re.sub(r"\\.|\(\?\w+", " ", pattern))
+    return known, "".join(along), [word.lower() for word in words if len(word) < 12]
 
 
 class TooSlow(BaseException):
@@ -90,24 +130,25 @@ def seconds(run):
     def stop(*_):
         raise TooSlow
 
-    before = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, 2)
+    before = signal.signal(signal.SIGVTALRM, stop)
+    signal.setitimer(signal.ITIMER_VIRTUAL, 2)
     start = time.thread_time()
     try:
         run()
     except TooSlow:
         return max(2.0, time.thread_time() - start)
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, before)
+        signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+        signal.signal(signal.SIGVTALRM, before)
     return time.thread_time() - start
 
 
 def slowest(pattern, how, flags):
-    known, along = pieces(pattern)
+    known, along, words = pieces(pattern)
     compiled, worst = re.compile(pattern, flags), (0.0, "")
     signs = sorted(known & set(" ([{'\"_=.,-@/\\"))
-    units = sorted({*signs, " ", "a", "1", "(", ".", *(one + two for one in signs[:6] for two in signs[:6] if one != two), *(sign + "a" for sign in signs), along[1:3], along[2:4]} - {""})
+    units = {*known, " ", "a", "1", "(", ".", *words, *(one + two for one in signs[:6] for two in signs[:6] if one != two), *(sign + "a" for sign in signs), along[1:3], along[2:4]}
+    units = sorted(units - {""})
     for front in sorted({along[:n] for n in (0, 1, 2, 4)}):
         for unit in units:
             for end in ("\x01", "@"):
@@ -120,18 +161,24 @@ def slowest(pattern, how, flags):
 
 
 def test_no_search_pattern_gets_slow_with_a_long_text():
-    everything, bad = patterns(), []
+    skipped, bad, exempt = [], [], {}
+    everything = patterns(skipped)
     assert len(everything) > 150
+    assert sorted(skipped) == sorted(NOT_WRITTEN_OUT)
     for pattern, how, flags, place in everything:
-        if any(pattern.startswith(start) for start in SHORT_TEXTS):
+        start = next((start for start in SHORT_TEXTS if pattern.startswith(start)), None)
+        if start:
+            exempt.setdefault(start, []).extend(one.split(":")[0] for one in place)
             continue
         taken, text = slowest(pattern, how, flags)
         if taken > 0.25:
             bad.append(f"{place}: {taken:.2f} s for {text}: {pattern[:80]}")
     assert bad == []
+    assert {start: sorted(places) for start, places in exempt.items()} == {start: places for start, (_, places) in SHORT_TEXTS.items()}
 
 
-@pytest.mark.parametrize("pattern", [r"[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$", r"^[^@\s]+@[^@\s]+\.[^@\s]+$", r'"(?:[^"\\]|\\.)*"'])
+@pytest.mark.parametrize("pattern", [r"[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$", r"^[^@\s]+@[^@\s]+\.[^@\s]+$", r'"(?:[^"\\]|\\.)*"', "é+é+x", "[2-9]+[2-9]+z", r"!+[^?]*\?", "%.*%x", r"#[^\n]*#x$",
+                                     r"\*\*(.+?)\*\*x", r"\bsk-(?=[\w-]*[0-9][\w-]*[0-9])[\w-]{16}"])
 def test_the_check_finds_the_patterns_that_were_slow(pattern):
     assert slowest(pattern, "finditer", 0)[0] > 0.25
 
@@ -199,3 +246,42 @@ def test_an_email_address_has_a_length():
     assert pattern.match("name@company.com") and pattern.match("a" * 240 + "@company.com")
     assert not pattern.match("a" * 250 + "@company.com") and not pattern.match("name@company")
     assert seconds(lambda: pattern.match("a@" + "." * 300_000 + "@")) < 0.1
+
+
+def test_the_text_of_a_filter_is_not_a_search_pattern():
+    from shoir_industrial_workbook import apply_query_pipeline
+    from shoir_upgrade import excel_textsplit
+
+    table = pd.DataFrame({"a": ["a" * 24, "C++ (new)", "c++", "cc"]})
+
+    def found(text):
+        return apply_query_pipeline(table, [{"type": "filter", "column": "a", "op": "contains", "value": text}])["a"].tolist()
+
+    assert found("C++") == ["C++ (new)", "c++"] and found("(") == ["C++ (new)"]
+    assert seconds(lambda: found("(a|a)*?(?!b)c")) < 0.25
+    assert excel_textsplit(pd.DataFrame({"a": ["1||2"]}), "a", "||").values.tolist() == [["1", "2"]]
+
+
+def test_a_cell_does_not_hold_up_an_export():
+    from shoir_data_export import _SECRET_TEXT
+    from shoir_safe_export import safe_csv
+
+    assert _SECRET_TEXT.search("key sk-abcd-12efgh-ijklmnop") and not _SECRET_TEXT.search("sk-abcdefghijklmnopqrstuv")
+    assert seconds(lambda: _SECRET_TEXT.search("sk-" * 40_000)) < 0.5
+    assert seconds(lambda: safe_csv(pd.DataFrame({"a": ["+" + "0" * 200_000 + "x"]}))) < 0.5
+    assert safe_csv(pd.DataFrame({"a": ["+12.", "-.5e3", "+1x"]}), index=False).split() == ["a", "+12.", "-.5e3", "'+1x"]
+
+
+def test_an_unclosed_literature_file_is_read_in_one_pass():
+    from shoir_app_calculations import parse_bibtex
+
+    assert seconds(lambda: parse_bibtex('@a{k,x="{ ' * 8_000)) < 1
+    assert parse_bibtex('@a{k, title = {A {B} "c"}, year = "20{"}26"}')[0]["title"] == 'A B "c"'
+
+
+def test_an_edit_keeps_the_spaces_of_a_name():
+    from shoir_industrial_workbook import _copilot_edit
+
+    assert list(_copilot_edit("drop a   b", {"S": pd.DataFrame({"a   b": [1], "c": [2]})}, "S")[0]["S"].columns) == ["c"]
+    with pytest.raises(ValueError, match="long gap"):
+        _copilot_edit("rename a" + " " * 40 + "to b", {"S": pd.DataFrame({"a": [1]})}, "S")

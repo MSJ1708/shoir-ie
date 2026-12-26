@@ -101,7 +101,7 @@ def excel_textsplit(df: pd.DataFrame, column: str, delimiter: str = ",", maxspli
     if column not in df.columns: raise KeyError(f"Column not found: {column}")
     if not delimiter: raise ValueError("Delimiter must not be empty.")
     out=df.copy(deep=True)
-    pieces=out[column].fillna("").astype(str).str.split(delimiter, n=maxsplit if maxsplit >= 0 else -1, expand=True)
+    pieces=out[column].fillna("").astype(str).str.split(delimiter, n=maxsplit if maxsplit >= 0 else -1, expand=True, regex=False)
     width=pieces.shape[1]
     for i in range(width):
         out[f"{column}_{i+1}"]=pieces.iloc[:,i].replace("",pd.NA)

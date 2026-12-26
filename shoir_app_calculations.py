@@ -7,6 +7,7 @@ from there, so there is one copy of each formula.
 """
 from __future__ import annotations
 
+import bisect
 import ast
 import hashlib
 import json
@@ -1291,29 +1292,39 @@ def cost_model_code(language: str, rows: Sequence[Mapping[str, Any]], required_t
     )
 
 
-def _bibtex_value(text: str, start: int) -> tuple[str, int]:
+def _bibtex_marks(text: str) -> tuple[dict[tuple[str, int], list[int]], dict[int, int]]:
+    """Where each brace and quote stands, by the depth of the braces before it. One pass for the whole file."""
+    places, depths, depth = {}, {}, 0
+    for found in re.finditer(r'[{}"]', text):
+        mark, position = found.group(), found.start()
+        places.setdefault((mark, depth), []).append(position)
+        depths[position] = depth
+        depth += (mark == "{") - (mark == "}")
+    return places, depths
+
+
+def _bibtex_value(text: str, start: int, marks: tuple[dict[tuple[str, int], list[int]], dict[int, int]]) -> tuple[str, int]:
     """Value that starts at `start` ({braced}, "quoted" or bare) and the position after it."""
     if start < len(text) and text[start] in '{"':
-        closing, depth = ("}" if text[start] == "{" else '"'), 0
-        for position in range(start + 1, len(text)):
-            character = text[position]
-            if character == closing and depth == 0:
-                return text[start + 1:position], position + 1
-            depth += (character == "{") - (character == "}")
-        return text[start + 1:], len(text)
+        places, depths = marks
+        closing = places.get(("}", depths[start] + 1) if text[start] == "{" else ('"', depths[start]), [])
+        following = bisect.bisect_right(closing, start)
+        if following < len(closing):
+            return text[start + 1:closing[following]], closing[following] + 1
+        return text[start + 1:start + 2001], len(text)  # Never closed: the start is enough to show it.
     match = re.compile(r"[^,}\s]*").match(text, start)
     return match.group(), match.end()
 
 
 def parse_bibtex(text: str) -> list[dict[str, str]]:
     """Key, author, title, year and DOI of each BibTeX entry. A field that is not there stays empty."""
-    entries = []
+    entries, marks = [], _bibtex_marks(text)
     for head in re.finditer(r"@(\w+)\s*\{\s*([^,\s{}]+)\s*,", text):
         if head.group(1).lower() in {"comment", "string", "preamble"}:
             continue
         fields, position = {}, head.end()
         while match := re.compile(r"[\s,]*([\w-]+)\s*=\s*").match(text, position):
-            value, position = _bibtex_value(text, match.end())
+            value, position = _bibtex_value(text, match.end(), marks)
             fields[match.group(1).lower()] = " ".join(value.replace("{", "").replace("}", "").split())
         entries.append({"key": head.group(2), **{name: fields.get(name, "") for name in ("author", "title", "year", "doi")}})
     return entries

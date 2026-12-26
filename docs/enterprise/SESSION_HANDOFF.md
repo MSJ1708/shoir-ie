@@ -22,7 +22,8 @@
   Engineering validator (separate agent): dac82e32 CHANGES REQUIRED; bfaceb1b APPROVED WITH NOTES, fixed later.
   Twenty-eighth round: a5d4dbe0 and 6e9a748b CHANGES REQUIRED (fixed later), 4b0ca01f APPROVED WITH NOTES.
   Twenty-ninth round: 1636084f APPROVED, 85df70d2 APPROVED WITH NOTES (fixed in 8a097fc9).
-  8a097fc9 and the commits after it need a review before they are accepted
+  Thirtieth round: 8a097fc9 CHANGES REQUIRED: two older freezes that its test did not see (V11-73, fixed later; V11-74 was found while fixing).
+  384de886 and the commits after it need a review before they are accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
   `shoir_excel_runtime.py`; `_excel_render_v2` is older.

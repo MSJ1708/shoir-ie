@@ -3868,11 +3868,13 @@ def _excel_custom_rule_results(df: pd.DataFrame, rules: list[dict[str, Any]], sh
         elif operator == "not in":
             denied = {x.strip().casefold() for x in str(value).split(",") if x.strip()}
             mask = series.astype("string").fillna("").str.casefold().isin(denied)
-        elif operator == "regex":
-            try:
-                mask = ~series.astype("string").fillna("").str.contains(str(value), regex=True, na=False)
-            except Exception:
-                mask = pd.Series(True, index=df.index)
+        elif operator == "regex":  # A search pattern from outside can keep the app busy for all customers.
+            results.append({
+                "Rule": rule.get("name", "Custom rule"), "Sheet": sheet, "Field": field, "Status": "FAIL",
+                "Severity": rule.get("severity", "High"), "Violations": len(df),
+                "Evidence": "Rules with a search pattern are not supported. Nothing was checked.",
+            })
+            continue
         else:
             continue
         violations = int(mask.sum())

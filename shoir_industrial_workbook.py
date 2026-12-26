@@ -179,6 +179,41 @@ def _blank_input_check(name: str, args: list[Any], free_from: int = 0) -> None:
             raise ValueError(f"{name} input {position} is an empty cell. Enter a value; an empty cell is not read as 0 here.")
 
 
+class CircularReference(ValueError):
+    """A formula that needs its own result. As in Excel, IFERROR does not hide it."""
+
+
+_LONGEST_TEXT = 32_767  # Characters in one cell, as in Excel.
+
+
+def _arithmetic(operator: ast.operator, left: Any, right: Any) -> Any:
+    """One calculation of a formula. 9^99999999 as a whole number would keep the app busy for all customers, so large results are decimals."""
+    # A number from a table has 64 bits and would turn over to a wrong one without a word.
+    left, right = (value.item() if isinstance(value, np.generic) else value for value in (left, right))
+    if isinstance(operator, ast.Add):
+        result = left + right
+        if isinstance(result, (str, list, tuple)) and len(result) > _LONGEST_TEXT:
+            raise ValueError("The text is longer than a cell can hold.")
+        return result
+    if isinstance(operator, ast.Sub): return left - right
+    if isinstance(operator, ast.Div): return left / right
+    if any(isinstance(value, (str, bytes, list, tuple)) for value in (left, right)):
+        raise ValueError("This calculation needs numbers, not text.")
+    whole = [isinstance(value, int) for value in (left, right)]
+    if isinstance(operator, ast.Mod): return left % right
+    if isinstance(operator, ast.Mult):
+        result = float(left) * float(right) if all(whole) and left.bit_length() + right.bit_length() > 1_000 else left * right
+        if isinstance(result, float) and math.isinf(result) and all(math.isfinite(value) for value in (left, right)):
+            raise ValueError("The result is too large.")
+        return result
+    if all(whole) and (right < 0 or left.bit_length() * right > 1_000):
+        left = float(left)
+    result = left ** right
+    if isinstance(result, complex):
+        raise ValueError("This power has no real result.")
+    return result
+
+
 def _excel_round(value: Any, places: Any = 0) -> float:
     """ROUND as Excel does it: a half goes away from zero (2.5 gives 3, -2.5 gives -3)."""
     number, digits = float(value), int(places)
@@ -351,6 +386,8 @@ class SafeFormulaEngine:
             if str(k).strip()
         }
         self._stack: set[tuple[str, str]] = set()
+        # Results of formula cells. Without them A3=A2+A2, A2=A1+A1 and so on doubles the work with every row.
+        self._known: dict[tuple[str, str], tuple[Any, Exception | None]] = {}
         self._current_sheet = ""
 
     def evaluate(self, expression: str, sheet: str) -> Any:
@@ -397,19 +434,28 @@ class SafeFormulaEngine:
         """Value of one cell. As in Excel, a blank reads as 0 on its own and is skipped inside a range."""
         target = str(sheet or self._current_sheet)
         key = (target, ref.upper())
-        if key in self._stack: raise ValueError(f"Circular formula reference detected at {target}!{ref}")
+        if key in self._stack: raise CircularReference(f"Circular formula reference detected at {target}!{ref}")
         if target not in self.workbook: raise KeyError(f"Unknown worksheet: {target}")
         df = self.workbook[target]
         col, row = _cell_parts(ref)
         if not (0 <= row < len(df) and 0 <= col < len(df.columns)): return 0
         formula = str(self.formulas.get(target, {}).get(ref.upper(), "") or "").strip()
         if formula.startswith("="):
-            self._stack.add(key)
-            try:
-                self._current_sheet = target
-                return self.evaluate(formula, target)
-            finally:
-                self._stack.discard(key)
+            if key not in self._known:
+                self._stack.add(key)
+                try:
+                    self._current_sheet = target
+                    self._known[key] = (self.evaluate(formula, target), None)
+                except (CircularReference, RecursionError):
+                    raise
+                except Exception as exc:
+                    self._known[key] = (None, exc)
+                finally:
+                    self._stack.discard(key)
+            value, error = self._known[key]
+            if error is not None:
+                raise error
+            return value
         value = df.iloc[row, col]
         if pd.isna(value):
             return _BlankCell() if blank == 0 else blank
@@ -422,9 +468,8 @@ class SafeFormulaEngine:
         df = self.workbook.get(target)
         if df is None: raise KeyError(f"Unknown worksheet: {target}")
         return [self._cell(target, f"{_excel_col(col)}{row + 1}", blank=None)
-                for row in range(min(r1, r2), max(r1, r2)+1)
-                for col in range(min(c1, c2), max(c1, c2)+1)
-                if 0 <= row < len(df) and 0 <= col < len(df.columns)]
+                for row in range(max(0, min(r1, r2)), min(len(df), max(r1, r2) + 1))
+                for col in range(max(0, min(c1, c2)), min(len(df.columns), max(c1, c2) + 1))]
 
     def _eval_node(self, node: ast.AST, sheet: str) -> Any:
         self._current_sheet = sheet
@@ -436,8 +481,7 @@ class SafeFormulaEngine:
             return +value if isinstance(node.op, ast.UAdd) else -value if isinstance(node.op, ast.USub) else not bool(value)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow)):
             left, right = self._eval_node(node.left, sheet), self._eval_node(node.right, sheet)
-            return {ast.Add: lambda:left+right, ast.Sub:lambda:left-right, ast.Mult:lambda:left*right,
-                    ast.Div:lambda:left/right, ast.Mod:lambda:left%right, ast.Pow:lambda:left**right}[type(node.op)]()
+            return _arithmetic(node.op, left, right)
         if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
             if isinstance(node.op, ast.And):
                 value = True
@@ -503,6 +547,7 @@ class SafeFormulaEngine:
             if name == "IFERROR":
                 if len(node.args) < 2: raise ValueError("IFERROR requires a value and fallback.")
                 try: return self._eval_node(node.args[0], sheet)
+                except CircularReference: raise
                 except Exception: return self._eval_node(node.args[1], sheet)
             args = [self._eval_node(x, sheet) for x in node.args]
             if name in {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}: return _excel_aggregate(name, args)
@@ -652,7 +697,7 @@ def apply_query_pipeline(df:pd.DataFrame, steps:Sequence[Mapping[str,Any]])->pd.
             elif op==">=": mask=left>=rhs
             elif op=="<": mask=left<rhs
             elif op=="<=": mask=left<=rhs
-            elif op=="contains": mask=left.astype("string").str.contains(str(rhs),case=False,na=False)
+            elif op=="contains": mask=left.astype("string").str.contains(str(rhs),case=False,na=False,regex=False)
             else: raise ValueError(f"Unsupported filter operator: {op}")
             work=work.loc[mask].copy()
         elif kind=="groupby":
@@ -694,7 +739,7 @@ def _evaluate_row_expression(expression:str,row:Mapping[str,Any])->Any:
             value=walk(node.operand); return +value if isinstance(node.op,ast.UAdd) else -value if isinstance(node.op,ast.USub) else not bool(value)
         if isinstance(node,ast.BinOp) and isinstance(node.op,(ast.Add,ast.Sub,ast.Mult,ast.Div,ast.Mod,ast.Pow)):
             a,b=walk(node.left),walk(node.right)
-            return {ast.Add:lambda:a+b,ast.Sub:lambda:a-b,ast.Mult:lambda:a*b,ast.Div:lambda:a/b,ast.Mod:lambda:a%b,ast.Pow:lambda:a**b}[type(node.op)]()
+            return _arithmetic(node.op,a,b)
         if isinstance(node,ast.Compare):
             a=walk(node.left)
             for op,comp in zip(node.ops,node.comparators):
@@ -1367,9 +1412,10 @@ def instant_runtime_profile(df:pd.DataFrame)->dict[str,Any]:
             "execution_note":"Use vectorized pandas operations and query pipelines for large tables; keep cell-level formula editing for interactive workbooks."}
 
 def _copilot_edit(prompt:str,workbook:dict[str,pd.DataFrame],sheet:str)->tuple[dict[str,pd.DataFrame],str]:
-    text=re.sub(r"\s{3,}","  ",str(prompt or "")[:1001]).strip()  # Long gaps would keep the patterns below busy for minutes.
+    text=str(prompt or "")[:1001].strip()
     if not text: raise ValueError("Describe the workbook edit.")
     if len(str(prompt))>1000: raise ValueError("Describe the edit in at most 1,000 characters.")
+    if re.search(r"\s{12}",text): raise ValueError("The text has a very long gap. Remove the extra spaces.")  # It would keep the patterns below busy.
     df=workbook[sheet].copy(deep=True)
     patterns=[
         (r"rename\s+(?:column\s+)?['\"]?([^'\"]+?)['\"]?\s+(?:to|as)\s+['\"]?([^'\"]+)['\"]?$","rename"),

@@ -66,6 +66,9 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 1636084f | pandas and openpyxl stay in the versions that the upload limits were tested with (ARC-09) |
 | 85df70d2 | Findings of round 28: no slow search in connector answers (V11-69), totals say what they leave out, vehicles without a position are not drawn, names in the plant drawing are escaped (V11-70) |
 | 8a097fc9 | Findings of round 29: long texts no longer hold up any search pattern (V11-71), a new vehicle gets a position, positions stored as text are read |
+| 384de886 | Planned connector checks do not repeat a refusal and slow down for a broken source (V11-72); maps of capabilities, sectors and plant-network threats; review dates for open risks |
+| 320c7a46 | Data dictionary 1.1.0: times in UTC when the user names the time zone |
+| c548f97c | Two reads of a source are compared record by record |
 
 ## Changes customers will see (owner to confirm before release)
 
