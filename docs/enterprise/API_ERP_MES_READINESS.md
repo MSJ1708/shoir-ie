@@ -23,7 +23,7 @@ HTTPS or TLS only; the address that was checked is the one that is used; interna
 
 ## Missing
 
-- Incremental reads, deletion marks and the comparison of keys with an earlier read. Page tokens that are not an address. See [the conformance register](CONNECTOR_CONFORMANCE_REGISTER.md) for each check.
+- Incremental reads and deletion marks. Two reads in one session are compared record by record; a read of an earlier session is not. Page tokens that are not an address. See [the conformance register](CONNECTOR_CONFORMANCE_REGISTER.md) for each check.
 - Scheduled runs test the connection only. They do not read records.
 - A public API, API keys, rate limits, versioned contracts and webhooks.
 

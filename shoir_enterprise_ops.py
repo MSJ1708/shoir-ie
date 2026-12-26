@@ -620,6 +620,33 @@ def normalize_connector_health(df: pd.DataFrame) -> pd.DataFrame:
     return d
 
 
+def render_changes_since_last_read(before: Any, frame: pd.DataFrame, complete: bool) -> None:
+    """Compare this read of a source with the one before it in the same session, record by record."""
+    from shoir_table_checks import compare_by_key, key_columns
+
+    if not isinstance(before, dict) or not isinstance(before.get("frame"), pd.DataFrame) or before["frame"].empty:
+        return
+    st.markdown("**Changes since the read before this one**")
+    keys = key_columns(before["frame"], frame)
+    if not keys:
+        st.info("The two reads cannot be compared record by record: no column is filled in every row and different in each.")
+        return
+    key = st.selectbox("Column that names each record", keys, key="conn_sample_key")
+    found = compare_by_key(before["frame"], frame, key)
+    counts = {"New": len(found["new"]), "Not in this read": len(found["gone"]), "Changed": found["changed"], "Same": found["same"]}
+    for column, (label, count) in zip(st.columns(4), counts.items()):
+        column.metric(label, count)
+    if not (complete and before.get("complete")):
+        st.caption("At least one of the two reads is incomplete, so a record that is new or not in this read can also have been outside the part that was read.")
+    if found["columns_not_compared"]:
+        st.caption("Not compared, because only one read has them or the name is there twice: " + ", ".join(found["columns_not_compared"][:20]))
+    for label, values in (("New", found["new"]), ("Not in this read", found["gone"])):
+        if values:
+            st.caption(f"{label}: " + ", ".join(str(value)[:60] for value in values[:20]) + (f" and {len(values) - 20} more" if len(values) > 20 else ""))
+    if len(found["changes"]):
+        show_first(found["changes"], 100, use_container_width=True, hide_index=True)
+
+
 def render_connectivity_extension() -> None:
     from shoir_enterprise_layer import (
         connector_health_frame, connector_run_frame, connector_schedule_frame,
@@ -730,7 +757,11 @@ def render_connectivity_extension() -> None:
             if st.button("📥 Fetch sample", use_container_width=True, key="conn_sample_fetch"):
                 with st.spinner("Reading the source. Up to 50 pages can take a minute."):
                     result = fetch_connector_sample(username, str(last_test["connector_id"]), protocol, endpoint, secret_ref, sample_query, workspace, int(sample_limit), float(timeout))
-                st.session_state["connector_sample_result"] = result
+                earlier = st.session_state.get("connector_sample_result")
+                place = [username, workspace, str(last_test["connector_id"]), sample_query]
+                same_source = isinstance(earlier, dict) and earlier.get("read_from") == place and isinstance(earlier.get("frame"), pd.DataFrame)
+                st.session_state["connector_sample_before"] = {"frame": earlier["frame"], "complete": bool(earlier.get("complete"))} if same_source else None
+                st.session_state["connector_sample_result"] = {**result, "read_from": place}
             sample = st.session_state.get("connector_sample_result")
             if isinstance(sample, dict):
                 (st.caption if sample.get("complete") else st.warning)(str(sample.get("detail", "")))
@@ -739,6 +770,7 @@ def render_connectivity_extension() -> None:
                     show_first(frame, 100, use_container_width=True, hide_index=True)
                     st.json(sample.get("schema_mapping", {}))
                     st.session_state["connector_sample_df"] = frame.copy(deep=True)
+                    render_changes_since_last_read(st.session_state.get("connector_sample_before"), frame, bool(sample.get("complete")))
     if health.empty:
         st.info("Register or test a connector above to begin health monitoring.")
     else:

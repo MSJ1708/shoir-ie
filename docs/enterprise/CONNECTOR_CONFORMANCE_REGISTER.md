@@ -28,6 +28,7 @@ SAP, Oracle, WMS, MES and ERP are names of a profile, not connectors.
 | Planned checks of a source that keeps failing | The wait grows with the time of failure, at most a day; one good answer brings the interval back. A refused password is not tried again at once | Same | `test_connector_schedule.py` |
 | Failure on a later page | Earlier pages stay, marked as incomplete | - | `test_connector_pages.py` |
 | Comparison with the total of the source | Yes, if the source states one | One row more than the limit is asked for | `test_connector_pages.py`, `test_connector_sample_completeness.py` |
+| Comparison with the read before, record by record | New, missing and changed records by a column that names each row; an incomplete read is said | Same | `test_changes_between_reads.py` |
 | Same record on two pages | Counted and told, not removed | - | `test_connector_pages.py` |
 | Reading twice | The same content is stored once | Same code, tested with REST only | `test_connector_pages.py` |
 | Error texts without the address or password | Yes | Yes | `test_sql_connector_postgres.py`, `test_connector_tenant_isolation.py` |
