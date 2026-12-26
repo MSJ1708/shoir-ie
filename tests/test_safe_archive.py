@@ -275,3 +275,16 @@ def test_many_links_among_many_merged_cells_are_not_searched(monkeypatch):
     raw = sheet('<row r="1"><c r="A1"><v>1</v></c></row>', after=f"<mergeCells>{merges}</mergeCells><hyperlinks>{links}</hyperlinks>")
     with pytest.raises(UnsafeTable, match="very many merged cells or links"):
         openpyxl.load_workbook(io.BytesIO(raw))
+
+
+def test_the_libraries_that_the_guard_reaches_into_keep_to_tested_versions():
+    """A new pandas or openpyxl could stop calling the parts that the guard replaces, and nothing would show it."""
+    from importlib.metadata import version
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+
+    lines = (Path(__file__).parents[1] / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    wanted = {need.name: need.specifier for need in (Requirement(line) for line in lines if line.strip() and not line.startswith("#"))}
+    for name in ("pandas", "openpyxl"):
+        assert any(limit.operator in ("<", "==", "~=") for limit in wanted[name]) and version(name) in wanted[name]

@@ -2,12 +2,13 @@ streamlit
 pulp[cbc]==3.3.2
 folium
 streamlit-folium
-pandas
+# shoir_safe_archive.py uses inner parts of pandas and openpyxl. Run the tests before raising these two.
+pandas<3.2
 numpy
 plotly
 Pillow
 scipy
-openpyxl
+openpyxl>=3.1,<3.2
 xlsxwriter
 reportlab
 python-pptx

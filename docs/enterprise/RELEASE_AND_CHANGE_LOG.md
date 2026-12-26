@@ -62,6 +62,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | dac82e32 | Workbench tools name assumed values and no longer count missing ones as zero; exact slotting (V11-65, V11-66) |
 | bfaceb1b | Findings of the engineering validator: no extra lot from a rounding error, and nine tools name what was not entered (V11-65, V11-67) |
 | 6e9a748b | Missing entries are no longer counted as real ones in six other files (V11-68) |
+| 4b0ca01f | Notes of the engineering validator |
+| the code commit after 4b0ca01f | pandas and openpyxl stay in the versions that the upload limits were tested with (ARC-09) |
 
 ## Changes customers will see (owner to confirm before release)
 

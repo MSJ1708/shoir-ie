@@ -38,7 +38,8 @@ Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER
 
 ## Not done at all
 
-Real-browser tests, accessibility audit, load and capacity tests, restore drill, live smoke tests, vendor-sandbox integrations, evaluation of the AI service, external penetration test, legal review. No item is production verified.
+Live smoke tests, a restore of the live database, load tests on the live server, a full accessibility audit by a person, vendor-sandbox integrations, evaluation of the AI service, external penetration test, legal review. No item is production verified. Done on this
+machine only, with a fake account service or a disposable database: browser journeys with automatic accessibility checks, up to 20 people at once, and a restore drill (TEST_EVIDENCE_INDEX.md).
 
 ## Overlapping open pull requests (evidence only)
 
@@ -63,3 +64,11 @@ Real-browser tests, accessibility audit, load and capacity tests, restore drill,
 - **Deployment requirements:** none for this portion. It changes the app only; no migration and no edge-function change. Merge and
   any deployment still need the owner.
 
+## Limits of the newer work (uploads, connectors, missing values)
+
+- **Uploads (V11-61):** files whose cells lie very far apart, that repeat a long text very often, or that list the same sheet twice are refused with
+  advice. Large dense files still cost time and memory in line with their size, up to 250 MB unpacked. Old `.xls` files have only the upload limit.
+- **Connectors (V11-64):** pages are followed through next addresses on the same server. Page tokens are not followed; such a reading is labelled
+  as a part. No real vendor system was tested.
+- **Missing values (V11-65, V11-68):** the calculation tools refuse, leave out or name what was not entered. Vehicles that an earlier version saved
+  can still hold a battery of 100 % and the place 50, 45 that nobody entered. They cannot be told from entered values.
