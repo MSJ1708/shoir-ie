@@ -14,6 +14,7 @@ import contextlib
 import datetime as _dt
 import hashlib
 import json
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, MutableMapping
@@ -67,6 +68,10 @@ SAVE_STATUS = "_workspace_save_status"
 _SET_ASIDE = "_workspace_set_aside_tables"
 UNREAD_ITEMS = "_workspace_unread_items"
 _RECORDS = "_workspace_records"
+# Random values of this account, saved with its workspace and never shown or exported. The app signs each data file with the
+# first one, so that it can tell its own unchanged file from one that somebody edited (shoir_data_import.py).
+SEAL_KEY = "own_file_seal"
+_MAX_SEALS = 20
 
 
 @dataclass(frozen=True)
@@ -431,6 +436,19 @@ def remove_earlier_version(session_state: MutableMapping[str, Any], key: str) ->
         name: item for name, item in (session_state.get(UNREAD_ITEMS) or {}).items() if name != key
     }
     session_state.pop("_shoir_persist_change_signature", None)
+
+
+def seal_values(value: Any) -> list[str]:
+    """The account's seal values. There are several after two tabs each made a data file before either had saved."""
+    return [part for part in value.split(" ") if re.fullmatch(r"[0-9a-f]{64}", part)] if isinstance(value, str) else []
+
+
+def keep_stored_seals(username: str, session_state: MutableMapping[str, Any]) -> None:
+    """Before the stored workspace is replaced: take its seal values over, so that earlier data files still open."""
+    stored = json.loads(load_remote_workspace(username) or "{}")
+    values = dict.fromkeys([*seal_values(session_state.get(SEAL_KEY)), *seal_values(stored.get(SEAL_KEY))])
+    if values:
+        session_state[SEAL_KEY] = " ".join(list(values)[:_MAX_SEALS])
 
 
 def _failure_message(exc: Exception) -> str:

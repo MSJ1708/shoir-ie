@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import streamlit as st
 
+import shoir_safe_archive  # noqa: F401  (Excel files are then read with limits)
 from durable_account_store import account_is_expired
 from shoir_tier_capabilities import tier_allows
 

@@ -11,6 +11,7 @@ import pytest
 
 import shoir_data_import as back
 from shoir_data_export import SEAL_KEY, build_export, seal
+from workspace_persistence import keep_stored_seals
 from shoir_records import acting_for, connect_records
 from test_sign_in_and_password import edge, open_app, sign_in  # noqa: F401  (edge is a fixture)
 
@@ -124,7 +125,7 @@ def test_only_an_unchanged_file_of_the_same_account_is_taken(folder):
         (edited(content, lambda payload: payload.update(target=0.9), honest=False), MINE), (exported("tenant-b", "cd" * 32, target=0.8), MINE),
         (content, {"current_user": "tenant-a"}), (content, {**MINE, SEAL_KEY: ""}), (edited(content, dict, key=""), {**MINE, SEAL_KEY: None}),
     ):
-        with pytest.raises(ValueError, match="was changed"):
+        with pytest.raises(ValueError, match="was changed, was made"):
             back.open_export(file, state)
 
 
@@ -148,7 +149,7 @@ def test_a_file_that_names_one_large_part_many_times_is_not_unpacked(folder, mon
     manifest = {"format": "shoir-ie-export-1", "files": [{"path": "big", "bytes": 1, "sha256": "x"}] * 50_000}
     content = _zip(manifest_json=json.dumps(manifest).encode(), workspace_json=b"{}", big=b"0" * 1000)
     monkeypatch.setattr(back, "check_export", lambda *_: pytest.fail("the file was unpacked"))
-    with pytest.raises(ValueError, match="was changed"):
+    with pytest.raises(ValueError, match="was changed, was made"):
         back.open_export(content, MINE)
 
 
@@ -195,3 +196,38 @@ def test_a_network_name_is_shown_as_text(edge):  # noqa: F811
     at.run().run()
     page = " ".join(item.value for item in at.markdown)
     assert "Sign in again" in page and "<a href='https://other.example'>" not in page
+
+
+def test_a_later_change_does_not_change_the_opened_file():
+    values, state = {"plan": {"x": [1]}}, {"current_user": "tenant-a"}
+    back.bring_back(state, values, ["plan"])
+    state["plan"]["x"].append(99)
+    back.undo(state)
+    back.bring_back(state, values, ["plan"])
+    assert state["plan"] == {"x": [1]}
+
+
+def test_files_of_both_tabs_open_after_one_replaces_the_other(folder, monkeypatch):
+    import workspace_persistence as store
+
+    monkeypatch.setattr(store, "load_remote_workspace", lambda _: json.dumps({SEAL_KEY: KEY}))
+    old_tab, second = {"current_user": "tenant-a"}, {"current_user": "tenant-a", SEAL_KEY: "cd" * 32}
+    for state in (old_tab, second):
+        keep_stored_seals("tenant-a", state)
+        assert back.open_export(exported(target=1), state)[0] == {"target": 1}
+    assert back.open_export(exported(key="cd" * 32, target=2), second)[0] == {"target": 2}
+
+
+def test_replacing_the_newer_version_keeps_its_data_file_usable(edge):  # noqa: F811
+    older, newer = sign_in(open_app()), sign_in(open_app())
+    newer.session_state["target"] = 1
+    newer.button(key="shoir_shell_edit_account").click().run()
+    newer.button(key="shoir_shell_prepare_data_export").click().run()
+    newer.run()
+    content, key = newer.session_state["_workspace_export_ready"][1], newer.session_state[SEAL_KEY]
+    older.session_state["target"] = 2
+    older.run()
+    next(item for item in older.button if item.label == "Keep what is on this screen").click().run()
+    assert not older.exception and older.session_state[SEAL_KEY] == key
+    later = sign_in(open_app())
+    assert later.session_state["target"] == 2 and back.open_export(content, {SEAL_KEY: later.session_state[SEAL_KEY]})[0]["target"] == 1

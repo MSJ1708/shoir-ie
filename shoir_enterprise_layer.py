@@ -28,6 +28,7 @@ from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
+from shoir_safe_archive import SafeZipFile, UnsafeArchive
 from shoir_operations import failure_text
 import streamlit as st
 from shoir_data_dictionary import map_columns
@@ -55,7 +56,6 @@ ALLOWED_UPLOAD_EXTENSIONS = {
     ".csv", ".xlsx", ".xlsm", ".json", ".txt", ".md", ".pdf", ".docx", ".pptx"
 }
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-MAX_UNPACKED_ARCHIVE_BYTES = 250 * 1024 * 1024
 
 
 def now_iso() -> str:
@@ -1495,7 +1495,7 @@ _NEXT_PAGE_KEYS = {
 _TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "totalrecords", "totalresults", "totalelements", "totalitems"}
 _PAGE_COUNT_KEYS = {"totalpages", "pagecount", "numpages", "pages", "lastpage"}
 _BEFORE_KEYS = {"page", "pagenumber", "pageindex", "currentpage", "offset", "skip", "startindex", "startat", "start", "from"}
-_TROUBLE_KEYS = {"partialresult", "truncated", "istruncated", "error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
+_TROUBLE_KEYS = {"totalrecordcountlimitexceeded", "partialresult", "truncated", "istruncated", "error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
 _HARMLESS_KEYS = {
     "self", "href", "links", "url", "path", "firstpageurl", "lastpageurl", "firsturl", "lasturl", "object", "startcursor", "endcursor", "requestid",
     "traceid", "correlationid", "timestamp", "servertime", "apiversion",
@@ -2116,15 +2116,14 @@ def inspect_upload(filename: str, data: bytes, content_type: str = "") -> dict[s
         reasons.append("PDF signature is invalid.")
     if ext in {".xlsx", ".xlsm", ".docx", ".pptx"}:
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                total = sum(max(0, int(i.file_size)) for i in zf.infolist())
-                if total > MAX_UNPACKED_ARCHIVE_BYTES:
-                    reasons.append("Archive expands beyond the configured unpacked-size limit.")
+            with SafeZipFile(io.BytesIO(data)) as zf:
                 for item in zf.infolist():
                     member = item.filename.replace("\\", "/")
                     if member.startswith("/") or "../" in member.split("/"):
                         reasons.append("Archive contains unsafe member path.")
                         break
+        except UnsafeArchive as exc:
+            reasons.append(str(exc))
         except zipfile.BadZipFile:
             reasons.append("Office container is not a valid ZIP package.")
     safe = not reasons

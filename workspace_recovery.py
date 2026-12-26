@@ -18,6 +18,7 @@ from workspace_persistence import (
     RESTORE_FAILED,
     SAVE_STATUS,
     earlier_version_names,
+    keep_stored_seals,
     open_earlier_version,
     remove_earlier_version,
     restore_user_workspace,
@@ -49,6 +50,10 @@ def reload_saved_workspace() -> None:
 
 
 def _overwrite() -> None:
+    try:
+        keep_stored_seals(str(st.session_state.get("current_user") or ""), st.session_state)
+    except Exception:  # The save itself then says what is wrong.
+        st.session_state.pop("_shoir_persist_change_signature", None)
     st.session_state.pop(_REVISION, None)
     st.session_state.pop(SAVE_STATUS, None)
 

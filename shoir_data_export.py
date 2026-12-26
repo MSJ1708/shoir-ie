@@ -20,15 +20,14 @@ import pandas as pd
 import streamlit as st
 
 import workspace_persistence as store
+from shoir_safe_archive import SafeZipFile
 from shoir_lineage import release
 from shoir_records import SNAPSHOT_PREFIX, export_records, read_table
 from shoir_safe_export import safe_csv
+from workspace_persistence import SEAL_KEY, seal_values
 from workspace_snapshot import build_snapshot, is_secret, is_widget_event
 
 FORMAT = "shoir-ie-export-1"
-# A random value of this account, saved with its workspace and never shown or exported. The app signs each file with it, so
-# that it can tell its own unchanged file from one that somebody edited (shoir_data_import.py).
-SEAL_KEY = "own_file_seal"
 MAX_BYTES = 150_000_000
 _READY = "_workspace_export_ready"  # The prefix keeps it out of the saved workspace.
 _ACCOUNT_FIELDS = {"username": "current_user", "email": "user_email", "plan": "user_tier", "role": "user_role",
@@ -49,7 +48,7 @@ earlier_versions/  Other versions of records that were changed in two places.
 workspace.json   The exact stored values, including settings and results.
 account.json     Your account details as this session knows them.
 manifest.json    Every file with its size, rows and SHA-256, and what is not in this export.
-seal.txt         Lets the app see that nobody changed the file. You can bring data back only from an unchanged file, and
+seal.txt         Is there if your saved workspace was open. It lets the app see that nobody changed the file. You can bring data back only from an unchanged file, and
                  only into the account that made it. For a changed file, import the CSV files instead.
 
 In the CSV files, text that a spreadsheet would run as a formula starts with an apostrophe. workspace.json has the
@@ -223,14 +222,10 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
         listing = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
         archive.writestr("manifest.json", listing)
         if not session_state.get(store.RESTORE_FAILED):  # Then a new value could not be saved either.
-            if not valid_seal_key(session_state.get(SEAL_KEY)):
+            if not seal_values(session_state.get(SEAL_KEY)):
                 session_state[SEAL_KEY] = secrets.token_hex(32)
-            archive.writestr("seal.txt", seal(session_state[SEAL_KEY], listing))
+            archive.writestr("seal.txt", seal(seal_values(session_state[SEAL_KEY])[0], listing))
     return target.getvalue(), manifest
-
-
-def valid_seal_key(value: Any) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value))
 
 
 def seal(key: str, listing: bytes) -> str:
@@ -240,7 +235,7 @@ def seal(key: str, listing: bytes) -> str:
 def check_export(content: bytes) -> list[str]:
     """Compare every file in an export with its manifest. An empty list means that it is complete and unchanged."""
     problems = []
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+    with SafeZipFile(io.BytesIO(content)) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         names = archive.namelist()
         listed = {entry["path"] for entry in manifest["files"]}
@@ -276,6 +271,10 @@ def render_data_export() -> None:
              f"as of {manifest['created_at'][:16].replace('T', ' ')} UTC. Later changes are not in it.")
     st.download_button("Download my data (.zip)", content, "shoir-ie-data.zip", "application/zip",
                        key="shoir_shell_download_data_export")
+    if st.session_state.get(store.RESTORE_FAILED):
+        st.warning("This file cannot be brought back here later, because your saved workspace is not open. You can import its CSV files.")
+    elif (st.session_state.get(store.SAVE_STATUS) or {}).get("state") in {"failed", "conflict", "blocked"}:
+        st.warning("Your work is not being saved at the moment. Solve that before you sign out, or this file cannot be brought back here later.")
     if manifest["left_out"]:
         st.warning("Not in the file:")
         st.dataframe(pd.DataFrame(manifest["left_out"]).rename(columns={"item": "Item", "kind": "Kind", "reason": "Why"}), hide_index=True)

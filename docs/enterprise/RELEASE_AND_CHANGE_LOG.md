@@ -51,7 +51,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 2db76ad8 | The notes of the nineteenth review: one decimal no longer hides numbers of people, more complete answers are recognised, clearer server errors |
 | c0c41f4c | The twentieth review: the rehearsal really goes back after a wrong save; fewer answers are called complete without proof |
 | 0fca3564 | A customer can bring tables and settings back from their own export, and undo it; approvals, logs and records are not taken from a file |
-| the code commit after 0fca3564 | Only an unchanged file from the same account can be brought back (a seal on each export); Undo goes back to before the first step |
+| 11802c44 | Only an unchanged file from the same account can be brought back (a seal on each export); Undo goes back to before the first step |
+| the code commit after 11802c44 | Every Excel and zip upload is read with limits (V11-61); a data file stays usable after one tab replaces the other |
 
 ## Changes customers will see (owner to confirm before release)
 

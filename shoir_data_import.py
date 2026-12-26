@@ -7,20 +7,22 @@ been withdrawn. They stay in the file as CSV.
 """
 from __future__ import annotations
 
+import copy
 import hmac
 import io
 import json
 import re
-import zipfile
 from typing import Any, MutableMapping
 
 import pandas as pd
 import streamlit as st
 
 import workspace_persistence as store
-from shoir_data_export import FORMAT, SEAL_KEY, check_export, seal, valid_seal_key
+from shoir_data_export import FORMAT, check_export, seal
 from shoir_operations import record_failure
 from shoir_records import SNAPSHOT_PREFIX
+from shoir_safe_archive import SafeZipFile, UnsafeArchive
+from workspace_persistence import SEAL_KEY, seal_values
 from workspace_snapshot import EARLIER_PREFIX, KEPT_PREFIX, is_secret, read_snapshot
 
 MAX_WORKSPACE_BYTES, MAX_MANIFEST_BYTES = 32_000_000, 5_000_000
@@ -58,18 +60,18 @@ def _filled(value: Any) -> bool:
 def open_export(content: bytes, session_state: Any) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     """Return ``(values, manifest, not_available)``. Raises ``ValueError`` with a reason for the customer."""
     foreign = "This is not a data file from Shoir-IE."
-    changed = ("This file was changed, or it was made by another account or before this check existed, so nothing is taken from it. "
+    changed = ("Nothing is taken from this file. It was changed, was made by another account, or was made while your work could not be saved. "
                "Import the tables you need from their CSV files.")
     try:
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        with SafeZipFile(io.BytesIO(content)) as archive:
             parts = archive.infolist()
             sizes = {part.filename: part.file_size for part in parts}
             if len(sizes) != len(parts) or not {"manifest.json", "workspace.json"} <= set(sizes) or sizes["manifest.json"] > MAX_MANIFEST_BYTES:
                 raise ValueError(foreign)
             # The seal comes first: until it fits, nothing of the file is unpacked or trusted except its list of files.
-            listing, key = archive.read("manifest.json"), session_state.get(SEAL_KEY)
+            listing = archive.read("manifest.json")
             given = archive.read("seal.txt").decode("ascii", "replace") if 0 < sizes.get("seal.txt", 0) < 200 else ""
-            if not valid_seal_key(key) or not hmac.compare_digest(seal(key, listing).encode(), given.encode()):
+            if not any(hmac.compare_digest(seal(key, listing).encode(), given.encode()) for key in seal_values(session_state.get(SEAL_KEY))):
                 raise ValueError(changed)
             manifest = json.loads(listing)
             if manifest.get("format") != FORMAT:
@@ -81,6 +83,8 @@ def open_export(content: bytes, session_state: Any) -> tuple[dict[str, Any], dic
             if check_export(content):
                 raise ValueError(changed)
             payload = json.loads(archive.read("workspace.json"))
+    except UnsafeArchive as exc:
+        raise ValueError(str(exc)) from exc
     except ValueError:
         raise
     except Exception as exc:
@@ -108,8 +112,7 @@ def bring_back(session_state: MutableMapping[str, Any], values: dict[str, Any], 
     kept = before if owner == session_state.get("current_user") else {}
     session_state[_BEFORE] = (session_state.get("current_user"), {**{name: (name in session_state, session_state.get(name)) for name in names}, **kept})
     for name in names:
-        value = values[name]
-        session_state[name] = value.copy(deep=True) if isinstance(value, pd.DataFrame) else value
+        session_state[name] = copy.deepcopy(values[name])  # A later change on the screen must not change the opened file.
 
 
 def undo(session_state: MutableMapping[str, Any]) -> None:

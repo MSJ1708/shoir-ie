@@ -56,6 +56,7 @@ from industrial_excellence_hub import render_platform_excellence_hub
 from workspace_persistence import ensure_workspace_state_db, save_user_workspace
 from shoir_data_export import render_data_export
 from shoir_data_import import render_data_import
+import shoir_safe_archive  # noqa: F401  (Excel files are then read with limits)
 from workspace_recovery import (
     StatusRibbon,
     render_earlier_versions,
