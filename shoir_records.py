@@ -28,6 +28,7 @@ import time
 import zlib
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Iterable, Iterator
 
 SHARED_DB = "enterprise_full_workspace.db"
@@ -501,6 +502,17 @@ def _insert(table: str, columns: list[str], how: str = "INSERT") -> str:
     return f"{how} INTO {_quote(table)} ({', '.join(map(_quote, columns))}) VALUES ({', '.join('?' * len(columns))})"
 
 
+_CHANGED_IN_SOURCE = "source_changed_at"
+
+
+def _instant(text: Any) -> datetime | None:
+    try:
+        found = datetime.fromisoformat(str(text or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return found if found.tzinfo else None
+
+
 def _combine(
     conn: sqlite3.Connection, table: str, columns: list[str], rows: Iterable[list[Any]], *, keep_local: bool,
 ) -> bool:
@@ -514,6 +526,9 @@ def _combine(
         "AND (SELECT COUNT(*) FROM pragma_table_info(?) WHERE pk>0)=1", (table, table),
     ).fetchone()
     number = columns.index(numbered[0]) if numbered and numbered[0] in columns else None
+    # Rows that carry the time of change of their own system: the newer one stays, wherever it was stored last.
+    changed = columns.index(_CHANGED_IN_SOURCE) if _CHANGED_IN_SOURCE in columns else None
+    keys = [row[0] for row in conn.execute("SELECT name FROM pragma_table_info(?) WHERE pk>0", (table,))]
     made_at = next((columns.index(name) for name in _MADE_AT if name in columns), None)
     add, replace = _insert(table, columns, "INSERT OR IGNORE"), _insert(table, columns, "INSERT OR REPLACE")
     same = f"SELECT 1 FROM {_quote(table)} WHERE " + " AND ".join(f"{_quote(name)} IS ?" for name in columns)
@@ -528,6 +543,13 @@ def _combine(
                 conn.execute(f"UPDATE {_quote(table)} SET {name}=(SELECT MAX({name})+1 FROM {_quote(table)}) WHERE {name}=?", (row[number],))
                 if conn.execute(add, row).rowcount:
                     continue
+        if changed is not None and keys and set(keys) <= set(columns):
+            held = conn.execute(f"SELECT {_quote(_CHANGED_IN_SOURCE)} FROM {_quote(table)} WHERE " + " AND ".join(f"{_quote(name)} IS ?" for name in keys), [row[columns.index(name)] for name in keys]).fetchone()
+            here, there = _instant(held[0] if held else None), _instant(row[changed])
+            if here and there and here != there:
+                if there > here:
+                    conn.execute(replace, row)
+                continue
         complete = False
         if not keep_local:
             conn.execute(replace, row)

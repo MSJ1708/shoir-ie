@@ -49,6 +49,10 @@ def settings(**more):
 TIMED = settings(columns={**PO, "changed_at": "Changed"})
 
 
+def whole_timed():
+    return settings(columns={**PO, "changed_at": "Changed"}, whole=True)
+
+
 def store(table, how=None, source="ERP", contract="purchase_order_line", **more):
     return exchange.run("W", contract, source, table, how or settings(), "alice", **more)
 
@@ -163,7 +167,7 @@ def test_an_error_halfway_stores_nothing_and_the_next_run_starts_clean(monkeypat
     assert stored() == {"1/10": 5}
     failed = exchange.runs("W").iloc[0]
     assert failed["status"] == "Failed" and "OSError" in failed["message"] and "secret" not in failed["message"]
-    assert exchange.state_of(exchange.sources("W").iloc[0], exchange.runs("W")) == "Last run failed"
+    assert exchange.state_of(exchange.sources("W").iloc[0], exchange.runs("W"), 0) == "Last run failed: Purchase order lines"
     store(table)
     assert stored() == {"1/10": 99, "2/10": 6, "3/10": 7}
 
@@ -341,12 +345,28 @@ def test_a_paused_system_takes_nothing_and_loses_nothing():
 def test_the_state_says_when_an_extract_is_late():
     register("MES", hours=24)
     row = exchange.sources("W").set_index("source").loc["MES"]
-    assert exchange.state_of(row, exchange.runs("W")) == "No run yet"
+    assert exchange.state_of(row, exchange.runs("W"), 0) == "No run yet"
     store(orders(("1", 10, 5)), source="MES")
     done = exchange.runs("W")
     done["ended_at"] = "2026-04-01T08:00:00Z"
-    assert exchange.state_of(row, done, datetime(2026, 4, 2, 7, tzinfo=timezone.utc)) == "Up to date"
-    assert exchange.state_of(row, done, datetime(2026, 4, 2, 9, tzinfo=timezone.utc)) == "Late"
+    assert exchange.state_of(row, done, 0, datetime(2026, 4, 2, 7, tzinfo=timezone.utc)) == "Up to date"
+    assert exchange.state_of(row, done, 0, datetime(2026, 4, 2, 9, tzinfo=timezone.utc)) == "Late: Purchase order lines"
+
+
+def test_the_state_looks_at_each_kind_of_record_and_at_all_waiting_rows():
+    register("MES", hours=24)
+    row = exchange.sources("W").set_index("source").loc["MES"]
+    first = store(orders(("1", 10, 5), ("2", 10, "x")), source="MES")
+    store(pd.DataFrame([{"No": 1, "Machine": "M1", "Stop": 5}]), settings(columns=STOP, units={"downtime": "min"}), source="MES", contract="downtime_event")
+    every, now = exchange.runs("W"), datetime(2026, 4, 9, 8, tzinfo=timezone.utc)
+    every["ended_at"] = ["2026-04-09T07:00:00Z", "2026-04-01T08:00:00Z"]  # The stops are new, the orders old.
+    assert exchange.state_of(row, every, 0, now) == "Late: Purchase order lines"
+    every["ended_at"] = "2026-04-09T07:00:00Z"
+    assert exchange.state_of(row, every, 1, now) == "Rows are waiting" and exchange.state_of(row, every, 0, now) == "Up to date"
+    exchange.replay("W", first, orders(("2", 10, 1)).set_axis([2]), "alice", "Typo")  # Corrected rows do not make an old extract new.
+    every = exchange.runs("W")
+    every["ended_at"] = ["2026-04-09T07:00:00Z", "2026-04-09T07:00:00Z", "2026-04-01T08:00:00Z"]
+    assert exchange.state_of(row, every, 0, now) == "Late: Purchase order lines"
 
 
 def test_another_account_or_workspace_sees_and_changes_nothing():
@@ -377,10 +397,131 @@ def test_everything_travels_with_the_saved_workspace(tmp_path, monkeypatch):
 
 def test_the_diagnostics_hold_no_record_values_and_no_names():
     store(orders(("PO-4711", 10, "secret; is blank 9"), ("PO-4712", 10, 5)))
-    text = json.dumps(exchange.diagnostics("W", "ERP"))
-    assert json.loads(text)["runs"][0]["counts"]["rejected"] == 1 and "is not a number with" in text
+    found = exchange.diagnostics("W", "ERP")
+    for item in found["runs"]:  # Random letters and digits, so they can hold any short text.
+        assert item.pop("run_id").startswith("RUN-") and item.pop("correlation_id").startswith("RUN-")
+    text = json.dumps(found)
+    assert found["runs"][0]["counts"]["rejected"] == 1 and "is not a number with" in text
     for private in ("4711", "4712", "secret", "Synthetic Steel", "alice", "Sam", "A1"):
         assert private not in text
+
+
+@pytest.mark.parametrize("here, there, kept", [("2026-04-06 08:00", "2026-04-05 08:00", 7), ("2026-04-05 08:00", "2026-04-06 08:00", 5), ("2026-04-06 08:00:00.5", "2026-04-06 08:00", 7)])
+def test_the_newer_record_stays_when_two_devices_meet(tmp_path, monkeypatch, here, there, kept):
+    shoir_records.create_record_tables()
+    store(changed(orders(("1", 10, 5)), there), TIMED)
+    tables, _ = shoir_records.export_records("alice")
+    (tmp_path / "other device").mkdir()
+    monkeypatch.chdir(tmp_path / "other device")
+    shoir_records.create_record_tables()
+    register("ERP")
+    store(changed(orders(("1", 10, 7), ("2", 10, 1)), here, here), TIMED)
+    shoir_records.import_records("alice", tables)
+    assert stored() == {"1/10": kept, "2/10": 1}
+
+
+# --- found by the review of 26 December --------------------------------------------
+
+def test_a_code_means_what_the_person_chose_and_not_what_it_looks_like():
+    stops = pd.DataFrame({"No": [1, 2], "Machine": "M1", "Stop": 5, "Planned": [True, False]})
+    how = {"columns": {**STOP, "planned": "Planned"}, "units": {"downtime": "min"}}
+
+    def planned(table, codes):
+        plan = exchange.preview("W", "downtime_event", "ERP", table, settings(**how, codes={"planned": codes}))
+        return [row["values"].get("planned") for row in plan.created], len(plan.rejected)
+
+    assert planned(stops, {"True": "no", "False": "yes"}) == (["no", "yes"], 0)
+    assert planned(stops, {}) == ([], 2)
+    assert planned(stops.assign(Planned=[1.0, 0.0]), {"1.0": "yes", "0.0": "no"}) == (["yes", "no"], 0)
+    assert planned(stops.assign(Planned=["not  planned", "Planned stop"]), {"not  planned": "no", "planned stop": "yes"}) == (["no", "yes"], 0)
+
+
+def test_a_late_older_whole_extract_marks_nothing_as_missing():
+    late = "2026-04-05 08:00"
+    store(changed(orders(("1", 10, 5), ("2", 10, 5), ("3", 10, 5)), late, late, late), TIMED)
+    plan = exchange.preview("W", "purchase_order_line", "ERP", changed(orders(("1", 10, 4), ("2", 10, 4)), "2026-04-01 08:00", "2026-04-01 08:00"), whole_timed())
+    assert plan.missing == [] and plan.counts["older than stored"] == 2 and any("made before an earlier one" in note for note in plan.notes)
+
+
+def test_a_record_that_changed_after_the_newest_row_is_not_called_missing():
+    store(changed(orders(("1", 10, 5), ("2", 10, 5), ("3", 10, 5)), "2026-04-01 08:00", "2026-04-02 08:00", "2026-04-05 08:00"), TIMED)
+    plan = exchange.preview("W", "purchase_order_line", "ERP", changed(orders(("2", 10, 5)), "2026-04-02 08:00"), whole_timed())
+    assert [json.loads(key)[0] for key in plan.missing] == ["1"] and any("1 stored records are not in this extract, but" in note for note in plan.notes)
+
+
+def test_a_missing_record_that_returns_older_is_kept_aside():
+    store(changed(orders(("1", 10, 5), ("2", 10, 5)), "2026-04-03 08:00", "2026-04-02 08:00"), TIMED)
+    store(changed(orders(("2", 10, 5)), "2026-04-04 08:00"), whole_timed(), accept_missing=True)
+    assert "marked as missing" in reasons(changed(orders(("1", 10, 5)), "2026-04-01 08:00"), TIMED)[0]
+    store(changed(orders(("1", 10, 5)), "2026-04-03 08:00"), TIMED)
+    assert not exchange.records("W", "purchase_order_line", "ERP")["Missing in the last whole extract"].any()
+
+
+def test_a_corrected_row_never_replaces_what_a_later_run_stored():
+    first = store(orders(("1", 10, "x"), ("2", 10, "x")))
+    store(orders(("1", 10, 99)))
+    again = exchange.replay("W", first, orders(("1", 10, 5), ("2", 10, 6)).set_axis([1, 2]), "alice", "Typo")
+    assert stored() == {"1/10": 99, "2/10": 6} and "A later run already stored" in exchange.waiting("W").iloc[0]["reason"]
+    exchange.replay("W", again, orders(("1", 10, 5)).set_axis([1]), "alice", "Once more")  # The data is still as old as the first run.
+    assert stored()["1/10"] == 99
+    # The same values are no conflict, and a second correction of a row that only this chain touched is taken.
+    exchange.replay("W", exchange.waiting("W").iloc[0]["run_id"], orders(("1", 10, 99)).set_axis([1]), "alice", "Agreed")
+    assert exchange.waiting("W").empty
+
+
+def test_rows_of_one_run_can_be_corrected_one_after_the_other():
+    first = store(orders(("1", 10, "x"), ("1", 10, "y")))
+    exchange.replay("W", first, orders(("1", 10, 5)).set_axis([1]), "alice", "Typo")
+    exchange.replay("W", first, orders(("1", 10, 6)).set_axis([2]), "alice", "The later count is right")
+    assert stored() == {"1/10": 6} and exchange.waiting("W").empty
+
+
+def test_what_the_user_must_know_before_storing_is_said():
+    def notes(table, how):
+        return " ".join(exchange.preview("W", "purchase_order_line", "ERP", table, how).notes)
+
+    with_date = settings(columns={**PO, "order_date": "Date"})
+    store(orders(("1", 10, 5), Date="2026-04-03"), with_date)
+    assert "Stored records hold order_date" in notes(orders(("1", 10, 5)), settings())
+    assert notes(orders(("1", 10, 6), Date="2026-04-03"), with_date) == ""
+    store(changed(orders(("7", 10, 5)), "2026-04-03 08:00"), TIMED)
+    assert "1 rows have the same time of change" in notes(changed(orders(("7", 10, 6)), "2026-04-03 08:00"), TIMED)
+    assert "same time" not in notes(changed(orders(("7", 10, 6)), "2026-04-03 09:00"), TIMED)
+
+
+def test_a_batch_that_is_chosen_later_warns_about_double_stock():
+    table = pd.DataFrame({"Site": ["N"], "Item": ["A"], "Stock": [10], "UoM": ["PC"], "Lot": ["L1"]})
+    columns = {"facility": "Site", "sku": "Item", "on_hand_qty": "Stock", "unit_of_measure": "UoM"}
+    store(table, settings(columns=columns), contract="stock_balance")
+    plan = exchange.preview("W", "stock_balance", "ERP", table, settings(columns={**columns, "batch": "Lot"}))
+    assert len(plan.created) == 1 and any("batch is part of the key" in note for note in plan.notes)
+
+
+@pytest.mark.parametrize("field, value, why", [("Qty", 1e308, "has more digits"), ("Item", "A\ud800", "cannot be stored"), ("Item", datetime(2026, 4, 3), "is a date, not a text"), ("Item", "2026-04-03T00:00:00", "is a date, not a text")])
+def test_one_impossible_value_does_not_stop_the_other_rows(field, value, why):
+    table = pd.concat([orders(("1", 10, 5), ("2", 10, 5)).astype(object).assign(**{field: pd.Series([value, value], dtype=object)}), orders(("3", 10, 5))], ignore_index=True)
+    run_id = store(table)
+    assert stored() == {"3/10": 5} and exchange.waiting("W")["reason"].str.contains(why).tolist() == [True, True] and run_id
+
+
+def test_the_same_text_in_two_unicode_forms_is_one_record():
+    store(orders(("Caf\u00e9", 10, 5)))
+    store(orders(("Cafe\u0301\u200b", 10, 6)))
+    assert stored() == {"Caf\u00e9/10": 6}
+
+
+def test_times_are_compared_as_times():
+    stops = pd.DataFrame({"No": [1, 2], "Machine": "M1", "Stop": 5, "A": ["2026-04-03 08:00:00", "2026-04-03 08:00:01"], "B": ["2026-04-03 08:00:00.5", "2026-04-03 08:00:00.5"]})
+    how = settings(columns={**STOP, "started_at": "A", "ended_at": "B"}, units={"downtime": "min"})
+    plan = exchange.preview("W", "downtime_event", "ERP", stops, how)
+    assert len(plan.created) == 1 and [row["row"] for row in plan.rejected] == [2]
+
+
+def test_two_workspaces_of_one_account_hold_the_same_key_apart():
+    register("ERP", workspace="Second")
+    store(orders(("1", 10, 5)))
+    plan = exchange.preview("Second", "purchase_order_line", "ERP", orders(("1", 10, 9)), settings())
+    assert plan.counts["created"] == 1 and plan.known == 0
 
 
 def test_every_accepted_record_fits_its_published_schema():
@@ -429,6 +570,32 @@ def test_the_whole_way_on_the_screen():
     assert exchange.waiting("W").empty
     press(at, "Use these records as the active dataset")
     assert at.session_state[SHARED_TABLE_KEYS[0]]["order_id"].tolist() == ["1"]
+
+
+def test_the_decimal_sign_and_the_time_zone_are_asked_for_when_the_table_leaves_them_open():
+    at = AppTest.from_function(screen, default_timeout=60)
+    at.session_state["current_user"], at.session_state["authenticated"] = "alice", True
+    table = changed(orders(("1", 10, "1,234")), "2026-04-03 08:00").rename(columns={"PO": "Order ID", "Item": "SKU", "Vendor": "Supplier", "Qty": "Ordered qty", "UoM": "Unit of measure", "Changed": "Changed at"})
+    state: dict = {}
+    activate_dataset(state, table, source="orders.csv")
+    for key, value in state.items():
+        at.session_state[key] = value
+    at.run()
+    assert "Look at the result first" not in [button.label for button in at.button]
+    assert any("decimal sign and the time zone" in item.value for item in at.info)
+    at.selectbox(key="exchange_mark").select(",").run()
+    at.selectbox(key="exchange_zone").select("Asia/Riyadh").run()
+    press(at, "Look at the result first")
+    press(at, "Store this result")
+    assert stored() == {"1/10": 1.234}
+
+
+def test_a_point_typed_over_a_number_is_a_decimal_point():
+    from shoir_record_exchange_view import _as_before
+
+    table = pd.DataFrame({"Qty": [1.234, None], "Text": ["1.234", "5"]}, index=[1, 2], dtype=object)
+    result = _as_before(table, pd.DataFrame({"Qty": ["1.235", "2.500"], "Text": ["1.235", "5"]}, index=[1, 2], dtype=object))
+    assert result["Qty"].tolist() == [1.235, 2.5] and result["Text"].tolist() == ["1.235", "5"]
 
 
 def test_an_edited_cell_changes_and_the_others_keep_their_numbers():

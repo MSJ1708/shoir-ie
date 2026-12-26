@@ -1,6 +1,8 @@
 """The Digital Thread shows only links that the data hold, and a wrong entry can be removed and put back."""
 from __future__ import annotations
 
+import copy
+
 import pandas as pd
 import pytest
 import streamlit as st
@@ -351,6 +353,57 @@ def test_what_a_long_table_leaves_out_is_said(monkeypatch):
     thread.sync_workspace_to_thread("alice")
     said = next(node["metadata"]["left_out"] for node in st.session_state["global_thread_nodes"] if node["node_type"] == "Dataset")
     assert said == ["400 pairs of Machine and Product, 200 linked"]
+
+
+def test_a_table_with_repeated_row_labels_is_linked(monkeypatch):
+    part = rows(("M1", "P1", "A1"))
+    tables(monkeypatch, pd.concat([part, rows(("M7", None, "A7"))]))
+    thread.sync_workspace_to_thread("alice")
+    assert links() == {("M1", "P1"), ("M1", "A1"), ("P1", "A1"), ("M7", "A7")}
+
+
+def test_headings_that_look_like_numbered_ones_stay_apart(monkeypatch):
+    tables(monkeypatch, rows(("M1", "M2", "M3"), columns=("Machine", "Machine", "Machine (2)")))
+    thread.sync_workspace_to_thread("alice")
+    assert names("Asset") == {"M1", "M2", "M3"}
+    assert list(thread._single_headings(pd.DataFrame([[1, 2, 3, 4]], columns=["A", "A", "A (2)", "A"])).columns) == ["A", "A (3)", "A (2)", "A (4)"]
+
+
+def test_a_put_back_keeps_its_links_when_another_browser_syncs():
+    thread.sync_workspace_to_thread("alice")
+    thread.remove_from_thread("alice", nodes=[("Asset", "M2", "Orders")])
+    other = {key: copy.deepcopy(value) for key, value in st.session_state.items()}
+    thread.put_back("alice", nodes=[("Asset", "M2", "Orders")])
+    for key, value in other.items():
+        st.session_state[key] = value
+    thread.sync_workspace_to_thread("alice")
+    new_session()
+    assert {("M2", "P2"), ("M2", "P3"), ("M2", "A-2")} <= links()
+
+
+def test_a_removal_made_while_the_store_was_away_is_written_later(monkeypatch):
+    thread.sync_workspace_to_thread("alice")
+    with monkeypatch.context() as away:
+        away.setattr(thread, "_store", lambda *a, **k: 1 / 0)
+        assert thread.remove_from_thread("alice", nodes=[("Asset", "M2", "Orders")]) is False
+        thread.sync_workspace_to_thread("alice")
+        assert st.session_state["_thread_store_away"] is True
+    thread.sync_workspace_to_thread("alice")
+    assert st.session_state["_thread_store_away"] is False
+    new_session()
+    assert "M2" not in names("Asset")
+
+
+def test_a_link_by_hand_is_found_from_both_ends(monkeypatch):
+    tables(monkeypatch, rows(("M1", "P1", "A1"), ("M2", "P2", "A3")))
+    thread.sync_workspace_to_thread("alice")
+    find = {node["name"]: node["node_id"] for node in st.session_state["global_thread_nodes"]}
+    thread._upsert_edge(find["M1"], find["A3"], "depends on", metadata={"by_hand": True})
+    assert traced("A3", "Order") == ["M1", "M2", "P2"], "M1 is listed, but what shares a row with M1 is not"
+
+
+def test_a_day_is_named_without_a_time():
+    assert thread._names(pd.Series([pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-02 06:30")])).tolist() == ["2026-01-01", "2026-01-02 06:30:00"]
 
 
 def test_a_link_text_of_the_user_is_not_taken_for_a_made_up_one():

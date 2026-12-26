@@ -266,7 +266,7 @@ def one_sample_t_test(values: Sequence[float], mean: float, alternative: str = "
     try:
         return _t_test(x - float(mean), [*x, float(mean)], alternative)
     except ValueError as exc:
-        raise ValueError("All values are the same, so the test cannot be calculated.") from exc
+        raise ValueError("All values are the same, or differ only by rounding, so the test cannot be calculated.") from exc
 
 
 def paired_t_test(first: Sequence[float], second: Sequence[float], alternative: str = "two-sided") -> dict[str, float]:
@@ -287,7 +287,7 @@ def rank_test(groups: Sequence[Sequence[float]], alternative: str = "two-sided",
     arrays = [np.asarray(group, dtype=float) for group in groups]
     everything = np.concatenate(arrays)
     if negligible(float(np.ptp(everything)), everything):
-        raise ValueError("All values are the same, so the test cannot be calculated.")
+        raise ValueError("All values are the same, or differ only by rounding, so the test cannot be calculated.")
     # 0.1 + 0.2 and 0.3 are the same measurement. Compared to the last digit, one of them would get the higher rank.
     arrays = [np.array([short(value) for value in values]) for values in arrays]
     found = stats.kruskal(*arrays) if kruskal else stats.mannwhitneyu(*arrays, alternative=alternative)

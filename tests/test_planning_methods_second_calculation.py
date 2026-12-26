@@ -300,6 +300,20 @@ def test_names_that_do_not_fit_are_said():
         studio.solve_lp_or_milp(variables.assign(Variable="x"), rules.rename(columns={1: "x"}), "min", "LP")
 
 
+@pytest.mark.parametrize("method", ["LP", "MILP"])
+def test_a_misspelt_variable_in_a_rule_is_refused(method):
+    variables = pd.DataFrame({"Variable": ["Pump", "Valve", None, None], "Objective Coef": [1, 1, None, None], "Lower": [0, 0, None, None], "Upper": [5, 6, None, None], "Integer": False, "Binary": False})
+    rules = pd.DataFrame([["Sum", "<=", 5, 1, 1, "agreed"]], columns=["Constraint", "Sense", "RHS", "Pump", "Vavle", "Comment"])
+    with pytest.raises(ValueError, match="numbers under Vavle"):
+        studio.solve_lp_or_milp(variables, rules, "max", method)
+    _, about = studio.solve_lp_or_milp(variables, rules.rename(columns={"Vavle": "Valve"}), "max", method)
+    assert about["Objective"] == pytest.approx(5) and about["Variables In No Constraint"] == ""
+    _, about = studio.solve_lp_or_milp(variables, rules.drop(columns="Vavle"), "max", method)
+    assert about["Objective"] == pytest.approx(11) and about["Variables In No Constraint"] == "Valve"
+    with pytest.raises(ValueError, match="two columns named Pump"):
+        studio.solve_lp_or_milp(variables, rules.rename(columns={"Vavle": "Pump "}), "max", method)
+
+
 def test_pareto_score_by_hand():  # Shares of the range: cost 0, 1/4, 1 and time 1, 1/2, 0. Weights 3 and 1.
     table = pd.DataFrame({"Plan": ["a", "b", "c"], "Cost": [10, 20, 50], "Hours": [9, 7, 5]})
     scores = optimization.pareto_weight_sweep(table, ["Cost", "Hours"], weights=[3, 1]).set_index("Plan")["Composite Score"]

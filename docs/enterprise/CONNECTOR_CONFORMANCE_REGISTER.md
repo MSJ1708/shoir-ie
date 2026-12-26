@@ -39,12 +39,12 @@ Purchase order lines, stock balances, production confirmations, downtime events,
 | An older extract arrives late | With a time of change, the stored newer record stays |
 | Two rows with one key | The newest counts. Without a time of change both are kept aside |
 | A record is no longer in the extract | Marked as missing if the user said that the extract is whole. Never deleted. If more than half would be missing, the user must confirm |
-| Units, time zones, decimal signs, date order, codes | Chosen by a person. An unclear value is kept aside, not guessed |
+| Units, time zones, decimal signs, date order, codes | Chosen by a person; the decimal sign and the time zone are asked for only when the table leaves them open. An unclear value is kept aside, not guessed |
 | Error in the middle | Nothing of the run is stored; the failure is recorded; the run can be repeated |
 | Refused rows | Kept with their original values. Correct and send again, or close with a reason. The new run names the first one |
 | Proof | Read = created + updated + unchanged + same row twice + replaced + older + rejected; sums of the table against sums accepted |
 
-**Runbook.** *Late:* ask the person named as answering for the data for the next extract. *Rows are waiting:* open them, correct or close. *Last run failed:* repeat it; if it fails again, send the diagnostics file (it holds counts and states, no records). *Wrong mapping:* repeat the extract with the right one; former values stay in `exchange_changes`. *Suspect system:* pause it; nothing is deleted.
+**Runbook.** *Late:* ask the person named as answering for the data for the next extract. *Rows are waiting:* open them, correct or close. *Last run failed:* repeat it; if it fails again, send the diagnostics file (it holds counts, states and the newest time of change, no records). *Wrong mapping:* repeat the extract with the right one; former values stay in `exchange_changes`. *Suspect system:* pause it; nothing is deleted.
 
 ## Checks
 
@@ -66,7 +66,7 @@ Purchase order lines, stock balances, production confirmations, downtime events,
 
 ## Not done
 
-- Time zones and units of source fields are kept as text; nothing is converted.
+- In a plain read, time zones and units of source fields are kept as text and nothing is converted. A record run converts them as chosen.
 - Incremental reads by a connector itself: the screen names the column and time from which to ask, and the user puts them into the address or the extract. Order, deletion marks and replay exist for record runs (above).
 - Rotation of keys and a named owner for each connector.
 - Any vendor sandbox (C3) or customer system (C4). Both need the owner.

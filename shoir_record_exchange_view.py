@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from datetime import datetime
 from typing import Any
 
 import pandas as pd
@@ -59,13 +61,13 @@ def render_record_exchange(workspace: str, username: str) -> None:
 
 
 def _systems(workspace: str, username: str) -> None:
-    known, every = exchange.sources(workspace), exchange.runs(workspace)
+    known, every, aside = exchange.sources(workspace), exchange.runs(workspace), exchange.waiting(workspace)
     if len(known):
         rows = []
         for row in known.to_dict("records"):
             own = every[every["source"] == row["source"]]
             good = own[own["status"].str.startswith("Complete")]
-            rows.append({"System": row["source"], "State": exchange.state_of(row, own), "Product and version": row["product"], "Environment": row["environment"], "Answers for the data": row["steward"],
+            rows.append({"System": row["source"], "State": exchange.state_of(row, own, int((aside["source"] == row["source"]).sum())), "Product and version": row["product"], "Environment": row["environment"], "Answers for the data": row["steward"],
                          "Last accepted run (UTC)": good.iloc[0]["ended_at"] if len(good) else "", "Newest change in the source (UTC)": good.iloc[0]["newest_change"] if len(good) else "",
                          "Hours between extracts": row["every_hours"] or None, "Leads for": ", ".join(exchange.CONTRACTS[name].title for name in json.loads(row["leads_json"] or "[]") if name in exchange.CONTRACTS)})
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
@@ -95,7 +97,7 @@ def _systems(workspace: str, username: str) -> None:
                     _say(f"{name} leads for {exchange.CONTRACTS[contract].title.lower()}.")
                     st.rerun()
             three.download_button("Diagnostics for support", json.dumps(exchange.diagnostics(workspace, name), indent=2).encode(), "exchange_diagnostics.json", "application/json", key="exchange_diagnostics",
-                                  help="Settings, counts and states. No record values and no names of people.")
+                                  help="Settings, counts and states. No record values except the newest time of change, and no names of people.")
 
 
 def _bring_in(workspace: str, username: str, known: pd.DataFrame) -> None:
@@ -138,10 +140,17 @@ def _bring_in(workspace: str, username: str, known: pd.DataFrame) -> None:
                 if len(found) > 12:
                     st.caption(f"{len(found) - 12} more values are not shown. Rows with them are kept aside.")
     a, b, c = st.columns(3)
-    mark = a.selectbox("Decimal sign in text numbers", [".", ","], key="exchange_mark")
+    # The sign and the zone are asked for only when the table does not settle them.
+    kinds = {name: item.kind for name in picked for item in contract.items if item.name == name}
+    in_text = any(isinstance(value, str) and ("." in value or "," in value) for name, column in picked.items() if kinds[name] == exchange.DECIMAL for value in table[column])
+    no_zone = any(_no_zone(value) for name, column in picked.items() if kinds[name] == exchange.TIME for value in table[column])
+    mark = a.selectbox("Decimal sign in text numbers", [".", ","], index=None, placeholder="Choose", key="exchange_mark") if in_text else "."
     order = b.selectbox("Dates are written", list(exchange.DATE_ORDERS), key="exchange_order")
-    zone = c.selectbox("Time zone of times without one", TIME_ZONES, key="exchange_zone")
+    zone = c.selectbox("Time zone of times without one", TIME_ZONES, index=None, placeholder="Choose", key="exchange_zone") if no_zone else "UTC"
     whole = st.checkbox("This table is the whole extract: a stored record that is not in it is marked as missing (never deleted)", key="exchange_whole")
+    if not mark or not zone:
+        st.info("Choose the " + " and the ".join(text for text, value in (("decimal sign", mark), ("time zone", zone)) if not value) + ". The table does not say it.")
+        return
     settings = exchange.Settings(picked, unit_of, code_of, mark, exchange.DATE_ORDERS[order], zone, whole)
     asked = json.dumps([workspace, source, name, settings.as_dict(), context["table_sha256"]], sort_keys=True)
     if st.button("Look at the result first", type="primary", key="exchange_preview"):
@@ -169,6 +178,12 @@ def _bring_in(workspace: str, username: str, known: pd.DataFrame) -> None:
         if _try(lambda: _say(f"Run {exchange.run(workspace, name, source, table, settings, username, expected=plan, accept_missing=sure)} is recorded in your workspace.")):
             st.session_state.pop("exchange_asked", None)
             st.rerun()
+
+
+def _no_zone(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(re.search(r"\d:\d\d", value)) and not re.search(r"(?:[zZ]|[+-]\d\d:?(?:\d\d)?)\s*$", value)
+    return isinstance(value, datetime) and value == value and value.tzinfo is None
 
 
 def _show(counts: dict[str, int], totals: list[dict[str, Any]]) -> None:
@@ -211,12 +226,15 @@ def _as_before(table: pd.DataFrame, edited: pd.DataFrame) -> pd.DataFrame:
     """The edited texts, and the original value, a number for example, wherever nothing was edited."""
     result = table.astype(object).copy()
     for column in result.columns:
+        held = [value for value in table[column] if value is not None and value == value]
+        numbers = bool(held) and all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in held)
         for row in result.index:
             old, new = result.at[row, column], edited.at[row, column]
             blank = old is None or old != old
             if (new is None or new == "") if blank else str(old) == str(new):
                 continue
-            result.at[row, column] = new
+            # A number is shown with a point, so a point that is typed over it is a decimal point, whatever sign the texts of this table use.
+            result.at[row, column] = float(new) if numbers and re.fullmatch(r"[+-]?\d+\.\d+", str(new).strip()) else new
     return result
 
 
@@ -277,12 +295,12 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
                 first = columns[0].date_input("From, 00:00 UTC", min(ends), key=f"exchange_first_{machine}")
                 last = columns[1].date_input("To the end of, UTC", max(ends), key=f"exchange_last_{machine}")
                 planned = columns[2].number_input("Planned production time in this period (min)", min_value=0.0, value=None, help="Shift time without breaks and planned stops.", key=f"exchange_planned_{machine}")
-                skus = sorted({row["sku"] for row in made.rows if row.get("machine") == machine})
-                cycles = {sku: columns[at % 3].number_input(f"Ideal cycle time of {sku} (min for one unit)", min_value=0.0, value=None, format="%.4f", key=f"exchange_cycle_{sku}") for at, sku in enumerate(skus[:30])}
+                begin, finish = pd.Timestamp(first, tz="UTC"), pd.Timestamp(last, tz="UTC") + pd.Timedelta(days=1)
+                skus = sorted({row["sku"] for row in made.rows if row.get("machine") == machine and "ended_at" in row and begin < pd.Timestamp(row["ended_at"]) <= finish})
+                cycles = {sku: columns[at % 3].number_input(f"Ideal cycle time of {sku} (min for one unit)", min_value=0.0, value=None, format="%.4f", key=f"exchange_cycle_{sku}") for at, sku in enumerate(skus)}
                 entered = {"Machine": machine, "From (UTC)": first, "To the end of (UTC)": last, "Planned time (min)": planned, **{f"Ideal cycle time of {sku} (min)": value for sku, value in cycles.items()}}
                 if planned:
-                    begin = pd.Timestamp(first, tz="UTC")
-                    work = lambda: analysis.production_losses(made.rows, stops.rows, machine, begin, pd.Timestamp(last, tz="UTC") + pd.Timedelta(days=1), planned, cycles)  # noqa: E731
+                    work = lambda: analysis.production_losses(made.rows, stops.rows, machine, begin, finish, planned, cycles)  # noqa: E731
     elif question == LOAD:
         steps, demand = load("routing_step", columns[0]), load("demand", columns[1])
         used, days = [steps, demand], values(demand, "due_date")
@@ -291,7 +309,7 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
             last = columns[1].date_input("Due to", pd.Timestamp(days[-1]).date(), key="exchange_load_last")
             due = {row["sku"] for row in demand.rows if str(first) <= row["due_date"] <= str(last)}
             centres = sorted({row["work_centre"] for row in steps.rows if row["sku"] in due})
-            free = {name: columns[at % 3].number_input(f"Available time of {name} in this period (min)", min_value=0.0, value=None, help="Shift time of all its machines, without planned stops.", key=f"exchange_free_{name}") for at, name in enumerate(centres[:60])}
+            free = {name: columns[at % 3].number_input(f"Available time of {name} in this period (min)", min_value=0.0, value=None, help="Shift time of all its machines, without planned stops.", key=f"exchange_free_{name}") for at, name in enumerate(centres)}
             entered = {"Due from": first, "Due to": last, **{f"Available time of {name} (min)": value for name, value in free.items()}}
             work = (lambda: analysis.work_centre_load(steps.rows, demand.rows, first, last, free)) if free and None not in free.values() else None
     elif question == DELIVERY:
@@ -321,10 +339,13 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
         used, machines = [jobs], values(jobs, "machine")
         if machines:
             machine = columns[1].selectbox("Machine", machines, key="exchange_repair_machine")
-            hours = columns[2].number_input("Operating hours in the period of these jobs (h)", min_value=0.0, value=None, key=f"exchange_hours_{machine}")
-            entered = {"Machine": machine, "Operating hours (h)": hours}
+            begun = [pd.Timestamp(row["started_at"]).date() for row in jobs.rows if row["machine"] == machine and "started_at" in row] or [pd.Timestamp.now(tz="UTC").date()]
+            first = columns[0].date_input("Jobs from, UTC", min(begun), key=f"exchange_repair_first_{machine}")
+            last = columns[1].date_input("Jobs to the end of, UTC", max(begun), key=f"exchange_repair_last_{machine}")
+            hours = columns[2].number_input("Operating hours in this period (h)", min_value=0.0, value=None, key=f"exchange_hours_{machine}")
+            entered = {"Machine": machine, "From (UTC)": first, "To the end of (UTC)": last, "Operating hours (h)": hours}
             if hours:
-                work = lambda: analysis.repair_figures(jobs.rows, machine, hours)  # noqa: E731
+                work = lambda: analysis.repair_figures(jobs.rows, machine, first, last, hours)  # noqa: E731
     if work is None:
         empty = [exchange.CONTRACTS[part.origin["kind"]].title for part in used if not part.rows]
         st.info(f"No accepted records yet: {', '.join(empty)}." if empty else "Enter the missing values. They are not in the records and are never assumed.")

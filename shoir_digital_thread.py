@@ -96,6 +96,8 @@ _BELONGS = re.compile(r"(contains|uses) [a-z]+|identifies .*", re.DOTALL)
 def _names(values: pd.Series) -> pd.Series:
     """The names in a column: without outer blanks and empty cells, and 10 where a blank in the column made it 10.0."""
     def text(value: Any) -> str:
+        if isinstance(value, datetime) and value == pd.Timestamp(value).normalize():
+            return value.date().isoformat()
         whole = isinstance(value, (float, np.floating)) and float(value).is_integer() and abs(value) < 2 ** 53
         return str(int(value)) if whole else str(value).strip()
 
@@ -105,11 +107,13 @@ def _names(values: pd.Series) -> pd.Series:
 
 def _single_headings(df: pd.DataFrame) -> pd.DataFrame:
     """A heading that appears twice gets a number, or its two columns could not be told apart."""
-    seen: dict[str, int] = {}
-    headings = []
+    taken, used, headings = {str(column) for column in df.columns}, set(), []
     for column in df.columns:
-        seen[str(column)] = seen.get(str(column), 0) + 1
-        headings.append(column if seen[str(column)] == 1 else f"{column} ({seen[str(column)]})")
+        name, number = column, 2
+        while str(name) in used or (name is not column and str(name) in taken):
+            name, number = f"{column} ({number})", number + 1
+        used.add(str(name))
+        headings.append(name)
     return df.set_axis(headings, axis=1)
 
 
@@ -413,6 +417,7 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
         store_read = True
     except Exception:
         store_read = False  # Without the removals of other sessions nothing is written over them.
+    st.session_state["_thread_store_away"] = True  # Until everything is written.
     present: dict[str, set[tuple[str, str]]] = {}
     left_out: dict[str, list[str]] = {}
     dataset_ids: list[str] = []
@@ -434,7 +439,7 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
                 edge for edge in st.session_state[_keys()["edges"]]
                 if not _from_table(edge["relation"], edge.get("metadata"), (sources.get(edge["source_id"], ""), sources.get(edge["target_id"], "")), [module])
             ]
-        original, df = list(df.columns), _single_headings(df)
+        original, df = list(df.columns), _single_headings(df.reset_index(drop=True))  # Two tables put together can repeat their row labels.
         types = {col: thread_type(name)[0] for col, name in zip(df.columns, original)}
         naming = {col for col, name in zip(df.columns, original) if _names_a_thing(name)}
         columns = {kind: [col for col in df.columns if types[col] == kind and (kind not in _THINGS or col in naming)] for kind in CANONICAL_LIFECYCLE}
@@ -588,6 +593,9 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
             raise RuntimeError("The record store could not be read.")
         entity_count, relationship_count = _store(owner, nodes, edges)
         ensure_removed().pop("back_unsaved", None)
+        late = set(ensure_removed().get("gone_unsaved") or [])  # Removed here while the store could not be written.
+        _store(owner, [node for node in ensure_removed()["nodes"] if node["node_id"] in late], [edge for edge in ensure_removed()["edges"] if edge["edge_id"] in late], removed=True)
+        ensure_removed().pop("gone_unsaved", None)
         _retire(owner, workspace, nodes, edges, present)
         record_canonical_event(
             owner,
@@ -601,12 +609,15 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
             },
             workspace=workspace,
         )
+        st.session_state["_thread_store_away"] = False
     except Exception:
         # The graph remains available in-session if a persistence backend is temporarily unavailable.
         pass
 
     try:
         from shoir_enterprise_layer import record_artifact
+        if not store_read:
+            raise RuntimeError("The record store could not be read.")
         record_artifact(
             owner,
             "digital_thread_state",
@@ -673,14 +684,16 @@ def _retire(owner: str, workspace: str, nodes: list[dict[str, Any]], edges: list
     stored = canonical_entities_frame(owner, workspace, limit=5000)
     sources = dict(zip(stored["entity_id"].astype(str), stored["source"]))
     ids = {node["node_id"]: canonical_entity_id(owner, workspace, str(node["node_type"]), str(node["name"]), str(node.get("source", ""))) for node in nodes}
-    current = {(ids.get(edge["source_id"]), ids.get(edge["target_id"]), str(edge["relation"])[:180]) for edge in edges}
+    removed = ensure_removed()["edges"]  # Another browser may have put these back. This one cannot judge them, nor links of entries that it does not hold.
+    current = {(ids.get(edge["source_id"]), ids.get(edge["target_id"]), str(edge["relation"])[:180]) for edge in [*edges, *removed]}
+    held = set(ids.values())
     for row in canonical_relationships_frame(owner, workspace, limit=10000).to_dict("records"):
         link = str(row["source_entity_id"]), str(row["target_entity_id"]), str(row["relation"])
         try:
             metadata = json.loads(row.get("metadata_json") or "{}")
         except (TypeError, ValueError):
             metadata = {}
-        if _made_up(row) or (link not in current and _from_table(link[2], metadata, (sources.get(link[0], ""), sources.get(link[1], "")), modules)):
+        if _made_up(row) or (link not in current and {link[0], link[1]} <= held and _from_table(link[2], metadata, (sources.get(link[0], ""), sources.get(link[1], "")), modules)):
             upsert_canonical_relationship(owner, *link, status="Outdated", metadata=metadata, workspace=workspace)
 
 
@@ -717,7 +730,10 @@ def remove_from_thread(owner: str, nodes: Iterable[tuple[str, str, str]] = (), e
     # Links that went with an entry are noted as such: they come back with it, the others only when asked for.
     cut = [{**edge, "with_entry": edge["edge_id"] not in links} for edge in cut]
     removed["edges"] = [*removed["edges"], *cut]
-    return _changed(owner, "digital_thread_removed", gone, cut, removed=True)
+    stored = _changed(owner, "digital_thread_removed", gone, cut, removed=True)
+    if not stored:
+        removed["gone_unsaved"] = [*(removed.get("gone_unsaved") or []), *ids, *cut_ids]
+    return stored
 
 
 def put_back(owner: str, nodes: Iterable[tuple[str, str, str]] = (), edges: Iterable[str] = ()) -> bool:
@@ -732,6 +748,7 @@ def put_back(owner: str, nodes: Iterable[tuple[str, str, str]] = (), edges: Iter
     joined_ids = {edge["edge_id"] for edge in joined}
     removed["nodes"] = [node for node in removed["nodes"] if node["node_id"] not in ids]
     removed["edges"] = [edge for edge in removed["edges"] if edge["edge_id"] not in joined_ids]
+    removed["gone_unsaved"] = [one for one in removed.get("gone_unsaved") or [] if one not in ids | joined_ids]
     joined = [{name: value for name, value in edge.items() if name != "with_entry"} for edge in joined]
     st.session_state[keys["nodes"]] = [*st.session_state[keys["nodes"]], *back]
     st.session_state[keys["edges"]] = [*st.session_state[keys["edges"]], *joined]
@@ -989,7 +1006,7 @@ def trace_from(node_id: str) -> list[dict[str, Any]]:
     """The entries that are linked with this one, each name once.
 
     "In the same row" is followed in both directions, but only one step: M1 and P1 share a row and P1 and A2 share another, which
-    does not join M1 with A2. A dataset or process names everything in it, so that is followed only from the dataset or process itself.
+    does not join M1 with A2. A link made by hand is followed forwards, and one step backwards from the chosen entry. A dataset or process names everything in it, so that is followed only from the dataset or process itself.
     """
     nodes = {n["node_id"]: n for n in st.session_state.get(_keys()["nodes"], [])}
     if node_id not in nodes:
@@ -1004,13 +1021,18 @@ def trace_from(node_id: str) -> list[dict[str, Any]]:
             source, target, relation = _entry(nodes[edge["source_id"]]), _entry(nodes[edge["target_id"]]), str(edge["relation"])
             kind = "" if (edge.get("metadata") or {}).get("by_hand") else "row" if _SAME_ROW.fullmatch(relation) else "belongs" if _BELONGS.fullmatch(relation) else ""
             links.setdefault(source, []).append((target, kind))
-            if kind == "row":
-                links.setdefault(target, []).append((source, kind))
+            by_hand = (edge.get("metadata") or {}).get("by_hand")
+            if kind == "row" or by_hand:
+                links.setdefault(target, []).append((source, "back" if by_hand else kind))
     start = _entry(nodes[node_id])
     found, waiting, seen = {start: None}, deque([(start, False)]), {(start, False)}
     while waiting:
         current, by_row = waiting.popleft()
         for target, kind in links.get(current, []):
+            if kind == "back":
+                if current == start:
+                    found.setdefault(target, None)
+                continue
             if (kind == "row" and by_row) or (kind == "belongs" and current != start) or (target, kind == "row") in seen:
                 continue
             seen.add((target, kind == "row"))
@@ -1098,8 +1120,10 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
     if not st.session_state.get(keys["sync"]):
         try:
             sync_workspace_to_thread(username, active_module=None)
-        except Exception:
-            pass
+        except Exception as exc:
+            st.warning(f"The thread could not be made from your tables ({type(exc).__name__}). Your tables are not changed.")
+    if st.session_state.get("_thread_store_away"):
+        st.warning("The record store could not be used at the last sync. The thread is part of your workspace, but removals from another window can be missing. Sync again later.")
 
     c1, c2, c3, c4 = st.columns(4)
     nodes = node_frame()
@@ -1167,7 +1191,7 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
             traced = trace_from(selected_id)
             st.metric("Linked entries", max(0, len(traced) - 1))
             st.caption("Names from one table are listed when they share a row with the chosen entry. Links between two of the other names are not followed, "
-                       "because they can come from other rows. Do not use this list alone to decide a recall: a sync does not take every name of a long table.")
+                       "because they can come from other rows. An entry that you linked by hand brings the names that share a row with it. The same name in two modules is two entries. Do not use this list alone to decide a recall: a sync does not take every name of a long table.")
             if traced:
                 show_first(pd.DataFrame(traced), 300, use_container_width=True, hide_index=True)
 

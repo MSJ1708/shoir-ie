@@ -4615,6 +4615,7 @@ if selected_module == "Statistical Hypothesis Testing":
         tukey_hsd_table,
         holm_adjust,
     )
+    from shoir_numbers import rounding_note
     from shoir_target_engines import run_welch_t_test
 
     st.title("📊 Research-Grade Statistical Hypothesis Testing Suite")
@@ -5018,11 +5019,13 @@ if selected_module == "Statistical Hypothesis Testing":
             detail_rows = []
             groups_left_out = []
             unused = without_partner = 0
+            doubt = ""
             posthoc_df = pd.DataFrame()
 
             try:
                 if test_type == "One-Sample t-Test":
                     res = one_sample_t_test(finite_numbers(df[cfg["target_col"]]), cfg["pop_mean"], alternative)
+                    doubt = rounding_note([finite_numbers(df[cfg["target_col"]])])
                     stat_value, p_value, df_value = res["statistic"], res["p_value"], res["df"]
                     effect_label, effect_value = "Cohen's d vs μ₀", res["effect"]
                     unused = rows_not_used(df, [cfg["target_col"]])
@@ -5046,6 +5049,7 @@ if selected_module == "Statistical Hypothesis Testing":
                     if len(x) < 2 or len(y) < 2:
                         raise ValueError("Each comparison group needs at least two valid observations.")
 
+                    doubt = rounding_note([x, y])
                     if test_type == "Independent Two-Sample t-Test":
                         res = run_welch_t_test(x.tolist(), y.tolist(), alternative=alternative)
                         stat_value, p_value, df_value = res["t_statistic"], res["p_value"], res["degrees_of_freedom"]
@@ -5095,6 +5099,7 @@ if selected_module == "Statistical Hypothesis Testing":
                         label_x, label_y = cfg["condition_1"], cfg["condition_2"]
 
                     res = paired_t_test(x, y, alternative)
+                    doubt = rounding_note([x - y], [*x, *y])
                     mean_diff = float(np.mean(x - y))
                     stat_value, p_value, df_value = res["statistic"], res["p_value"], res["df"]
                     effect_label, effect_value = "Paired Cohen's d", res["effect"]
@@ -5108,6 +5113,7 @@ if selected_module == "Statistical Hypothesis Testing":
                     group_arrays, groups_left_out = split_groups(df, cfg["group_col"], cfg["val_col"])
                     unused = rows_not_used(df, [cfg["val_col"]], [cfg["group_col"]])
                     arrays = list(group_arrays.values())
+                    doubt = rounding_note(arrays)
                     if test_type == "One-Way ANOVA":
                         res = run_one_way_anova({name: vals.tolist() for name, vals in group_arrays.items()})
                         stat_value, p_value, df_value = res["f_statistic"], res["p_value"], res["df_between"]
@@ -5136,6 +5142,7 @@ if selected_module == "Statistical Hypothesis Testing":
                     group_arrays, groups_left_out = split_groups(df, cfg["levene_group"], cfg["levene_val"])
                     unused = rows_not_used(df, [cfg["levene_val"]], [cfg["levene_group"]])
                     res = levene_test(list(group_arrays.values()))
+                    doubt = rounding_note(list(group_arrays.values()))
                     stat_value, p_value, df_value = res["statistic"], res["p_value"], res["df"]
 
                 if not (np.isfinite(stat_value) and np.isfinite(p_value)):
@@ -5160,12 +5167,15 @@ if selected_module == "Statistical Hypothesis Testing":
                     "Groups Left Out": ", ".join(groups_left_out),
                     "Rows Not Used": unused,
                     "Rows Without a Partner": without_partner,
+                    "Doubt": doubt,
                     "Source Dataset": source_name,
                 }])
 
                 st.success(f"**Result:** {decision} | " + (f"p = {p_value:.8f}" if p_value >= 1e-8 else "p is below 0.00000001"))
                 if unused:
                     st.warning(f"{unused} row(s) without a usable number or name in the chosen columns were not used.")
+                if doubt:
+                    st.warning(doubt)
                 if without_partner:
                     st.warning(f"{without_partner} row(s) were not used, because the same ID has no value under the other condition.")
                 if groups_left_out:

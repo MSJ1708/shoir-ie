@@ -63,6 +63,7 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
         raise ValueError("The planned production time must be above zero and fit into the period.")
     own = [row for row in confirmations if row.get("machine") == machine]
     _refuse(sum("ended_at" not in row for row in own), "confirmations of this machine have no end time, so nobody knows whether they belong to the period.")
+    _refuse(sum("started_at" in row and start <= _time(row["started_at"]) < end < _time(row["ended_at"]) for row in own), "confirmations end after the period. Choose a period that holds them whole.")
     made = [row for row in own if start < _time(row["ended_at"]) <= end]
     _refuse(sum("started_at" in row and _time(row["started_at"]) < start for row in made), "confirmations began before the period. Choose a period that holds them whole.")
     if not made:
@@ -78,6 +79,7 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
     inside = [(first, last, halted[index]) for first, last, index in spans if first < end and last > start]
     _refuse(sum(first < start or last > end for first, last, _row in inside), "stops cross the edge of the period. Choose a period that holds them whole.")
     _refuse(sum(later[0] < earlier[1] for earlier, later in zip(inside, inside[1:])), "stops overlap another one, so their time would be counted twice.")
+    _refuse(sum("ended_at" in row and row["downtime"] > (last - first).total_seconds() / 60 + 1 for first, last, row in inside), "stops last longer than the time between their start and end.")
     unplanned = [row for _first, _last, row in inside if row.get("planned") != "yes"]
     good = math.fsum(row["good_qty"] for row in made)
     total = good + math.fsum(row.get("scrap_qty", 0.0) for row in made)
@@ -91,6 +93,10 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
         reasons[row.get("reason", "No reason recorded")] += row["downtime"]
     table = pd.DataFrame([{"Reason": reason, "Downtime (min)": minutes, "Share of downtime (%)": minutes / down * 100} for reason, minutes in sorted(reasons.items(), key=lambda item: (-item[1], item[0])) if down])
     notes = []
+    if nameless := sum("machine" not in row for row in confirmations):
+        notes.append(f"{nameless:,} confirmations of this system name no machine. They are not in this result, and some can belong to this machine.")
+    if short := sum("ended_at" in row and row["downtime"] < (last - first).total_seconds() / 60 - 1 for first, last, row in inside):
+        notes.append(f"{short:,} stops have less downtime than the time between their start and end. The recorded downtime is used.")
     if left := len(inside) - len(unplanned):
         notes.append(f"{left:,} planned stops are not counted as downtime. The planned production time must already leave them out.")
     if unsaid := sum("planned" not in row for row in unplanned):
@@ -108,6 +114,9 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
 def supplier_delivery(lines: Sequence[Record], as_of: date) -> Result:
     """Each supplier's lines that were due by ``as_of``: complete and on time, accepted share, lead time."""
     rows, undated = [], sum("promised_date" not in row for row in lines)
+    _refuse(sum("received_date" in row and "received_qty" not in row for row in lines), "lines have a receipt date but no received quantity, so nobody knows whether they are complete.")
+    if lines and not any("received_qty" in row for row in lines):
+        raise ValueError("No order line says how much was received. Bring in the received quantity, with 0 for lines that did not arrive.")
     unproven = 0
     for supplier in sorted({row["supplier"] for row in lines}):
         own = [row for row in lines if row["supplier"] == supplier]
@@ -125,6 +134,8 @@ def supplier_delivery(lines: Sequence[Record], as_of: date) -> Result:
     notes = [f"{undated:,} lines have no promised date and are not judged."] if undated else []
     if unproven:
         notes.append(f"{unproven:,} received lines have no receipt date. They count as not on time, because nothing shows that they were.")
+    if blank := sum("received_qty" not in row and "promised_date" in row and date.fromisoformat(row["promised_date"]) <= as_of for row in lines):
+        notes.append(f"{blank:,} due lines have no received quantity. They count as not received.")
     if few := [row["Supplier"] for row in rows if 0 < row["Lines due"] < 20]:
         notes.append(f"Fewer than 20 lines were due from {', '.join(few[:5])}{' and others' if len(few) > 5 else ''}: a percentage from so few lines can change a lot with the next one.")
     due_total, kept_total = int(table["Lines due"].sum()), int(table["Complete and on time"].sum())
@@ -145,23 +156,29 @@ def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record]
     strange = sorted({row["unit_of_measure"] for row in (*own, *ordered)} - {unit})
     if strange:
         raise ValueError(f"The item is kept in {unit}, but records also use {', '.join(strange)}. Different units cannot be added.")
+    _refuse(sum("received_date" in row and "received_qty" not in row for row in ordered), "order lines of this item have a receipt date but no received quantity, so nobody knows what is still to come.")
+    if ordered and not any("received_qty" in row for row in lines):
+        raise ValueError("No order line says how much was received, so old orders would count as still to come. Bring in the received quantity, with 0 for open lines.")
     open_lines = [max(0.0, row["ordered_qty"] - row.get("received_qty", 0.0)) for row in ordered]
     waiting = math.fsum(max(0.0, row["received_qty"] - row["accepted_qty"]) for row in ordered if "received_qty" in row and "accepted_qty" in row)
     policy = plan_inventory_policy(mean_demand, demand_deviation, item["lead_time"], order_cost, holding_cost, service_factor_z=service_factor)
     usable, coming, point = math.fsum(row["usable_qty"] for row in own), math.fsum(open_lines), policy["reorder_point_units"]
     position, amount = usable + coming, 0.0
     if position <= point:
-        amount = max(policy["economic_order_quantity_units"], point - position, item.get("minimum_order_qty", 0.0))
+        lot = policy["economic_order_quantity_units"]
+        amount = max(lot * (math.floor((point - position) / lot + 1e-9) + 1), item.get("minimum_order_qty", 0.0))  # So many lots that the position ends above the reorder point.
         pack = item.get("pack_qty", 0.0)
         amount = math.ceil(amount / pack - 1e-9) * pack if pack > 0 else float(math.ceil(amount - 1e-9))
     notes = [f"{waiting:g} {unit} were received but not accepted. They are not counted as stock."] if waiting else []
+    if blank := sum("received_qty" not in row for row in ordered):
+        notes.append(f"{blank:,} order lines have no received quantity. They count as still to come in full.")
     if not ordered:
         notes.append("There is no order line of this item. If orders exist that were not brought in, the proposal is too high.")
     if amount > 2 * policy["economic_order_quantity_units"]:
         notes.append("The proposed quantity is more than twice the cheapest one, because of the smallest order, the pack or a large shortage.")
     return Result("Replenishment", {"Decision": "Order now" if amount else "No order needed now", "Proposed quantity": amount, "Free to use": usable, "On order": coming, "Stock position": position, "Reorder point": point,
                   "Safety stock": policy["safety_stock_units"], "Cheapest order quantity": policy["economic_order_quantity_units"], "Unit": unit, "Lead time (day)": item["lead_time"]},
-                  "Order when free stock + open orders ≤ reorder point. " + policy["formula"], "The proposal is not an order. " + policy["warning"] + " Check shelf life, budget and open orders.", pd.DataFrame(), notes)
+                  "Order when free stock + open orders ≤ reorder point: the cheapest quantity, as often as needed to end above the reorder point, then the smallest order and full packs. " + policy["formula"], "The proposal is not an order. " + policy["warning"] + " Check shelf life, budget and open orders.", pd.DataFrame(), notes)
 
 
 def control_chart(results: Sequence[Record], sku: str, characteristic: str) -> Result:
@@ -178,28 +195,35 @@ def control_chart(results: Sequence[Record], sku: str, characteristic: str) -> R
     outside = set(chart["individuals_signal_observations"])
     table = pd.DataFrame([{"Order": at, "Inspection": row["inspection_id"], "Time (UTC)": row["inspected_at"], f"Value ({units[0]})": row["measured_value"], "Outside the limits": "Yes" if at in outside else ""} for at, row in enumerate(own, 1)])
     notes = []
+    jumps = chart["moving_range_signal_end_observations"]
+    if jumps:
+        notes.append(f"Large jumps from one measurement to the next at: {', '.join(map(str, jumps[:20]))}. The spread changed there, even where the values are inside the limits.")
     if len({row["inspected_at"] for row in own}) < len(own):
         notes.append("Several measurements have the same time. Their order, and so the limits, is not certain.")
     if len({row.get("machine", "") for row in own}) > 1:
         notes.append("The measurements come from several machines. One chart for all can hide a difference between them.")
     if len(own) < 20:
         notes.append(f"Limits from only {len(own)} measurements are rough. About 20 to 25 are usual.")
-    return Result("Control chart", {"Measurements": len(own), "Outside the limits": len(outside), f"Mean ({units[0]})": chart["mean"], f"Lower control limit ({units[0]})": chart["individuals_lcl"], f"Upper control limit ({units[0]})": chart["individuals_ucl"]},
+    return Result("Control chart", {"Measurements": len(own), "Outside the limits": len(outside), "Large jumps between two": len(jumps), f"Mean ({units[0]})": chart["mean"], f"Lower control limit ({units[0]})": chart["individuals_lcl"], f"Upper control limit ({units[0]})": chart["individuals_ucl"]},
                   chart["formula"], "Control limits say what the process does, not what the customer accepts. " + chart["warning"], table, notes)
 
 
-def repair_figures(jobs: Sequence[Record], machine: str, operating_hours: float) -> Result:
-    """MTBF and MTTR of one machine from its corrective jobs."""
+def repair_figures(jobs: Sequence[Record], machine: str, first: date, last: date, operating_hours: float) -> Result:
+    """MTBF and MTTR of one machine from its corrective jobs that began from ``first`` to the end of ``last``, UTC."""
     own = [row for row in jobs if row["machine"] == machine and row["kind"] == "corrective"]
+    _refuse(sum("started_at" not in row for row in own), "corrective jobs have no start time, so nobody knows whether they belong to the period.")
+    own = [row for row in own if first <= _time(row["started_at"]).date() <= last]
+    if not 0 < operating_hours <= ((last - first).days + 1) * 24:
+        raise ValueError("The operating hours must be above zero and fit into the period.")
     if not own:
-        raise ValueError("There is no corrective job of this machine. Without a failure there is no mean time between failures.")
+        raise ValueError("There is no corrective job of this machine in the period. Without a failure there is no mean time between failures.")
     _refuse(sum("repair_time" not in row for row in own), "corrective jobs have no repair time.")
     found = analyze_mtbf_mttr(operating_hours, [row["repair_time"] for row in own])
     codes = Counter(row.get("failure_code", "No code recorded") for row in own)
     table = pd.DataFrame([{"Failure code": code, "Failures": count, "Repair time (h)": math.fsum(row["repair_time"] for row in own if row.get("failure_code", "No code recorded") == code)} for code, count in sorted(codes.items(), key=lambda item: (-item[1], item[0]))])
     notes = ["Fewer than 5 failures: the mean time between failures is very uncertain."] if len(own) < 5 else []
     return Result("Repair figures", {"Failures": len(own), "MTBF (h)": found["mtbf_hours"], "MTTR (h)": found["mttr_hours"], "Availability estimate (%)": found["steady_state_availability_estimate_pct"]},
-                  found["formula"], "Enter the operating hours of the same period as the jobs. " + found["warning"], table, notes)
+                  found["formula"], "A job belongs to the period in which it begins. " + found["warning"], table, notes)
 
 
 def work_centre_load(steps: Sequence[Record], demand: Sequence[Record], first: date, last: date, available: Mapping[str, float]) -> Result:
@@ -224,14 +248,17 @@ def work_centre_load(steps: Sequence[Record], demand: Sequence[Record], first: d
         if len(units) > 1:
             raise ValueError(f"Routing and demand of {sku} use several units: {', '.join(sorted(units))}.")
         try:
-            own.sort(key=lambda row: float(row["step"]), reverse=True)
+            order = [float(row["step"]) for row in own]
         except ValueError:
-            raise ValueError(f"The steps of {sku} need numbers, so that their order is clear.") from None
+            order = [math.nan]
+        if not all(map(math.isfinite, order)) or len(set(order)) < len(order):
+            raise ValueError(f"The steps of {sku} need numbers, each used once, so that their order is clear.")
+        own.sort(key=lambda row: float(row["step"]), reverse=True)
         amount = good  # From the last step back to the first: what a step must start with to deliver enough good units.
         for row in own:
             share = row.get("yield_pct", 100.0)
-            if not 0 < share <= 100:
-                raise ValueError(f"The yield of {sku}, step {row['step']}, must be above 0 and at most 100 %.")
+            if not 1 < share <= 100:
+                raise ValueError(f"The yield of {sku}, step {row['step']}, is {share:g} %. It must be above 1 and at most 100. A share such as 0.95 must be brought in as 95.")
             amount = amount / (share / 100)
             running[row["work_centre"]] += amount * row["run_time"]
             if row.get("setup_time", 0) > 0:

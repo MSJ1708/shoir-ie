@@ -92,6 +92,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | d81c23aa | Record exchange: contracts, runs, quarantine, reconciliation (V11-85) |
 | c3bdff8a | Results from accepted records, readiness by segment, follow-up prompt V2 in the register (V11-86) |
 | e50f9749 | Capacity and bottleneck from routings and demand (V11-86) |
+| 642db86b | Record exchange: start of the next extract (V11-85) |
+| (next commit) | Fixes after two reviews: record exchange and results (V11-87); thread, model register, programs, statistics (V11-88) |
 
 ## Changes customers will see (owner to confirm before release)
 

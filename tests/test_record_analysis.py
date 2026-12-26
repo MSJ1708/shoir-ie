@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import io
+import math
 import statistics
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 import pytest
@@ -170,11 +171,11 @@ def test_a_control_chart_follows_the_time_and_not_the_order_of_the_file():
 
 
 def test_repair_figures_use_only_failures():
-    jobs = pd.DataFrame([{"job_id": n, "machine": "M1", "kind": kind, "repair_time": minutes, "failure_code": code} for n, kind, minutes, code in [(1, "corrective", 120, "F1"), (2, "corrective", 240, "F2"), (3, "preventive", 600, None)]])
-    result = analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M1", 300)
+    jobs = pd.DataFrame([{"job_id": n, "machine": "M1", "kind": kind, "repair_time": minutes, "failure_code": code, "started_at": "2026-04-03 08:00"} for n, kind, minutes, code in [(1, "corrective", 120, "F1"), (2, "corrective", 240, "F2"), (3, "preventive", 600, None)]])
+    result = analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M1", DAY, DAY + timedelta(days=30), 300)
     assert (result.figures["Failures"], result.figures["MTBF (h)"], result.figures["MTTR (h)"]) == (2, 150, 3)
     with pytest.raises(ValueError, match="no corrective job"):
-        analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M2", 300)
+        analysis.repair_figures(take("maintenance_order", jobs, {"repair_time": "min"}).rows, "M2", DAY, DAY + timedelta(days=30), 300)
 
 
 STEPS = pd.DataFrame([
@@ -198,7 +199,7 @@ def test_the_load_grows_backwards_through_the_yield():
 
 
 @pytest.mark.parametrize("change, why", [
-    ({"steps": STEPS.iloc[:2]}, "No routing for: B"), ({"free": {"Cut": 400}}, "available time of: Mill"), ({"steps": STEPS.assign(yield_pct=0)}, "above 0"), ({"steps": STEPS.assign(yield_pct=101)}, "at most 100"),
+    ({"steps": STEPS.iloc[:2]}, "No routing for: B"), ({"free": {"Cut": 400}}, "available time of: Mill"), ({"steps": STEPS.assign(yield_pct=0.95)}, "brought in as 95"), ({"steps": STEPS.assign(yield_pct=101)}, "at most 100"),
     ({"steps": STEPS.assign(step=["cut", "mill", "1"])}, "need numbers"), ({"steps": STEPS.drop(columns="lot_qty")}, "no lot size"), ({"need": NEED.assign(unit_of_measure="BOX")}, "several units"),
     ({"first": date(2027, 1, 1), "last": date(2027, 1, 2)}, "No demand"), ({"first": date(2026, 4, 6)}, "end after"),
 ])
@@ -211,6 +212,83 @@ def test_two_close_work_centres_and_missing_yields_are_named():
     notes = capacity(STEPS.drop(columns="yield_pct"), free={"Cut": 244 + 60, "Mill": 216}).notes
     assert any("3 steps have no yield" in note for note in notes)
     assert any("less than 5 points apart" in note for note in capacity(free={"Cut": 300, "Mill": 240}).notes)
+
+
+DAY = date(2026, 4, 1)
+
+
+def test_only_the_jobs_of_the_period_count():
+    jobs = pd.DataFrame([{"job_id": n, "machine": "M1", "kind": "corrective", "repair_time": 2, "started_at": day} for n, day in enumerate(["2026-03-31 23:59", "2026-04-01 00:00", "2026-04-02 23:59", "2026-04-03 00:00"])])
+    rows = take("maintenance_order", jobs, {"repair_time": "h"}).rows
+    assert analysis.repair_figures(rows, "M1", DAY, date(2026, 4, 2), 48).figures["MTBF (h)"] == 24
+    with pytest.raises(ValueError, match="fit into the period"):
+        analysis.repair_figures(rows, "M1", DAY, date(2026, 4, 2), 49)
+    del rows[0]["started_at"]
+    with pytest.raises(ValueError, match="1 corrective jobs have no start"):
+        analysis.repair_figures(rows, "M1", DAY, date(2026, 4, 2), 48)
+
+
+def test_a_missing_received_quantity_is_never_read_as_nothing_received():
+    full = take("purchase_order_line", LINES).rows
+    without = [{name: value for name, value in row.items() if name not in ("received_qty", "accepted_qty")} for row in full]
+    with pytest.raises(ValueError, match="receipt date but no received quantity"):
+        analysis.supplier_delivery(without, date(2026, 5, 1))
+    undated = [{name: value for name, value in row.items() if name != "received_date"} for row in without]
+    with pytest.raises(ValueError, match="No order line says how much"):
+        analysis.supplier_delivery(undated, date(2026, 5, 1))
+    item, own = take("item", ITEM, {"lead_time": "day"}).rows[0], take("stock_balance", stock(("X", "A", 0, "PC"))).rows
+    line = {"order_id": "1", "line": "1", "sku": "A", "supplier": "S", "ordered_qty": 250, "unit_of_measure": "PC"}
+    for lines, why in (([line], "old orders would count"), ([{**line, "received_date": "2026-04-01"}], "still to come")):
+        with pytest.raises(ValueError, match=why):
+            analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2)
+    found = analysis.replenishment(item, own, [line, {**line, "line": "2", "received_qty": 250}], 10, 5, 100, 50, 2)
+    assert found.figures["On order"] == 250 and any("1 order lines have no received quantity" in note for note in found.notes)
+
+
+def test_after_an_order_the_position_is_above_the_reorder_point():
+    # Reorder point 10 x 4 = 40 without spread; cheapest quantity sqrt(2 x 3650 x 100 / 50) = 120.8. Position 40 - 241.7 needs three of them, not two.
+    item = {"sku": "A", "unit_of_measure": "PC", "lead_time": 4.0}
+    lot = (2 * 3650 * 100 / 50) ** 0.5
+    for short_by, lots in ((0, 1), (lot - 1, 1), (lot, 2), (2 * lot, 3)):
+        found = analysis.replenishment(item, [{"sku": "A", "unit_of_measure": "PC", "usable_qty": 40 - short_by}], [], 10, 0, 100, 50, 2)
+        assert found.figures["Proposed quantity"] == math.ceil(lots * lot - 1e-9)
+
+
+def test_a_jump_inside_the_limits_is_named():
+    # Eleven values at 10 and 11 in turn, then a jump: the value stays inside the limits only if they are wide enough.
+    values = [10, 11] * 6 + [13.4]
+    found = analysis.control_chart(take("inspection_result", measurements(values)).rows, "A", "Width")
+    # Moving ranges: eleven of 1 and one of 2.4, mean 13.4 / 12 = 1.117; limit 3.267 x 1.117 = 3.65.
+    assert found.figures["Large jumps between two"] == 0
+    found = analysis.control_chart(take("inspection_result", measurements([10, 11] * 6 + [15])).rows, "A", "Width")
+    # Now one of 4: mean 15 / 12 = 1.25, limit 4.08. With 5: mean 16 / 12 = 1.333, limit 4.36, so the jump to 16 counts.
+    assert found.figures["Large jumps between two"] == 0
+    found = analysis.control_chart(take("inspection_result", measurements([10, 11] * 6 + [16])).rows, "A", "Width")
+    assert found.figures["Large jumps between two"] == 1 and any("at: 13" in note for note in found.notes)
+
+
+@pytest.mark.parametrize("steps", [["9", "nan", "1"], ["10", "010", "1"]])
+def test_steps_with_one_number_twice_or_no_number_are_refused(steps):
+    with pytest.raises(ValueError, match="each used once"):
+        capacity(STEPS.assign(step=steps))
+
+
+def test_stops_and_confirmations_that_do_not_add_up_are_told():
+    begin, end = pd.Timestamp("2026-04-01", tz="UTC"), pd.Timestamp("2026-04-02", tz="UTC")
+    made = {"machine": "M1", "sku": "A", "good_qty": 100, "scrap_qty": 0, "unit_of_measure": "PC", "started_at": "2026-04-01T08:00:00Z", "ended_at": "2026-04-01T16:00:00Z"}
+    stop = {"machine": "M1", "started_at": "2026-04-01T09:00:00Z", "ended_at": "2026-04-01T09:10:00Z", "planned": "no"}
+
+    def losses(confirmations, minutes):
+        return analysis.production_losses(confirmations, [{**stop, "downtime": minutes}], "M1", begin, end, 480, {"A": 1})
+
+    with pytest.raises(ValueError, match="last longer than"):
+        losses([made], 400)
+    with pytest.raises(ValueError, match="1 confirmations end after the period"):
+        losses([made, {**made, "ended_at": "2026-04-02T01:00:00Z"}], 10)
+    nameless = {name: value for name, value in made.items() if name != "machine"}
+    notes = " ".join(losses([made, nameless], 5).notes)
+    assert "1 confirmations of this system name no machine" in notes and "1 stops have less downtime" in notes
+    assert losses([made], 10).notes == []
 
 
 def test_records_that_are_gone_from_the_source_are_not_used():
@@ -254,7 +332,7 @@ def test_every_question_can_be_answered_on_the_screen():
     take("item", ITEM, {"lead_time": "day"})
     take("stock_balance", stock(("X", "A", 60, "PC")))
     take("inspection_result", measurements([10, 12, 11, 13, 12]))
-    take("maintenance_order", pd.DataFrame([{"job_id": 1, "machine": "M1", "kind": "corrective", "repair_time": 2}]), {"repair_time": "h"})
+    take("maintenance_order", pd.DataFrame([{"job_id": 1, "machine": "M1", "kind": "corrective", "repair_time": 2, "started_at": "2026-04-03 08:00"}, {"job_id": 2, "machine": "M1", "kind": "corrective", "repair_time": 2, "started_at": "2026-04-30 08:00"}]), {"repair_time": "h"})
 
     def answered(figure):
         assert not at_test.exception
@@ -287,4 +365,4 @@ def test_every_question_can_be_answered_on_the_screen():
     assert answered("Measurements") == "5"
     at_test.selectbox(key="exchange_question").select(REPAIR).run()
     field(at_test, "Operating hours").set_value(300.0).run()
-    assert answered("MTBF (h)") == "300"
+    assert answered("MTBF (h)") == "150"

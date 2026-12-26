@@ -379,3 +379,21 @@ def test_a_column_of_differences_holds_no_spread_of_its_own(seed):
         research.one_sample_t_test(column, 0.2)
     with pytest.raises(ValueError):
         engines.run_welch_t_test(column.tolist(), ((first + 0.3) - first).tolist())
+
+
+def test_a_calculated_column_from_excel_is_doubted_and_real_readings_are_not():
+    from shoir_numbers import rounding_note
+
+    excel = [0.100000000000023, 0.100000000000023, 0.0999999999999091, 0.100000000000023, 0.0999999999999091, 0.100000000000136]
+    assert "rounding error" in rounding_note([excel]) and "rounding error" in rounding_note([[1, 2, 3], excel])
+    assert rounding_note([[0.1, 0.11, 0.12]]) == rounding_note([[5.0, 5.0]]) == rounding_note([[1000000000.0011, 1000000000.0012, 1000000000.05]]) == rounding_note([[]]) == ""
+    assert rounding_note([[1e-9, 2e-9]], [1000.0, 1000.0]) and not rounding_note([[1e-9, 2e-9]])
+
+
+def test_the_statistics_screen_doubts_a_calculated_column(signed_in):
+    at = signed_in("app.py", _shoir_requested_module="Statistical Hypothesis Testing", shoir_shell_section="RESEARCH")
+    rows = "a,0.100000000000023\na,0.0999999999999091\na,0.100000000000136\nb,0.2\nb,0.200000000000045\nb,0.199999999999818\n"
+    at.file_uploader(key="stats_upload").upload("runs.csv", ("Team,Score\n" + rows).encode(), "text/csv").run()
+    at.selectbox(key="stats_test_type").set_value("One-Way ANOVA").run()
+    at.button(key="stats_run").click().run()
+    assert not at.exception and "differ only in their last digits" in words(at), words(at)

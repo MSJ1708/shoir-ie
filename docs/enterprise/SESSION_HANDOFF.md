@@ -33,7 +33,9 @@
   Thirty-eighth round: f0123a82 CHANGES REQUIRED (a sheet with an ID and a tag was left out); aced810d APPROVED WITH NOTES (the weighting of the warehouse plan was not really tested). Both changed after it.
   Thirty-ninth round: d4ed8865 APPROVED; 2fd3e214 (safety methods) APPROVED WITH NOTES (blank values and disruptions were not tested; added in 574c6299).
   Fortieth round: d89517bc APPROVED WITH NOTES; 04734e43 (V11-78) CHANGES REQUIRED: the statistics screen still rejected H0 from rounding error. Fixed in 574c6299 (V11-81).
-  Forty-first round, not finished when this was written: 616da174, d4ef5820 (Digital Thread, V11-80) and 574c6299. The model registry (V11-82) has not been reviewed.
+  Forty-first round: 574c6299 and 616da174 APPROVED WITH NOTES; d4ef5820 CHANGES REQUIRED (fixed in 501a856c).
+  Forty-second round: 8cbd864e APPROVED WITH NOTES; 501a856c and 14b10999 CHANGES REQUIRED (fixed, V11-88).
+  Review of the record exchange: d81c23aa and c3bdff8a CHANGES REQUIRED (fixed, V11-87); e50f9749 APPROVED WITH NOTES.
   A commit without a verdict here needs a review before it is accepted
 - **How machines are told apart now:** `shoir_series_identity.py` (`identify`, `unsure_readings`, `choose_split`). Read its first lines
   before you change a tool that judges readings. The Excel screen in use is `render_excel_intelligence_safe` in
@@ -46,6 +48,10 @@
   `f352674c99757fd061703e25e31436d2ed3a24fc182ad8fd794338f66722eb37`; `SHOIR-IE_V11.4_Detailed_Requirements_Annex_1.md`, 409,021
   bytes, sha256 `7447ccc77fa78b4b7c9955ac497e17f0ced3662ec18cfbbfc794bac8b5660536`. The Master Prompt controls; the Annex is a
   library. Requirement ids: V11M = Master Prompt, V11A to V11F = Annex parts A to F.
+- **Follow-up prompt V2 (attached on 2026-12-26, extends V11.4, not in this public repository):**
+  `SHOIR-IE_V11.4_Follow-Up_Implementation_Master_Prompt_v2_Enterprise_Integration.md`, 115,397 bytes, sha256
+  `b2f4273e82eb6e7c6ac5ab87df1e7c3fdad5ac7ffa54736402a042226011eaa8`. Its requirements are the rows FU- of the traceability register.
+  Verdicts for each segment, workflows, limits and the place of each report it asks for: READINESS_BY_SEGMENT.md.
 - **Reconciliation:** the register had no row for Annex parts A, D, E and F, so the earlier totals (112, 76, 8) were not proof of
   coverage. It now has one row for each section (282 rows), with place, tests, limits and review state. A row that repeats another names it in `also_in`.
 - **AutoMode:** see the update at the top of MODEL_ROUTING_AND_AUTOMODE_EVIDENCE.md. Do not call routing verified.

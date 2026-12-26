@@ -65,6 +65,53 @@ def test_a_registered_version_is_never_overwritten():
     assert len(registry.models()) == 1
 
 
+def test_two_browsers_cannot_register_the_same_version(monkeypatch):
+    first = registry.register_version("Plan", "1.0", "Forecast", "alice", **WHAT)
+    registry.change_state(first, registry.VALIDATED, "alice", CHECK)
+    with monkeypatch.context() as early:
+        early.setattr(registry, "models", lambda *a, **k: [])  # The other browser looked before the first one stored.
+        with pytest.raises(ValueError, match="already registered"):
+            registry.register_version("plan", "v1.00", "Forecast", "alice", **{**WHAT, "method": "Another"})
+    row = registry.models()[0]
+    assert (row["status"], row["details"]["method"]) == (registry.VALIDATED, "Linear program") and len(registry.history(first)) == 2
+
+
+@pytest.mark.parametrize("one, two, same", [("1.0", "1.00", True), ("v1.0", "1", True), ("1.0.0", "V 1", True), ("1.1", "1.10", False), ("1.0", "10", False), ("2024a", "2024b", False), ("0", "0.0", True)])
+def test_the_same_version_written_differently(one, two, same):
+    assert (registry._version_key(one) == registry._version_key(two)) is same
+
+
+def test_a_version_without_use_and_method_cannot_be_validated():
+    platform.save_model_snapshot("Old", "MILP", {}, "hash", "alice", {})
+    old = registry.models()[0]["model_id"]
+    with pytest.raises(ValueError, match="no recorded use"):
+        registry.change_state(old, registry.VALIDATED, "alice", CHECK)
+    registry.change_state(old, registry.RETIRED, "alice", "Replaced by the new plan.")
+
+
+def test_dots_are_no_evidence():
+    model_id = registry.register_version("Plan", "1.0", "Forecast", "alice", **WHAT)
+    with pytest.raises(ValueError, match="which check"):
+        registry.change_state(model_id, registry.VALIDATED, "alice", "." * 40)
+
+
+def test_limits_with_a_repeated_heading_and_rounding():
+    table = pd.DataFrame([[1, 5, 0.3], [2, 9, 0.1]], columns=["Load", "Load", "Share"])
+    limits = registry.value_limits(table)
+    assert limits == {"Load": [1.0, 2.0], "Load (2)": [5.0, 9.0], "Share": [0.1, 0.3]}
+    now = pd.DataFrame([[1, 10, 0.1 + 0.2], [3, 11, 0.31]], columns=["Load", "Load", "Share"])
+    assert registry.outside_limits(now, limits)["Outside"].tolist() == [1, 2, 1]
+    wide = pd.DataFrame([range(250)])
+    assert len(registry.value_limits(wide)) == registry.COLUMNS_TAKEN == 200
+
+
+def test_the_export_holds_what_was_recorded():
+    registry.register_version("Plan", "1.0", "Forecast", "alice", **WHAT, limits_text="Not for night shifts", parameters={"a": 1}, state={SHARED_TABLE_KEYS[0]: pd.DataFrame({"Load": [2.0, 9.0]})})
+    row = registry.details_table(registry.models()).iloc[0]
+    assert (row["Intended use"], row["Method"], row["Known limits"], row["Parameters"], len(row["SHA-256 of the data"])) == ("Weekly plan", "Linear program", "Not for night shifts", '{"a": 1}', 64)
+    assert registry.limits_table(registry.models()).to_numpy().tolist() == [["Plan", "1.0", "Load", 2.0, 9.0]]
+
+
 def test_no_step_can_be_skipped_and_one_version_is_in_use():
     first = put_in_use("1.0")
     second = registry.register_version("Plan", "2.0", "Forecast", "alice", **WHAT, change_note="New costs")

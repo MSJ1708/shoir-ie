@@ -6,7 +6,10 @@ when the version was registered. Values outside them are counted; whether that m
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import re
+import sqlite3
 from datetime import date
 from typing import Any, Mapping
 
@@ -14,7 +17,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from industrial_platform import _now, save_model_snapshot
+from industrial_platform import _now
 from shoir_lineage import NOT_RECORDED, SHARED_TABLE_KEYS, data_context
 from shoir_records import connect_records
 
@@ -25,30 +28,44 @@ RISKS = ("Low: a wrong result costs time", "Medium: a wrong result costs money o
 KINDS = ("Optimisation", "Forecast", "Simulation", "Statistical model", "Engineering formula", "Machine learning", "Other")
 
 
+COLUMNS_TAKEN = 200
+
+
+def _columns(table: Any) -> dict[str, pd.Series]:
+    """Each column under its heading. A heading that appears again gets a number."""
+    found: dict[str, pd.Series] = {}
+    for position, column in enumerate(table.columns if isinstance(table, pd.DataFrame) else []):
+        name, number = str(column), 2
+        while name in found:
+            name, number = f"{column} ({number})", number + 1
+        found[name] = table.iloc[:, position]
+    return found
+
+
 def value_limits(table: Any) -> dict[str, list[float]]:
-    """The smallest and largest number of each numeric column."""
+    """The smallest and largest number of each numeric column, at most ``COLUMNS_TAKEN``."""
     limits = {}
-    if isinstance(table, pd.DataFrame):
-        for column in table.columns[:200]:
-            if pd.api.types.is_numeric_dtype(table[column]) and not pd.api.types.is_bool_dtype(table[column]):
-                values = table[column].to_numpy(dtype=float, na_value=np.nan)
-                values = values[np.isfinite(values)]
-                if len(values):
-                    limits[str(column)] = [float(values.min()), float(values.max())]
+    for name, column in _columns(table).items():
+        if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column) and len(limits) < COLUMNS_TAKEN:
+            values = column.to_numpy(dtype=float, na_value=np.nan)
+            values = values[np.isfinite(values)]
+            if len(values):
+                limits[name] = [float(values.min()), float(values.max())]
     return limits
 
 
 def outside_limits(table: Any, limits: Mapping[str, list[float]]) -> pd.DataFrame:
     """Compare a table with the limits of a version: how many values lie outside, and which columns are missing."""
     rows = []
-    names = {str(column): column for column in table.columns} if isinstance(table, pd.DataFrame) else {}
+    columns = _columns(table)
     for column, (low, high) in limits.items():
-        if column not in names:
+        if column not in columns:
             rows.append({"Column": column, "Lowest at registration": low, "Highest at registration": high, "Values now": 0, "Outside": None, "Result": "Column is missing"})
             continue
-        values = pd.to_numeric(table[names[column]], errors="coerce").to_numpy(dtype=float)
+        values = pd.to_numeric(columns[column], errors="coerce").to_numpy(dtype=float)
         values = values[np.isfinite(values)]
-        outside = int(((values < low) | (values > high)).sum())
+        rounding = 1e-12 * max(abs(low), abs(high))  # 0.1 + 0.2 is not above 0.3.
+        outside = int(((values < low - rounding) | (values > high + rounding)).sum())
         rows.append({"Column": column, "Lowest at registration": low, "Highest at registration": high, "Values now": len(values), "Outside": outside if len(values) else None,
                      "Result": "No numbers" if not len(values) else f"{outside} outside" if outside else "All inside"})
     return pd.DataFrame(rows, columns=["Column", "Lowest at registration", "Highest at registration", "Values now", "Outside", "Result"])
@@ -79,6 +96,17 @@ def _event(conn: Any, model_id: str, actor: str, before: str, after: str, reason
     conn.execute("INSERT INTO platform_model_events(model_id,actor,from_state,to_state,reason,created_at) VALUES(?,?,?,?,?,?)", (model_id, actor, before, after, reason[:2000], _now()))
 
 
+def _version_key(version: Any) -> str:
+    """The same for 1.0, 1.00 and v1.0."""
+    parts = re.sub(r"^v\.?\s*(?=\d)", "", str(version).strip().casefold()).split(".")
+    if not all(part.isdigit() for part in parts):
+        return ".".join(parts)
+    numbers = [int(part) for part in parts]
+    while len(numbers) > 1 and not numbers[-1]:
+        numbers.pop()
+    return ".".join(map(str, numbers))
+
+
 def register_version(
     name: str, version: str, kind: str, username: str, *, intended_use: str, method: str, risk: str, limits_text: str = "",
     parameters: Mapping[str, Any] | None = None, runtime: str = "", change_note: str = "", review_date: str = "", state: Mapping[str, Any] | None = None, db_path: str = DB,
@@ -94,8 +122,9 @@ def register_version(
     if review_date:
         date.fromisoformat(review_date)
     earlier = [row for row in models(db_path) if str(row["name"]).casefold() == name.casefold()]
-    if any(str(row["version"]) == version for row in earlier):
-        raise ValueError(f"Version {version} of {name} is already registered. A registered version is not changed: enter a new version number.")
+    taken = f"Version {version} of {name} is already registered. A registered version is not changed: enter a new version number."
+    if any(_version_key(row["version"]) == _version_key(version) for row in earlier):
+        raise ValueError(taken)
     if earlier and not str(change_note).strip():
         raise ValueError("Say what changed since the earlier version.")
     context = data_context(dict(state or {}))
@@ -105,12 +134,16 @@ def register_version(
         "intended_use": str(intended_use).strip()[:2000], "method": str(method).strip()[:2000], "risk": risk, "known_limits": str(limits_text).strip()[:2000],
         "change_note": str(change_note).strip()[:2000], "review_date": review_date, "value_limits": value_limits(table) if has_data else {}, "data": context,
     }
-    model_id = save_model_snapshot(
-        name, kind, dict(parameters or {}), context["table_sha256"] if has_data else "", username, {}, status=DRAFT, db_path=db_path,
-        solver_version=str(runtime).strip()[:200], version=version,
-    )
+    # The ID says which model and version it is, so two browsers that register the same one meet in the same row, and the second is refused.
+    model_id = "MOD-" + hashlib.sha256(f"{name.casefold()}|{_version_key(version)}".encode()).hexdigest()[:12].upper()
     with connect_records(db_path) as conn:
-        conn.execute("UPDATE platform_models SET details_json=? WHERE model_id=?", (json.dumps(details, default=str), model_id))
+        try:
+            conn.execute(
+                "INSERT INTO platform_models(model_id,name,version,model_type,parameters_json,data_hash,assumptions_json,created_by,created_at,status,solver_version,result_hash,dataset_id,run_id,details_json) "
+                "VALUES(?,?,?,?,?,?,'{}',?,?,?,?,'','','',?)",
+                (model_id, name, version, kind, json.dumps(dict(parameters or {}), default=str), context["table_sha256"] if has_data else "", username, _now(), DRAFT, str(runtime).strip()[:200], json.dumps(details, default=str)))
+        except sqlite3.IntegrityError:
+            raise ValueError(taken) from None
         _event(conn, model_id, username, "", DRAFT, str(change_note).strip() or "First version")
         conn.commit()
     return model_id
@@ -125,7 +158,9 @@ def change_state(model_id: str, to_state: str, username: str, reason: str, *, db
     before = str(row["status"] or DRAFT)
     if to_state not in NEXT_STATES.get(before, ()):
         raise ValueError(f"A version that is '{before}' cannot become '{to_state}'.")
-    if len(reason) < 10:
+    if to_state in (VALIDATED, IN_USE) and not all(row["details"].get(key) for key in ("intended_use", "method", "risk")):
+        raise ValueError("This version has no recorded use, method and risk. Register it as a new version first.")
+    if len(re.findall(r"\w", reason)) < 10:
         raise ValueError("Say which check was made, on which data and with which result." if to_state == VALIDATED else "Give a reason of at least ten characters.")
     with connect_records(db_path) as conn:
         done = conn.execute("UPDATE platform_models SET status=? WHERE model_id=? AND COALESCE(status,?)=?", (to_state, model_id, DRAFT, before)).rowcount
@@ -157,6 +192,20 @@ def overview(rows: list[dict[str, Any]], today: date) -> pd.DataFrame:
     } for row in rows], columns=["Model", "Version", "State", "Review", "Kind", "Wrong result can cause", "Registered by", "Registered at", "Data", "SHOIR-IE release", "ID"])
 
 
+def details_table(rows: list[dict[str, Any]]) -> pd.DataFrame:
+    """What was recorded with each version, for the export."""
+    return pd.DataFrame([{
+        "Model": row["name"], "Version": row["version"], "Intended use": row["details"].get("intended_use", NOT_RECORDED), "Method": row["details"].get("method", NOT_RECORDED),
+        "Known limits": row["details"].get("known_limits", NOT_RECORDED), "Changed since the earlier version": row["details"].get("change_note", ""), "Review date": row["details"].get("review_date", ""),
+        "Parameters": row["parameters_json"] or "{}", "Solver or library": row["solver_version"] or "", "SHA-256 of the data": row["data_hash"] or "", "ID": row["model_id"],
+    } for row in rows])
+
+
+def limits_table(rows: list[dict[str, Any]]) -> pd.DataFrame:
+    return pd.DataFrame([(row["name"], row["version"], column, low, high) for row in rows for column, (low, high) in (row["details"].get("value_limits") or {}).items()],
+                        columns=["Model", "Version", "Column", "Lowest at registration", "Highest at registration"])
+
+
 def _say(kind: str, text: str) -> None:
     st.session_state["_model_registry_notice"] = (kind, text)
 
@@ -181,12 +230,12 @@ def render(username: str, export: Any = None) -> None:
         risk = st.selectbox("What can a wrong result cause?", RISKS, key="model_reg_risk")
         first, second = st.columns(2)
         runtime = first.text_input("Solver or library with version (optional)", key="model_reg_runtime")
-        review = second.date_input("Next review", value=None, key="model_reg_review")
+        review = second.date_input("Next review", value=None, min_value=today, key="model_reg_review")
         parameters = st.text_area("Parameters as JSON (optional)", key="model_reg_parameters", placeholder='{"service_level": 0.95}')
         change = st.text_area("What changed since the earlier version", key="model_reg_change")
         about = data_context(st.session_state)
         if about["table_rows"]:
-            st.info(f"The active dataset is recorded with the version: {about['data_source']}, {about['table_rows']:,} rows. The lowest and highest value of each number column become its data limits.")
+            st.info(f"The active dataset is recorded with the version: {about['data_source']}, {about['table_rows']:,} rows. The lowest and highest value of each number column become its data limits" + (f" (the first {COLUMNS_TAKEN} number columns)" if len(value_limits(st.session_state.get(SHARED_TABLE_KEYS[0]))) == COLUMNS_TAKEN else "") + ".")
         else:
             st.info("No dataset is active. The version is recorded without data and without data limits.")
         if st.button("Register this version", type="primary", key="model_reg_save"):
@@ -235,6 +284,8 @@ def render(username: str, export: Any = None) -> None:
             reason = st.text_area("Evidence: which check, on which data, with which result" if step == VALIDATED else "Reason", key=f"model_reg_reason_{chosen}_{row['status']}")
             if step == IN_USE and row["created_by"] == username:
                 st.warning("You registered this version yourself. For a model whose error can cost money or hurt people, a second person should check it first.")
+            if step == IN_USE and review_state(row, today) == "Review overdue":
+                st.warning("The review of this version is overdue. Review the model before you put it into use.")
             if st.button("Change the state", key="model_reg_change_state"):
                 try:
                     change_state(chosen, step, username, reason)
@@ -246,4 +297,4 @@ def render(username: str, export: Any = None) -> None:
         st.markdown("**History**")
         st.dataframe(history(chosen), use_container_width=True, hide_index=True)
         if export is not None:
-            export([("Models", table), ("History", pd.concat([history(one["model_id"]).assign(Model=one["name"], Version=one["version"]) for one in rows], ignore_index=True))])
+            export([("Models", table), ("Details", details_table(rows)), ("Data limits", limits_table(rows)), ("History", pd.concat([history(one["model_id"]).assign(Model=one["name"], Version=one["version"]) for one in rows], ignore_index=True))])

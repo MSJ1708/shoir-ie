@@ -490,6 +490,7 @@ def _clean_variable_specs(specs: pd.DataFrame) -> pd.DataFrame:
     if not required <= set(specs.columns):
         raise ValueError("Variable table requires Variable, Objective Coef, Lower, Upper, Integer and Binary.")
     d = specs.copy()
+    d = d[d["Variable"].notna()]
     d["Variable"] = d["Variable"].astype(str).str.strip()
     d = d[d["Variable"] != ""].reset_index(drop=True)
     if d["Variable"].duplicated().any():
@@ -514,6 +515,13 @@ def _constraint_system(constraints: pd.DataFrame, variables: Sequence[str]) -> l
     constraints = constraints.set_axis([str(column).strip() for column in constraints.columns], axis=1)  # A name such as 1 is a number in the table.
     if not set(variables) & set(constraints.columns):
         raise ValueError("No column of the constraint table has the name of a variable. Add one column for each variable with its coefficients.")
+    twice = [column for column in dict.fromkeys(constraints.columns) if list(constraints.columns).count(column) > 1]
+    if twice:
+        raise ValueError(f"The constraint table has two columns named {twice[0]}.")
+    # A misspelt name would leave a variable without its rule, and the answer would still be called optimal.
+    unknown = [column for column in constraints.columns if column not in {*needed, *variables} and (pd.to_numeric(constraints[column], errors="coerce").fillna(0) != 0).any()]
+    if unknown:
+        raise ValueError(f"The constraint table has numbers under {', '.join(unknown[:5])}, which is not a variable. Correct the name or remove the column.")
     rows = []
     for _, r in constraints.iterrows():
         coeffs = {}
@@ -550,6 +558,7 @@ def solve_lp_or_milp(
     if method == "LP" and (d["Integer"].astype(bool) | d["Binary"].astype(bool)).any():
         raise ValueError("LP cannot use integer/binary variable flags. Choose MILP.")
     cons = _constraint_system(constraints, names)
+    free = ", ".join(name for name in names if not any(coeffs[name] for *_, coeffs in cons))
 
     if method == "MILP":
         prob = pulp.LpProblem("ShoirIE_MILP", pulp.LpMinimize if sense == "min" else pulp.LpMaximize)
@@ -578,7 +587,7 @@ def solve_lp_or_milp(
             raise ValueError(f"No proven optimal answer. MILP solver status: {status}")
         solution = pd.DataFrame({"Variable": names, "Value": [float(pulp.value(vars_[v])) for v in names]})
         objective_value = float(pulp.value(prob.objective))
-        return solution, {"Method": "MILP", "Status": status, "Objective": objective_value, "Variables": len(names), "Constraints": len(cons)}
+        return solution, {"Method": "MILP", "Status": status, "Objective": objective_value, "Variables": len(names), "Constraints": len(cons), "Variables In No Constraint": free}
 
     c = d["Objective Coef"].to_numpy(dtype=float)
     if sense == "max":
@@ -600,7 +609,7 @@ def solve_lp_or_milp(
         raise ValueError(f"LP solver failed: {res.message}")
     obj = float(np.dot(d["Objective Coef"], res.x))
     return pd.DataFrame({"Variable": names, "Value": res.x}), {
-        "Method": "LP", "Status": "Optimal", "Objective": obj, "Variables": len(names), "Constraints": len(cons)
+        "Method": "LP", "Status": "Optimal", "Objective": obj, "Variables": len(names), "Constraints": len(cons), "Variables In No Constraint": free
     }
 
 
@@ -1089,6 +1098,8 @@ def render_optimization_studio(tier: str, username: str) -> None:
                 st.session_state["optimization_solution_df"] = sol
                 st.session_state["optimization_solution_summary"] = summary
                 st.success(f"{summary['Method']} solved successfully.")
+                if summary["Variables In No Constraint"]:
+                    st.warning(f"No constraint limits: {summary['Variables In No Constraint']}. Only the bounds hold for it. Check that this is what you mean.")
             except Exception as exc:
                 st.session_state.pop("optimization_solution_df", None)
                 st.error(f"Optimization failed: {exc}")
