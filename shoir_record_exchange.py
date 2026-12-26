@@ -643,6 +643,13 @@ def records(workspace: str, contract: str, source: str, *, db_path: str = DB) ->
     return table
 
 
+def stored_values(workspace: str, contract: str, source: str, *, db_path: str = DB) -> list[tuple[dict[str, Any], str, str]]:
+    """(values, run since which the record is missing or "", last run) of each record."""
+    with connect_records(db_path) as conn:
+        rows = conn.execute("SELECT values_json, missing_since_run, last_run_id FROM exchange_records WHERE workspace=? AND contract=? AND source=? ORDER BY record_key", (workspace, contract, source)).fetchall()
+    return [(json.loads(values), missing or "", run) for values, missing, run in rows]
+
+
 def two_systems(workspace: str, contract: str, *, db_path: str = DB) -> pd.DataFrame:
     """Records that two or more systems hold under the same key with different values. Neither overwrites the other."""
     rows = _frame("SELECT source, record_key, values_json FROM exchange_records WHERE workspace=? AND contract=? ORDER BY record_key, source", (workspace, contract), db_path)

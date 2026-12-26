@@ -1,0 +1,220 @@
+"""From accepted records to a result: production losses, supplier delivery, replenishment, control chart, repair figures.
+
+The records come from ``shoir_record_exchange``; the formulas are the shared ones in ``shoir_target_engines``. What a record
+does not hold (planned time, ideal cycle, demand, operating hours) is asked for, never assumed. Rows that cannot be used are
+counted. Every result names its records, its rule and what a person must check before acting.
+"""
+from __future__ import annotations
+
+import math
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Mapping, Sequence
+
+import pandas as pd
+
+import shoir_record_exchange as exchange
+from shoir_target_engines import analyze_mtbf_mttr, analyze_spc_individuals, calculate_oee, plan_inventory_policy
+
+Record = Mapping[str, Any]
+
+
+@dataclass
+class Result:
+    title: str
+    figures: dict[str, Any]
+    rule: str
+    check: str
+    table: pd.DataFrame = field(default_factory=pd.DataFrame)
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Records:
+    """The current records of one kind from one system. Those that the last whole extract no longer had are left out."""
+
+    rows: list[dict[str, Any]]
+    gone: int
+    origin: dict[str, Any]
+
+
+def current(workspace: str, contract: str, source: str, *, db_path: str = exchange.DB) -> Records:
+    found = exchange.stored_values(workspace, contract, source, db_path=db_path)
+    rows = [values for values, missing, _run in found if not missing]
+    return Records(rows, len(found) - len(rows), {"kind": contract, "contract": exchange.CONTRACTS[contract].version, "system": source, "records": len(rows), "last_runs": sorted({run for _values, _missing, run in found})})
+
+
+def _time(text: str) -> pd.Timestamp:
+    return pd.Timestamp(text)
+
+
+def _refuse(count: int, what: str) -> None:
+    if count:
+        raise ValueError(f"{count:,} {what}")
+
+
+def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], machine: str, start: pd.Timestamp, end: pd.Timestamp, planned_minutes: float, cycles: Mapping[str, float]) -> Result:
+    """OEE of one machine in one period. ``cycles`` holds the ideal minutes for one unit of each product."""
+    if not start < end:
+        raise ValueError("The period must end after it starts.")
+    if not 0 < planned_minutes <= (end - start).total_seconds() / 60 + 1e-9:
+        raise ValueError("The planned production time must be above zero and fit into the period.")
+    own = [row for row in confirmations if row.get("machine") == machine]
+    _refuse(sum("ended_at" not in row for row in own), "confirmations of this machine have no end time, so nobody knows whether they belong to the period.")
+    made = [row for row in own if start < _time(row["ended_at"]) <= end]
+    _refuse(sum("started_at" in row and _time(row["started_at"]) < start for row in made), "confirmations began before the period. Choose a period that holds them whole.")
+    if not made:
+        raise ValueError("No confirmation of this machine ends in the period.")
+    if len({row["unit_of_measure"] for row in made}) > 1:
+        raise ValueError("The confirmations use several units of measure. Units, boxes and kilograms cannot be added.")
+    unknown = sorted({row["sku"] for row in made} - {sku for sku, value in cycles.items() if value and math.isfinite(value) and value > 0})
+    if unknown:
+        raise ValueError(f"Enter the ideal cycle time of: {', '.join(unknown[:10])}.")
+    halted = [row for row in stops if row["machine"] == machine]
+    _refuse(sum("started_at" not in row for row in halted), "stops of this machine have no start time, so nobody knows whether they belong to the period.")
+    spans = sorted((_time(row["started_at"]), _time(row["ended_at"]) if "ended_at" in row else _time(row["started_at"]) + pd.Timedelta(minutes=row["downtime"]), index) for index, row in enumerate(halted))
+    inside = [(first, last, halted[index]) for first, last, index in spans if first < end and last > start]
+    _refuse(sum(first < start or last > end for first, last, _row in inside), "stops cross the edge of the period. Choose a period that holds them whole.")
+    _refuse(sum(later[0] < earlier[1] for earlier, later in zip(inside, inside[1:])), "stops overlap another one, so their time would be counted twice.")
+    unplanned = [row for _first, _last, row in inside if row.get("planned") != "yes"]
+    good = math.fsum(row["good_qty"] for row in made)
+    total = good + math.fsum(row.get("scrap_qty", 0.0) for row in made)
+    if total <= 0:
+        raise ValueError("The confirmations hold no units.")
+    ideal = math.fsum((row["good_qty"] + row.get("scrap_qty", 0.0)) * cycles[row["sku"]] for row in made)
+    down = math.fsum(row["downtime"] for row in unplanned)
+    oee = calculate_oee(planned_minutes, down, ideal / total, total, good)
+    reasons: Counter[str] = Counter()
+    for row in unplanned:
+        reasons[row.get("reason", "No reason recorded")] += row["downtime"]
+    table = pd.DataFrame([{"Reason": reason, "Downtime (min)": minutes, "Share of downtime (%)": minutes / down * 100} for reason, minutes in sorted(reasons.items(), key=lambda item: (-item[1], item[0])) if down])
+    notes = []
+    if left := len(inside) - len(unplanned):
+        notes.append(f"{left:,} planned stops are not counted as downtime. The planned production time must already leave them out.")
+    if unsaid := sum("planned" not in row for row in unplanned):
+        notes.append(f"{unsaid:,} stops do not say whether they were planned. They count as unplanned.")
+    if blank := sum("scrap_qty" not in row for row in made):
+        notes.append(f"{blank:,} confirmations hold no scrap quantity. It counts as zero, so quality can be too high.")
+    if oee["performance_pct"] > 100:
+        notes.append("Performance is above 100 %. The ideal cycle time is too long, or stops or units were recorded wrongly. The value is not cut.")
+    return Result("Production losses and OEE", {"OEE (%)": oee["oee_pct"], "Availability (%)": oee["availability_pct"], "Performance (%)": oee["performance_pct"], "Quality (%)": oee["quality_pct"],
+                  "Planned time (min)": planned_minutes, "Unplanned downtime (min)": down, "Units": total, "Good units": good},
+                  "OEE = availability × performance × quality. Availability = (planned time − unplanned downtime) ÷ planned time. Performance = ideal time of all units ÷ running time. Quality = good ÷ all units. A confirmation belongs to the period in which it ends.",
+                  "Compare the planned time and the ideal cycle time with the shift plan and the machine data before you decide on a loss.", table, notes)
+
+
+def supplier_delivery(lines: Sequence[Record], as_of: date) -> Result:
+    """Each supplier's lines that were due by ``as_of``: complete and on time, accepted share, lead time."""
+    rows, undated = [], sum("promised_date" not in row for row in lines)
+    unproven = 0
+    for supplier in sorted({row["supplier"] for row in lines}):
+        own = [row for row in lines if row["supplier"] == supplier]
+        due = [row for row in own if "promised_date" in row and date.fromisoformat(row["promised_date"]) <= as_of]
+        unproven += sum(row.get("received_qty", 0) > 0 and "received_date" not in row for row in due)
+        kept = [row for row in due if row.get("received_qty", 0.0) >= row["ordered_qty"] and "received_date" in row and row["received_date"] <= row["promised_date"]]
+        checked = [row for row in own if row.get("received_qty", 0) > 0 and "accepted_qty" in row]
+        waits = [(date.fromisoformat(row["received_date"]) - date.fromisoformat(row["order_date"])).days for row in own if "order_date" in row and "received_date" in row]
+        rows.append({"Supplier": supplier, "Lines due": len(due), "Complete and on time": len(kept), "Complete and on time (%)": len(kept) / len(due) * 100 if due else None,
+                     "Accepted share, mean of lines (%)": statistics.fmean(row["accepted_qty"] / row["received_qty"] for row in checked) * 100 if checked else None, "Lines inspected": len(checked),
+                     "Lead time, mean (day)": statistics.fmean(waits) if waits else None, "Lead time, standard deviation (day)": statistics.stdev(waits) if len(waits) > 1 else None, "Lines with a lead time": len(waits)})
+    table = pd.DataFrame(rows)
+    if table.empty or not table["Lines due"].sum():
+        raise ValueError("No order line with a promised date was due by this day.")
+    notes = [f"{undated:,} lines have no promised date and are not judged."] if undated else []
+    if unproven:
+        notes.append(f"{unproven:,} received lines have no receipt date. They count as not on time, because nothing shows that they were.")
+    if few := [row["Supplier"] for row in rows if 0 < row["Lines due"] < 20]:
+        notes.append(f"Fewer than 20 lines were due from {', '.join(few[:5])}{' and others' if len(few) > 5 else ''}: a percentage from so few lines can change a lot with the next one.")
+    due_total, kept_total = int(table["Lines due"].sum()), int(table["Complete and on time"].sum())
+    return Result("Supplier delivery", {"Lines due": due_total, "Complete and on time": kept_total, "Complete and on time (%)": kept_total / due_total * 100},
+                  "A line is complete and on time when the whole ordered quantity arrived by the promised date. One receipt date for each line: with several deliveries it must be the last. Lead time = receipt date − order date, in calendar days.",
+                  "Ask the supplier and your receiving staff about late lines before you judge: the promised date may have been moved by agreement.", table, notes)
+
+
+def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record], mean_demand: float, demand_deviation: float, order_cost: float, holding_cost: float, service_factor: float) -> Result:
+    """Should this item be ordered now? Stock that is free to use plus what is on order, against the reorder point."""
+    sku, unit = item["sku"], item["unit_of_measure"]
+    if "lead_time" not in item:
+        raise ValueError(f"The item {sku} has no lead time.")
+    own, ordered = [row for row in stock if row["sku"] == sku], [row for row in lines if row["sku"] == sku]
+    if not own:
+        raise ValueError(f"There is no stock record of {sku}. No record is not the same as no stock.")
+    _refuse(sum("usable_qty" not in row for row in own), "stock records of this item do not say what is free to use.")
+    strange = sorted({row["unit_of_measure"] for row in (*own, *ordered)} - {unit})
+    if strange:
+        raise ValueError(f"The item is kept in {unit}, but records also use {', '.join(strange)}. Different units cannot be added.")
+    open_lines = [max(0.0, row["ordered_qty"] - row.get("received_qty", 0.0)) for row in ordered]
+    waiting = math.fsum(max(0.0, row["received_qty"] - row["accepted_qty"]) for row in ordered if "received_qty" in row and "accepted_qty" in row)
+    policy = plan_inventory_policy(mean_demand, demand_deviation, item["lead_time"], order_cost, holding_cost, service_factor_z=service_factor)
+    usable, coming, point = math.fsum(row["usable_qty"] for row in own), math.fsum(open_lines), policy["reorder_point_units"]
+    position, amount = usable + coming, 0.0
+    if position <= point:
+        amount = max(policy["economic_order_quantity_units"], point - position, item.get("minimum_order_qty", 0.0))
+        pack = item.get("pack_qty", 0.0)
+        amount = math.ceil(amount / pack - 1e-9) * pack if pack > 0 else float(math.ceil(amount - 1e-9))
+    notes = [f"{waiting:g} {unit} were received but not accepted. They are not counted as stock."] if waiting else []
+    if not ordered:
+        notes.append("There is no order line of this item. If orders exist that were not brought in, the proposal is too high.")
+    if amount > 2 * policy["economic_order_quantity_units"]:
+        notes.append("The proposed quantity is more than twice the cheapest one, because of the smallest order, the pack or a large shortage.")
+    return Result("Replenishment", {"Decision": "Order now" if amount else "No order needed now", "Proposed quantity": amount, "Free to use": usable, "On order": coming, "Stock position": position, "Reorder point": point,
+                  "Safety stock": policy["safety_stock_units"], "Cheapest order quantity": policy["economic_order_quantity_units"], "Unit": unit, "Lead time (day)": item["lead_time"]},
+                  "Order when free stock + open orders ≤ reorder point. " + policy["formula"], "The proposal is not an order. " + policy["warning"] + " Check shelf life, budget and open orders.", pd.DataFrame(), notes)
+
+
+def control_chart(results: Sequence[Record], sku: str, characteristic: str) -> Result:
+    """Individuals chart of one measured characteristic of one product, in the order of measuring."""
+    own = [row for row in results if row["sku"] == sku and row["characteristic"] == characteristic and "measured_value" in row]
+    _refuse(sum("inspected_at" not in row for row in own), "measurements have no time. A control chart needs their order.")
+    units = sorted({row.get("value_unit", "") for row in own})
+    if len(units) > 1 or units == [""]:
+        raise ValueError("The measurements need one and the same unit. Found: " + (", ".join(unit or "none" for unit in units) or "no measurements") + ".")
+    own.sort(key=lambda row: _time(row["inspected_at"]))
+    chart = analyze_spc_individuals([row["measured_value"] for row in own], unit=units[0]) if own else None
+    if chart is None:
+        raise ValueError("There are no measurements of this characteristic.")
+    outside = set(chart["individuals_signal_observations"])
+    table = pd.DataFrame([{"Order": at, "Inspection": row["inspection_id"], "Time (UTC)": row["inspected_at"], f"Value ({units[0]})": row["measured_value"], "Outside the limits": "Yes" if at in outside else ""} for at, row in enumerate(own, 1)])
+    notes = []
+    if len({row["inspected_at"] for row in own}) < len(own):
+        notes.append("Several measurements have the same time. Their order, and so the limits, is not certain.")
+    if len({row.get("machine", "") for row in own}) > 1:
+        notes.append("The measurements come from several machines. One chart for all can hide a difference between them.")
+    if len(own) < 20:
+        notes.append(f"Limits from only {len(own)} measurements are rough. About 20 to 25 are usual.")
+    return Result("Control chart", {"Measurements": len(own), "Outside the limits": len(outside), f"Mean ({units[0]})": chart["mean"], f"Lower control limit ({units[0]})": chart["individuals_lcl"], f"Upper control limit ({units[0]})": chart["individuals_ucl"]},
+                  chart["formula"], "Control limits say what the process does, not what the customer accepts. " + chart["warning"], table, notes)
+
+
+def repair_figures(jobs: Sequence[Record], machine: str, operating_hours: float) -> Result:
+    """MTBF and MTTR of one machine from its corrective jobs."""
+    own = [row for row in jobs if row["machine"] == machine and row["kind"] == "corrective"]
+    if not own:
+        raise ValueError("There is no corrective job of this machine. Without a failure there is no mean time between failures.")
+    _refuse(sum("repair_time" not in row for row in own), "corrective jobs have no repair time.")
+    found = analyze_mtbf_mttr(operating_hours, [row["repair_time"] for row in own])
+    codes = Counter(row.get("failure_code", "No code recorded") for row in own)
+    table = pd.DataFrame([{"Failure code": code, "Failures": count, "Repair time (h)": math.fsum(row["repair_time"] for row in own if row.get("failure_code", "No code recorded") == code)} for code, count in sorted(codes.items(), key=lambda item: (-item[1], item[0]))])
+    notes = ["Fewer than 5 failures: the mean time between failures is very uncertain."] if len(own) < 5 else []
+    return Result("Repair figures", {"Failures": len(own), "MTBF (h)": found["mtbf_hours"], "MTTR (h)": found["mttr_hours"], "Availability estimate (%)": found["steady_state_availability_estimate_pct"]},
+                  found["formula"], "Enter the operating hours of the same period as the jobs. " + found["warning"], table, notes)
+
+
+def report(result: Result, records: Sequence[Records], entered: Mapping[str, Any], *, made_at: str, release: str) -> bytes:
+    """The result as an Excel file, with its records, its rule and the values that a person entered."""
+    import io
+
+    from shoir_safe_export import excel_writer
+
+    rows = [("Result", result.title), ("Made at (UTC)", made_at), ("Application release", release), *result.figures.items(), ("Rule", result.rule), ("Check before acting", result.check), *(("Note", note) for note in result.notes)]
+    output = io.BytesIO()
+    with excel_writer(output) as writer:
+        pd.DataFrame(rows, columns=["What", "Value"]).to_excel(writer, sheet_name="Result", index=False)
+        if len(result.table):
+            result.table.to_excel(writer, sheet_name="Details", index=False)
+        pd.DataFrame([(name, str(value)) for name, value in entered.items()], columns=["Entered by a person", "Value"]).to_excel(writer, sheet_name="Entered values", index=False)
+        pd.DataFrame([{**part.origin, "last_runs": ", ".join(part.origin["last_runs"][-20:]), "left out, no longer in the source": part.gone} for part in records]).to_excel(writer, sheet_name="Records", index=False)
+    return output.getvalue()
+

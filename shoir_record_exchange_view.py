@@ -7,9 +7,10 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+import shoir_record_analysis as analysis
 import shoir_record_exchange as exchange
 from shoir_data_dictionary import TIME_ZONES
-from shoir_lineage import SHARED_TABLE_KEYS, activate_dataset, data_context
+from shoir_lineage import SHARED_TABLE_KEYS, activate_dataset, data_context, release
 from shoir_safe_export import safe_csv
 
 NONE = "Not in this table"
@@ -45,6 +46,7 @@ def render_record_exchange(workspace: str, username: str) -> None:
         _bring_in(workspace, username, known)
         _waiting(workspace, username)
         _accepted(workspace, known)
+        _analyse(workspace, known)
         _history(workspace, known)
     with st.expander("Contracts: the fields that each kind of record has"):
         st.dataframe(exchange.field_matrix(), hide_index=True, width="stretch")
@@ -239,6 +241,95 @@ def _accepted(workspace: str, known: pd.DataFrame) -> None:
         _say(f"{len(table):,} records are the active dataset.")
         st.rerun()
     two.download_button("Records (CSV)", safe_csv(table, index=False).encode("utf-8-sig"), f"{name}.csv", "text/csv", key="exchange_records_csv")
+
+
+LOSSES, DELIVERY, ORDER, CHART, REPAIR = "Production losses and OEE", "Supplier delivery", "Should an item be ordered now?", "Control chart of a measurement", "MTBF and MTTR of a machine"
+
+
+def _system_for(contract: str, known: pd.DataFrame, place: Any) -> str:
+    leads = [row["source"] for row in known.to_dict("records") if contract in json.loads(row["leads_json"] or "[]")]
+    names = list(known["source"])
+    return place.selectbox(f"{exchange.CONTRACTS[contract].title} from", names, index=names.index(leads[0]) if leads else 0, key=f"exchange_from_{contract}_{leads}")
+
+
+def _analyse(workspace: str, known: pd.DataFrame) -> None:
+    st.markdown("#### Get a result from accepted records")
+    question = st.selectbox("Question", [LOSSES, DELIVERY, ORDER, CHART, REPAIR], key="exchange_question")
+    columns = st.columns(3)
+
+    def load(contract: str, place: Any) -> analysis.Records:
+        return analysis.current(workspace, contract, _system_for(contract, known, place))
+
+    def values(records: analysis.Records, name: str) -> list[str]:
+        return sorted({row[name] for row in records.rows if name in row})
+
+    used, entered, work = [], {}, None
+    if question == LOSSES:
+        made, stops = load("production_confirmation", columns[0]), load("downtime_event", columns[1])
+        used, machines = [made, stops], values(made, "machine")
+        if machines:
+            machine = columns[2].selectbox("Machine", machines, key="exchange_machine")
+            ends = [pd.Timestamp(row["ended_at"]).date() for row in made.rows if row.get("machine") == machine and "ended_at" in row]
+            if ends:
+                first = columns[0].date_input("From, 00:00 UTC", min(ends), key=f"exchange_first_{machine}")
+                last = columns[1].date_input("To the end of, UTC", max(ends), key=f"exchange_last_{machine}")
+                planned = columns[2].number_input("Planned production time in this period (min)", min_value=0.0, value=None, help="Shift time without breaks and planned stops.", key=f"exchange_planned_{machine}")
+                skus = sorted({row["sku"] for row in made.rows if row.get("machine") == machine})
+                cycles = {sku: columns[at % 3].number_input(f"Ideal cycle time of {sku} (min for one unit)", min_value=0.0, value=None, format="%.4f", key=f"exchange_cycle_{sku}") for at, sku in enumerate(skus[:30])}
+                entered = {"Machine": machine, "From (UTC)": first, "To the end of (UTC)": last, "Planned time (min)": planned, **{f"Ideal cycle time of {sku} (min)": value for sku, value in cycles.items()}}
+                if planned:
+                    begin = pd.Timestamp(first, tz="UTC")
+                    work = lambda: analysis.production_losses(made.rows, stops.rows, machine, begin, pd.Timestamp(last, tz="UTC") + pd.Timedelta(days=1), planned, cycles)  # noqa: E731
+    elif question == DELIVERY:
+        orders = load("purchase_order_line", columns[0])
+        used, day = [orders], columns[1].date_input("Due by", key="exchange_due")
+        entered, work = {"Due by": day}, (lambda: analysis.supplier_delivery(orders.rows, day)) if orders.rows else None
+    elif question == ORDER:
+        items, stock, orders = load("item", columns[0]), load("stock_balance", columns[1]), load("purchase_order_line", columns[2])
+        used, skus = [items, stock, orders], values(items, "sku")
+        if skus:
+            sku = columns[0].selectbox("Item", skus, key="exchange_item")
+            asked = {"Mean demand for one day": columns[1], "Standard deviation of the demand for one day": columns[2], "Cost of placing one order": columns[0], "Cost of holding one unit for one year": columns[1], "Service factor z (1.645 is about 95 %)": columns[2]}
+            entered = {"Item": sku, **{label: place.number_input(label, min_value=0.0, value=None, key=f"exchange_ask_{sku}_{label}") for label, place in asked.items()}}
+            numbers = [entered[label] for label in asked]
+            if None not in numbers:
+                item = next(row for row in items.rows if row["sku"] == sku)
+                work = lambda: analysis.replenishment(item, stock.rows, orders.rows, *numbers)  # noqa: E731
+    elif question == CHART:
+        found = load("inspection_result", columns[0])
+        used, skus = [found], values(found, "sku")
+        if skus:
+            sku = columns[1].selectbox("Product", skus, key="exchange_chart_sku")
+            what = columns[2].selectbox("Characteristic", sorted({row["characteristic"] for row in found.rows if row["sku"] == sku}), key=f"exchange_chart_what_{sku}")
+            entered, work = {"Product": sku, "Characteristic": what}, lambda: analysis.control_chart(found.rows, sku, what)
+    else:
+        jobs = load("maintenance_order", columns[0])
+        used, machines = [jobs], values(jobs, "machine")
+        if machines:
+            machine = columns[1].selectbox("Machine", machines, key="exchange_repair_machine")
+            hours = columns[2].number_input("Operating hours in the period of these jobs (h)", min_value=0.0, value=None, key=f"exchange_hours_{machine}")
+            entered = {"Machine": machine, "Operating hours (h)": hours}
+            if hours:
+                work = lambda: analysis.repair_figures(jobs.rows, machine, hours)  # noqa: E731
+    if work is None:
+        empty = [exchange.CONTRACTS[part.origin["kind"]].title for part in used if not part.rows]
+        st.info(f"No accepted records yet: {', '.join(empty)}." if empty else "Enter the missing values. They are not in the records and are never assumed.")
+        return
+    try:
+        result = work()
+    except ValueError as exc:
+        st.warning(str(exc))
+        return
+    st.dataframe(pd.DataFrame([(name, f"{value:,.6g}" if isinstance(value, float) else str(value)) for name, value in result.figures.items()], columns=["Figure", "Value"]), hide_index=True, width="stretch")
+    for note in result.notes:
+        st.warning(note)
+    if len(result.table):
+        st.dataframe(result.table.head(SHOWN), hide_index=True, width="stretch")
+    st.caption(f"Rule: {result.rule}")
+    st.info(f"Check before acting: {result.check}")
+    if gone := sum(part.gone for part in used):
+        st.caption(f"{gone:,} records that the last whole extract no longer had are left out.")
+    st.download_button("Result with its records and rule (Excel)", analysis.report(result, used, entered, made_at=exchange._now(), release=release()), "record_result.xlsx", key="exchange_result_xlsx")
 
 
 def _history(workspace: str, known: pd.DataFrame) -> None:

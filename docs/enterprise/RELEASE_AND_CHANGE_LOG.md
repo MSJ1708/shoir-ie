@@ -89,7 +89,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 8cbd864e | Model registry with versions, states, evidence, review dates and data limits (V11-82) |
 | 501a856c | Digital Thread: removals hold across sessions, a trace stays within a row (V11-83) |
 | 14b10999 | Rounding in derived columns, rows without a partner, program names (V11-84) |
-| (next commit) | Record exchange: contracts, runs, quarantine, reconciliation (V11-85) |
+| d81c23aa | Record exchange: contracts, runs, quarantine, reconciliation (V11-85) |
+| (next commit) | Results from accepted records, readiness by segment, follow-up prompt V2 in the register (V11-86) |
 
 ## Changes customers will see (owner to confirm before release)
 
