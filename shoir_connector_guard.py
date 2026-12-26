@@ -317,6 +317,7 @@ class GuardedResponse:
     content_type: str
     body: bytes
     link: str = ""  # The Link header, in which some sources name the next page.
+    retry_after: str = ""
 
     def json(self) -> Any:
         return json.loads(self.body.decode("utf-8"))
@@ -350,7 +351,7 @@ def _https_get(host: str, port: int, pinned_ip: str, target: str, headers: Mappi
             raise ConnectorBlocked("The endpoint did not finish answering within the time limit.")
         if len(body) > MAX_RESPONSE_BYTES:
             raise ConnectorBlocked("The response is larger than the 5 MiB limit.")
-        return response.status, str(response.getheader("Content-Type") or ""), bytes(body), str(response.getheader("Link") or "")
+        return response.status, str(response.getheader("Content-Type") or ""), bytes(body), str(response.getheader("Link") or ""), str(response.getheader("Retry-After") or "")
     except (OSError, http.client.HTTPException, ValueError):
         if expired.is_set():
             raise ConnectorBlocked("The endpoint did not answer within the time limit.") from None
@@ -390,12 +391,12 @@ def guarded_get(
     pinned_ip = public_address(host, port, resolver)
     seconds = min(MAX_TIMEOUT_SECONDS, max(1.0, float(timeout)))
     try:
-        status, content_type, body, *link = _https_get(host, port, pinned_ip, target, headers, seconds)
+        status, content_type, body, *headers_read = _https_get(host, port, pinned_ip, target, headers, seconds)
     except ssl.SSLError as exc:
         raise ConnectorBlocked("The endpoint's TLS certificate could not be verified.") from exc
     if 300 <= status < 400:
         raise ConnectorBlocked("The endpoint answered with a redirect, which is not followed. Use the final URL.")
-    return GuardedResponse(status, content_type, body, *link)
+    return GuardedResponse(status, content_type, body, *headers_read)
 
 
 def pinned_opcua_endpoint(endpoint: str, *, resolver: Callable[..., Any] | None = None) -> str:

@@ -723,7 +723,8 @@ def render_connectivity_extension() -> None:
                 sample_query = st.text_area("Read-only SQL query", value="SELECT * FROM your_table", key="conn_sample_query")
             sample_limit = st.number_input("Sample limit", 1, 10000, 1000, 100, key="conn_sample_limit")
             if st.button("📥 Fetch sample", use_container_width=True, key="conn_sample_fetch"):
-                result = fetch_connector_sample(username, str(last_test["connector_id"]), protocol, endpoint, secret_ref, sample_query, workspace, int(sample_limit), float(timeout))
+                with st.spinner("Reading the source. Up to 50 pages can take a minute."):
+                    result = fetch_connector_sample(username, str(last_test["connector_id"]), protocol, endpoint, secret_ref, sample_query, workspace, int(sample_limit), float(timeout))
                 st.session_state["connector_sample_result"] = result
             sample = st.session_state.get("connector_sample_result")
             if isinstance(sample, dict):

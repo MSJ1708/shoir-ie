@@ -1,6 +1,6 @@
 # API, ERP, MES and industrial interoperability readiness
 
-Updated 2026-12-25 at e244fdc9. No vendor system, vendor sandbox or industrial endpoint was ever contacted. **No connector is above C2, so none may be called connected or ready for production.**
+Updated 2026-12-26 after 0bfcf1d0. No vendor system, vendor sandbox or industrial endpoint was ever contacted. **No connector is above C2, so none may be called connected or ready for production.**
 
 ## Levels
 
@@ -8,9 +8,9 @@ C0 named only. C1 written with its safety rules. C2 tested against a stand-in. C
 
 | Transport | Level | Evidence | Needed for the next level |
 |---|---|---|---|
-| REST, HTTPS | C2 | `test_connector_stand_in_server.py`: a real HTTPS server on this machine with its own certificate, paging header, redirect, failure, wrong name and unknown issuer. `test_shoir_rest_connector.py`, `test_connector_tenant_isolation.py`: replaced network, pinned address, redirects, size and time limits | A sandbox account from the owner |
+| REST, HTTPS | C2 | `test_connector_pages.py`: later pages, passing failures, duplicates, stated totals. `test_connector_stand_in_server.py`: a real HTTPS server on this machine with its own certificate, paging header, redirect, failure, wrong name and unknown issuer. `test_shoir_rest_connector.py`, `test_connector_tenant_isolation.py`: replaced network, pinned address, redirects, size and time limits | A sandbox account from the owner |
 | SQL (PostgreSQL, read-only) | C2 | `test_sql_connector_postgres.py` on a disposable server: bounded sample, a deleting function is refused, a slow query is stopped | A customer-like test database with TLS |
-| OData | C2 | The same server with OData answers, with and without a next page. Later pages are not read and `$metadata` is not used | A sandbox account from the owner |
+| OData | C2 | The same server with OData answers, with and without a next page. `$metadata` is not used | A sandbox account from the owner |
 | MQTT | C1 | Address rules and refusal are tested; no message was exchanged | A disposable broker |
 | OPC UA | C1 | Read-only code; its library is not installed | The library (new dependency, needs approval) and a simulator |
 | JDBC | C0 | A name in the list | A decision to build or remove it |
@@ -23,7 +23,8 @@ HTTPS or TLS only; the address that was checked is the one that is used; interna
 
 ## Missing
 
-- Idempotency keys, reconciliation and a common conformance suite for all connectors. Scheduled reads retry, with a limit.
+- Incremental reads, deletion marks and the comparison of keys with an earlier read. Page tokens that are not an address. See [the conformance register](CONNECTOR_CONFORMANCE_REGISTER.md) for each check.
+- Scheduled runs test the connection only. They do not read records.
 - A public API, API keys, rate limits, versioned contracts and webhooks.
 
 ## Next, if the owner wants it

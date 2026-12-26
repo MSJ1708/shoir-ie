@@ -16,12 +16,15 @@ import io
 import json
 import math
 import os
+import random
 import re
 import sqlite3
 import threading
+import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 from urllib.parse import urlparse
@@ -1523,7 +1526,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
 
     A field that is not known here makes it unclear: it can say "remaining: 4" in words that nobody foresaw.
     """
-    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "totals": []}
+    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "next": False, "before": False, "apart": False, "pages": [], "totals": []}
     for key, item in value.items():
         name, number = "odatacount" if key == "__count" else _plain_key(key), _whole_number(item)
         note = str(key).lower().startswith(("@", "odata.", "__"))
@@ -1531,8 +1534,10 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
             name = _plain_key(str(key).rpartition(".")[2])  # "@Microsoft.Dynamics.CRM.morerecords"
         if name in _NEXT_PAGE_KEYS:
             marks["more" if item else "end"] = True
+            marks["next"] |= bool(item)
         elif name in _LAST_PAGE_KEYS and isinstance(item, bool):
             marks["end" if item else "more"] = True
+            marks["next"] |= not item
         elif name in _TOTAL_KEYS and item is not None and not isinstance(item, (bool, list)):
             stated = _whole_number(item.get("value")) if isinstance(item, dict) else number
             if stated is None:
@@ -1540,15 +1545,15 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
             else:
                 marks["totals"].append((name, stated))
         elif name in {"last", "lastpageurl"} and isinstance(item, str) and any(value.get(other, item) != item for other in ("first", "first_page_url", "firstPageUrl", "self")):
-            marks["unclear"] = True  # There seems to be another page, so this one is not the first or not the last.
+            marks["apart"] = True  # There seems to be another page, so this one is not the first or not the last.
         elif item is None or item in ("", []) or item == {} or name == "jsonapi":  # The last one only names the format.
             pass
         elif name in {"previous", "prev", "hasprevious", "hasprev", "hasprevpage", "haspreviouspage", "previouspage", "prevpage"}:
-            marks["more"] |= bool(item)  # Earlier records are missing.
+            marks["before"] |= bool(item)  # Earlier records are missing.
         elif name in _PAGE_COUNT_KEYS and number is not None:
-            marks["more"] |= number > 1
+            marks["pages"].append(number)
         elif name in _BEFORE_KEYS and number is not None:
-            marks["more"] |= number > 1
+            marks["before"] |= number > 1
             # Counted from 0 or 1? "from: 1, to: 5" counts from 1.
             marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"} and not (name == "from" and "to" in value)
         elif name in {"numberofelements", "to"} and number is not None:
@@ -1556,10 +1561,10 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
         elif isinstance(item, dict):
             if depth < 5:
                 inner = _page_marks(item, depth + 1)
-                marks = {**{mark: marks[mark] or inner[mark] for mark in ("more", "end", "unclear")}, "totals": marks["totals"] + inner["totals"]}
+                marks = {mark: found + inner[mark] if isinstance(found, list) else found or inner[mark] for mark, found in marks.items()}
         elif isinstance(item, list):
             marks["unclear"] |= name in _TROUBLE_KEYS
-            marks["more"] |= any(isinstance(part, dict) and re.search(r"\bnext\b", f"{part.get('rel')} {part.get('relation')}", re.I) for part in item)
+            marks["next"] |= any(isinstance(part, dict) and re.search(r"\bnext\b", f"{part.get('rel')} {part.get('relation')}", re.I) for part in item)
         elif not ((note and "error" not in name and name not in _TROUBLE_KEYS) or name in _HARMLESS_KEYS
                   or (name in {"first", "last"} and isinstance(item, str)) or (name == "took" and number is not None)
                   or (name == "number" and number == 0) or (name == "code" and number in (0, 200)) or (name == "message" and str(item).lower() in {"ok", "success"}) or (name in {"success", "ok"} and item is True)
@@ -1573,7 +1578,7 @@ def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
 def _tells_more_than_pages(name: str, item: Any) -> bool:
     if item is None or item in ("", []) or item == {} or name in _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {"success", "ok", "self", "href", "links"}:
         return False
-    return not name.startswith("odata") and (_page_marks(item)["unclear"] if isinstance(item, dict) else True)
+    return not name.startswith("odata") and (any(_page_marks(item)[mark] for mark in ("unclear", "apart")) if isinstance(item, dict) else True)
 
 
 def _record_list(source: dict[str, Any], depth: int = 0) -> tuple[list[Any] | None, list[str]]:
@@ -1611,40 +1616,212 @@ def _is_plain_record(payload: dict[str, Any]) -> bool:
     return simple and any(_plain_key(key) not in _WRAPPER_KEYS | {"detail", "details", "title", "description", "instance", "reason", "fault", "d", "data", "results", "value", "embedded"} for key in payload)
 
 
-def _records_in(payload: Any, link_header: str = "", address: str = "") -> tuple[list[Any], bool | None, list[str]]:
-    """The records in a JSON answer; whether they are all: yes, no, or None when the source does not say; and the fields of
-    the answer that stand beside the records and are not in them."""
+_HARMLESS_QUESTIONS = {"$format", "format", "api-version", "$select", "fields", "$orderby", "sort", "order", "lang", "$expand", "$count"}
+_PAGE_SIZE_QUESTIONS = {"limit", "per_page", "perpage", "page_size", "pagesize", "size", "$maxpagesize"}
+_OF_ONE_PAGE = {"count", "numberofelements", "to"}  # These can count one page or everything.
+
+
+def _asked_for(address: str) -> set[str]:
+    """What the address asks for that can leave records out. "?$top=5" gives five, and no word about the rest."""
     from urllib.parse import parse_qsl, urlsplit
 
-    linked = bool(re.search(r"rel\s*=\s*[\"']?[^\"';,]*\bnext\b", str(link_header or ""), re.I))
-    # Someone who asks for "?$top=5" gets five records and no word about the rest. Any name that is not known can do the same.
-    asked = {name.lower() for name, _ in parse_qsl(urlsplit(str(address or "")).query, keep_blank_values=True)}
-    part_asked = bool(asked - {"$format", "format", "api-version", "$select", "fields", "$orderby", "sort", "order", "lang", "$expand", "$count"})
+    return {name.lower() for name, _ in parse_qsl(urlsplit(str(address or "")).query, keep_blank_values=True)} - _HARMLESS_QUESTIONS
+
+
+@dataclass(frozen=True)
+class _Answer:
+    rows: list[Any]
+    beside: list[str]  # Fields of the answer that stand beside the records and are not in them.
+    marks: dict[str, Any]
+    listed: bool = True  # False when the answer is itself one record.
+    odata: bool = False
+    plain: bool = False
+    next_named: bool = False
+    next_address: str = ""
+
+
+def _next_addresses(value: Any, depth: int = 0) -> list[str]:
+    """The addresses that an answer names as its next page. A page token is not an address: each service uses it differently."""
+    found: list[str] = []
+    for key, item in value.items():
+        name = _plain_key(key)
+        name = name if name.startswith("odata") else _plain_key(str(key).rpartition(".")[2])
+        if name in {"odatanextlink", "next", "nextpage", "nextpageurl", "nexturl", "nextlink", "nextrecordsurl"}:
+            item = item.get("href") if isinstance(item, dict) else item
+            if isinstance(item, str) and (name == "odatanextlink" or re.match(r"https?://|[/?]", item, re.I)):
+                found.append(item)
+        elif isinstance(item, dict) and depth < 5:
+            found += _next_addresses(item, depth + 1)
+        elif isinstance(item, list) and "link" in name:
+            found += [part["href"] for part in item if isinstance(part, dict) and isinstance(part.get("href"), str)
+                      and re.search(r"\bnext\b", f"{part.get('rel')} {part.get('relation')}", re.I)]
+    return found
+
+
+def _read_answer(payload: Any, link_header: str = "", address: str = "") -> _Answer:
+    """The records in one JSON answer, and what it says about further ones."""
+    from urllib.parse import urljoin
+
+    header = str(link_header or "")[:8000]
+    linked = bool(re.search(r"rel\s*=\s*[\"']?[^\"';,]*\bnext\b", header, re.I))
+    links = [match[1] for match in re.finditer(r"<([^<>]*)>([^<]*)", header) if re.search(r"\brel\s*=\s*(?:\"[^\"]*\bnext\b[^\"]*\"|'?next\b)", match[2], re.I)]
     if isinstance(payload, list):
-        rows, beside, marks = payload, [], {"more": False, "end": False, "unclear": False, "totals": []}
-        odata = False
+        rows, beside, marks, listed, odata, plain = payload, [], _page_marks({}), True, False, False
     elif isinstance(payload, dict):
-        rows, beside = _record_list(payload)
+        found, beside = _record_list(payload)
         described = all(_plain_key(key) in _WRAPPER_KEYS for key in payload)  # {"machine": "M1", "errors": 3} is a record.
-        if payload and not rows and (rows is not None or described) and any(payload.get(key) for key in ("error", "errors", "Error")):
+        if payload and not found and (found is not None or described) and any(payload.get(key) for key in ("error", "errors", "Error")):
             raise ValueError("The endpoint answered with an error message instead of records.")
-        marks = _page_marks(payload)
-        if rows is None and payload:
-            # One record. Records inside it, or a stated total, can mean a layout that is not known here.
-            return [payload], True if not linked and not part_asked and not marks["totals"] and _is_plain_record(payload) else None, []
-        rows = rows or []
-        odata = "value" in payload and any(str(key).startswith(("@odata.", "odata.")) for key in payload)
+        marks, listed = _page_marks(payload), found is not None or not payload
+        rows, beside = (found or [], beside) if listed else ([payload], [])
+        odata = listed and "value" in payload and any(str(key).startswith(("@odata.", "odata.")) for key in payload)
+        plain = not listed and _is_plain_record(payload)
     else:
         raise ValueError("Response body is not JSON object/array data.")
-    if linked or marks["more"] or any(total > len(rows) for _, total in marks["totals"]):
-        whole: bool | None = False
-    else:
-        # A plain "count" can be the size of this page. OData version 4 must send a link when more rows follow. A list alone
-        # proves nothing: many services cut it at their page size without a word.
-        counted = any(name not in {"count", "numberofelements", "to"} and total == len(rows) for name, total in marks["totals"])
-        denied = any(name == "numberofelements" and total != len(rows) for name, total in marks["totals"])
-        whole = True if (marks["end"] or counted or odata) and not denied and not marks["unclear"] and not part_asked else None
-    return [row if isinstance(row, dict) else {"value": row} for row in rows], whole, beside
+    links = links or (_next_addresses(payload) if listed and isinstance(payload, dict) else [])
+    following = {urljoin(address, link).partition("#")[0] for link in links}
+    return _Answer(rows, beside, marks, listed, odata, plain, linked or (listed and marks["next"]), following.pop() if len(following) == 1 else "")
+
+
+def _is_whole(answers: list[_Answer], address: str, received: int) -> bool | None:
+    """Whether the pages that were read hold every record: yes, no, or None when the source does not say."""
+    first, last, several = answers[0], answers[-1], len(answers) > 1
+    totals = [(name, total, len(answer.rows)) for answer in answers for name, total in answer.marks["totals"]]
+    asked = _asked_for(address)
+    if not first.listed:
+        # One record. Records inside it, or a stated total, can mean a layout that is not known here.
+        return True if not first.next_named and not asked and not totals and first.plain else None
+    pages = {number for answer in answers for number in answer.marks["pages"]}
+    if last.next_named or first.marks["before"] or any(number > len(answers) for number in pages):
+        return False
+    if any(total > received for name, total, _ in totals):
+        return False
+    if first.marks["more"] and not several:
+        return False
+    # A plain "count" can be the size of one page. OData version 4 must send a link when more rows follow, and a source that
+    # linked its pages stops doing so at the last one. A list alone proves nothing: many services cut it without a word.
+    counted = any(name not in _OF_ONE_PAGE and total == received for name, total, _ in totals)
+    denied = any(name not in _OF_ONE_PAGE and total != received for name, total, _ in totals if several) or any(
+        name == "numberofelements" and total != rows for name, total, rows in totals)
+    unclear = any(answer.marks["unclear"] for answer in answers) or (first.marks["apart"] and not several)
+    if asked and not (several and counted and asked <= _PAGE_SIZE_QUESTIONS):
+        return None
+    return True if (last.marks["end"] or counted or last.odata or several) and not denied and not unclear else None
+
+
+MAX_PAGES = 50
+MAX_READ_SECONDS = 60.0
+MAX_READ_BYTES = 25 * 1024 * 1024
+_TRY_AGAIN = {429, 502, 503, 504}
+_wait = time.sleep
+
+
+def _get_page(address: str, token: str, timeout: float, until: float) -> Any:
+    """One page. A read changes nothing at the source, so a passing failure is tried again, at most twice."""
+    for attempt in range(3):
+        left = until - time.monotonic()
+        if left <= 0:
+            raise ValueError(f"the time limit of {MAX_READ_SECONDS:.0f} seconds was reached.")
+        pause = 0.5 * 2 ** attempt + random.random() / 2  # Not all customers at the same moment.
+        try:
+            response = connector_guard.guarded_get(address, token=token, timeout=min(timeout, max(1.0, left)))
+        except connector_guard.CONNECTION_ERRORS:
+            if attempt == 2 or time.monotonic() + pause >= until:
+                raise
+        else:
+            asked = str(getattr(response, "retry_after", "") or "")
+            pause = max(pause, float(asked)) if re.fullmatch(r"[0-9]{1,6}", asked) else pause
+            if response.status not in _TRY_AGAIN or attempt == 2 or pause > 10 or time.monotonic() + pause >= until:
+                return response
+        _wait(pause)
+    raise AssertionError("not reached")
+
+
+def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[list[_Answer], str, bool]:
+    """The answer of a source and the pages after it, why the reading stopped early, and whether the source called an answer a part.
+
+    A page is followed only on the same server and port: the key of the customer is for that server.
+    """
+    until = time.monotonic() + max(MAX_READ_SECONDS, float(timeout))
+    home = connector_guard.parse_https_url(address)[:2]
+    answers: list[_Answer] = []
+    seen: set[str] = set()
+    contents: set[str] = set()
+    current, received, size, part = address, 0, 0, False
+    while True:
+        try:
+            response = _get_page(current, token, timeout, until)
+            if not 200 <= response.status < 300:
+                raise ValueError(f"The endpoint returned HTTP {response.status}.")
+            answer = _read_answer(response.json(), getattr(response, "link", ""), current)
+            if answers and not answer.listed:
+                raise ValueError("it has another layout.")
+        except (ValueError, *connector_guard.CONNECTION_ERRORS) as exc:
+            if not answers:
+                raise
+            reason = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, (json.JSONDecodeError, UnicodeError)) else "the endpoint could not be read."
+            return answers, f"Page {len(answers) + 1} could not be read: {reason[:1].lower()}{reason[1:200]}", part
+        content = _json(answer.rows)
+        if answers and answer.rows and content in contents:
+            return answers, "The next page was the same as one before.", part
+        contents.add(content)
+        seen.add(current)
+        answers.append(answer)
+        received, size, part = received + len(answer.rows), size + len(getattr(response, "body", b"")), part or response.status == 206
+        if not answer.next_address or received >= limit:
+            return answers, "", part
+        current = answer.next_address
+        try:
+            if connector_guard.parse_https_url(current)[:2] != home:
+                raise connector_guard.ConnectorBlocked("another server")
+        except connector_guard.ConnectorBlocked:
+            return answers, "The next page is at another address, so it was not followed.", part
+        if current in seen:
+            return answers, "The next page was the same as one before.", part
+        if len(answers) >= MAX_PAGES:
+            return answers, f"At most {MAX_PAGES} pages are read.", part
+        if size >= MAX_READ_BYTES:
+            return answers, f"At most {MAX_READ_BYTES // 1024 // 1024} MB are read.", part
+
+
+def _on_two_pages(answers: list[_Answer]) -> int:
+    """How many records of a page were already on a page before it."""
+    before: set[str] = set()
+    found = 0
+    for answer in answers:
+        keys = [_json(row) for row in answer.rows]
+        found += sum(1 for key in keys if key in before)
+        before.update(keys)
+    return found
+
+
+def _read_records(address: str, token: str, limit: int, timeout: float) -> tuple[pd.DataFrame, str, bool]:
+    """The records of a REST source up to ``limit``, what to tell about them, and whether they are all of its records."""
+    answers, stopped, part = _read_pages(address, token, limit, timeout)
+    rows = [row if isinstance(row, dict) else {"value": row} for answer in answers for row in answer.rows]
+    whole = _is_whole(answers, address, len(rows))
+    if part and whole:
+        whole = None  # The server calls its own answer a part.
+    frame = pd.json_normalize(rows).head(limit)
+    detail = f"Fetched {len(frame):,} record(s) from the REST endpoint" + (f", from {len(answers)} pages." if len(answers) > 1 else ".")
+    if len(rows) > limit:
+        detail += f" The answer held {len(rows):,}; the rest was left out because of the sample limit."
+    if whole is False:
+        detail += " The source has more pages. Only the first " + (f"{len(answers)} pages were read." if len(answers) > 1 else "page was read.")
+    elif whole is None:
+        detail += " The source does not say whether these are all its records."
+    detail += f" {stopped}" if stopped else ""
+    stated = [total for name, total in answers[-1].marks["totals"] if name not in _OF_ONE_PAGE]
+    if answers[0].listed and stated and stated[-1] != len(rows):
+        detail += f" The source states {stated[-1]:,} records in all, and {len(rows):,} were received."
+    twice = _on_two_pages(answers) if len(answers) > 1 else 0
+    if twice:
+        whole = None
+        detail += f" {twice:,} record(s) stand on more than one page in the same form. They were kept. If the data changed while it was read, others can be missing."
+    beside = list(dict.fromkeys(name for answer in answers for name in answer.beside))
+    if beside:
+        detail += f" These fields of the answer are not in the table: {', '.join(beside[:8])}{' and more' if len(beside) > 8 else ''}."
+    return frame, detail, len(rows) <= limit and whole is True and not stopped
 
 
 _DRIVER_ERRORS = (
@@ -1695,26 +1872,8 @@ def fetch_connector_sample(
     complete = False
     if proto in {"REST", "ODATA", "HTTPS"}:
         try:
-            response = connector_guard.guarded_get(
-                endpoint, token=_connector_secret(username, proto, endpoint, secret_ref), timeout=timeout)
-            if not 200 <= response.status < 300:
-                raise ValueError(f"The endpoint returned HTTP {response.status}.")
-            payload = response.json()
-            rows, whole, beside = _records_in(payload, getattr(response, "link", ""), endpoint)
-            if response.status == 206 and whole:
-                whole = None  # The server calls its own answer a part.
-            received, frame = len(rows), pd.json_normalize(rows).head(limit)
+            frame, detail, complete = _read_records(endpoint, _connector_secret(username, proto, endpoint, secret_ref), limit, timeout)
             status = "Healthy"
-            detail = f"Fetched {len(frame):,} record(s) from the REST endpoint."
-            if received > limit:
-                detail += f" The answer held {received:,}; the rest was left out because of the sample limit."
-            if whole is False:
-                detail += " The source has more pages. Only the first page was read."
-            elif whole is None:
-                detail += " The source does not say whether these are all its records."
-            if beside:
-                detail += f" These fields of the answer are not in the table: {', '.join(beside[:8])}{' and more' if len(beside) > 8 else ''}."
-            complete = received <= limit and whole is True
         except Exception as exc:
             detail = str(exc)[:300] if isinstance(exc, ValueError) else f"The endpoint could not be read ({type(exc).__name__})."
             status = "Offline" if isinstance(exc, connector_guard.CONNECTION_ERRORS) else "Read Error"
@@ -1746,8 +1905,9 @@ def fetch_connector_sample(
     mapping = infer_canonical_schema(frame)
     artifact_id = ""
     if status == "Healthy" and not frame.empty:
-        artifact_id = persist_dataframe_artifact(username, "Industrial Connectivity Hub", "connector_sample_"+connector_id, frame, workspace, limit)
-        record_artifact(username, "connector_schema_mapping", connector_id, {"connector_id":connector_id, "mapping":mapping, "columns":[str(x) for x in frame.columns], "artifact_id":artifact_id, "complete":complete}, workspace)
+        artifact_id = persist_dataframe_artifact(username, "Industrial Connectivity Hub", "connector_sample_"+connector_id, frame, workspace, limit, once=True)
+        layout = {"connector_id":connector_id, "mapping":mapping, "columns":[str(x) for x in frame.columns], "artifact_id":artifact_id, "complete":complete}
+        record_artifact(username, "connector_schema_mapping", connector_id, layout, workspace, _content_id(username, workspace, "mapping", layout))
     _record_connector_run(username, connector_id, "sample_read", status, (finished-started).total_seconds()*1000.0, detail, len(frame), started, finished, workspace)
     return {
         "status": status,
@@ -3298,6 +3458,11 @@ def render_enterprise_integration_surface(module: str, username: str, tier: str)
             st.code(failure_text("Evidence graph", exc))
 
 
+def _content_id(username: str, workspace: str, name: str, payload: Any) -> str:
+    """The same content in the same workspace has the same number, so reading a source twice does not store it twice."""
+    return "ART-" + hashlib.sha256(_json([workspace_key(username, workspace), name, payload]).encode("utf-8")).hexdigest()[:20].upper()
+
+
 def persist_dataframe_artifact(
     username: str,
     module: str,
@@ -3305,8 +3470,9 @@ def persist_dataframe_artifact(
     frame: pd.DataFrame,
     workspace: str = "default",
     max_rows: int = 10000,
+    once: bool = False,
 ) -> str:
-    """Persist a bounded dataframe snapshot as a governed artifact."""
+    """Persist a bounded dataframe snapshot as a governed artifact. With ``once`` the same content is kept one time."""
     if not isinstance(frame, pd.DataFrame):
         raise TypeError("frame must be a pandas DataFrame")
     bounded = frame.head(max(1, min(10000, int(max_rows)))).copy()
@@ -3316,7 +3482,7 @@ def persist_dataframe_artifact(
         "rows": bounded.to_dict("records"),
         "row_count": int(len(bounded)),
     }
-    return record_artifact(username, "dataset_snapshot", name, payload, workspace)
+    return record_artifact(username, "dataset_snapshot", name, payload, workspace, _content_id(username, workspace, name, payload) if once else None)
 
 
 def data_intelligence_frame(report: Mapping[str, Any]) -> pd.DataFrame:

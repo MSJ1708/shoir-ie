@@ -55,7 +55,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 | 21e3a209 | Every Excel and zip upload is read with limits (V11-61); a data file stays usable after one tab replaces the other |
 | d3a433b9 | Excel and CSV files with cells far apart are refused with advice; Excel Studio reads all rows of a sheet whose stated size is wrong (V11-63) |
 | db01689f | Exports with many unused columns are read again; merged ranges, repeated texts and repeated sheets of a small file cannot use up the server |
-| the code commit after db01689f | The notes of the twenty-fifth review: shorter repeated texts count, clearer advice for a sparse table |
+| 0bfcf1d0 | The notes of the twenty-fifth review: shorter repeated texts count, clearer advice for a sparse table |
+| the code commit after 0bfcf1d0 | REST and OData connectors read later pages, try passing failures again and compare totals (V11-64) |
 
 ## Changes customers will see (owner to confirm before release)
 
