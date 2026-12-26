@@ -106,7 +106,31 @@ def _keys() -> dict[str, str]:
         "edges": "global_thread_edges",
         "sync": "global_thread_last_sync",
         "version": "global_thread_version",
+        "removed": "global_thread_removed",
     }
+
+
+def _workspace_name() -> str:
+    return str(
+        st.session_state.get("shoir_workspace_name")
+        or st.session_state.get("workspace")
+        or st.session_state.get("active_workspace_name")
+        or "default"
+    )
+
+
+def _entry(node: dict[str, Any]) -> tuple[str, str, str]:
+    """What the user sees as one entry. The same name found through two columns has two node IDs."""
+    return str(node.get("node_type", "")), str(node.get("name", "")), str(node.get("module", ""))
+
+
+def _edge_id(source_id: str, target_id: str, relation: str) -> str:
+    return f"EDG-{hashlib.sha1(f'{source_id}|{target_id}|{relation}'.encode('utf-8')).hexdigest()[:12].upper()}"
+
+
+def _made_up(edge: dict[str, Any]) -> bool:
+    """Earlier versions linked the first six entries of one kind with the first six of the next, without any data."""
+    return re.fullmatch(r"canonical [a-z]{1,20} to [a-z]{1,20}", str(edge.get("relation", ""))) is not None
 
 
 def ensure_thread_state(owner: str) -> dict[str, Any]:
@@ -125,9 +149,18 @@ def ensure_thread_state(owner: str) -> dict[str, Any]:
         st.session_state[keys["nodes"]] = []
     if not isinstance(st.session_state.get(keys["edges"]), list):
         st.session_state[keys["edges"]] = []
+    if not isinstance(st.session_state.get(keys["removed"]), dict):
+        st.session_state[keys["removed"]] = {"nodes": [], "edges": []}
     st.session_state.setdefault(keys["sync"], "")
     st.session_state.setdefault(keys["version"], 1)
     return keys
+
+
+def ensure_removed() -> dict[str, list[dict[str, Any]]]:
+    key = _keys()["removed"]
+    if not isinstance(st.session_state.get(key), dict):
+        st.session_state[key] = {"nodes": [], "edges": []}
+    return st.session_state[key]
 
 
 def _upsert_node(node_type: str, name: str, source: str = "", module: str = "", status: str = "Observed", metadata: dict[str, Any] | None = None) -> str:
@@ -144,6 +177,8 @@ def _upsert_node(node_type: str, name: str, source: str = "", module: str = "", 
         "metadata": metadata or {},
         "updated_at": _now(),
     }
+    if any(_entry(node) == _entry(payload) for node in ensure_removed()["nodes"]):
+        return node_id  # The user removed this entry.
     for idx, existing in enumerate(nodes):
         if existing.get("node_id") == node_id:
             nodes[idx] = payload
@@ -154,8 +189,7 @@ def _upsert_node(node_type: str, name: str, source: str = "", module: str = "", 
 
 def _upsert_edge(source_id: str, target_id: str, relation: str, status: str = "Linked", metadata: dict[str, Any] | None = None) -> str:
     keys = _keys()
-    raw = f"{source_id}|{target_id}|{relation}"
-    edge_id = f"EDG-{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:12].upper()}"
+    edge_id = _edge_id(source_id, target_id, relation)
     edges = st.session_state[keys["edges"]]
     payload = {
         "edge_id": edge_id,
@@ -166,6 +200,10 @@ def _upsert_edge(source_id: str, target_id: str, relation: str, status: str = "L
         "metadata": metadata or {},
         "updated_at": _now(),
     }
+    # No link to an entry that is not in the thread, and none that the user removed.
+    present = {node["node_id"] for node in st.session_state[keys["nodes"]]}
+    if not {source_id, target_id} <= present or any(edge["edge_id"] == edge_id for edge in ensure_removed()["edges"]):
+        return edge_id
     for idx, existing in enumerate(edges):
         if existing.get("edge_id") == edge_id:
             edges[idx] = payload
@@ -265,6 +303,20 @@ def _discover_experience_records(owner: str) -> tuple[list[dict[str, Any]], list
     return studies, decisions
 
 
+def _link_rows(module: str, df: pd.DataFrame, types: dict[Any, str], found: dict[str, list[str]]) -> None:
+    """Link two names when a row of the table holds both: the machine with its product, the product with its order."""
+    kinds = [(kind, next((col for col in df.columns if types[col] == kind and _names_a_thing(col)), None)) for kind in CANONICAL_LIFECYCLE if kind in _THINGS and kind != "Process"]
+    kinds = [(kind, col) for kind, col in kinds if col is not None]
+    for (left, left_col), (right, right_col) in zip(kinds, kinds[1:]):
+        pairs = df[[left_col, right_col]].dropna().astype(str).apply(lambda column: column.str.strip()).drop_duplicates()
+        known = pairs.iloc[:, 0].isin(found[left][:40]) & pairs.iloc[:, 1].isin(found[right][:40])
+        for one, two in pairs[known].head(200).itertuples(index=False, name=None):
+            _upsert_edge(
+                stable_id(left, one, f"{module}|canonical|{left}|{one}"), stable_id(right, two, f"{module}|canonical|{right}|{two}"),
+                f"{left.lower()} and {right.lower()} in the same row", "Observed", {"fields": [str(left_col), str(right_col)]},
+            )
+
+
 def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> dict[str, int]:
     """Harvest safe workspace evidence into a canonical traceability graph."""
     ensure_thread_state(owner)
@@ -327,7 +379,8 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
                     _upsert_edge(dataset_id, node_id, f"contains {node_type.lower()}")
                 _upsert_edge(process_id, node_id, f"uses {node_type.lower()}")
 
-        lowered = {str(c).lower(): c for c in df.columns}
+        _link_rows(module, df, types, canonical_by_type)
+
         asset_cols = [c for c in df.columns if types[c] == "Asset" and _names_a_thing(c)]
         for col in asset_cols[:3]:
             vals = df[col].dropna().astype(str).drop_duplicates().head(40)
@@ -361,7 +414,7 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
             model_id = _upsert_node("Model", f"{module} analytical model", source, module, status=model_status)
             model_count += 1
             for col in numeric_cols[:4]:
-                _upsert_edge(_stable_kpi_for(module, col), model_id, "supports model")
+                _upsert_edge(_stable_kpi_for(module, col), model_id, "supports model", "Inferred", {"basis": "same module"})
 
     studies, decisions = _discover_experience_records(owner)
 
@@ -412,79 +465,33 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
 
         for kpi in module_kpis[:6]:
             for model in module_models[:2]:
-                _upsert_edge(kpi["node_id"], model["node_id"], "feeds model")
+                _upsert_edge(kpi["node_id"], model["node_id"], "feeds model", "Inferred", {"basis": "same module"})
         for model in module_models[:2]:
             for experiment in module_experiments[:3]:
-                _upsert_edge(model["node_id"], experiment["node_id"], "tested by experiment")
+                _upsert_edge(model["node_id"], experiment["node_id"], "tested by experiment", "Inferred", {"basis": "same module"})
             for decision in module_decisions[:3]:
-                _upsert_edge(model["node_id"], decision["node_id"], "supports decision")
+                _upsert_edge(model["node_id"], decision["node_id"], "supports decision", "Inferred", {"basis": "same module"})
         for experiment in module_experiments[:3]:
             for decision in module_decisions[:3]:
-                _upsert_edge(experiment["node_id"], decision["node_id"], "informs decision")
+                _upsert_edge(experiment["node_id"], decision["node_id"], "informs decision", "Inferred", {"basis": "same module"})
 
-    for left_type, right_type in zip(CANONICAL_LIFECYCLE, CANONICAL_LIFECYCLE[1:]):
-        left_nodes = [n for n in nodes if n["node_type"] == left_type and n.get("module") in {module, ""}]
-        right_nodes = [n for n in nodes if n["node_type"] == right_type and n.get("module") in {module, ""}]
-        if left_nodes and right_nodes:
-            for left in left_nodes[:6]:
-                for right in right_nodes[:6]:
-                    _upsert_edge(
-                        left["node_id"],
-                        right["node_id"],
-                        f"canonical {left_type.lower()} to {right_type.lower()}",
-                    )
-
-    workspace = str(
-        st.session_state.get("shoir_workspace_name")
-        or st.session_state.get("workspace")
-        or st.session_state.get("active_workspace_name")
-        or "default"
-    )
+    edges = st.session_state[_keys()["edges"]]
+    edges[:] = [edge for edge in edges if not _made_up(edge)]
+    workspace = _workspace_name()
 
     # Durable canonical store is the source of truth; session state is a cache.
     try:
-        from shoir_enterprise_layer import (
-            upsert_canonical_entity, upsert_canonical_relationship, record_canonical_event,
-        )
-        canonical_ids = {}
-        for node in nodes:
-            state = dict(node)
-            state["thread_node_id"] = node.get("node_id")
-            entity_id = upsert_canonical_entity(
-                owner,
-                str(node.get("node_type", "Entity")),
-                str(node.get("name", "")),
-                str(node.get("source", "")),
-                state=state,
-                status=str(node.get("status", "Observed")),
-                workspace=workspace,
-            )
-            canonical_ids[str(node.get("node_id"))] = entity_id
-        relationship_ids = []
-        for edge in st.session_state[_keys()["edges"]]:
-            source_id = canonical_ids.get(str(edge.get("source_id")))
-            target_id = canonical_ids.get(str(edge.get("target_id")))
-            if not source_id or not target_id:
-                continue
-            relationship_ids.append(
-                upsert_canonical_relationship(
-                    owner,
-                    source_id,
-                    target_id,
-                    str(edge.get("relation", "Linked")),
-                    status=str(edge.get("status", "Linked")),
-                    metadata=edge.get("metadata", {}),
-                    workspace=workspace,
-                )
-            )
+        from shoir_enterprise_layer import record_canonical_event
+        entity_count, relationship_count = _store(owner, nodes, edges)
+        _retire_made_up(owner, workspace)
         record_canonical_event(
             owner,
             "digital_thread_sync",
             {
                 "project_id": st.session_state[_keys()["project"]].get("project_id", "global-thread"),
                 "module": active_module or "global",
-                "entity_count": len(canonical_ids),
-                "relationship_count": len(relationship_ids),
+                "entity_count": entity_count,
+                "relationship_count": relationship_count,
                 "canonical_lifecycle": CANONICAL_LIFECYCLE,
             },
             workspace=workspace,
@@ -503,6 +510,7 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
                 "project": st.session_state[_keys()["project"]],
                 "nodes": nodes,
                 "edges": st.session_state[_keys()["edges"]],
+                "removed": ensure_removed(),
                 "canonical_lifecycle": CANONICAL_LIFECYCLE,
                 "version": int(st.session_state.get(_keys()["version"], 1)) + 1,
             },
@@ -527,6 +535,93 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
     }
 
 
+def _store(owner: str, nodes: list[dict[str, Any]], edges: list[dict[str, Any]], *, removed: bool = False) -> tuple[int, int]:
+    """Write entries and links to the durable store. A removed one keeps its record, with the status Removed."""
+    from shoir_enterprise_layer import canonical_entity_id, upsert_canonical_entity, upsert_canonical_relationship
+
+    workspace, removed_ids = _workspace_name(), {node["node_id"] for node in nodes}
+    for node in nodes:
+        upsert_canonical_entity(
+            owner, str(node.get("node_type", "Entity")), str(node.get("name", "")), str(node.get("source", "")),
+            state={**node, "thread_node_id": node.get("node_id")},
+            status="Removed" if removed else str(node.get("status", "Observed")), workspace=workspace,
+        )
+    everyone = [*st.session_state[_keys()["nodes"]], *ensure_removed()["nodes"], *(node for node in nodes if node["node_id"] in removed_ids)]
+    entity = {str(node["node_id"]): canonical_entity_id(owner, workspace, str(node.get("node_type", "Entity")), str(node.get("name", "")), str(node.get("source", ""))) for node in everyone}
+    count = 0
+    for edge in edges:
+        source, target = entity.get(str(edge.get("source_id"))), entity.get(str(edge.get("target_id")))
+        if source and target:
+            count += 1
+            upsert_canonical_relationship(
+                owner, source, target, str(edge.get("relation", "Linked")), status="Removed" if removed else str(edge.get("status", "Linked")),
+                metadata={**(edge.get("metadata") or {}), "status": edge.get("status", "Linked"), **({"with_entry": True} if edge.get("with_entry") else {})}, workspace=workspace,
+            )
+    return len(nodes), count
+
+
+def _retire_made_up(owner: str, workspace: str) -> None:
+    """Mark the links that an earlier version made up as removed in the durable store."""
+    from shoir_enterprise_layer import canonical_relationships_frame, upsert_canonical_relationship
+
+    for row in canonical_relationships_frame(owner, workspace, limit=10000).to_dict("records"):
+        if _made_up(row):
+            upsert_canonical_relationship(owner, str(row["source_entity_id"]), str(row["target_entity_id"]), str(row["relation"]), status="Removed", workspace=workspace)
+
+
+def _changed(owner: str, event: str, nodes: list[dict[str, Any]], edges: list[dict[str, Any]], *, removed: bool) -> bool:
+    if not nodes and not edges:
+        return True
+    keys = _keys()
+    st.session_state[keys["project"]]["updated_at"] = _now()
+    st.session_state[keys["version"]] = int(st.session_state.get(keys["version"], 1)) + 1
+    try:
+        from shoir_enterprise_layer import record_canonical_event
+        _store(owner, nodes, edges, removed=removed)
+        record_canonical_event(owner, event, {"entries": [list(_entry(node)) for node in nodes], "links": len(edges)}, workspace=_workspace_name())
+        return True
+    except Exception:
+        return False
+
+
+def remove_from_thread(owner: str, nodes: Iterable[tuple[str, str, str]] = (), edges: Iterable[str] = ()) -> bool:
+    """Take wrong entries, with their links, and wrong links out of the thread. A sync does not add them again.
+
+    Entries are given as (type, name, module). Returns whether the durable store has taken the change too.
+    """
+    keys, removed = ensure_thread_state(owner), ensure_removed()
+    entries, links = {tuple(entry) for entry in nodes}, set(edges)
+    gone = [node for node in st.session_state[keys["nodes"]] if _entry(node) in entries]
+    ids = {node["node_id"] for node in gone}
+    cut = [edge for edge in st.session_state[keys["edges"]] if edge["edge_id"] in links or ids & {edge["source_id"], edge["target_id"]}]
+    cut_ids = {edge["edge_id"] for edge in cut}
+    st.session_state[keys["nodes"]] = [node for node in st.session_state[keys["nodes"]] if node["node_id"] not in ids]
+    st.session_state[keys["edges"]] = [edge for edge in st.session_state[keys["edges"]] if edge["edge_id"] not in cut_ids]
+    removed["nodes"] = [*removed["nodes"], *gone]
+    # Links that went with an entry are noted as such: they come back with it, the others only when asked for.
+    cut = [{**edge, "with_entry": edge["edge_id"] not in links} for edge in cut]
+    removed["edges"] = [*removed["edges"], *cut]
+    return _changed(owner, "digital_thread_removed", gone, cut, removed=True)
+
+
+def put_back(owner: str, nodes: Iterable[tuple[str, str, str]] = (), edges: Iterable[str] = ()) -> bool:
+    """Undo a removal. A link comes back only when both of its ends are in the thread."""
+    keys, removed = ensure_thread_state(owner), ensure_removed()
+    entries, links = {tuple(entry) for entry in nodes}, set(edges)
+    back = [node for node in removed["nodes"] if _entry(node) in entries]
+    present = {node["node_id"] for node in [*st.session_state[keys["nodes"]], *back]}
+    ids = {node["node_id"] for node in back}
+    joined = [edge for edge in removed["edges"] if {edge["source_id"], edge["target_id"]} <= present
+              and (edge["edge_id"] in links or (edge.get("with_entry") and ids & {edge["source_id"], edge["target_id"]}))]
+    joined_ids = {edge["edge_id"] for edge in joined}
+    removed["nodes"] = [node for node in removed["nodes"] if node["node_id"] not in ids]
+    removed["edges"] = [edge for edge in removed["edges"] if edge["edge_id"] not in joined_ids]
+    joined = [{name: value for name, value in edge.items() if name != "with_entry"} for edge in joined]
+    st.session_state[keys["nodes"]] = [*st.session_state[keys["nodes"]], *back]
+    st.session_state[keys["edges"]] = [*st.session_state[keys["edges"]], *joined]
+    return _changed(owner, "digital_thread_put_back", back, joined, removed=False)
+
+
 def _restore_thread_from_artifact(owner: str, workspace: str = "default") -> bool:
     """Recover the most recent durable Digital Thread snapshot into session state."""
     try:
@@ -546,7 +641,9 @@ def _restore_thread_from_artifact(owner: str, workspace: str = "default") -> boo
             return False
         st.session_state[keys["project"]] = project
         st.session_state[keys["nodes"]] = nodes
-        st.session_state[keys["edges"]] = edges
+        st.session_state[keys["edges"]] = [edge for edge in edges if not _made_up(edge)]
+        if isinstance(payload.get("removed"), dict):
+            st.session_state[keys["removed"]] = {name: list(payload["removed"].get(name) or []) for name in ("nodes", "edges")}
         st.session_state[keys["sync"]] = project.get("updated_at", _now())
         st.session_state[keys["version"]] = int(payload.get("version", 1))
         return True
@@ -558,12 +655,13 @@ def _restore_thread_from_canonical_store(owner: str, workspace: str = "default")
     """Restore the canonical Digital Thread from durable entities/relationships."""
     try:
         from shoir_enterprise_layer import canonical_entities_frame, canonical_relationships_frame
-        entities = canonical_entities_frame(owner, workspace, limit=5000)
-        relationships = canonical_relationships_frame(owner, workspace, limit=10000)
+        entities = canonical_entities_frame(owner, workspace, limit=5000, include_removed=True)
+        relationships = canonical_relationships_frame(owner, workspace, limit=10000, include_removed=True)
         if entities.empty:
             return False
         keys = ensure_thread_state(owner)
-        nodes = []
+        nodes: list[dict[str, Any]] = []
+        removed: dict[str, list[dict[str, Any]]] = {"nodes": [], "edges": []}
         canonical_to_thread = {}
         for row in entities.to_dict("records"):
             try:
@@ -580,7 +678,11 @@ def _restore_thread_from_canonical_store(owner: str, workspace: str = "default")
                 "metadata": payload.get("metadata", {}),
                 "updated_at": str(row.get("updated_at") or row.get("created_at") or _now()),
             }
-            nodes.append(thread_node)
+            if thread_node["status"] == "Removed":
+                thread_node["status"] = str(payload.get("status") or "Observed")
+                removed["nodes"].append(thread_node)
+            else:
+                nodes.append(thread_node)
             canonical_to_thread[str(row["entity_id"])] = thread_node["node_id"]
 
         edges = []
@@ -593,17 +695,27 @@ def _restore_thread_from_canonical_store(owner: str, workspace: str = "default")
                 metadata = json.loads(row.get("metadata_json") or "{}")
             except Exception:
                 metadata = {}
-            edges.append({
-                "edge_id": str(row.get("relationship_id")),
+            before = str(metadata.pop("status", "") or "Linked")
+            alone = not metadata.pop("with_entry", False)
+            gone = str(row.get("status", "Linked")) == "Removed"
+            edge = {
+                "edge_id": _edge_id(source, target, str(row.get("relation", "Linked"))),
                 "source_id": source,
                 "target_id": target,
                 "relation": str(row.get("relation", "Linked")),
-                "status": str(row.get("status", "Linked")),
+                "status": before if gone else str(row.get("status", "Linked")),
                 "metadata": metadata,
                 "updated_at": str(row.get("updated_at") or row.get("created_at") or _now()),
-            })
+            }
+            if _made_up(edge):
+                continue
+            if gone:
+                removed["edges"].append({**edge, "with_entry": not alone})
+            else:
+                edges.append(edge)
         st.session_state[keys["nodes"]] = nodes
         st.session_state[keys["edges"]] = edges
+        st.session_state[keys["removed"]] = removed
         st.session_state[keys["sync"]] = _now()
         st.session_state[keys["version"]] = max(1, int(st.session_state.get(keys["version"], 1)))
         if nodes:
@@ -766,18 +878,16 @@ def trace_from(node_id: str) -> list[dict[str, Any]]:
     adjacency: dict[str, list[str]] = {}
     for edge in edges:
         adjacency.setdefault(edge["source_id"], []).append(edge["target_id"])
-    path = []
-    seen: set[str] = set()
-
-    def walk(current: str) -> None:
-        if current in seen or current not in nodes:
-            return
-        seen.add(current)
+    path, seen, waiting = [], {node_id}, [node_id]
+    while waiting:
+        current = waiting.pop(0)
+        if current not in nodes:
+            continue
         path.append(nodes[current])
-        for target in adjacency.get(current, [])[:12]:
-            walk(target)
-
-    walk(node_id)
+        for target in adjacency.get(current, []):
+            if target not in seen:
+                seen.add(target)
+                waiting.append(target)
     return path
 
 
@@ -798,6 +908,42 @@ def _export_bundle(project: dict[str, Any], nodes: pd.DataFrame, edges: pd.DataF
     return buf.getvalue()
 
 
+def _render_corrections(username: str, nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> None:
+    """Remove wrong entries and links, and put them back."""
+    def act(work: Any, node_key: str, edge_key: str, said: str) -> None:
+        chosen, links = st.session_state.get(node_key) or [], st.session_state.get(edge_key) or []
+        if not chosen and not links:
+            st.session_state["_thread_notice"] = ("warning", "Choose an entry or a link first.")
+            return
+        stored = work(username, nodes=chosen, edges=links)
+        st.session_state["_thread_notice"] = ("success", said) if stored else ("warning", f"{said} It could not be written to the record store. It is part of your workspace from the next save on.")
+        st.session_state[node_key], st.session_state[edge_key] = [], []
+
+    st.markdown("### Correct wrong entries")
+    st.caption("A removed entry leaves the thread with its links, and a sync does not add it again. Your tables are not changed. You can put it back at any time.")
+    notice = st.session_state.pop("_thread_notice", None)
+    if notice:
+        getattr(st, notice[0])(notice[1])
+    removed = ensure_removed()
+    name = {node["node_id"]: f"{node['node_type']} · {node['name']}" for node in [*nodes, *removed["nodes"]]}
+
+    def entry_label(entry: tuple[str, str, str]) -> str:
+        return f"{entry[0]} · {entry[1]}" + (f" ({entry[2]})" if entry[2] else "")
+
+    def pick(area: str, some_nodes: list[dict[str, Any]], some_edges: list[dict[str, Any]], what: str) -> None:
+        text = {edge["edge_id"]: f"{name.get(edge['source_id'], '?')} → {name.get(edge['target_id'], '?')}: {edge['relation']}" for edge in some_edges}
+        left, right = st.columns(2)
+        left.multiselect(f"Entries to {what}", list(dict.fromkeys(_entry(node) for node in some_nodes)), format_func=entry_label, key=f"global_thread_{area}_nodes")
+        right.multiselect(f"Links to {what}", list(text), format_func=text.get, key=f"global_thread_{area}_edges")
+
+    pick("remove", nodes, edges, "remove")
+    st.button("Remove from the thread", key="global_thread_remove", on_click=act,
+              args=(remove_from_thread, "global_thread_remove_nodes", "global_thread_remove_edges", "Removed from the thread."))
+    if removed["nodes"] or removed["edges"]:
+        pick("back", removed["nodes"], [edge for edge in removed["edges"] if not edge.get("with_entry")], "put back")
+        st.button("Put back", key="global_thread_back", on_click=act, args=(put_back, "global_thread_back_nodes", "global_thread_back_edges", "Put back into the thread."))
+
+
 def render_global_project_digital_thread(module: str, username: str) -> None:
     keys = ensure_thread_state(username)
     project = st.session_state[keys["project"]]
@@ -816,12 +962,7 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
 
     # First-open experience: recover durable canonical state before artifact/session state.
     if not st.session_state.get(keys["sync"]):
-        workspace = str(
-            st.session_state.get("shoir_workspace_name")
-            or st.session_state.get("workspace")
-            or st.session_state.get("active_workspace_name")
-            or "default"
-        )
+        workspace = _workspace_name()
         restored = _restore_thread_from_canonical_store(username, workspace)
         if not restored:
             _restore_thread_from_artifact(username, workspace)
@@ -894,7 +1035,7 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
             traced = trace_from(selected_id)
             st.metric("Reachable trace items", len(traced))
             if traced:
-                st.dataframe(pd.DataFrame(traced), use_container_width=True, hide_index=True)
+                show_first(pd.DataFrame(traced), 300, use_container_width=True, hide_index=True)
 
     with tabs[3]:
         st.markdown("### Add explicit traceability link")
@@ -910,6 +1051,7 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
                 if source_id == target_id:
                     st.warning("A node cannot link to itself.")
                 else:
+                    put_back(username, edges=[_edge_id(source_id, target_id, relation)])
                     _upsert_edge(source_id, target_id, relation)
                     st.session_state[keys["project"]]["updated_at"] = _now()
                     st.success("Traceability link created.")
@@ -925,10 +1067,12 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
             node_status = st.selectbox("Status", ["Observed", "Inferred", "Pending verification"], key="global_thread_new_status")
         if st.button("＋ Add node", use_container_width=True, key="global_thread_add_node"):
             if node_name.strip():
+                put_back(username, nodes=[(node_type, node_name.strip()[:180], module[:180])])
                 _upsert_node(node_type, node_name.strip(), f"manual:{username}", module, node_status)
                 st.success("Node added to the project thread.")
             else:
                 st.warning("Enter a node name first.")
+        _render_corrections(username, raw_nodes, raw_edges)
 
     with tabs[4]:
         try:
@@ -960,4 +1104,4 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
         coverage = pd.DataFrame([{"Layer": kind, "Nodes": counts[kind], "Present": counts[kind] > 0} for kind in THREAD_TYPES])
         st.dataframe(coverage, use_container_width=True, hide_index=True)
 
-    st.caption("Persistence: project metadata and Digital Thread nodes/links live in the user workspace state and are captured by the existing autosave/durable persistence path.")
+    st.caption("Persistence: project metadata and Digital Thread nodes/links live in your workspace and are saved with it. A sync takes at most 40 names of a column and 200 links between two columns.")

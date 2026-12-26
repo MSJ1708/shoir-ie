@@ -173,6 +173,9 @@ _PREFIX_EXCLUDE = (
     "module_parity_xlsx_",
     "module_parity_csv_",
     "module_parity_zip_",
+    # What is ticked for removal in the Digital Thread. The removed entries themselves are kept in global_thread_removed.
+    "global_thread_remove_",
+    "global_thread_back_",
 )
 
 _ACTION_KEYS = {
