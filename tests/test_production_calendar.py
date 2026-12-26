@@ -4,10 +4,14 @@ from datetime import date, time
 import pandas as pd
 import pytest
 
-from shoir_production_calendar import Shift, period, planned_minutes, production_day, read_shifts
+from shoir_production_calendar import Shift, period, production_day, read_shifts, shift_times
 
 EVERY_DAY = set(range(7))
 THREE = read_shifts("06:00-14:00/30, 14:00-22:00/30\n22:00-06:00/45")
+
+
+def planned_minutes(*how, **more):
+    return shift_times(*how, **more)[1]
 
 
 def utc(text):
@@ -83,3 +87,19 @@ def test_nothing_is_assumed():
             planned_minutes(date(2026, 4, 3), date(2026, 4, 3), shifts, days, begins=time(6))
     with pytest.raises(ValueError, match="ten years"):
         planned_minutes(date(2026, 4, 3), date(2126, 4, 3), THREE, EVERY_DAY, begins=time(6))
+
+
+def test_a_clock_time_that_is_skipped_means_the_moment_of_the_change():
+    # New York skips 02:00 to 03:00 on 8 March 2026, at 07:00 UTC. Lord Howe skips only half an hour: 02:00 to 02:30 on 4 October 2026, at 15:30 UTC on the 3rd.
+    day = date(2026, 3, 8)
+    assert period(day, day, "America/New_York", time(2, 30))[0] == period(day, day, "America/New_York", time(2))[0] == utc("2026-03-08 07:00")
+    assert period(date(2026, 10, 4), date(2026, 10, 4), "Australia/Lord_Howe", time(2, 15))[0] == utc("2026-10-03 15:30")
+    # 20:00 to 02:00 before the change in Anchorage is 6 hours.
+    assert planned_minutes(date(2026, 3, 7), date(2026, 3, 7), [Shift(time(20), time(2))], EVERY_DAY, zone="America/Anchorage", begins=time(6)) == 360
+    # A shift inside the skipped hour does not take place; the days around it have it.
+    assert planned_minutes(date(2026, 3, 7), date(2026, 3, 9), [Shift(time(2), time(3), 10)], EVERY_DAY, zone="America/New_York") == 100
+
+
+def test_the_times_of_the_shifts():
+    times, _ = shift_times(date(2026, 4, 3), date(2026, 4, 3), THREE, EVERY_DAY, (), "Asia/Riyadh", time(6))
+    assert times == [(utc("2026-04-03 03:00"), utc("2026-04-03 11:00")), (utc("2026-04-03 11:00"), utc("2026-04-03 19:00")), (utc("2026-04-03 19:00"), utc("2026-04-04 03:00"))]

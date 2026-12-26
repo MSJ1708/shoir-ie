@@ -231,7 +231,7 @@ def _storable(text: str) -> str:
 
 
 def _code_text(value: Any) -> str:
-    return re.sub(r"(?<=\d)\.0+$", "", " ".join(str(value).split()).casefold())  # A blank cell in the column makes 1.0 of 1.
+    return re.sub(r"^([-+]?\d+)\.0+$", r"\1", " ".join(str(value).split()).casefold())  # A blank cell in the column makes 1.0 of 1.
 
 
 _NUMBER = {".": re.compile(r"[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)?(?:\.\d+)?"), ",": re.compile(r"[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)?(?:,\d+)?")}
@@ -434,6 +434,8 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
     groups: dict[str, list[dict[str, Any]]] = {}
     seen, unreadable, same, replaced, older, undecided, timeless = set(), 0, 0, 0, 0, 0, 0
     later = _runs_after(conn, workspace, name, source, first_run) if first_run else set()
+    swept = bool(later) and any(run in later and json.loads(how or "{}").get("whole") for run, how in conn.execute(
+        "SELECT run_id, settings_json FROM exchange_runs WHERE workspace=? AND contract=? AND source=? AND status LIKE 'Complete%'", (workspace, name, source)))
 
     def reject(row: dict[str, Any], reason: str) -> None:
         plan.rejected.append({"row": row["row"], "reason": reason, "original": row["original"]})
@@ -467,6 +469,9 @@ def _plan(conn: Any, workspace: str, name: str, source: str, table: pd.DataFrame
             replaced += len(distinct) - 1
             distinct = [row for row in distinct if _time_value(row["values"][CHANGED_AT]) == newest]
         row, before = distinct[0], stored.get(key)
+        if (before is None and swept) or (before is not None and before["missing"] in later):
+            reject(row, "A later whole extract does not hold this record, so it may no longer exist")
+            continue
         entry = {"key": key, "values": row["values"], "original": row["original"], "row": row["row"]}
         if before is None:
             plan.created.append(entry)

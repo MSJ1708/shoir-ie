@@ -275,29 +275,29 @@ def _system_for(contract: str, known: pd.DataFrame, place: Any) -> str:
     return place.selectbox(f"{exchange.CONTRACTS[contract].title} from", names, index=names.index(leads[0]) if leads else 0, key=f"exchange_from_{contract}_{leads}")
 
 
-def _from_shifts(first: date, last: date, zone: str, begins: Any) -> dict[str, Any]:
-    """The planned time from the shifts of the plant, when the person asks for it."""
-    if not st.checkbox("Work out the planned time from the shifts", key="exchange_by_shift"):
-        return {}
+def _from_shifts(machine: str, first: date, last: date, zone: str, begins: Any) -> tuple[dict[str, Any], list[Any]]:
+    """The planned time from the shifts of a machine, when the person asks for it, and the times of these shifts."""
+    if not st.checkbox("Work out the planned time from the shifts", key=f"exchange_by_shift_{machine}"):
+        return {}, []
     one, two, three = st.columns(3)
-    text = one.text_input("Shifts", placeholder="06:00-14:00/30, 14:00-22:00/30", help="Start, end and minutes of breaks. Take planned stops off as well: add them to the breaks.", key="exchange_shifts")
-    chosen = two.multiselect("Working days", calendar.WEEKDAYS, key="exchange_weekdays")
-    off = three.text_input("Days without production", placeholder="2026-04-10, 2026-04-11", key="exchange_days_off")
+    text = one.text_input("Shifts", placeholder="06:00-14:00/30, 14:00-22:00/30", help="Start, end and minutes of breaks. Take planned stops off as well: add them to the breaks.", key=f"exchange_shifts_{machine}")
+    chosen = two.multiselect("Working days", calendar.WEEKDAYS, key=f"exchange_weekdays_{machine}")
+    off = three.text_input("Days without production", placeholder="2026-04-10, 2026-04-11", key=f"exchange_days_off_{machine}")
     if not text or not chosen:
         st.info("Enter the shifts and choose the working days.")
-        return {"Planned time (min)": None}
+        return {"Planned time (min)": None}, []
     try:
         closed = {date.fromisoformat(part.strip()) for part in off.split(",") if part.strip()}
     except ValueError:
         st.warning("Write days without production as 2026-04-10, with commas between them.")
-        return {"Planned time (min)": None}
+        return {"Planned time (min)": None}, []
     try:
-        minutes = calendar.planned_minutes(first, last, calendar.read_shifts(text), {calendar.WEEKDAYS.index(name) for name in chosen}, closed, zone, begins)
+        times, minutes = calendar.shift_times(first, last, calendar.read_shifts(text), {calendar.WEEKDAYS.index(name) for name in chosen}, closed, zone, begins)
     except ValueError as exc:
         st.warning(str(exc))
-        return {"Planned time (min)": None}
+        return {"Planned time (min)": None}, []
     st.caption(f"Planned time from the shifts: {minutes:,.0f} min.")
-    return {"Shifts": text, "Working days": ", ".join(chosen), "Days without production": off, "Planned time (min)": minutes}
+    return {"Shifts": text, "Working days": ", ".join(chosen), "Days without production": off, "Planned time (min)": minutes}, times
 
 
 def _analyse(workspace: str, known: pd.DataFrame) -> None:
@@ -314,14 +314,20 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
     used, entered, work = [], {}, None
     zone, begins, clock = "UTC", calendar.MIDNIGHT, {}
     if question in (LOSSES, PLACES, REPAIR):
-        zone = columns[0].selectbox("Time zone of the plant", TIME_ZONES, key="exchange_plant_zone", help="Days begin and end in this time. Records are stored in UTC.")
+        kept = st.session_state.get("exchange_zone_kept")  # Streamlit forgets a field that another question does not show.
+        zone = columns[0].selectbox("Time zone of the plant", TIME_ZONES, index=TIME_ZONES.index(kept) if kept in TIME_ZONES else None, placeholder="Choose", key="exchange_plant_zone", help="Days begin and end in this time. Records are stored in UTC.")
         begins = columns[1].time_input("The production day begins at", calendar.MIDNIGHT, step=900, key="exchange_day_begins")
+        if not zone:
+            st.info("Choose the time zone of the plant. Without it nobody knows where a day begins.")
+            return
+        st.session_state["exchange_zone_kept"] = zone
         clock = {"Time zone": zone, "The production day begins at": f"{begins:%H:%M}"}
 
     of_day = f"_{zone}_{begins}"  # The proposed days change with the clock of the plant.
 
     def days(rows: list[dict[str, Any]], name: str) -> list[date]:
-        return [calendar.production_day(pd.Timestamp(row[name]), zone, begins) for row in rows if name in row]
+        # What ends exactly when a day begins belongs to the day before.
+        return [calendar.production_day(pd.Timestamp(row[name]) - pd.Timedelta(seconds=1 if name == "ended_at" else 0), zone, begins) for row in rows if name in row]
 
     if question == LOSSES:
         made, stops = load("production_confirmation", columns[0]), load("downtime_event", columns[1])
@@ -332,8 +338,8 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
             if ends:
                 first = columns[0].date_input("From", min(ends), key=f"exchange_first_{machine}{of_day}")
                 last = columns[1].date_input("To the end of", max(ends), key=f"exchange_last_{machine}{of_day}")
-                planned = columns[2].number_input("Planned production time in this period (min)", min_value=0.0, value=None, help="Shift time without breaks and planned stops.", key=f"exchange_planned_{machine}")
-                pattern = _from_shifts(first, last, zone, begins)
+                planned = columns[2].number_input("Planned production time in this period (min)", min_value=0.0, value=None, help="Shift time without breaks and planned stops.", key=f"exchange_planned_{machine}{of_day}_{first}_{last}")
+                pattern, shifts = _from_shifts(machine, first, last, zone, begins)
                 planned = pattern.pop("Planned time (min)", planned)
                 if first > last:
                     st.warning("The period must end after it starts.")
@@ -343,7 +349,7 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
                 cycles = {sku: columns[at % 3].number_input(f"Ideal cycle time of {sku} (min for one unit)", min_value=0.0, value=None, format="%.4f", key=f"exchange_cycle_{sku}") for at, sku in enumerate(skus)}
                 entered = {"Machine": machine, **clock, "From": first, "To the end of": last, **pattern, "Planned time (min)": planned, **{f"Ideal cycle time of {sku} (min)": value for sku, value in cycles.items()}}
                 if planned:
-                    work = lambda: analysis.production_losses(made.rows, stops.rows, machine, begin, finish, planned, cycles)  # noqa: E731
+                    work = lambda: analysis.production_losses(made.rows, stops.rows, machine, begin, finish, planned, cycles, shifts)  # noqa: E731
     elif question == PLACES:
         stops, places = load("downtime_event", columns[0]), load("equipment", columns[1])
         used, begun = [stops, places], days(stops.rows, "started_at")
@@ -360,7 +366,7 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
             last = columns[1].date_input("Due to", pd.Timestamp(days[-1]).date(), key="exchange_load_last")
             due = {row["sku"] for row in demand.rows if str(first) <= row["due_date"] <= str(last)}
             centres = sorted({row["work_centre"] for row in steps.rows if row["sku"] in due})
-            free = {name: columns[at % 3].number_input(f"Available time of {name} in this period (min)", min_value=0.0, value=None, help="Shift time of all its machines, without planned stops.", key=f"exchange_free_{name}") for at, name in enumerate(centres)}
+            free = {name: columns[at % 3].number_input(f"Available time of {name} in this period (min)", min_value=0.0, value=None, help="Shift time of all its machines, without planned stops.", key=f"exchange_free_{name}_{first}_{last}") for at, name in enumerate(centres)}
             entered = {"Due from": first, "Due to": last, **{f"Available time of {name} (min)": value for name, value in free.items()}}
             work = (lambda: analysis.work_centre_load(steps.rows, demand.rows, first, last, free)) if free and None not in free.values() else None
     elif question == DELIVERY:
@@ -373,11 +379,12 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
         if skus:
             sku = columns[0].selectbox("Item", skus, key="exchange_item")
             asked = {"Mean demand for one day": columns[1], "Standard deviation of the demand for one day": columns[2], "Cost of placing one order": columns[0], "Cost of holding one unit for one year": columns[1], "Service factor z (1.645 is about 95 %)": columns[2]}
-            entered = {"Item": sku, **{label: place.number_input(label, min_value=0.0, value=None, key=f"exchange_ask_{sku}_{label}") for label, place in asked.items()}}
+            measured = columns[0].checkbox("Take the lead time and its spread from the received orders", key=f"exchange_measured_{sku}")
+            entered = {"Item": sku, "Lead time from": "Received orders" if measured else "Item", **{label: place.number_input(label, min_value=0.0, value=None, key=f"exchange_ask_{sku}_{label}") for label, place in asked.items()}}
             numbers = [entered[label] for label in asked]
             if None not in numbers:
                 item = next(row for row in items.rows if row["sku"] == sku)
-                work = lambda: analysis.replenishment(item, stock.rows, orders.rows, *numbers)  # noqa: E731
+                work = lambda: analysis.replenishment(item, stock.rows, orders.rows, *numbers, from_deliveries=measured)  # noqa: E731
     elif question == CHART:
         found = load("inspection_result", columns[0])
         used, skus = [found], values(found, "sku")
@@ -393,7 +400,7 @@ def _analyse(workspace: str, known: pd.DataFrame) -> None:
             begun = days([row for row in jobs.rows if row["machine"] == machine], "started_at") or [pd.Timestamp.now(tz="UTC").date()]
             first = columns[0].date_input("Jobs from", min(begun), key=f"exchange_repair_first_{machine}{of_day}")
             last = columns[1].date_input("Jobs to the end of", max(begun), key=f"exchange_repair_last_{machine}{of_day}")
-            hours = columns[2].number_input("Operating hours in this period (h)", min_value=0.0, value=None, key=f"exchange_hours_{machine}")
+            hours = columns[2].number_input("Operating hours in this period (h)", min_value=0.0, value=None, key=f"exchange_hours_{machine}{of_day}_{first}_{last}")
             entered = {"Machine": machine, **clock, "From": first, "To the end of": last, "Operating hours (h)": hours}
             if hours:
                 work = lambda: analysis.repair_figures(jobs.rows, machine, *calendar.period(first, last, zone, begins), hours)  # noqa: E731

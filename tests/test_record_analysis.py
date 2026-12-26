@@ -157,6 +157,28 @@ def test_no_order_is_proposed_from_unclear_records(change, why):
             analysis.replenishment(take("item", item).rows[0], take("stock_balance", values["stock_table"]).rows, [], 10, 5, 100, 50, 2)
 
 
+def deliveries(*days, sku="A", **more):
+    return [{"order_id": f"R{at}", "line": "1", "sku": sku, "supplier": "S1", "unit_of_measure": "PC", "ordered_qty": 10.0, "received_qty": 10.0, "order_date": "2026-01-01", "received_date": str(date(2026, 1, 1) + timedelta(days=took)), **more} for at, took in enumerate(days)]
+
+
+def test_the_spread_of_the_lead_time_needs_more_stock():
+    item, own = {"sku": "A", "unit_of_measure": "PC", "lead_time": 9.0}, [{"sku": "A", "unit_of_measure": "PC", "usable_qty": 500.0}]
+    lines = [*deliveries(7, 8, 9, 10, 11), *deliveries(99, sku="B")]
+    # Mean 9 days, variance (4 + 1 + 0 + 1 + 4) / 4 = 2.5. Safety stock 2 x sqrt(9 x 5^2 + 10^2 x 2.5) = 2 x sqrt(475) = 43.589.
+    found = analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2, from_deliveries=True)
+    assert found.figures["Safety stock"] == pytest.approx(43.58898943540674) and found.figures["Reorder point"] == pytest.approx(133.58898943540674)
+    assert found.figures["Standard deviation of the lead time (day)"] == pytest.approx(2.5 ** 0.5) and "lead time SD²" in found.rule and any("5 deliveries only" in note for note in found.notes)
+    fixed = analysis.replenishment(item, own, lines, 10, 5, 100, 50, 2)
+    assert fixed.figures["Safety stock"] == pytest.approx(30) and any("took 7 to 11 days, 9.0 on average" in note for note in fixed.notes)
+    # Two lines of one order that arrive together are one delivery, not two proofs.
+    with pytest.raises(ValueError, match="4 deliveries of A"):
+        analysis.replenishment(item, own, [*deliveries(7, 8, 9, 10), {**deliveries(7)[0], "line": "2"}], 10, 5, 100, 50, 2, from_deliveries=True)
+    with pytest.raises(ValueError, match="0 deliveries of A"):
+        analysis.replenishment(item, own, deliveries(7, 8, 9, 10, 11, received_qty=0.0), 10, 5, 100, 50, 2, from_deliveries=True)
+    two = analysis.replenishment(item, own, [*deliveries(7, 8, 9), *deliveries(9, 9, 9, supplier="S2")], 10, 5, 100, 50, 2, from_deliveries=True)
+    assert any("2 suppliers" in note for note in two.notes)
+
+
 def measurements(values, **more):
     return pd.DataFrame([{"inspection_id": 90 - n, "characteristic": "Width", "sku": "A", "measured_value": value, "value_unit": "mm", "inspected_at": f"2026-04-03 {8 + n:02d}:00", **more} for n, value in enumerate(values)])
 
@@ -337,26 +359,26 @@ def by_place(level, halts=HALTS, plant=PLANT, first=date(2026, 4, 3), last=date(
 
 
 @pytest.mark.parametrize("level, rows", [
-    # 30 + 10 + 25 = 65 in the north, 50 + 5 = 55 in the south, 40 of a machine that nobody listed; 160 in all.
-    ("facility", [("North", 3, 65, "Tool", 35), ("South", 2, 55, "Power", 50), ("Not in the equipment list", 1, 40, "Jam", 40)]),
+    # 30 + 10 + 25 = 65 in the north; 5 and, before midnight, 10 of 50 in the south; 40 of a machine that nobody listed; 120 in all.
+    ("facility", [("North", 3, 65, "Tool", 35), ("South", 2, 15, "Power", 10), ("Not in the equipment list", 1, 40, "Jam", 40)]),
     # Two areas and two lines have the same name in two sites. They stay apart.
-    ("area", [("North", "Mill", 3, 65, "Tool", 35), ("South", "Mill", 1, 50, "Power", 50), ("Not in the equipment list", "", 1, 40, "Jam", 40), ("South", "No area recorded", 1, 5, "No reason recorded", 5)]),
-    ("line", [("South", "Mill", "L1", 1, 50, "Power", 50), ("North", "Mill", "L1", 2, 40, "Jam", 30), ("Not in the equipment list", "", "", 1, 40, "Jam", 40), ("North", "Mill", "L2", 1, 25, "Tool", 25), ("South", "No area recorded", "No line recorded", 1, 5, "No reason recorded", 5)]),
+    ("area", [("North", "Mill", 3, 65, "Tool", 35), ("South", "Mill", 1, 10, "Power", 10), ("Not in the equipment list", "", 1, 40, "Jam", 40), ("South", "No area recorded", 1, 5, "No reason recorded", 5)]),
+    ("line", [("South", "Mill", "L1", 1, 10, "Power", 10), ("North", "Mill", "L1", 2, 40, "Jam", 30), ("Not in the equipment list", "", "", 1, 40, "Jam", 40), ("North", "Mill", "L2", 1, 25, "Tool", 25), ("South", "No area recorded", "No line recorded", 1, 5, "No reason recorded", 5)]),
 ])
 def test_lost_time_is_added_up_to_each_level(level, rows):
     result = by_place(level)
     found = result.table.drop(columns="Share of downtime (%)")
     assert sorted(found.itertuples(index=False, name=None)) == sorted(rows)
     assert found["Downtime (min)"].tolist() == sorted(found["Downtime (min)"], reverse=True) and result.table["Share of downtime (%)"].sum() == pytest.approx(100)
-    assert result.figures["Downtime (min)"] == 160 and result.figures["Stops"] == 6
-    assert result.table.loc[result.table["Downtime (min)"] == 40, "Share of downtime (%)"].tolist()[0] == 25
+    assert result.figures["Downtime (min)"] == 120 and result.figures["Stops"] == 6
+    assert result.table.loc[result.table["Downtime (min)"] == 40, "Share of downtime (%)"].tolist()[0] == pytest.approx(100 / 3)
 
 
 def test_the_screen_is_told_what_is_not_in_the_sum():
     result = by_place("machine")
     assert ("Not in the equipment list", "", "", "M9") in [tuple(row)[:4] for row in result.table.itertuples(index=False)]
-    assert result.figures["Most time lost at"] == "South / Mill / L1 / M3"
-    for words in ("1 machines are not in the equipment list: M9", "1 planned stops", "1 stops do not say", "1 stops end after the period"):
+    assert result.figures["Most time lost at"] == "North / Mill / L1 / M1"
+    for words in ("1 machines are not in the equipment list: M9", "1 planned stops", "1 stops do not say", "1 stops cross the edge of the period"):
         assert any(words in note for note in result.notes), words
     assert any("1 machines of the list have no stop" in note for note in by_place("line", plant=pd.concat([PLANT, PLANT.iloc[:1].assign(machine="M7")])).notes)
 
@@ -366,7 +388,7 @@ def test_the_screen_is_told_what_is_not_in_the_sum():
     (HALTS.drop(columns="started_at"), PLANT, "no start time"),
     (HALTS.assign(started_at=HALTS["started_at"].replace("2026-04-03 08:00", "2026-04-03 07:29")), PLANT, "1 stops overlap"),
     (HALTS.assign(downtime=[45, *HALTS["downtime"][1:]]), PLANT, "1 stops last longer"),
-    (HALTS[HALTS["planned"] == "yes"], PLANT, "No unplanned stop"),
+    (HALTS[HALTS["planned"] == "yes"], PLANT, "no unplanned stop"),
 ])
 def test_lost_time_is_not_added_up_from_unclear_records(halts, plant, message):
     with pytest.raises(ValueError, match=message):
@@ -381,6 +403,50 @@ def test_a_day_is_the_production_day_of_the_plant():
     assert analysis.lost_time_by_place(halted, plant, "line", *period(day, day, "Asia/Riyadh", time(6))).figures["Downtime (min)"] == 160
 
 
+def test_a_stop_counts_with_its_part_inside_the_period():
+    """M1 stood still from 23:00 on 1 April to 19:00 on 2 April: 1,140 of its 1,200 min are on 2 April. M2 stopped for 20 min."""
+    halts = pd.DataFrame([(1, "M1", 1200, "Gearbox", "no", "2026-04-01 23:00", "2026-04-02 19:00"), (2, "M2", 20, "Jam", "no", "2026-04-02 08:00", "2026-04-02 08:20")], columns=HALTS.columns)
+    result = by_place("machine", halts, first=date(2026, 4, 2), last=date(2026, 4, 2))
+    assert result.figures["Downtime (min)"] == pytest.approx(1160) and result.figures["Most time lost at"].endswith("M1")
+    assert any("2 machines of the list have no stop" in note for note in result.notes)
+    days = [by_place("line", halts, first=date(2026, 4, day), last=date(2026, 4, day)).figures["Downtime (min)"] for day in (1, 2)]
+    assert days == [pytest.approx(60), pytest.approx(1160)], "the days add up to the whole"
+    # 600 of 1,200 min recorded: half of the part inside counts, and that is said.
+    half = by_place("line", halts.assign(downtime=[600, 20]), first=date(2026, 4, 2), last=date(2026, 4, 2))
+    assert half.figures["Downtime (min)"] == pytest.approx(590) and any("less downtime than" in note for note in half.notes)
+
+
+def test_a_stop_outside_the_shifts_is_no_loss():
+    """Shift 06:00 to 14:00 with 30 min of breaks: 450 min. A stop from 13:00 to 18:00 takes 60 of them. 300 units of 0.7 min need 210 min."""
+    shift = [(at("06:00"), at("14:00"))]
+    built = take("production_confirmation", made((1, "A", 300, 0, "06:00", "14:00"))).rows
+    halted = take("downtime_event", stops((1, 300, "Power", "no", "13:00", "18:00"), (2, 50, "Night work", "no", "20:00", "20:50")), {"downtime": "min"}).rows
+    result = analysis.production_losses(built, halted, "M1", at("00:00"), at("00:00", 4), 450, {"A": 0.7}, shift)
+    assert result.figures["Availability (%)"] == pytest.approx(390 / 450 * 100) and result.figures["Performance (%)"] == pytest.approx(210 / 390 * 100)
+    assert result.table["Reason"].tolist() == ["Power"] and result.table["Downtime (min)"].tolist() == [pytest.approx(60)]
+    assert any("290 min of unplanned stops lie outside the shifts" in note for note in result.notes) and not any("confirmations end outside" in note for note in result.notes)
+    late = take("production_confirmation", made((2, "A", 10, 0, "14:00", "15:00"))).rows
+    assert any("1 confirmations end outside the shifts" in note for note in analysis.production_losses(late, [], "M1", at("00:00"), at("00:00", 4), 450, {"A": 0.7}, shift).notes)
+
+
+def test_a_night_shift_belongs_to_the_day_in_which_it_began():
+    from shoir_record_exchange_view import LOSSES
+
+    nights = pd.DataFrame([{"confirmation_id": n, "order_id": "P", "machine": "M1", "sku": "A", "good_qty": 100, "unit_of_measure": "PC", "started_at": f"2026-04-0{n} 22:00", "ended_at": f"2026-04-0{n + 1} 06:00"} for n in (1, 2, 3)])
+    take("production_confirmation", nights)
+    at_test = AppTest.from_function(screen, default_timeout=60)
+    at_test.session_state["current_user"], at_test.session_state["authenticated"] = "alice", True
+    at_test.run()
+    at_test.selectbox(key="exchange_question").select(LOSSES).run()
+    at_test.selectbox(key="exchange_plant_zone").select("UTC")
+    at_test.time_input(key="exchange_day_begins").set_value(time(6)).run()
+    assert [next(box for box in at_test.date_input if box.label == label).value for label in ("From", "To the end of")] == [date(2026, 4, 1), date(2026, 4, 3)]
+    # A planned time that was entered for three days does not stay when the period is one day.
+    field(at_test, "Planned production").set_value(1440.0).run()
+    next(box for box in at_test.date_input if box.label == "To the end of").set_value(date(2026, 4, 1)).run()
+    assert field(at_test, "Planned production").value is None
+
+
 def test_without_an_equipment_list_nothing_is_added_up():
     with pytest.raises(ValueError, match="no equipment list"):
         analysis.lost_time_by_place(take("downtime_event", HALTS, {"downtime": "min"}).rows, [], "line", at("00:00"), at("23:00"))
@@ -392,6 +458,8 @@ def test_every_question_can_be_answered_on_the_screen():
     at_test = AppTest.from_function(screen, default_timeout=60)
     at_test.session_state["current_user"], at_test.session_state["authenticated"] = "alice", True
     at_test.run()
+    assert any("Choose the time zone" in item.value for item in at_test.info)
+    at_test.selectbox(key="exchange_plant_zone").select("UTC").run()
     for question in (LOSSES, PLACES, LOAD, DELIVERY, ORDER, CHART, REPAIR):
         at_test.selectbox(key="exchange_question").select(question).run()
         assert not at_test.exception and any("No accepted records yet" in item.value for item in at_test.info), question
@@ -429,21 +497,24 @@ def test_every_question_can_be_answered_on_the_screen():
     at_test.selectbox(key="exchange_level").select("facility").run()
     assert answered("Most time lost at") == "North"
     at_test.selectbox(key="exchange_question").select(LOSSES).run()
-    at_test.checkbox(key="exchange_by_shift").check().run()
+    at_test.checkbox(key="exchange_by_shift_M1").check().run()
     field(at_test, "Ideal cycle time of A").set_value(1.0)
     field(at_test, "Ideal cycle time of B").set_value(1.5)
     field(at_test, "Planned production").set_value(480.0).run()
     assert not [table for table in at_test.dataframe if "Figure" in table.value.columns]  # The typed 480 no longer counts.
-    at_test.text_input(key="exchange_shifts").set_value("06:00-14:00/60")
-    at_test.multiselect(key="exchange_weekdays").set_value(["Friday"]).run()  # 3 April 2026 is a Friday.
+    at_test.text_input(key="exchange_shifts_M1").set_value("06:00-14:00/60")
+    at_test.multiselect(key="exchange_weekdays_M1").set_value(["Friday"]).run()  # 3 April 2026 is a Friday.
     assert answered("Planned time (min)") == "420"
+    at_test.text_input(key="exchange_shifts_M1").set_value("10:00-14:00/60").run()
+    assert answered("Unplanned downtime (min)") == "0"  # Both unplanned stops were before 10:00.
+    at_test.text_input(key="exchange_shifts_M1").set_value("06:00-14:00/60").run()
     # At midnight in Riyadh (21:00 UTC on the day before) the same confirmations are still on 3 April.
     at_test.selectbox(key="exchange_plant_zone").select("Asia/Riyadh").run()
     assert answered("Planned time (min)") == "420"
     at_test.time_input(key="exchange_day_begins").set_value(time(6))
-    at_test.text_input(key="exchange_shifts").set_value("06:00-14:00/60, 22:00-06:00/60").run()  # The night fits only into a day that begins at 06:00.
+    at_test.text_input(key="exchange_shifts_M1").set_value("06:00-14:00/60, 22:00-06:00/60").run()  # The night fits only into a day that begins at 06:00.
     assert answered("Planned time (min)") == "840"
-    at_test.multiselect(key="exchange_weekdays").set_value(["Sunday"]).run()
+    at_test.multiselect(key="exchange_weekdays_M1").set_value(["Sunday"]).run()
     assert not [table for table in at_test.dataframe if "Figure" in table.value.columns]
     at_test.selectbox(key="exchange_question").select(DELIVERY).run()
     assert answered("Complete and on time") == "2"
@@ -452,6 +523,8 @@ def test_every_question_can_be_answered_on_the_screen():
         field(at_test, label).set_value(value)
     at_test.run()
     assert answered("Decision") == "Order now"
+    next(box for box in at_test.checkbox if box.label.startswith("Take the lead time")).check().run()
+    assert any("are needed to see how much the lead time varies" in item.value for item in at_test.warning)
     at_test.selectbox(key="exchange_question").select(CHART).run()
     assert answered("Measurements") == "5"
     at_test.selectbox(key="exchange_question").select(REPAIR).run()
@@ -473,6 +546,7 @@ def test_the_screen_proposes_production_days_of_the_plant():
     def proposed():
         return tuple(next(box for box in at_test.date_input if box.label == label).value for label in ("Stops from", "Stops to the end of"))
 
+    at_test.selectbox(key="exchange_plant_zone").select("UTC").run()
     assert proposed() == (date(2026, 4, 2), date(2026, 4, 5))
     at_test.selectbox(key="exchange_plant_zone").select("Asia/Riyadh").run()
     assert proposed() == (date(2026, 4, 3), date(2026, 4, 5))

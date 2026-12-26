@@ -491,6 +491,31 @@ def test_an_old_correction_with_the_same_value_does_not_make_the_record_old():
     assert stored() == {"1/10": 99} and "later run" in exchange.waiting("W")["reason"].iloc[0]
 
 
+def test_an_old_correction_does_not_bring_back_what_a_later_whole_extract_no_longer_has():
+    store(orders(("1", 10, 5), ("2", 10, 5), ("3", 10, 5)))
+    old = store(orders(("1", 10, "x"), ("4", 10, "x"), ("2", 10, "x")))
+    store(orders(("2", 10, 6), ("3", 10, 5)), settings(whole=True))
+    exchange.replay("W", old, orders(("1", 10, 5), ("4", 10, 5)).set_axis([1, 2]), "alice", "Typo")
+    assert exchange.waiting("W")["reason"].str.contains("later whole extract").sum() == 2
+    assert [values["order_id"] for values, missing, _run in exchange.stored_values("W", "purchase_order_line", "ERP") if not missing] == ["2", "3"]
+    # The correction of a row of the newest extract is as new as that extract.
+    newest = store(orders(("2", 10, 6), ("3", 10, 5), ("5", 10, "x")), settings(whole=True))
+    exchange.replay("W", newest, orders(("5", 10, 7)).set_axis([3]), "alice", "Typo")
+    assert stored()["5/10"] == 7
+
+
+def test_a_whole_extract_from_before_says_nothing_about_a_correction():
+    store(orders(("1", 10, 5)), settings(whole=True))
+    old = store(orders(("4", 10, "x")))
+    store(orders(("2", 10, 6)))
+    exchange.replay("W", old, orders(("4", 10, 5)).set_axis([1]), "alice", "Typo")
+    assert stored() == {"1/10": 5, "2/10": 6, "4/10": 5}
+
+
+def test_codes_that_only_look_like_numbers_stay_apart():
+    assert exchange._code_text("R1.0") == "r1.0" and exchange._code_text("1.0") == exchange._code_text(1) == "1"
+
+
 def test_a_whole_extract_without_times_marks_no_timed_record_as_missing():
     store(changed(orders(("1", 10, 5), ("2", 10, 5), ("3", 10, 5)), *["2026-04-02 08:00"] * 3), TIMED)
     plan = exchange.preview("W", "purchase_order_line", "ERP", orders(("1", 10, 5), ("2", 10, 5)), settings(whole=True))

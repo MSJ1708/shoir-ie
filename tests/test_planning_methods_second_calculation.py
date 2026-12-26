@@ -314,7 +314,7 @@ def test_a_misspelt_variable_in_a_rule_is_refused(method):
         studio.solve_lp_or_milp(variables, rules.rename(columns={"Vavle": "Pump "}), "max", method)
 
 
-@pytest.mark.parametrize("cell, fits", [("1,5", False), ("-2", False), ("1.000,5", False), ("one", True), ("0", True), ("", True), ("2026-04-03", True)])
+@pytest.mark.parametrize("cell, fits", [("1,5", False), ("-2", False), ("1.000,5", False), ("1 000", False), ("\u22121", False), ("5 %", False), (".5", False), ("1e3", False), ("01.02.2026", True), ("1.2.3", True), ("one", True), ("0", True), ("", True), ("2026-04-03", True)])
 def test_a_coefficient_written_as_text_is_noticed(cell, fits):
     variables = pd.DataFrame({"Variable": ["Pump", "Valve"], "Linear Coef": [-1.0, -1.0], "Quadratic Coef": 0.0, "Lower": 0.0, "Upper": [5.0, 6.0]})
     rules = pd.DataFrame([["Sum", "<=", 5, 1, cell]], columns=["Constraint", "Sense", "RHS", "Pump", "Vavle"])

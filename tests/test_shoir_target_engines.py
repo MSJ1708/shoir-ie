@@ -472,6 +472,22 @@ def test_inventory_policy_rejects_invalid_cost_demand_and_calendar():
         plan_inventory_policy(10, 1, 4, 0, 2)
     with pytest.raises(ValueError, match="Operating days"):
         plan_inventory_policy(10, 1, 4, 50, 2, operating_days_per_year=0)
+    with pytest.raises(ValueError):
+        plan_inventory_policy(10, 1, 4, 50, 2, lead_time_stddev_days=-1)
+
+
+def test_safety_stock_against_a_simulation_of_varying_lead_time():
+    """Demand of 10 +- 2 a day over 9 +- 1.5 days: 1.645 standard deviations must cover about 95 % of the replenishment times."""
+    import numpy as np
+
+    from shoir_target_engines import plan_inventory_policy
+
+    policy = plan_inventory_policy(10, 2, 9, 50, 2, lead_time_stddev_days=1.5)
+    draw = np.random.default_rng(7)
+    lead = draw.normal(9, 1.5, 200_000)
+    demand = draw.normal(10 * lead, 2 * np.sqrt(np.maximum(lead, 0)))
+    assert np.mean(demand <= policy["reorder_point_units"]) == pytest.approx(0.95, abs=0.004)
+    assert np.mean(demand <= plan_inventory_policy(10, 2, 9, 50, 2)["reorder_point_units"]) < 0.75
 
 
 def test_carbon_emissions_multiplier_requires_versioned_factor_provenance():

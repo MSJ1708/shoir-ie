@@ -55,8 +55,25 @@ def _refuse(count: int, what: str) -> None:
         raise ValueError(f"{count:,} {what}")
 
 
-def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], machine: str, start: pd.Timestamp, end: pd.Timestamp, planned_minutes: float, cycles: Mapping[str, float]) -> Result:
-    """OEE of one machine in one period. ``cycles`` holds the ideal minutes for one unit of each product."""
+def _span(stop: Record) -> tuple[pd.Timestamp, pd.Timestamp]:
+    start = _time(stop["started_at"])
+    return start, _time(stop["ended_at"]) if "ended_at" in stop else start + pd.Timedelta(minutes=stop["downtime"])
+
+
+def _minutes_within(stop: Record, windows: Sequence[tuple[pd.Timestamp, pd.Timestamp]]) -> float:
+    """The downtime of a stop that lies in some stretches of time. Downtime shorter than its span counts as spread evenly over it."""
+    start, end = _span(stop)
+    if start == end:
+        return stop["downtime"] if any(first <= start < last for first, last in windows) else 0.0
+    inside = math.fsum(max(0.0, (min(end, last) - max(start, first)).total_seconds()) for first, last in windows)
+    return stop["downtime"] * (inside / (end - start).total_seconds())
+
+
+def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], machine: str, start: pd.Timestamp, end: pd.Timestamp, planned_minutes: float, cycles: Mapping[str, float], shifts: Sequence[tuple[pd.Timestamp, pd.Timestamp]] = ()) -> Result:
+    """OEE of one machine in one period. ``cycles`` holds the ideal minutes for one unit of each product.
+
+    With ``shifts``, their start and end, a stop counts only as far as it lies in a shift.
+    """
     if not start < end:
         raise ValueError("The period must end after it starts.")
     if not 0 < planned_minutes <= (end - start).total_seconds() / 60 + 1e-9:
@@ -75,24 +92,30 @@ def production_losses(confirmations: Sequence[Record], stops: Sequence[Record], 
         raise ValueError(f"Enter the ideal cycle time of: {', '.join(unknown[:10])}.")
     halted = [row for row in stops if row["machine"] == machine]
     _refuse(sum("started_at" not in row for row in halted), "stops of this machine have no start time, so nobody knows whether they belong to the period.")
-    spans = sorted((_time(row["started_at"]), _time(row["ended_at"]) if "ended_at" in row else _time(row["started_at"]) + pd.Timedelta(minutes=row["downtime"]), index) for index, row in enumerate(halted))
+    spans = sorted((*_span(row), index) for index, row in enumerate(halted))
     inside = [(first, last, halted[index]) for first, last, index in spans if first < end and last > start]
     _refuse(sum(first < start or last > end for first, last, _row in inside), "stops cross the edge of the period. Choose a period that holds them whole.")
     _refuse(sum(later[0] < earlier[1] for earlier, later in zip(inside, inside[1:])), "stops overlap another one, so their time would be counted twice.")
     _refuse(sum("ended_at" in row and row["downtime"] > (last - first).total_seconds() / 60 + 1 for first, last, row in inside), "stops last longer than the time between their start and end.")
     unplanned = [row for _first, _last, row in inside if row.get("planned") != "yes"]
+    lost = [_minutes_within(row, shifts) if shifts else row["downtime"] for row in unplanned]
     good = math.fsum(row["good_qty"] for row in made)
     total = good + math.fsum(row.get("scrap_qty", 0.0) for row in made)
     if total <= 0:
         raise ValueError("The confirmations hold no units.")
     ideal = math.fsum((row["good_qty"] + row.get("scrap_qty", 0.0)) * cycles[row["sku"]] for row in made)
-    down = math.fsum(row["downtime"] for row in unplanned)
+    down = math.fsum(lost)
     oee = calculate_oee(planned_minutes, down, ideal / total, total, good)
     reasons: Counter[str] = Counter()
-    for row in unplanned:
-        reasons[row.get("reason", "No reason recorded")] += row["downtime"]
+    for row, minutes in zip(unplanned, lost):
+        if minutes:
+            reasons[row.get("reason", "No reason recorded")] += minutes
     table = pd.DataFrame([{"Reason": reason, "Downtime (min)": minutes, "Share of downtime (%)": minutes / down * 100} for reason, minutes in sorted(reasons.items(), key=lambda item: (-item[1], item[0])) if down])
     notes = []
+    if (outside := math.fsum(row["downtime"] for row in unplanned) - down) > 1e-6:
+        notes.append(f"{outside:,.0f} min of unplanned stops lie outside the shifts. They are not counted.")
+    if shifts and (extra := sum(not any(first < _time(row["ended_at"]) <= last for first, last in shifts) for row in made)):
+        notes.append(f"{extra:,} confirmations end outside the shifts. Their units count, but that time is not in the planned time, so performance can be too high.")
     if nameless := sum("machine" not in row for row in confirmations):
         notes.append(f"{nameless:,} confirmations of this system name no machine. They are not in this result, and some can belong to this machine.")
     if short := sum("ended_at" in row and row["downtime"] < (last - first).total_seconds() / 60 - 1 for first, last, row in inside):
@@ -123,16 +146,16 @@ def lost_time_by_place(stops: Sequence[Record], equipment: Sequence[Record], lev
     _refuse(sum("started_at" not in row for row in stops), "stops have no start time, so nobody knows whether they belong to the period.")
     levels = list(LEVELS)[:list(LEVELS).index(level) + 1]
     place = {row["machine"]: row for row in equipment}
-    inside = sorted((row for row in stops if start <= _time(row["started_at"]) < end), key=lambda row: (row["machine"], _time(row["started_at"])))
-    several = sorted({row["machine"] for row in inside} & {name for name, count in Counter(row["machine"] for row in equipment).items() if count > 1})
+    inside = sorted(((*_span(row), row) for row in stops), key=lambda item: (item[2]["machine"], item[0], item[1]))
+    inside = [(first, last, row) for first, last, row in inside if first < end and (last > start or first >= start)]
+    several = sorted({row["machine"] for *_, row in inside} & {name for name, count in Counter(row["machine"] for row in equipment).items() if count > 1})
     if several:
         raise ValueError(f"The equipment list has more than one machine named {', '.join(several[:5])}, and a stop does not say which one stood still. Give each machine its own name.")
-    ends = [_time(row["ended_at"]) if "ended_at" in row else _time(row["started_at"]) + pd.Timedelta(minutes=row["downtime"]) for row in inside]
-    _refuse(sum(a["machine"] == b["machine"] and _time(b["started_at"]) < over for a, b, over in zip(inside, inside[1:], ends)), "stops overlap another one of the same machine, so their time would be counted twice.")
-    _refuse(sum("ended_at" in row and row["downtime"] > (over - _time(row["started_at"])).total_seconds() / 60 + 1 for row, over in zip(inside, ends)), "stops last longer than the time between their start and end.")
-    unplanned = [row for row in inside if row.get("planned") != "yes"]
+    _refuse(sum(a[2]["machine"] == b[2]["machine"] and b[0] < a[1] for a, b in zip(inside, inside[1:])), "stops overlap another one of the same machine, so their time would be counted twice.")
+    _refuse(sum("ended_at" in row and row["downtime"] > (last - first).total_seconds() / 60 + 1 for first, last, row in inside), "stops last longer than the time between their start and end.")
+    unplanned = [row for *_, row in inside if row.get("planned") != "yes"]
     if not unplanned:
-        raise ValueError("No unplanned stop begins in this period.")
+        raise ValueError("There is no unplanned stop in this period.")
 
     def where(machine: str) -> tuple[str, ...]:
         if machine not in place:
@@ -145,10 +168,11 @@ def lost_time_by_place(stops: Sequence[Record], equipment: Sequence[Record], lev
     reasons: dict[tuple[str, ...], Counter[str]] = {}
     for row in unplanned:
         spot = where(row["machine"])
-        minutes[spot] += row["downtime"]
+        lost = _minutes_within(row, [(start, end)])
+        minutes[spot] += lost
         count[spot] += 1
-        reasons.setdefault(spot, Counter())[row.get("reason", "No reason recorded")] += row["downtime"]
-    total = math.fsum(row["downtime"] for row in unplanned)
+        reasons.setdefault(spot, Counter())[row.get("reason", "No reason recorded")] += lost
+    total = math.fsum(minutes.values())
     rows, order = [], sorted(minutes, key=lambda spot: (-minutes[spot], spot))
     for spot in order:
         reason, most = min(reasons[spot].items(), key=lambda item: (-item[1], item[0]))
@@ -160,12 +184,14 @@ def lost_time_by_place(stops: Sequence[Record], equipment: Sequence[Record], lev
         notes.append(f"{left:,} planned stops are not counted.")
     if unsaid := sum("planned" not in row for row in unplanned):
         notes.append(f"{unsaid:,} stops do not say whether they were planned. They count as unplanned.")
-    if silent := len(set(place) - {row["machine"] for row in inside}):
+    if silent := len(set(place) - {row["machine"] for *_, row in inside}):
         notes.append(f"{silent:,} machines of the list have no stop in this period. They can have run without a stop, or nobody recorded it.")
-    if late := sum(over > end for over in ends):
-        notes.append(f"{late:,} stops end after the period. All of their time is counted here.")
+    if crossing := sum(first < start or last > end for first, last, _row in inside):
+        notes.append(f"{crossing:,} stops cross the edge of the period. Only their time inside it is counted.")
+    if short := sum("ended_at" in row and row["downtime"] < (last - first).total_seconds() / 60 - 1 for first, last, row in inside):
+        notes.append(f"{short:,} stops have less downtime than the time between their start and end. The recorded downtime is used.")
     return Result("Lost time by place", {"Stops": len(unplanned), "Downtime (min)": total, "Most time lost at": " / ".join(part for part in order[0] if part)},
-                  "The unplanned downtime of each machine is added up to its place in the equipment list. A stop belongs to the period in which it begins.",
+                  "The unplanned downtime of each machine is added up to its place in the equipment list. A stop that crosses the edge of the period counts with its part inside.",
                   "These are machine minutes, not lost output. One stop of a bottleneck can cost more than long stops elsewhere, and machines that stand still together are all counted.", pd.DataFrame(rows), notes)
 
 
@@ -202,11 +228,27 @@ def supplier_delivery(lines: Sequence[Record], as_of: date) -> Result:
                   "Ask the supplier and your receiving staff about late lines before you judge: the promised date may have been moved by agreement.", table, notes)
 
 
-def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record], mean_demand: float, demand_deviation: float, order_cost: float, holding_cost: float, service_factor: float) -> Result:
-    """Should this item be ordered now? Stock that is free to use plus what is on order, against the reorder point."""
+FEWEST_DELIVERIES = 5
+
+
+def delivery_days(lines: Sequence[Record], sku: str) -> list[int]:
+    """Days from order to receipt of each delivery of an item. Lines of one order that arrive on one day are one delivery."""
+    found = {(row["order_id"], row["supplier"], row["order_date"], row["received_date"]) for row in lines if row["sku"] == sku and "order_date" in row and "received_date" in row and row.get("received_qty", 0) > 0}
+    return sorted((date.fromisoformat(received) - date.fromisoformat(placed)).days for _order, _supplier, placed, received in found)
+
+
+def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record], mean_demand: float, demand_deviation: float, order_cost: float, holding_cost: float, service_factor: float, *, from_deliveries: bool = False) -> Result:
+    """Should this item be ordered now? Stock that is free to use plus what is on order, against the reorder point.
+
+    ``from_deliveries`` takes the lead time and its spread from the received orders, not from the item.
+    """
     sku, unit = item["sku"], item["unit_of_measure"]
-    if "lead_time" not in item:
+    took = delivery_days(lines, sku)
+    if from_deliveries and len(took) < FEWEST_DELIVERIES:
+        raise ValueError(f"{len(took)} deliveries of {sku} have an order date and a receipt date. At least {FEWEST_DELIVERIES} are needed to see how much the lead time varies.")
+    if not from_deliveries and "lead_time" not in item:
         raise ValueError(f"The item {sku} has no lead time.")
+    lead, spread = (statistics.fmean(took), statistics.stdev(took)) if from_deliveries else (item["lead_time"], 0.0)
     own, ordered = [row for row in stock if row["sku"] == sku], [row for row in lines if row["sku"] == sku]
     if not own:
         raise ValueError(f"There is no stock record of {sku}. No record is not the same as no stock.")
@@ -219,7 +261,7 @@ def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record]
         raise ValueError("No order line says how much was received, so old orders would count as still to come. Bring in the received quantity, with 0 for open lines.")
     open_lines = [max(0.0, row["ordered_qty"] - row.get("received_qty", 0.0)) for row in ordered]
     waiting = math.fsum(max(0.0, row["received_qty"] - row["accepted_qty"]) for row in ordered if "received_qty" in row and "accepted_qty" in row)
-    policy = plan_inventory_policy(mean_demand, demand_deviation, item["lead_time"], order_cost, holding_cost, service_factor_z=service_factor)
+    policy = plan_inventory_policy(mean_demand, demand_deviation, lead, order_cost, holding_cost, service_factor_z=service_factor, lead_time_stddev_days=spread)
     usable, coming, point = math.fsum(row["usable_qty"] for row in own), math.fsum(open_lines), policy["reorder_point_units"]
     position, amount = usable + coming, 0.0
     if position <= point:
@@ -228,6 +270,13 @@ def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record]
         pack = item.get("pack_qty", 0.0)
         amount = math.ceil(amount / pack - 1e-9) * pack if pack > 0 else float(math.ceil(amount - 1e-9))
     notes = [f"{waiting:g} {unit} were received but not accepted. They are not counted as stock."] if waiting else []
+    if from_deliveries:
+        if len(took) < 20:
+            notes.append(f"The spread of the lead time comes from {len(took)} deliveries only and is uncertain.")
+        if len(who := sorted({row["supplier"] for row in ordered})) > 1:
+            notes.append(f"The deliveries come from {len(who)} suppliers. If you order from one of them, its own lead time can be shorter or longer.")
+    elif len(took) >= FEWEST_DELIVERIES:
+        notes.append(f"The lead time of the item, {lead:g} days, counts as fixed. The last {len(took)} deliveries took {took[0]} to {took[-1]} days, {statistics.fmean(took):.1f} on average. Take the lead time from the deliveries to hold stock for that.")
     if blank := sum("received_qty" not in row for row in ordered):
         notes.append(f"{blank:,} order lines have no received quantity. They count as still to come in full.")
     if not ordered:
@@ -235,7 +284,7 @@ def replenishment(item: Record, stock: Sequence[Record], lines: Sequence[Record]
     if amount > 2 * policy["economic_order_quantity_units"]:
         notes.append("The proposed quantity is more than twice the cheapest one, because of the smallest order, the pack or a large shortage.")
     return Result("Replenishment", {"Decision": "Order now" if amount else "No order needed now", "Proposed quantity": amount, "Free to use": usable, "On order": coming, "Stock position": position, "Reorder point": point,
-                  "Safety stock": policy["safety_stock_units"], "Cheapest order quantity": policy["economic_order_quantity_units"], "Unit": unit, "Lead time (day)": item["lead_time"]},
+                  "Safety stock": policy["safety_stock_units"], "Cheapest order quantity": policy["economic_order_quantity_units"], "Unit": unit, "Lead time (day)": lead, "Standard deviation of the lead time (day)": spread},
                   "Order when free stock + open orders ≤ reorder point: the cheapest quantity, as often as needed to end above the reorder point, then the smallest order and full packs. " + policy["formula"], "The proposal is not an order. " + policy["warning"] + " Check shelf life, budget and open orders.", pd.DataFrame(), notes)
 
 

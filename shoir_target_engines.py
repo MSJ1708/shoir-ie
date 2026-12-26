@@ -1154,17 +1154,20 @@ def analyze_process_capability(
 def plan_inventory_policy(
     mean_daily_demand: float, daily_demand_stddev: float, lead_time_days: float,
     order_cost_per_order: float, annual_holding_cost_per_unit: float, *,
-    operating_days_per_year: int = 365, service_factor_z: float = 1.645,
+    operating_days_per_year: int = 365, service_factor_z: float = 1.645, lead_time_stddev_days: float = 0.0,
 ) -> dict[str, Any]:
-    """Classical EOQ, safety stock and reorder point with explicit assumptions."""
+    """Classical EOQ, safety stock and reorder point with explicit assumptions. The lead time is fixed unless its spread is given."""
     demand = _finite_number(mean_daily_demand, "Mean daily demand")
     sigma = _finite_number(daily_demand_stddev, "Daily demand standard deviation")
     lead = _finite_number(lead_time_days, "Lead time")
     order_cost = _finite_number(order_cost_per_order, "Order cost")
     holding = _finite_number(annual_holding_cost_per_unit, "Annual holding cost")
     z = _finite_number(service_factor_z, "Service factor z")
+    lead_sigma = _finite_number(lead_time_stddev_days, "Lead time standard deviation")
     if demand <= 0:
         raise ValueError("Mean daily demand must be greater than zero.")
+    if lead_sigma < 0:
+        raise ValueError("Lead time standard deviation cannot be negative.")
     if sigma < 0 or lead < 0:
         raise ValueError("Demand standard deviation and lead time cannot be negative.")
     if order_cost <= 0 or holding <= 0:
@@ -1176,19 +1179,25 @@ def plan_inventory_policy(
     annual_demand = demand * operating_days_per_year
     eoq = math.sqrt(2.0 * annual_demand * order_cost / holding)
     safety_stock = z * sigma * math.sqrt(lead)
+    formula, method, moving = "z×daily demand SD×sqrt(lead days)", "deterministic lead time", "deterministic lead time"
+    warning = "Adjust for intermittent/correlated demand, variable lead time, minimum order quantities, perishability and multi-echelon effects."
+    if lead_sigma:
+        safety_stock = z * math.hypot(sigma * math.sqrt(lead), demand * lead_sigma)
+        formula, method, moving = "z×sqrt(lead days×daily demand SD²+mean daily demand²×lead time SD²)", "a varying lead time", "lead time varies independently of demand, both close to a normal distribution"
+        warning = "A few very late deliveries need more stock than this formula gives. Adjust for intermittent/correlated demand, minimum order quantities, perishability and multi-echelon effects."
     reorder_point = demand * lead + safety_stock
     return {
         "status": "CALCULATED",
-        "method": "Classical EOQ with safety stock under independent daily demand and deterministic lead time.",
+        "method": f"Classical EOQ with safety stock under independent daily demand and {method}.",
         "annual_demand_units": annual_demand, "economic_order_quantity_units": eoq,
         "safety_stock_units": safety_stock, "reorder_point_units": reorder_point,
         "mean_daily_demand_units": demand, "daily_demand_stddev_units": sigma,
-        "lead_time_days": lead, "service_factor_z": z,
+        "lead_time_days": lead, "lead_time_stddev_days": lead_sigma, "service_factor_z": z,
         "operating_days_per_year": operating_days_per_year,
         "order_cost_per_order": order_cost, "annual_holding_cost_per_unit": holding,
-        "formula": "EOQ=sqrt(2×annual demand×order cost/annual holding cost); safety stock=z×daily demand SD×sqrt(lead days); reorder point=mean daily demand×lead days+safety stock.",
-        "assumptions": "Demand/lead time are in days; stable independent daily demand; deterministic lead time; consistent annual holding-cost/currency basis.",
-        "warning": "Adjust for intermittent/correlated demand, variable lead time, minimum order quantities, perishability and multi-echelon effects.",
+        "formula": f"EOQ=sqrt(2×annual demand×order cost/annual holding cost); safety stock={formula}; reorder point=mean daily demand×lead days+safety stock.",
+        "assumptions": f"Demand/lead time are in days; stable independent daily demand; {moving}; consistent annual holding-cost/currency basis.",
+        "warning": warning,
     }
 
 

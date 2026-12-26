@@ -38,7 +38,7 @@ def rounding_note(samples: Collection[object], size_of: object = None) -> str:
         numbers = np.asarray(sample, dtype=float).ravel()
         spread = float(np.ptp(numbers)) if len(numbers) else 0.0
         if 0 < spread <= 1e-7 * float(np.max(np.abs(numbers if size_of is None else np.asarray(size_of, dtype=float)), initial=0.0)) and any(float(f"{value:.14g}") != value for value in numbers):
-            return "The values differ only in their last digits. If the column was calculated from others, this can be rounding error and the result means nothing. Check the source, or round the column first."
+            return "The values, or their differences, vary very little for their size and show 15 digits or more. If the column was calculated from others, this can be rounding error and the result means nothing. Check the source, or round the column first."
     return ""
 
 

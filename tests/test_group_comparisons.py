@@ -404,4 +404,4 @@ def test_the_statistics_screen_doubts_a_calculated_column(signed_in):
     at.file_uploader(key="stats_upload").upload("runs.csv", ("Team,Score\n" + rows).encode(), "text/csv").run()
     at.selectbox(key="stats_test_type").set_value("One-Way ANOVA").run()
     at.button(key="stats_run").click().run()
-    assert not at.exception and "differ only in their last digits" in words(at), words(at)
+    assert not at.exception and "vary very little for their size" in words(at), words(at)

@@ -4,10 +4,12 @@ PYTHONPATH=.:scripts python -m pytest -q -p line_coverage -p no:cacheprovider -n
 PYTHONPATH=.:scripts python scripts/line_coverage.py
 
 A line that ran is not a line that was checked. The numbers show where no test goes at all.
+Every measurement in the folder is added up: empty it before a new one.
 Lines run by a second process that a test starts itself are not seen.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -44,7 +46,11 @@ def pytest_unconfigure() -> None:
     sys.monitoring.set_events(sys.monitoring.COVERAGE_ID, 0)
     sys.monitoring.free_tool_id(sys.monitoring.COVERAGE_ID)
     FOLDER.mkdir(parents=True, exist_ok=True)
-    (FOLDER / f"{os.getpid()}.json").write_text(json.dumps({name: sorted(lines) for name, lines in seen.items()}))
+    (FOLDER / f"{os.getpid()}.json").write_text(json.dumps({name: [_mark(name), sorted(lines)] for name, lines in seen.items()}))
+
+
+def _mark(name: str) -> str:
+    return hashlib.sha256((ROOT / f"{name}.py").read_bytes()).hexdigest()
 
 
 def executable_lines(path: Path) -> set[int]:
@@ -71,7 +77,9 @@ def ranges(lines: set[int]) -> str:
 def main() -> None:
     ran: dict[str, set[int]] = {}
     for path in FOLDER.glob("*.json"):
-        for name, lines in json.loads(path.read_text()).items():
+        for name, (mark, lines) in json.loads(path.read_text()).items():
+            if mark != _mark(name):
+                raise SystemExit(f"{name}.py changed since a measurement in {FOLDER}. Empty that folder and measure again.")
             ran.setdefault(name, set()).update(lines)
     if not ran:
         raise SystemExit(f"No measurement in {FOLDER}. Run the tests with -p line_coverage first.")

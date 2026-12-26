@@ -500,8 +500,9 @@ def _in_no_constraint(names: Sequence[str], cons: Sequence[tuple[str, str, float
 
 
 def _reads_as_number(value: Any) -> bool:
-    """Whether a cell is meant as a coefficient, also when it is written as 1,5."""
-    return not pd.isna(value) and bool(re.fullmatch(r"[-+]?(?=.*[1-9])[\d.,]+(?:[eE][-+]?\d+)?", str(value).strip()))
+    """Whether a cell is meant as a coefficient, also when it is written as 1,5 or 1 000 or 5 %. A date or a list is not."""
+    text = re.sub(r"[\s'’%()$€£]", "", "" if pd.isna(value) else str(value)).replace("\u2212", "-")
+    return bool(re.fullmatch(r"[-+]?(?=.*[1-9])(?:\d{1,3}(?:[.,]\d{3})+|\d*)(?:[.,]\d*)?(?:[eE][-+]?\d+)?", text))
 
 
 def _clean_variable_specs(specs: pd.DataFrame) -> pd.DataFrame:

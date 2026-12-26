@@ -33,7 +33,7 @@ The path of A to D is the Record Exchange tab: bring in records, see what is ref
 |---|---|---|---|
 | A. Losses and OEE | Confirmations and stops, checked, planned time typed or from shifts in the plant's own time, OEE and loss table, lost time by site, area and line, report | `test_record_analysis.py` (figures by hand; ten refusals), `test_record_exchange.py` | Public holidays are typed in. The measured result later is entered under Value evidence |
 | B. Bottleneck and capacity | Routing steps and demand; units back through the yields, set-ups, load of each work centre | `test_record_analysis.py` | No order of the work: balancing and scheduling are separate tools |
-| C. Stock and replenishment | Items, stock and order lines; free and still open quantities; order decision | `test_record_analysis.py` | Demand is entered. The uncertainty of the lead time is not in the safety stock |
+| C. Stock and replenishment | Items, stock and order lines; free and still open quantities; order decision | `test_record_analysis.py` | Demand is entered. The spread of the lead time can be taken from received orders |
 | C2. Supplier delivery | Order lines; complete and on time, accepted share, lead time | `test_record_analysis.py` | One receipt date for each line |
 | D. Quality | Inspection results; control chart in time order | `test_record_analysis.py` | Capability and Pareto are separate tools that take the active dataset |
 | E. Scheduling | Plan with limits, solver state, unscheduled work | `test_planning_methods_second_calculation.py` | No release to another system, on purpose |

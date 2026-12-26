@@ -101,3 +101,53 @@ def test_the_same_artifact_is_kept_once_and_only_its_workspace_can_change_it(dat
     finally:
         with database.cursor() as cur:
             cur.execute("DROP SCHEMA shoir_internal CASCADE")
+
+
+def test_the_digital_thread_keeps_removals_and_corrections_in_postgresql(database, monkeypatch, tmp_path):
+    """The same cycle as in the tests with the local file, on the SQL that is used when the app talks to PostgreSQL."""
+    import pandas as pd
+    import streamlit as st
+
+    import shoir_digital_thread as thread
+    import shoir_enterprise_layer as layer
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(layer, "_remote", lambda: True)
+    monkeypatch.setattr(layer, "_pg_connect", store._pg_connect)
+    with database.cursor() as cur:
+        cur.execute("SELECT to_regnamespace('shoir_internal')")
+        assert cur.fetchone() == (None,), "another test left its tables"
+
+    def table(*rows):
+        monkeypatch.setattr(thread, "_safe_workspace_frames", lambda: [("Orders", pd.DataFrame(rows, columns=["Machine", "Product"]))])
+
+    def new_session(owner="tenant-a"):
+        st.session_state.clear()
+        st.session_state["current_user"] = owner
+        thread.ensure_thread_state(owner)
+        return thread._restore_thread_from_canonical_store(owner)
+
+    def links():
+        known = {node["node_id"]: node for node in st.session_state["global_thread_nodes"]}
+        pairs = [(known[edge["source_id"]], known[edge["target_id"]]) for edge in st.session_state["global_thread_edges"]]
+        return {(a["name"], b["name"]) for a, b in pairs if (a["node_type"], b["node_type"]) == ("Asset", "Product")}
+
+    try:
+        new_session()
+        table(("M1", "P1"), ("M2", "P2"))
+        thread.sync_workspace_to_thread("tenant-a")
+        assert st.session_state["_thread_store_away"] is False and links() == {("M1", "P1"), ("M2", "P2")}
+        assert thread.remove_from_thread("tenant-a", nodes=[("Asset", "M2", "Orders")])
+        assert new_session() and links() == {("M1", "P1")}
+        thread.sync_workspace_to_thread("tenant-a")
+        assert links() == {("M1", "P1")}, "a sync brings nothing back that was removed"
+        assert layer.canonical_entities_frame("tenant-a", status="Removed", include_removed=True)["name"].tolist() == ["M2"]
+        assert thread.put_back("tenant-a", nodes=[("Asset", "M2", "Orders")])
+        table(("M3", "P1"), ("M2", "P2"))
+        thread.sync_workspace_to_thread("tenant-a")
+        assert new_session() and links() == {("M3", "P1"), ("M2", "P2")}
+        assert not new_session("tenant-b") and links() == set()
+    finally:
+        st.session_state.clear()
+        with database.cursor() as cur:
+            cur.execute("DROP SCHEMA IF EXISTS shoir_internal CASCADE")

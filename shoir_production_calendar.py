@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Collection, Sequence
 from zoneinfo import ZoneInfo
 
@@ -26,8 +26,17 @@ class Shift:
 
 
 def _moment(day: date, clock: time, zone: str) -> pd.Timestamp:
-    """A clock time as a moment in UTC. An hour that comes twice means the first one; one that never comes means the next that does."""
-    return pd.Timestamp(datetime.combine(day, clock)).tz_localize(ZoneInfo(zone), ambiguous=True, nonexistent="shift_forward").tz_convert("UTC")
+    """A clock time as a moment in UTC. A time that comes twice means the first one; one that never comes means the moment of the change."""
+    local = datetime.combine(day, clock, ZoneInfo(zone))  # fold=0: the first of two.
+    moment = local.astimezone(timezone.utc)
+    if moment.astimezone(local.tzinfo).replace(tzinfo=None) != local.replace(tzinfo=None):
+        before, after = local.replace(fold=1).astimezone(timezone.utc), moment  # The clocks change between these two.
+        offset = before.astimezone(local.tzinfo).utcoffset()
+        while after - before > timedelta(seconds=1):
+            middle = before + timedelta(seconds=int((after - before).total_seconds()) // 2)
+            before, after = (middle, after) if middle.astimezone(local.tzinfo).utcoffset() == offset else (before, middle)
+        moment = after
+    return pd.Timestamp(moment)
 
 
 def period(first: date, last: date, zone: str = "UTC", begins: time = MIDNIGHT) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -60,13 +69,19 @@ def read_shifts(text: str) -> list[Shift]:
     return shifts
 
 
-def planned_minutes(first: date, last: date, shifts: Sequence[Shift], weekdays: Collection[int], days_off: Collection[date] = (), zone: str = "UTC", begins: time = MIDNIGHT) -> float:
-    """Shift time without breaks. A shift counts for the production day in which it begins; Monday is 0."""
+def shift_times(first: date, last: date, shifts: Sequence[Shift], weekdays: Collection[int], days_off: Collection[date] = (), zone: str = "UTC", begins: time = MIDNIGHT) -> tuple[list[tuple[pd.Timestamp, pd.Timestamp]], float]:
+    """Start and end of every shift, in UTC, and their minutes without breaks.
+
+    A shift counts for the production day in which it begins; Monday is 0.
+    """
     if first > last or (last - first).days >= LONGEST:
         raise ValueError("The period must end after it starts and be shorter than ten years.")
     if not shifts or not weekdays:
         raise ValueError("Choose the working days and enter at least one shift.")
-    total, day = 0.0, first
+    for shift in shifts:
+        if shift.pause >= ((shift.end.hour - shift.start.hour) * 60 + shift.end.minute - shift.start.minute - 1) % 1440 + 1:
+            raise ValueError(f"The breaks of the shift from {shift.start:%H:%M} are as long as the shift.")
+    total, day, every = 0.0, first, []
     while day <= last:
         if day.weekday() in weekdays and day not in days_off:
             finish = _moment(day + timedelta(days=1), begins, zone)
@@ -76,13 +91,11 @@ def planned_minutes(first: date, last: date, shifts: Sequence[Shift], weekdays: 
                 start, end = _moment(own, shift.start, zone), _moment(own if shift.end > shift.start else own + timedelta(days=1), shift.end, zone)
                 if end > finish:
                     raise ValueError(f"The shift from {shift.start:%H:%M} to {shift.end:%H:%M} runs into the next production day. Let the production day begin when a shift begins.")
-                length = (end - start).total_seconds() / 60 - shift.pause
-                if length <= 0:
-                    raise ValueError(f"The breaks of the shift from {shift.start:%H:%M} are as long as the shift.")
                 spans.append((start, end))
-                total += length
+                total += max(0.0, (end - start).total_seconds() / 60 - shift.pause)  # A shift inside the hour that is skipped does not take place.
             spans.sort()
             if any(later[0] < earlier[1] for earlier, later in zip(spans, spans[1:])):
                 raise ValueError("Two shifts overlap, so their time would be counted twice.")
+            every += spans
         day += timedelta(days=1)
-    return total
+    return every, total
