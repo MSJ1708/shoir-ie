@@ -438,8 +438,8 @@ def simulate_industrial_disruptions(payload: Mapping[str, Any]) -> dict[str, Any
     """Compare explicit production/logistics capacity and demand shock scenarios."""
     base_capacity = _number(payload.get("baseline_capacity"), "baseline_capacity", minimum=0)
     base_demand = _number(payload.get("baseline_demand"), "baseline_demand", minimum=0)
-    unit_cost = _number(payload.get("unit_cost", 0), "unit_cost", minimum=0)
-    base_lead = _number(payload.get("baseline_lead_time_hours", 0), "baseline_lead_time_hours", minimum=0)
+    unit_cost = None if payload.get("unit_cost") is None else _number(payload["unit_cost"], "unit_cost", minimum=0)
+    base_lead = None if payload.get("baseline_lead_time_hours") is None else _number(payload["baseline_lead_time_hours"], "baseline_lead_time_hours", minimum=0)
     scenarios = _records(payload.get("scenarios"), "scenarios", maximum=1000)
     expanded = [{"scenario": "BASELINE", "capacity_loss_pct": 0, "demand_change_pct": 0, "lead_time_multiplier": 1, "recovery_capacity_add": 0, "unit_cost_change_pct": 0}] + scenarios
     rows = []
@@ -460,15 +460,17 @@ def simulate_industrial_disruptions(payload: Mapping[str, Any]) -> dict[str, Any
             "demand": demand,
             "throughput": throughput,
             "shortage_units": shortage,
-            "service_level_pct": (100.0 * throughput / demand) if demand else 100.0,
-            "lead_time_hours": base_lead * lead_mult,
-            "unit_cost": unit_cost * (1 + cost_change / 100.0),
-            "throughput_cost": throughput * unit_cost * (1 + cost_change / 100.0),
+            "service_level_pct": (100.0 * throughput / demand) if demand else None,
+            "lead_time_hours": None if base_lead is None else base_lead * lead_mult,
+            "unit_cost": None if unit_cost is None else unit_cost * (1 + cost_change / 100.0),
+            "throughput_cost": None if unit_cost is None else throughput * unit_cost * (1 + cost_change / 100.0),
             "capacity_loss_pct": capacity_loss,
             "recovery_capacity_add": recovery_add,
         })
     frame = pd.DataFrame(rows)
     baseline = frame.iloc[0]
+    served = pd.to_numeric(frame["service_level_pct"])[1:].dropna()  # Without demand there is no share of it.
+    best = "BASELINE" if len(frame) == 1 else None if served.empty else str(frame.loc[served.idxmax(), "scenario"])
     frame["shortage_delta_vs_baseline"] = frame["shortage_units"] - float(baseline["shortage_units"])
     frame["throughput_delta_vs_baseline"] = frame["throughput"] - float(baseline["throughput"])
     return {
@@ -477,8 +479,8 @@ def simulate_industrial_disruptions(payload: Mapping[str, Any]) -> dict[str, Any
         "scenario_count": len(frame) - 1,
         "results": frame,
         "baseline": frame.iloc[0].to_dict(),
-        "best_service_scenario": str(frame.iloc[1:]["scenario"].iloc[int(frame.iloc[1:]["service_level_pct"].to_numpy().argmax())]) if len(frame) > 1 else "BASELINE",
-        "warning": "Deterministic what-if analysis from declared assumptions. Values are not forecasts, calibrated plant behavior or proof of recovery feasibility; all inputs and units require review.",
+        "best_service_scenario": best,
+        "warning": ("No unit cost was entered, so no cost is given. " if unit_cost is None else "") + ("No lead time was entered, so none is given. " if base_lead is None else "") + "Deterministic what-if analysis from declared assumptions. Values are not forecasts, calibrated plant behavior or proof of recovery feasibility; all inputs and units require review.",
         "data_provenance": str(payload.get("data_provenance") or "SYNTHETIC_SCENARIO"),
     }
 

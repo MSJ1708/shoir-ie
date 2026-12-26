@@ -411,9 +411,12 @@ def calculate_tco(cost_drivers: pd.DataFrame, years: int = 5, discount_rate: flo
     required = {"Driver", "Annual Cost", "Year 1 Cost"}
     if not required <= set(cost_drivers.columns):
         raise ValueError("TCO table requires Driver, Annual Cost and Year 1 Cost.")
-    d = cost_drivers.copy()
-    d["Annual Cost"] = pd.to_numeric(d["Annual Cost"], errors="coerce").fillna(0.0)
-    d["Year 1 Cost"] = pd.to_numeric(d["Year 1 Cost"], errors="coerce").fillna(0.0)
+    d = cost_drivers.dropna(how="all").copy()
+    costs = ["Annual Cost", "Year 1 Cost"]
+    d[costs] = d[costs].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    missing = d.loc[d[costs].isna().any(axis=1), "Driver"]
+    if d.empty or len(missing):
+        raise ValueError("Enter both costs for each driver, or 0 where there is none" + (f": {', '.join(map(str, missing.head(5)))}." if len(missing) else "."))
     years = int(max(1, min(30, years)))
     rate = float(discount_rate)
     if rate <= -1.0:
@@ -844,6 +847,7 @@ def render_enterprise_bridge(module: str, tier: str, username: str) -> None:
             years = tc1.number_input("TCO horizon (years)", 1, 30, 5, key=f"enterprise_tco_years_{hash(module)&0xffff:04x}")
             rate = tc2.number_input("TCO discount rate", -0.5, 0.5, 0.08, 0.01, key=f"enterprise_tco_rate_{hash(module)&0xffff:04x}")
             if st.button("💰 Calculate TCO", use_container_width=True, key=f"enterprise_tco_run_{hash(module)&0xffff:04x}"):
+                st.session_state.pop("enterprise_tco_summary", None)
                 try:
                     schedule, summary = calculate_tco(drivers, years, rate)
                     st.session_state["enterprise_tco_schedule_df"] = schedule

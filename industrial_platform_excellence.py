@@ -687,13 +687,22 @@ def warmup_diagnostic(series: Sequence[float], window: int = 10) -> dict:
     cutoff=int(candidates[0]) if candidates else int(len(x)*.1)
     return {"recommended_cutoff":cutoff,"tail_mean":float(tail),"stable":bool(candidates),"reason":"Rolling mean convergence diagnostic"}
 
+def placed_points(layout: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
+    """The numbers of these columns. A place or size that nobody entered is not zero."""
+    points=layout[list(columns)].apply(pd.to_numeric,errors="coerce").replace([np.inf,-np.inf],np.nan)
+    missing=layout.loc[points.isna().any(axis=1),"Asset"]
+    if len(missing):
+        raise ValueError(f"Enter {', '.join(columns)} for: {', '.join(map(str,missing.head(5)))}.")
+    return points
+
 def bbox_collision_check(layout: pd.DataFrame) -> pd.DataFrame:
     req={"Asset","X","Y","Length","Width"}
     if not req.issubset(layout.columns):
         raise ValueError(f"Layout requires {sorted(req)}")
-    d=layout.copy()
-    for c in ["X","Y","Length","Width"]:
-        d[c]=pd.to_numeric(d[c],errors="coerce").fillna(0)
+    d=layout.dropna(how="all").reset_index(drop=True)
+    d[["X","Y","Length","Width"]]=placed_points(d,["X","Y","Length","Width"])
+    if (d[["Length","Width"]]<=0).any(axis=None):
+        raise ValueError("Every length and width must be greater than zero.")
     rows=[]
     for i in range(len(d)):
         a=d.iloc[i]
@@ -712,11 +721,15 @@ def flow_distance(layout: pd.DataFrame, sequence: Sequence[str]) -> dict:
     req={"Asset","X","Y"}
     if not req.issubset(layout.columns):
         raise ValueError(f"Layout requires {sorted(req)}")
-    coords=layout.set_index("Asset")[["X","Y"]].apply(pd.to_numeric,errors="coerce")
+    unknown=[name for name in sequence if name not in set(layout["Asset"])]
+    if unknown:
+        raise ValueError(f"The layout has no asset named {', '.join(map(str,unknown[:5]))}.")
+    used=layout[layout["Asset"].isin(list(sequence))]
+    if used["Asset"].duplicated().any():
+        raise ValueError("Two assets in the layout have the same name.")
+    coords=placed_points(used,["X","Y"]).set_axis(used["Asset"])
     total=0.0; legs=[]
     for a,b in zip(sequence,sequence[1:]):
-        if a not in coords.index or b not in coords.index:
-            continue
         dx=float(coords.loc[b,"X"]-coords.loc[a,"X"]); dy=float(coords.loc[b,"Y"]-coords.loc[a,"Y"])
         dist=math.hypot(dx,dy); total += dist
         legs.append({"From":a,"To":b,"Distance":dist})

@@ -45,7 +45,7 @@ from shoir_engine_studio import (
 )
 from shoir_investor_demo import render_investor_control_center
 from shoir_connector_guard import CONNECTION_ERRORS, ConnectorBlocked, guarded_get, query_isolated_tables
-from industrial_platform_excellence import capability_extended, emissions_table, gage_rr_extended, numeric_readings, pareto_frontier_v2, read_schedule_orders, reliability_summary
+from industrial_platform_excellence import capability_extended, emissions_table, gage_rr_extended, numeric_readings, pareto_frontier_v2, placed_points, read_schedule_orders, reliability_summary
 from shoir_tier_capabilities import normalize_tier, tier_allows  # noqa: F401 - other modules import these from here.
 from shoir_workspace_rbac import list_workspace_members, save_workspace_members, WORKSPACE_ROLES
 from shoir_table_editor import keeping_editor
@@ -1229,21 +1229,24 @@ def sanitize_module_session_state(st) -> None:
             if not agv_id or agv_id in seen:
                 agv_id = f"AGV-{idx+1:02d}"
             seen.add(agv_id)
-            try: battery = float(item.get("battery", item.get("battery_pct", 100)))
-            except Exception: battery = 100.0
-            try: x = float(item.get("x", 50))
-            except Exception: x = 50.0
-            try: y = float(item.get("y", 45))
-            except Exception: y = 45.0
-            normalized.append({
-                "agv_id": agv_id,
-                "task": str(item.get("task") or item.get("mission") or "Unassigned"),
-                "battery": max(0.0, min(100.0, battery)),
-                "status": str(item.get("status") or "Idle"),
-                "x": x,
-                "y": y,
-            })
+            # Unknown stays unknown: no full battery and no position that nobody entered. Other fields are kept.
+            battery = _known_number(item.get("battery", item.get("battery_pct")))
+            unit = {**item, "agv_id": agv_id, "task": str(item.get("task") or item.get("mission") or "Unassigned"),
+                    "battery": None if battery is None else max(0.0, min(100.0, battery)), "status": str(item.get("status") or "Idle")}
+            for axis in ("x", "y"):
+                if _known_number(unit.get(axis)) is None:
+                    unit.pop(axis, None)
+            normalized.append(unit)
         st.session_state["agv_fleet"] = normalized
+
+
+def _known_number(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
 
 def render_module(module: str, tier: str, username: str):
     import streamlit as st
@@ -1662,10 +1665,10 @@ def render_module(module: str, tier: str, username: str):
         fig=px.scatter_3d(df,x="X",y="Y",z="Z",color="Type",text="Asset",size="Height",title="3D Factory Model"); st.plotly_chart(fig,use_container_width=True)
         if st.button("📏 Analyze Travel Distances",use_container_width=True,key="factory3d_dist_run"):
             try:
-                pts=pd.to_numeric(df[["X","Y","Z"]].stack(),errors="coerce").unstack().fillna(0).to_numpy(); pairs=[]
+                placed=df.dropna(how="all").reset_index(drop=True); pts=placed_points(placed,["X","Y","Z"]).to_numpy(); pairs=[]
                 for i in range(len(pts)):
                     for j in range(i+1,len(pts)):
-                        pairs.append({"From":df.iloc[i]["Asset"],"To":df.iloc[j]["Asset"],"Distance":float(np.linalg.norm(pts[i]-pts[j]))})
+                        pairs.append({"From":placed.iloc[i]["Asset"],"To":placed.iloc[j]["Asset"],"Distance":float(np.linalg.norm(pts[i]-pts[j]))})
                 st.session_state["factory3d_dist_result"]=pd.DataFrame(pairs).sort_values("Distance")
             except Exception as exc:
                 st.error(f"Travel analysis failed: {exc}")

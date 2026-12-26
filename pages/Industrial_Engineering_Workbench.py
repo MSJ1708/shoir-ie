@@ -3278,11 +3278,19 @@ elif selected == "3D Factory Designer":
     c1,c2=st.columns(2)
     with c1:
         if st.button("🧱 Collision check",use_container_width=True):
-            st.session_state["wb_collisions"]=bbox_collision_check(layout)
+            st.session_state.pop("wb_collisions",None)
+            try:
+                st.session_state["wb_collisions"]=bbox_collision_check(layout)
+            except ValueError as exc:
+                st.error(f"The layout was not checked. {exc}")
     with c2:
         seq=st.text_input("Flow sequence","CNC-01,Assembly-01,Packing-01")
         if st.button("🚶 Analyze flow distance",use_container_width=True):
-            st.session_state["wb_flow"]=flow_distance(layout,[x.strip() for x in seq.split(",") if x.strip()])
+            st.session_state.pop("wb_flow",None)
+            try:
+                st.session_state["wb_flow"]=flow_distance(layout,[x.strip() for x in seq.split(",") if x.strip()])
+            except ValueError as exc:
+                st.error(f"The distance was not calculated. {exc}")
     if "wb_collisions" in st.session_state:
         st.dataframe(st.session_state["wb_collisions"],use_container_width=True,hide_index=True)
     if "wb_flow" in st.session_state:

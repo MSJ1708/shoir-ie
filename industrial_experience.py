@@ -2725,6 +2725,13 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
                 present[field] = present[field] & block[field].astype(str).str.strip().ne("")
         return present.mean(axis=1) * 100.0
 
+    def whole(*columns: pd.Series) -> pd.Series:
+        """Rows with a number in each of these columns. The others are left out of the totals, and counted for the reader."""
+        complete = pd.concat(columns, axis=1).notna().all(axis=1)
+        if not complete.all():
+            metrics["Rows left out (missing numbers)"] = max(int((~complete).sum()), metrics.get("Rows left out (missing numbers)", 0))
+        return complete
+
     if family == "quality":
         measured = column("Measured_Value", "Measurement", "Value")
         low_name, high_name = column("Lower_Spec", "LSL"), column("Upper_Spec", "USL")
@@ -2756,9 +2763,12 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             values = numeric(name)
             lo, hi = values.quantile(0.05), values.quantile(0.95)
             score = pd.Series(50.0, index=values.index) if pd.isna(lo) or pd.isna(hi) or hi <= lo else ((values-lo)/(hi-lo)*100).clip(0,100)
-            normalized.append(score.fillna(0))
+            normalized.append(score.where(values.notna()))
         result["Relative_Triage_Index_0_100"] = pd.concat(normalized, axis=1).mean(axis=1)
-        result["Relative_Triage_Band"] = pd.cut(result["Relative_Triage_Index_0_100"], [-0.01, 33.333, 66.666, 100.01], labels=["Lower", "Middle", "Higher"]).astype(str)
+        result["Relative_Triage_Band"] = pd.cut(result["Relative_Triage_Index_0_100"], [-0.01, 33.333, 66.666, 100.01], labels=["Lower", "Middle", "Higher"]).astype(object).fillna("Not known")
+        gaps = pd.concat(normalized, axis=1).isna().any(axis=1)
+        if gaps.any():
+            metrics["Rows with a missing indicator (index from the others)"] = int(gaps.sum())
         metrics["Assets / rows reviewed"] = int(len(result))
         metrics["Mean relative triage index"] = round(float(result["Relative_Triage_Index_0_100"].mean()), 2)
         metrics["Condition indicators used"] = len(signals)
@@ -2771,12 +2781,14 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         onhand, demand = numeric(onhand_name), numeric(demand_name)
         valid = demand.gt(0) & onhand.notna()
         result["Days_Of_Cover"] = np.where(valid, onhand / demand, np.nan)
-        lead = numeric(lead_name) if lead_name else pd.Series(0.0, index=result.index)
-        safety = numeric(safety_name).fillna(0) if safety_name else pd.Series(0.0, index=result.index)
-        lead = lead.fillna(0).clip(lower=0)
+        lead = numeric(lead_name).clip(lower=0) if lead_name else pd.Series(np.nan, index=result.index)
+        safety = numeric(safety_name) if safety_name else pd.Series(0.0, index=result.index)
         result["Reorder_Point_Units"] = lead * demand + safety
-        result["Reorder_Review"] = valid & onhand.lt(result["Reorder_Point_Units"])
-        metrics["SKUs below reorder point"] = int(result["Reorder_Review"].sum())
+        known = onhand.notna() & result["Reorder_Point_Units"].notna()
+        result["Reorder_Review"] = onhand.lt(result["Reorder_Point_Units"]).astype("boolean").where(known)
+        metrics["SKUs below reorder point"] = int(result["Reorder_Review"].sum()) if known.any() else None
+        if not known.all():
+            metrics["SKUs without a reorder point (missing numbers)"] = int((~known).sum())
         metrics["SKUs reviewed"] = int(valid.sum())
         metrics["Mean days of cover"] = round(float(result.loc[valid, "Days_Of_Cover"].mean()), 2) if valid.any() else None
         chart_x, chart_y = first_categorical("SKU", "Item", "Material"), "Days_Of_Cover"
@@ -2793,6 +2805,7 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if distance_name and cost_name:
             distance, unit_cost = numeric(distance_name), numeric(cost_name)
             result["Estimated_Transport_Cost"] = distance * unit_cost
+            whole(distance, unit_cost)
             metrics["Estimated transport cost (table currency)"] = round(float(result["Estimated_Transport_Cost"].sum(skipna=True)), 2)
             chart_y = chart_y or "Estimated_Transport_Cost"
         if chart_y is None:
@@ -2837,12 +2850,15 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if quantity_name and factor_name:
             quantity, factor = numeric(quantity_name), numeric(factor_name)
             result["Calculated_tCO2e"] = quantity * factor / 1000.0
+            whole(quantity, factor)
             metrics["Calculated total tCO2e"] = round(float(result["Calculated_tCO2e"].sum(skipna=True)), 4)
             chart_y = "Calculated_tCO2e"
         if baseline_name and scenario_name:
             base, scenario = numeric(baseline_name), numeric(scenario_name)
             result["Scenario_Change_tCO2e"] = scenario - base
             result["Scenario_Change_pct"] = np.where(base.ne(0), (scenario-base)/base.abs()*100, np.nan)
+            both = whole(base, scenario)
+            base, scenario = base[both], scenario[both]
             metrics["Baseline total tCO2e"] = round(float(base.sum(skipna=True)), 4)
             metrics["Scenario total tCO2e"] = round(float(scenario.sum(skipna=True)), 4)
             metrics["Scenario change (%)"] = round(float((scenario.sum(skipna=True)-base.sum(skipna=True))/abs(base.sum(skipna=True))*100), 2) if base.sum(skipna=True) else None
@@ -2855,20 +2871,24 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if not capex_name or not benefit_name:
             raise ValueError("For investment screening, include CapEx and Annual_Benefit columns.")
         capex, benefit = numeric(capex_name), numeric(benefit_name)
-        opex = numeric(opex_name).fillna(0) if opex_name else pd.Series(0.0, index=result.index)
+        opex = numeric(opex_name) if opex_name else pd.Series(0.0, index=result.index)
         result["Annual_Net_Benefit"] = benefit - opex
         valid = capex.gt(0) & result["Annual_Net_Benefit"].gt(0)
         result["Simple_Payback_Years"] = np.where(valid, capex/result["Annual_Net_Benefit"], np.nan)
         result["Simple_Annual_Return_pct"] = np.where(capex.gt(0), result["Annual_Net_Benefit"]/capex*100, np.nan)
+        capex = capex[whole(capex, result["Annual_Net_Benefit"])]
         metrics["Total initial CapEx"] = round(float(capex.sum(skipna=True)), 2)
-        metrics["Total annual net benefit"] = round(float(result["Annual_Net_Benefit"].sum(skipna=True)), 2)
-        metrics["Weighted simple payback (years)"] = round(float(capex.sum()/result["Annual_Net_Benefit"].sum()), 2) if capex.sum()>0 and result["Annual_Net_Benefit"].sum()>0 else None
+        net = result.loc[capex.index, "Annual_Net_Benefit"]
+        metrics["Total annual net benefit"] = round(float(net.sum()), 2)
+        metrics["Weighted simple payback (years)"] = round(float(capex.sum()/net.sum()), 2) if capex.sum()>0 and net.sum()>0 else None
         chart_x, chart_y = first_categorical("Alternative", "Project", "Option"), "Annual_Net_Benefit"
     elif family == "schedule":
         process_name, setup_name = column("Processing_Min", "Processing_Time_Min"), column("Setup_Min", "Setup_Time_Min")
         if not process_name:
             raise ValueError("For scheduling workload review, include Processing_Min; Setup_Min is optional.")
-        result["Work_Content_Minutes"] = numeric(process_name).fillna(0) + (numeric(setup_name).fillna(0) if setup_name else 0)
+        parts = [numeric(name) for name in (process_name, setup_name) if name]
+        whole(*parts)
+        result["Work_Content_Minutes"] = pd.concat(parts, axis=1).sum(axis=1, skipna=False)
         machine_name = column("Machine", "Workcenter", "Resource")
         if machine_name:
             grouped = result.groupby(machine_name, dropna=False)["Work_Content_Minutes"].sum().reset_index(name="Total_Work_Content_Min")

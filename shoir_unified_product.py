@@ -226,9 +226,9 @@ def _save_implementation(study_id: str, df: pd.DataFrame) -> None:
                     str(rec.get("Due", ""))[:40],
                     str(rec.get("Status", "Planned"))[:40],
                     str(rec.get("KPI", ""))[:100],
-                    float(rec.get("Baseline") or 0),
-                    float(rec.get("Target") or 0),
-                    float(rec.get("Actual") or 0),
+                    None if rec.get("Baseline", "") in ("", None) else float(rec["Baseline"]),
+                    None if rec.get("Target", "") in ("", None) else float(rec["Target"]),
+                    None if rec.get("Actual", "") in ("", None) else float(rec["Actual"]),
                     str(rec.get("Notes", ""))[:800],
                     _now(),
                     _now(),
@@ -543,7 +543,7 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         study_id = st.session_state.get("unified_study_id")
         tracker = _implementation_df(study_id)
         if tracker.empty:
-            tracker = pd.DataFrame([{"Action":"Measure agreed KPI after implementation","Owner":"","Due":"","Status":"Planned","KPI":"Primary KPI","Baseline":0.0,"Target":0.0,"Actual":0.0,"Notes":""}])
+            tracker = pd.DataFrame([{"Action":"Measure agreed KPI after implementation","Owner":"","Due":"","Status":"Planned","KPI":"Primary KPI","Baseline":float("nan"),"Target":float("nan"),"Actual":float("nan"),"Notes":""}])
         edited = st.data_editor(tracker.drop(columns=["action_id"], errors="ignore"), num_rows="dynamic", use_container_width=True, hide_index=True, key="ui_implementation")
         if study_id and st.button("💾 Save Implementation Plan", type="primary", use_container_width=True, key="ui_save_implementation"):
             _save_implementation(study_id, edited)

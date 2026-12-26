@@ -222,3 +222,104 @@ def test_a_route_without_a_capacity_is_not_given_one():
     result = optimize_facility_location_flow([{"id": "F", "capacity": 500, "fixed_opening_cost": 1}], [{"id": "C", "demand": 400}], [{"facility": "F", "customer": "C", "unit_cost": 1}])
     assert result["status"] == "OPTIMAL_FEASIBLE" and pd.isna(result["flow_table"]["Route capacity"][0])
     assert "no limit was assumed: F → C." in result["warning"]
+
+
+# The same rule in the other calculation files.
+LAYOUT = pd.DataFrame({"Asset": ["Lathe", "Press"], "X": [0, 50], "Y": [0, 50], "Length": [4, 4], "Width": [4, 4]})
+
+
+def test_a_machine_without_a_place_is_not_at_zero():
+    from industrial_platform_excellence import bbox_collision_check, flow_distance
+
+    assert bbox_collision_check(LAYOUT).empty and bbox_collision_check(pd.concat([LAYOUT, pd.DataFrame([{"Asset": None}])])).empty
+    no_place = LAYOUT.assign(X=[0, None], Y=[0, None])
+    with pytest.raises(ValueError, match="for: Press"):
+        bbox_collision_check(no_place)  # It was reported as a collision with the lathe.
+    with pytest.raises(ValueError, match="for: Press"):
+        flow_distance(no_place, ["Lathe", "Press"])
+    with pytest.raises(ValueError, match="no asset named Pres"):
+        flow_distance(LAYOUT, ["Lathe", "Pres"])
+    assert flow_distance(LAYOUT, ["Lathe", "Press"])["Total Distance"] == pytest.approx(50 * 2**0.5)
+
+
+def test_a_vehicle_keeps_its_fields_and_gets_no_invented_battery_or_place():
+    from types import SimpleNamespace
+
+    from industrial_platform import sanitize_module_session_state
+
+    st = SimpleNamespace(session_state={"agv_fleet": [{"id": "V1", "x": 3, "y": 4, "battery": 40, "payload": "Pallet", "destination": "Dock"}, {"id": "V2"}, {"id": "V3", "battery": "?", "x": None}]})
+    sanitize_module_session_state(st)
+    first, second, third = st.session_state["agv_fleet"]
+    assert (first["agv_id"], first["x"], first["battery"], first["payload"], first["destination"]) == ("V1", 3, 40, "Pallet", "Dock")
+    assert second["battery"] is None and third["battery"] is None and "x" not in second and "x" not in third
+
+
+def test_a_cost_that_was_not_entered_is_not_free():
+    from shoir_enterprise_services import calculate_tco
+
+    costs = pd.DataFrame({"Driver": ["Energy", "Labor", None], "Annual Cost": [10.0, None, None], "Year 1 Cost": [0.0, 0.0, None]})
+    with pytest.raises(ValueError, match="where there is none: Labor"):
+        calculate_tco(costs)
+    assert calculate_tco(costs.assign(**{"Annual Cost": [10.0, 5.0, None]}), 1, 0)[1]["TCO (Nominal)"] == 15
+
+
+def test_a_disruption_study_without_a_cost_gives_no_cost():
+    from shoir_remaining_tool_engines import simulate_industrial_disruptions
+
+    base = {"baseline_capacity": 100, "baseline_demand": 90, "scenarios": [{"scenario": "no orders", "demand_change_pct": -100}, {"scenario": "outage", "capacity_loss_pct": 50}]}
+    result = simulate_industrial_disruptions(base)
+    assert result["results"][["throughput_cost", "lead_time_hours"]].isna().all(axis=None) and "No unit cost" in result["warning"] and "No lead time" in result["warning"]
+    assert pd.isna(result["results"]["service_level_pct"][1]) and result["best_service_scenario"] == "outage"
+    assert simulate_industrial_disruptions({**base, "scenarios": base["scenarios"][:1]})["best_service_scenario"] is None
+    assert simulate_industrial_disruptions({**base, "unit_cost": 2})["results"]["throughput_cost"][0] == 180
+
+
+def module_table(family, rows):
+    from unittest.mock import patch
+
+    import industrial_experience as experience
+
+    blueprint = {**experience.fallback_module_blueprint("Synthetic"), "family": family}
+    with patch.object(experience, "fallback_module_blueprint", lambda module: blueprint):
+        result = experience.analyze_fallback_module("Synthetic", pd.DataFrame(rows))
+    return result, next(value for value in result.values() if isinstance(value, pd.DataFrame))
+
+
+def test_a_missing_sensor_reading_does_not_lower_the_risk():
+    rows = [{"Asset": f"A{n}", "Temperature_C": 50 + n, "Vibration_mm_s": float(n)} for n in range(10)]
+    full = module_table("maintenance", rows)[1]["Relative_Triage_Index_0_100"][9]
+    rows[9]["Vibration_mm_s"] = None
+    result, table = module_table("maintenance", rows)
+    assert full == 100 and table["Relative_Triage_Index_0_100"][9] == 100  # It was 50.
+    assert "Rows with a missing indicator" in str(result)
+
+
+def test_a_missing_lead_time_is_not_enough_stock():
+    rows = [{"SKU": "A", "On_Hand_Units": 5, "Daily_Demand_Units": 2, "Lead_Time_Days": None}, {"SKU": "B", "On_Hand_Units": 5, "Daily_Demand_Units": 2, "Lead_Time_Days": 4}]
+    result, table = module_table("inventory", rows)
+    assert pd.isna(table["Reorder_Review"][0]) and bool(table["Reorder_Review"][1])
+    assert "SKUs without a reorder point (missing numbers)': 1" in str(result)
+
+
+def test_totals_leave_out_and_count_the_rows_with_a_gap():
+    result, table = module_table("economics", [{"Project": "A", "CapEx": 100, "Annual_Benefit": 50, "Annual_Operating_Cost": 10}, {"Project": "B", "CapEx": 900, "Annual_Benefit": 50, "Annual_Operating_Cost": None}])
+    assert "'Rows left out (missing numbers)': 1" in str(result) and "'Total annual net benefit': 40.0" in str(result) and "'Weighted simple payback (years)': 2.5" in str(result)
+    result, table = module_table("schedule", [{"Order": "A", "Processing_Min": 30, "Setup_Min": 5}, {"Order": "B", "Processing_Min": None, "Setup_Min": 5}])
+    assert pd.isna(table["Work_Content_Minutes"][1]) and "'Total work content (min)': 35.0" in str(result)
+    # B has no scenario value, so its baseline must not count as a saving.
+    result, _ = module_table("sustainability", [{"Activity": "A", "Baseline_tCO2e": 10, "Scenario_tCO2e": 9}, {"Activity": "B", "Baseline_tCO2e": 10, "Scenario_tCO2e": None}])
+    assert "'Scenario change (%)': -10.0" in str(result)
+
+
+def test_an_empty_target_is_saved_as_empty(tmp_path, monkeypatch):
+    import sqlite3
+
+    import shoir_unified_product as product
+
+    monkeypatch.setattr(product, "_db", lambda: sqlite3.connect(tmp_path / "synthetic.db"))
+    monkeypatch.setattr(product, "ensure_unified_db", lambda: None)
+    with product._db() as conn:
+        conn.execute("CREATE TABLE unified_implementation_actions(action_id TEXT PRIMARY KEY,study_id TEXT,action TEXT,owner TEXT,due_date TEXT,status TEXT,kpi TEXT,baseline REAL,target REAL,actual REAL,notes TEXT,created_at TEXT,updated_at TEXT)")
+    product._save_implementation("S", pd.DataFrame([{"Action": "Measure", "Baseline": 5.0, "Target": 0.0, "Actual": None}]))
+    saved = product._implementation_df("S").iloc[0]
+    assert (saved["Baseline"], saved["Target"]) == (5, 0) and pd.isna(saved["Actual"])
