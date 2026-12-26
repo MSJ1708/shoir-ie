@@ -563,7 +563,7 @@ def record_canonical_event(
     return event_id
 
 
-def canonical_entities_frame(username: str, workspace: str = "default", entity_type: str = "", limit: int = 2000, *, include_removed: bool = False) -> pd.DataFrame:
+def canonical_entities_frame(username: str, workspace: str = "default", entity_type: str = "", limit: int = 2000, *, include_removed: bool = False, status: str = "") -> pd.DataFrame:
     """Entities of one workspace. Entries that the user removed keep their record and are left out here."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
@@ -573,6 +573,9 @@ def canonical_entities_frame(username: str, workspace: str = "default", entity_t
     params = [wid]
     if not include_removed:
         sql += " AND status<>'Removed'"
+    if status:
+        sql += " AND status=" + ("%s" if _remote() else "?")
+        params.append(status)
     if entity_type:
         sql += " AND entity_type=" + ("%s" if _remote() else "?")
         params.append(str(entity_type))
@@ -581,13 +584,14 @@ def canonical_entities_frame(username: str, workspace: str = "default", entity_t
         return pd.read_sql_query(sql, conn, params=params)
 
 
-def canonical_relationships_frame(username: str, workspace: str = "default", limit: int = 5000, *, include_removed: bool = False) -> pd.DataFrame:
+def canonical_relationships_frame(username: str, workspace: str = "default", limit: int = 5000, *, include_removed: bool = False, status: str = "") -> pd.DataFrame:
+    """Links of one workspace, without those that the user removed or whose row is no longer in the table."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
     table = "shoir_internal.canonical_relationships" if _remote() else "shoir_ent_canonical_relationships"
-    sql = "SELECT * FROM " + table + " WHERE workspace_id=" + ("%s" if _remote() else "?") + ("" if include_removed else " AND status<>'Removed'") + " ORDER BY updated_at DESC LIMIT " + str(max(1, min(10000, int(limit))))
+    sql = "SELECT * FROM " + table + " WHERE workspace_id=" + ("%s" if _remote() else "?") + " AND status<>'Outdated'" + ("" if include_removed else " AND status<>'Removed'") + ((" AND status=" + ("%s" if _remote() else "?")) if status else "") + " ORDER BY updated_at DESC LIMIT " + str(max(1, min(10000, int(limit))))
     with (_pg_connect() if _remote() else _local_connect()) as conn:
-        return pd.read_sql_query(sql, conn, params=[wid])
+        return pd.read_sql_query(sql, conn, params=[wid, *([status] if status else [])])
 
 
 def canonical_events_frame(username: str, workspace: str = "default", limit: int = 5000) -> pd.DataFrame:
