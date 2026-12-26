@@ -4,6 +4,8 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
+| V11.4 full suite | the same as below | 3ccd7bc6 | 4,588 passed, 14 skipped, 0 failed (2,585 and 2,003) |
+| V11.4 full suite | the same as below | 6ec51454 | 4,287 passed, 14 skipped, 0 failed (1,785 and 2,502) |
 | V11.4 full suite | the same as below | f0123a82 | 3,864 passed, 14 skipped, 0 failed (1,646 and 2,218) |
 | V11.4 full suite | the same as below | 5c018620 | 3,849 passed, 14 skipped, 0 failed (1,642 and 2,207) |
 | V11.4 full suite | the same as below | 509c0c80 | 3,829 passed, 14 skipped, 0 failed (1,641 and 2,188) |
