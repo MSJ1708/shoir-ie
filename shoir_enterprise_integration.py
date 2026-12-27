@@ -383,11 +383,12 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 conn.execute("BEGIN IMMEDIATE")
                 stored = {str(row[0]).casefold() for row in conn.execute("SELECT connector_id FROM workspace_connectors WHERE owner=? AND workspace=?", (owner, workspace))}
                 if connector_id.casefold() in stored and connector_id == free:  # The suggestion went stale; a typed ID is never changed.
-                    connector_id = next(name for name in (f"CON-{number:03d}" for number in range(1, len(stored) + 2)) if name.casefold() not in stored)
+                    both = stored | taken  # An ID that this window lists is not given away either.
+                    connector_id = next(name for name in (f"CON-{number:03d}" for number in range(1, len(both) + 2)) if name.casefold() not in both)
                     connector_row["connector_id"] = connector_id
                 if connector_id.casefold() in stored:
                     conn.rollback()
-                    shoir_notices.warning(f"There is already a connector {connector_id}, added in another window of this account that this window may not show yet. Choose another ID, or reload the page.")
+                    shoir_notices.warning(f"There is already a connector {connector_id}, added in another window of this account that this window may not show. Choose another ID.")
                     st.rerun()
                 conn.execute(
                     "INSERT INTO workspace_connectors(owner,workspace,connector_id,name,system_type,endpoint,status,last_validated,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -574,16 +575,23 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             st.rerun()
         if not activity.empty:
             st.dataframe(activity,use_container_width=True,hide_index=True)
-            activity=activity.reset_index(drop=True)  # Items are picked by row, because older or imported ones may have no ID, or the same one.
-            open_rows=activity.index[activity["status"]!="Done"].tolist()
-            if open_rows:
-                subjects=activity["subject"].astype(str)
-                pick=st.selectbox("Work item to update",open_rows,format_func=lambda row: subjects[row],key="ei_collab_update_select")
+            activity=activity.reset_index(drop=True)  # Items are picked by what they are, not by place: older or imported ones may have no ID, or the same one.
+            numbers=pd.to_numeric(activity["id"],errors="coerce")
+            base=pd.Series([str(int(number)) if pd.notna(number) and number==int(number) else f"{made}|{subject}" for number,made,subject in zip(numbers,activity["created_at"],activity["subject"])],index=activity.index)
+            order=base[::-1].groupby(base[::-1]).cumcount()[::-1]  # 0 for the oldest of items that look the same.
+            token=base+order.map(lambda count: "" if count==0 else f"#{count}")
+            open_tokens=token[activity["status"]!="Done"].tolist()
+            if open_tokens:
+                label=activity["subject"].astype(str)+" · "+activity["created_at"].astype(str)
+                same=label[::-1].groupby(label[::-1]).cumcount()[::-1]  # Two items with the same subject and time still read differently.
+                names=dict(zip(token,label+same.map(lambda count: "" if count==0 else f" ({count + 1})")))
+                chosen=st.selectbox("Work item to update",open_tokens,format_func=lambda item: names.get(item,item),key="ei_collab_update_select")
+                pick=int(token[token==chosen].index[0])
                 c1,c2=st.columns(2)
                 with c1:
                     states=["Open","In Review","Blocked","Done"]
                     present=str(activity.loc[pick,"status"])
-                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"_ei_collab_status_{pick}_{present}")
+                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"_ei_collab_status_{token[pick]}_{present}")
                 with c2:
                     if st.button("✓ Update status",use_container_width=True,key="ei_collab_update_btn"):
                         stored_id=pd.to_numeric(activity.loc[pick,"id"],errors="coerce")

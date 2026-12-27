@@ -36,6 +36,7 @@ def test_the_app_confirms_a_registration_and_a_sign_in(monkeypatch, tmp_path):
     at.checkbox(key="reg_confirm_delivery").check().run()
     at.button(key="btn_send_request").click().run()
     assert not at.exception and "Request received" in said(at, "success")
+    assert "only on this server" not in said(at, "warning"), "the account service is connected, so nothing is kept only here"
     at.text_input(key="signin_username_input").input(OWNER)
     at.text_input(key="signin_password_input").input("synthetic-1")
     at.button(key="btn_sign_action").click().run()
@@ -186,12 +187,31 @@ def test_a_connector_added_in_another_window_is_never_replaced(opened):
         rows = dict(conn.execute("SELECT connector_id, name FROM workspace_connectors ORDER BY connector_id"))
     assert rows == {"CON-001": "First", "CON-002": "Other window", "CON-003": "Second"}
     assert "Connector CON-003 registered" in said(at, "success") and "CON-002 was already taken" in said(at, "success")
+    # Window B deleted CON-003 and added CON-002 while this window still lists CON-003: it is not given to the new one.
+    with _records() as conn:
+        conn.execute("DELETE FROM workspace_connectors WHERE connector_id='CON-003'")
+        conn.commit()
+    _added_in_another_window("CON-004")
+    register(at, "Fifth")
+    assert "CON-003" in listed(at) and listed(at)["CON-003"] == "Second", "the connector this window lists is kept"
     _added_in_another_window("CON-009")
     register(at, "Typed by hand", "con-009")
     with _records() as conn:
         rows = dict(conn.execute("SELECT connector_id, name FROM workspace_connectors WHERE connector_id LIKE '%009'"))
     assert rows == {"CON-009": "Other window"}
     assert "already a connector" in said(at, "warning")
+
+
+def item(at, subject, nth=0):
+    """The option of the work-item list for a subject; the list says the subject and when it was made."""
+    options = [text for text in at.selectbox(key="ei_collab_update_select").options if text.startswith(subject + " · ")]
+    return options[nth]
+
+
+def choose(at, subject, nth=0):
+    box = at.selectbox(key="ei_collab_update_select")
+    box.select(item(at, subject, nth)).run()
+    assert not at.exception
 
 
 def test_work_items_without_an_id_are_finished_one_at_a_time(opened):
@@ -206,12 +226,44 @@ def test_work_items_without_an_id_are_finished_one_at_a_time(opened):
     at.session_state[key] = rows
     at.run()
     select = lambda: at.selectbox(key="ei_collab_update_select")  # noqa: E731
-    assert select().options == ["Imported B", "Imported A"]
+    assert [text.split(" · ")[0] for text in select().options] == ["Imported B", "Imported A"]
+    choose(at, "Imported A")  # The second row, not the one that is picked first.
     next(box for box in at.selectbox if box.label == "Status").select("Done").run()
     press(at, "Update status")
     assert "Work item updated" in said(at, "success")
-    assert select().options == ["Imported A"], "only the picked item is finished"
-    assert sorted((row["subject"], row["status"]) for row in at.session_state[key]) == [("Imported A", "Open"), ("Imported B", "Done")]
+    assert [text.split(" · ")[0] for text in select().options] == ["Imported B"], "only the picked item is finished"
+    assert sorted((row["subject"], row["status"]) for row in at.session_state[key]) == [("Imported A", "Done"), ("Imported B", "Open")]
+
+
+def test_an_unsaved_status_choice_does_not_move_to_a_new_item(opened):
+    at, _ = opened
+    write(at, "Subject", "Old item")
+    press(at, "Add work item")
+    next(box for box in at.selectbox if box.label == "Status").select("Done").run()  # Chosen, not yet saved.
+    write(at, "Subject", "New item")
+    press(at, "Add work item")
+    choose(at, "New item")
+    assert next(box for box in at.selectbox if box.label == "Status").value == "Open"
+    choose(at, "Old item")
+    assert next(box for box in at.selectbox if box.label == "Status").value == "Open", "a choice that was not saved is not kept"
+    next(box for box in at.selectbox if box.label == "Status").select("Done").run()
+    press(at, "Update status")
+    assert sorted((row["subject"], row["status"]) for row in at.session_state[next(k for k in list(at.session_state) if str(k).startswith("ei_registry_v1_activity_"))]) == [("New item", "Open"), ("Old item", "Done")]
+
+
+def test_two_work_items_with_the_same_subject_are_told_apart(opened):
+    at, _ = opened
+    for _ in range(2):
+        write(at, "Subject", "Same subject")
+        press(at, "Add work item")
+    options = at.selectbox(key="ei_collab_update_select").options
+    assert len(options) == 2 and len(set(options)) == 2
+    choose(at, "Same subject", 1)
+    next(box for box in at.selectbox if box.label == "Status").select("Blocked").run()
+    press(at, "Update status")
+    with _records() as conn:
+        rows = [row[0] for row in conn.execute("SELECT status FROM workspace_collaboration ORDER BY id")]
+    assert rows == ["Blocked", "Open"], "the older of the two, the second in the list"
 
 
 def test_a_blocked_work_item_can_be_finished(opened):
@@ -232,11 +284,11 @@ def test_a_blocked_work_item_can_be_finished(opened):
             # Another item is updated in between; the first one still shows what it is.
             write(at, "Subject", "Second")
             press(at, "Add work item")
-            at.selectbox(key="ei_collab_update_select").select_index(at.selectbox(key="ei_collab_update_select").options.index("Second")).run()
+            choose(at, "Second")
             assert state().value == "Open"
-            at.selectbox(key="ei_collab_update_select").select_index(at.selectbox(key="ei_collab_update_select").options.index("Check the capacity")).run()
+            choose(at, "Check the capacity")
             assert state().value == "Blocked"
-    assert at.selectbox(key="ei_collab_update_select").options == ["Second"]
+    assert [text.split(" · ")[0] for text in at.selectbox(key="ei_collab_update_select").options] == ["Second"]
 
 
 def test_a_published_sheet_is_active_and_says_so(opened):
