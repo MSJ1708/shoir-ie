@@ -5,6 +5,7 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 | Check | Command | Commit / state | Result |
 |---|---|---|---|
 | PostgreSQL drill (disposable, version 16) | the five test files that need SHOIR_TEST_POSTGRES_URL | fe48950e | 15 passed, among them sync, removal, put back and correction in the Digital Thread |
+| Membership refusals (rbac) | tests/test_workspace_rbac_refusals.py; 15 planted errors, all caught | ed96f71a | 25 passed together with the older file. Two refusals in shoir_workspace_rbac.py cannot be reached, because earlier checks always fire first: a second check against promotion to Owner, and "retain at least one Owner" |
 | V11.4 full suite with line coverage | two halves, `-p line_coverage`, and the PostgreSQL drill measured in the same folder | 727e34e9 | 5,363 passed, 15 skipped, 0 failed (the drill's 15 passed in a separate run). Critical modules: 89.6 % of the lines were run. Lowest: durable_account_store 56.5 %, shoir_rest_connector 78.4 %, shoir_digital_thread 84.5 %, research_quality 84.3 %, shoir_lineage 85.2 %, shoir_workspace_rbac 87.1 % |
 | V11.4 full suite with line coverage | two halves, `-p line_coverage` | f67cc460 | 5,242 passed, 14 skipped, 0 failed. Critical modules: 88.3 % of the lines were run. Lowest: durable_account_store 47.9 % (the direct PostgreSQL route runs only in the drill), shoir_enterprise_integration 61.1 %, shoir_rest_connector 78.4 % |
 | V11.4 full suite | the same as below | c3bdff8a | 5,126 passed, 14 skipped, 0 failed (3,217 and 1,909) |
