@@ -2045,7 +2045,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 study_id, research_id = restore_decision_readiness_study(username)
                 st.session_state["sx_research_study_id"] = study_id
                 st.session_state["sx_research_id"] = research_id
-                shoir_notices.success("Research study restored and linked to this workspace.")
+                shoir_notices.success("The built-in Decision-Readiness protocol (Experiment 001) was added to this workspace and is open now.")
                 st.rerun()
         else:
             labels = [f"{row['Title']} · {row['Research ID']}" for _, row in studies.iterrows()]
@@ -2065,8 +2065,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             if recovered.empty:
                 st.info("No unrecovered legacy research protocols were found.")
             else:
-                shoir_notices.success(f"Recovered {len(recovered)} research protocol record(s).")
-                st.dataframe(recovered, use_container_width=True, hide_index=True)
+                shoir_notices.success(f"Recovered {len(recovered)} research protocol record(s): " + ", ".join(str(x) for x in recovered.iloc[:, 0].head(10)) + (" and more." if len(recovered) > 10 else "."))
                 st.rerun()
 
         if st.button("➕ Start a new research study", use_container_width=True, key="research_new_study"):

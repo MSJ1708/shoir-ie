@@ -200,6 +200,15 @@ def _asset_list(owner: str, workspace: str) -> pd.DataFrame:
     return _registry_frame("assets", owner, workspace)
 
 
+def _item_key(value: Any) -> str:
+    """How an item's ID is shown and compared: a whole number as such, anything else as its text."""
+    try:
+        number = float(value)
+        return str(int(number)) if number == int(number) else str(value)
+    except (TypeError, ValueError, OverflowError):
+        return "no ID" if value is None or str(value) == "nan" else str(value)
+
+
 def _validate_endpoint(endpoint: str) -> tuple[str, str]:
     endpoint = str(endpoint or "").strip()
     if not endpoint:
@@ -379,8 +388,18 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 "updated_at": now,
             }
             with _db() as conn:
+                # The table, not this browser's list, says which IDs are taken: another window of the same account may have added one.
+                conn.execute("BEGIN IMMEDIATE")
+                stored = {str(row[0]).casefold() for row in conn.execute("SELECT connector_id FROM workspace_connectors WHERE owner=? AND workspace=?", (owner, workspace))}
+                if connector_id.casefold() in stored and connector_id == free:  # The suggestion went stale; a typed ID is never changed.
+                    connector_id = next(name for name in (f"CON-{number:03d}" for number in range(1, len(stored) + 2)) if name.casefold() not in stored)
+                    connector_row["connector_id"] = connector_id
+                if connector_id.casefold() in stored:
+                    conn.rollback()
+                    shoir_notices.warning(f"There is already a connector {connector_id}, added in another window. Choose another ID.")
+                    st.rerun()
                 conn.execute(
-                    "INSERT OR REPLACE INTO workspace_connectors(owner,workspace,connector_id,name,system_type,endpoint,status,last_validated,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO workspace_connectors(owner,workspace,connector_id,name,system_type,endpoint,status,last_validated,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (owner,workspace,connector_id,connector_row["name"],system,endpoint.strip(),status,None,notes.strip(),now),
                 )
                 conn.commit()
@@ -558,28 +577,30 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             updated_activity = pd.concat([pd.DataFrame([activity_row]), activity], ignore_index=True)
             _write_registry_frame("activity", owner, workspace, updated_activity)
             durable = _persist_owner_workspace(owner)
-            shoir_notices.success("Collaboration item saved to the workspace.")
+            shoir_notices.success("Collaboration item saved to the workspace." if durable else "Collaboration item added.")
             if not durable:
                 shoir_notices.warning("The item is in the current session, but durable workspace storage did not confirm the save.")
             st.rerun()
         if not activity.empty:
             st.dataframe(activity,use_container_width=True,hide_index=True)
-            open_ids=[int(number) for number in activity.loc[activity["status"]!="Done","id"]]
+            labels=activity["id"].map(_item_key)  # Older or imported items may have no whole-number ID.
+            open_ids=labels[activity["status"]!="Done"].tolist()
             if open_ids:
-                subjects={int(number):str(text) for number,text in zip(activity["id"],activity["subject"])}
+                subjects=dict(zip(labels,activity["subject"].astype(str)))
                 pick=st.selectbox("Work item to update",open_ids,format_func=lambda number: subjects.get(number,str(number)),key="ei_collab_update_select")
                 c1,c2=st.columns(2)
                 with c1:
                     states=["Open","In Review","Blocked","Done"]
-                    present=str(activity.loc[activity["id"]==pick,"status"].iloc[0])
-                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"ei_collab_status_{pick}")
+                    present=str(activity.loc[labels==pick,"status"].iloc[0])
+                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"_ei_collab_status_{pick}")
                 with c2:
                     if st.button("✓ Update status",use_container_width=True,key="ei_collab_update_btn"):
                         with _db() as conn:
-                            conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(pick),owner,workspace))
+                            raw=activity.loc[labels==pick,"id"].iloc[0]
+                            conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(raw) if pick.isdigit() else raw,owner,workspace))
                             conn.commit()
                         updated_activity = activity.copy()
-                        updated_activity.loc[updated_activity["id"].astype("int64") == pick, "status"] = new_status
+                        updated_activity.loc[labels == pick, "status"] = new_status
                         _write_registry_frame("activity", owner, workspace, updated_activity)
                         durable = _persist_owner_workspace(owner)
                         shoir_notices.success("Work item updated.")

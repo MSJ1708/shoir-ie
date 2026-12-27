@@ -10198,6 +10198,7 @@ if mod == "Admin Panel":
             # A stale server token must never be retried from a cached admin panel.
             # Preserve the in-memory workspace, but remove only authentication identity.
             st.session_state["_shoir_admin_session_expired_notice"] = True
+            st.session_state.pop("_shoir_notices", None)  # What was said to the administrator is not for the next sign-in.
             for _auth_key in (
                 "authenticated",
                 "current_user",

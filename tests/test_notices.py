@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 import durable_account_store as store
 import shoir_enterprise_integration as integration
+import shoir_records
 from fake_edge import FakeEdge
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,6 +120,59 @@ def test_a_new_connector_never_replaces_another_one(opened):
     assert listed(at) == {"CON-001": "Third", "CON-002": "Second"}
     register(at, "Fourth", "con-002")
     assert "already a connector con-002" in said(at, "warning") and listed(at) == {"CON-001": "Third", "CON-002": "Second"}
+
+
+def _records():
+    """The customer's own file, opened as the screen opens it."""
+    import sqlite3
+
+    return sqlite3.connect(shoir_records.records_path_for(OWNER))
+
+
+def _added_in_another_window(connector_id):
+    """What a second browser window of the same account leaves in the table, after this window last drew the form."""
+    with _records() as conn:
+        owner, workspace = conn.execute("SELECT owner, workspace FROM workspace_connectors LIMIT 1").fetchone()
+        conn.execute(
+            "INSERT INTO workspace_connectors(owner,workspace,connector_id,name,system_type,endpoint,status,last_validated,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (owner, workspace, connector_id, "Other window", "SQL", "", "Draft", None, "", "2030-01-01T00:00:00+00:00"),
+        )
+        conn.commit()
+
+
+def test_a_connector_added_in_another_window_is_never_replaced(opened):
+    at, _ = opened
+    register(at, "First")
+    _added_in_another_window("CON-002")  # This window still suggests CON-002.
+    register(at, "Second")
+    with _records() as conn:
+        rows = dict(conn.execute("SELECT connector_id, name FROM workspace_connectors ORDER BY connector_id"))
+    assert rows == {"CON-001": "First", "CON-002": "Other window", "CON-003": "Second"}
+    _added_in_another_window("CON-009")
+    register(at, "Typed by hand", "con-009")
+    with _records() as conn:
+        rows = dict(conn.execute("SELECT connector_id, name FROM workspace_connectors WHERE connector_id LIKE '%009'"))
+    assert rows == {"CON-009": "Other window"}
+    assert "already a connector" in said(at, "warning")
+
+
+def test_a_work_item_without_a_whole_number_id_can_still_be_finished(opened):
+    at, _ = opened
+    write(at, "Subject", "Imported item")
+    press(at, "Add work item")
+    with _records() as conn:
+        conn.execute("UPDATE workspace_collaboration SET id=1000 WHERE subject='Imported item'")
+        conn.commit()
+    key = next(k for k in list(at.session_state) if str(k).startswith("ei_registry_v1_activity_"))
+    frame = at.session_state[key]
+    frame[0]["id"] = None  # An older record: no ID was kept.
+    at.session_state[key] = frame
+    at.run()
+    assert at.selectbox(key="ei_collab_update_select").options == ["Imported item"]
+    next(box for box in at.selectbox if box.label == "Status").select("Done").run()
+    press(at, "Update status")
+    assert "Work item updated" in said(at, "success")
+    assert "ei_collab_update_select" not in [box.key for box in at.selectbox]
 
 
 def test_a_blocked_work_item_can_be_finished(opened):
