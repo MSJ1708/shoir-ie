@@ -6,9 +6,9 @@ This is the checkpoint the directive asks for. `PROMPT_REQUIREMENTS_TRACEABILITY
 no second register was made. Where the two disagree, the CSV files win.
 
 - **Branch:** `claude/friendly-ritchie-2x5tdv`, pushed. Not merged, no pull request, no deployment, no migration applied, no customer data touched.
-- **Full suite:** 3c6ff76c: 5,499 passed, 15 skipped, 0 failed (two halves); 90.4 % of the critical lines were run (TEST_EVIDENCE_INDEX.md). Later commits were checked with the changed test files only, until the next full run is entered there.
+- **Full suite:** a262602c: 5,518 passed, 15 skipped, 0 failed (two halves); 90.5 % of the critical lines were run (TEST_EVIDENCE_INDEX.md). Only commits after a262602c (documents) are not covered by a full run.
 - **This portion:** V11-91 messages that survive the rerun; V11-92 (review fixes: work items picked by what they are, a registration without the account service says it is kept only on this server, a missing table is not a read failure, connector IDs); V11-42 test; the load check keeps the compiled script like a hosted server (V11-43 measured again: 20 people 2.0 s per rerun instead of 3.5 s on the same machine).
-- **Independent review:** two read-only rounds on 43047e9d to 3c6ff76c. Both said APPROVE WITH NOTES, ran no tests and read only part of the diffs; the findings were checked by reading the code and fixed with tests that fail without the fix (V11-92). A third round on 80f812fc and later is still to be done.
+- **Independent review:** three read-only rounds on 43047e9d to a3502261. All said APPROVE WITH NOTES, ran no tests and read only part of the diffs; the findings were checked by reading the code and fixed with tests that fail without the fix (V11-92; the third round's in a262602c).
 - **Counts in the registers:** requirements: 235 in progress, 41 process rules, 27 implemented, 14 blocked, 9 not started, 2 deferred, 1 verified. Gaps: all 21 critical and 109 of 111 high are TEST_PASSED; the other two high ones are SEC-33 (blocked, details kept outside this public repository) and SEC-15 (implemented, active only after the edge function is deployed).
 
 ### What only the owner, a customer or an outside party can finish
@@ -20,8 +20,8 @@ no second register was made. Where the two disagree, the CSV files win.
 
 ### What can still be done without anyone else (next actions, in this order)
 
-1. Third independent review of 80f812fc and the commit after it (read-only copy), fix what it finds, then a full run in two halves on the final commit and a row in TEST_EVIDENCE_INDEX.md.
-2. ARC-08 / FU-6: take out of `app.py` (about 11,000 lines) one section at a time into its own module with tests; every rerun runs all of app.py, so its size matters.
+1. A fourth independent review of a262602c only if something further is changed in the integration screen; otherwise move on to the next action.
+2. ARC-08 / FU-6: take out of `app.py` (about 11,000 lines) one section at a time into its own module with tests; every rerun runs all of app.py, so its size matters. Before moving code out: 27 test files read `app.py` as text (`tests/test_beta_legal_referrals.py` alone has 23 such checks, for example on the Admin Panel block of about 620 lines), so each moved section first needs behavioural tests in their place; a moved section would otherwise fail them without any change of behaviour.
 3. FU-9, FU-10-units, FU-11: row errors with reason and correction, units at the boundary, and limits with the recommendation, for the tools that do not have them yet (the register names which).
 4. R2-20: the earlier independent reviews ran at medium effort; repeat the critical ones at high effort when the session setting allows.
 
