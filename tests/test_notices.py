@@ -62,11 +62,15 @@ def test_what_was_said_to_one_account_is_not_shown_after_signing_out(monkeypatch
     assert "Private to tenant-a" not in said(at, "warning")
 
 
-def test_a_registration_without_the_account_service_says_it_is_kept_only_here(monkeypatch, tmp_path):
+def _register_without_the_account_service(monkeypatch, tmp_path, opt_in):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(store, "_edge_call", FakeEdge())
     monkeypatch.setattr(store, "edge_backend_configured", lambda: False)
     monkeypatch.setattr(store, "postgres_backend_configured", lambda: False)
+    if opt_in:
+        monkeypatch.setenv("SHOIR_ALLOW_EPHEMERAL_LOCAL_STORAGE", "1")
+    else:
+        monkeypatch.delenv("SHOIR_ALLOW_EPHEMERAL_LOCAL_STORAGE", raising=False)
     at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
     at.text_input(key="reg_name").input("local-tenant")
     at.text_input(key="reg_email").input("local-tenant@example.test")
@@ -76,8 +80,30 @@ def test_a_registration_without_the_account_service_says_it_is_kept_only_here(mo
     at.file_uploader(key="payment_screenshot_upload").upload("receipt.png", b"\x89PNG\r\n\x1a\nmade-up", "image/png")
     at.checkbox(key="reg_confirm_delivery").check().run()
     at.button(key="btn_send_request").click().run()
+    return at
+
+
+def _requests_on_this_server(tmp_path):
+    import sqlite3
+
+    with sqlite3.connect(tmp_path / "enterprise_full_workspace.db") as conn:
+        return conn.execute("SELECT username FROM pending_payments").fetchall()
+
+
+def test_a_registration_without_the_account_service_is_refused_and_nothing_is_stored(monkeypatch, tmp_path):
+    at = _register_without_the_account_service(monkeypatch, tmp_path, opt_in=False)
+    assert not at.exception
+    assert "Request received" not in said(at, "success")
+    assert "account service is not connected" in said(at, "warning") and "nothing was stored" in said(at, "warning")
+    assert _requests_on_this_server(tmp_path) == []
+    assert not (tmp_path / "payment_proofs").exists(), "the receipt was not written either"
+
+
+def test_a_registration_without_the_account_service_is_allowed_for_local_development_and_says_where_it_is_kept(monkeypatch, tmp_path):
+    at = _register_without_the_account_service(monkeypatch, tmp_path, opt_in=True)
     assert not at.exception and "Request received" in said(at, "success")
     assert "only on this server" in said(at, "warning") and "lost" in said(at, "warning")
+    assert _requests_on_this_server(tmp_path) == [("local-tenant",)]
     at.run()
     assert "only on this server" not in said(at, "warning"), "shown once"
 

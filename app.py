@@ -81,6 +81,7 @@ from shoir_enterprise_services import render_enterprise_bridge
 # opaque ImportError here and prevent even the public sign-in page from rendering.
 _DURABLE_STORE_REQUIRED_EXPORTS = (
     "durable_backend_configured",
+    "ephemeral_local_storage_allowed",
     "sync_durable_accounts",
     "sync_remote_requests_to_local",
     "edge_login",
@@ -1802,6 +1803,10 @@ if not st.session_state.get("current_user"):
                         or not st.session_state.get("_registration_accepted_at")
                     ):
                         st.warning("Review the current Beta Terms & Conditions and policy notices, tick the acknowledgement, then click Proceed to Pay & Show QR before submitting.")
+                        st.stop()
+                    if not _durable_accounts_ready and not ephemeral_local_storage_allowed():
+                        # A request kept only in this server's file is lost when the server restarts, and nobody would know. Local development opts in explicitly.
+                        st.warning("The account service is not connected, so registration is closed and nothing was stored. Try again later or contact support.")
                         st.stop()
                     referral_code = str(reg_referral_code or "").strip().upper()
                     if referral_code and not re.fullmatch(r"[A-Z0-9-]{3,32}", referral_code):

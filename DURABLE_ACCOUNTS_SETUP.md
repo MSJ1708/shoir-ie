@@ -9,10 +9,16 @@ The master admin sho is exempt from the paid subscription expiry rule.
 
 Accounts that were already lost from a previous non-persistent deployment cannot be reconstructed by code alone unless a backup exists.
 
-## What happens when the account service is not connected
+## When the account service is not connected
 
-Registration is not blocked. The request is stored only in this server's own file, which is lost when the server restarts or is deployed again. The registration screen says so ("kept only on this server"). Sign-in, approval and saved workspaces then also depend on that local file.
+Registration is closed. The registration screen says that the account service is not connected and that nothing was stored. A request kept only in this server's own file would be lost when the server restarts, and nobody would know.
 
-The configuration key `allow_ephemeral_local_storage` and the environment variable `SHOIR_ALLOW_EPHEMERAL_LOCAL_STORAGE` are read by `ephemeral_local_storage_allowed()` in `durable_account_store.py`, but nothing in the app calls that function, so setting them changes nothing today. Blocking registration without the account service would change how sign-up works; it is recorded as an owner decision in `docs/enterprise/ENTERPRISE_GAP_REGISTER.csv` (V11-92).
+For local development only, switch the local file on explicitly, with the environment variable `SHOIR_ALLOW_EPHEMERAL_LOCAL_STORAGE=1` or this setting in the Streamlit secrets:
 
-For the production deployment, connect the account service (the Edge Function above) before accepting any request.
+```toml
+allow_ephemeral_local_storage = true
+```
+
+Registration then works, and the screen warns that the request is kept only on this server and can be lost when it restarts. Do not enable that setting for the production deployment.
+
+Renewal requests always go to the account service and are not stored locally.
