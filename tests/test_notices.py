@@ -241,7 +241,7 @@ def test_older_rows_with_odd_ids_still_list_and_finish_each_item(opened):
     press(at, "Add work item")
     key = next(k for k in list(at.session_state) if str(k).startswith("ei_registry_v1_activity_"))
     base = at.session_state[key][0]
-    odd = [None, float("nan"), float("inf"), "not a number", "12", 1.5, 7.0]
+    odd = [None, float("nan"), float("inf"), "not a number", "12", 1.5, 7.0, 2**70]
     at.session_state[key] = [{**base, "id": value, "subject": f"Row {number}", "created_at": None if number == 0 else "2026-01-01T00:00:00+00:00"} for number, value in enumerate(odd)]
     at.run()
     assert not at.exception
@@ -252,6 +252,25 @@ def test_older_rows_with_odd_ids_still_list_and_finish_each_item(opened):
     press(at, "Update status")
     rows = {row["subject"]: row["status"] for row in at.session_state[key]}
     assert [name for name, status in rows.items() if status == "Done"] == ["Row 3"]
+
+
+def test_items_with_no_id_and_the_same_subject_and_time_are_told_apart(opened):
+    at, _ = opened
+    write(at, "Subject", "Seed")
+    press(at, "Add work item")
+    key = next(k for k in list(at.session_state) if str(k).startswith("ei_registry_v1_activity_"))
+    base = at.session_state[key][0]
+    same = {**base, "id": None, "created_at": "2026-01-01T00:00:00+00:00"}
+    # Two items that look the same, and a third whose subject looks like what a count would add to the first.
+    at.session_state[key] = [{**same, "subject": "foo", "details": "newer"}, {**same, "subject": "foo", "details": "older"}, {**same, "subject": "foo#1", "details": "other"}]
+    at.run()
+    assert not at.exception
+    options = at.selectbox(key="ei_collab_update_select").options
+    assert len(options) == 3 and len(set(options)) == 3
+    choose(at, "foo", 1)  # The second of the two that look the same: the older one.
+    next(box for box in at.selectbox if box.label == "Status").select("Done").run()
+    press(at, "Update status")
+    assert {row["details"]: row["status"] for row in at.session_state[key]} == {"newer": "Open", "older": "Done", "other": "Open"}
 
 
 def test_an_unsaved_status_choice_does_not_move_to_a_new_item(opened):

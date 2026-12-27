@@ -24,7 +24,7 @@ No session received the name of another account. A copy with a planted leak was 
 
 ## Measured again, with the compiled script kept (2026-12-27)
 
-The load check ran `app.py` with `runpy`, which compiles its 11,000 lines again on every rerun (about 0.1 s here). A hosted Streamlit server keeps the compiled script, so the check now does the same. Both versions were run one after the other on this machine (4 cores, the same options, one run each, so the figures vary from run to run):
+The load check ran `app.py` with `runpy`, which compiles its 11,000 lines again on every rerun (compiling the file once took 0.10 s on this machine, measured with `compile()` alone). A hosted Streamlit server keeps the compiled script, so the check now does the same. Both versions were run one after the other on this machine (4 cores, the same options, one run each, so the figures vary from run to run):
 
 | People | Rerun, median, compiled every time | Rerun, median, compiled once | Rerun, 95th percentile, compiled once | First page, median, compiled once |
 |---|---|---|---|---|
@@ -33,7 +33,7 @@ The load check ran `app.py` with `runpy`, which compiles its 11,000 lines again 
 | 10 | 0.68 s | 0.27 s | 0.53 s | 2.01 s |
 | 20 | 3.51 s | 2.02 s | 2.64 s | 6.0 s |
 
-No session received the name of another account in either run. The figures of 2026-12-25 above were taken with the compile in every rerun and are higher for that reason. At 20 people one rerun still takes about 2 s on this machine. The hosted service has other cores and was not measured.
+No session received the name of another account in either run. Compiling once explains only part of the difference: the old method, measured again on 2026-12-27, was also faster than on 2026-12-25 (3.5 s against 4.8 s at 20 people), and the cause of that was not isolated (another run, the state of the machine, or later code changes). At 20 people one rerun still takes about 2 s on this machine. The hosted service has other cores and was not measured.
 
 ## Not measured
 

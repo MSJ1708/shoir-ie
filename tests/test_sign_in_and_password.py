@@ -218,11 +218,18 @@ def test_an_expired_administrator_session_leaves_no_message_for_the_next_sign_in
         return edge(action, payload)
 
     monkeypatch.setattr(store, "_edge_call", service)
-    monkeypatch.setattr(shoir_operations, "render_operations_panel", lambda: shoir_notices.warning("Admin-only: the backup is late."))
+    queued = []
+
+    def panel():
+        shoir_notices.warning("Admin-only: the backup is late.")
+        queued.append(True)
+
+    monkeypatch.setattr(shoir_operations, "render_operations_panel", panel)
     at = sign_in(open_app(), "sho")
     at.session_state["_shoir_requested_module"] = "Admin Panel"
     at.session_state["shoir_shell_section"] = "ADMIN"
     at.run()  # One run: the screen drawn right after the sign-out is the one that would show a leftover message.
+    assert queued, "the message was queued before the expired session was found"
     assert not at.exception and not at.session_state["current_user"], "sent back to sign-in"
     assert "Admin-only" not in " ".join(item.value for item in [*at.warning, *at.info, *at.success])
 

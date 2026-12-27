@@ -200,6 +200,14 @@ def _asset_list(owner: str, workspace: str) -> pd.DataFrame:
     return _registry_frame("assets", owner, workspace)
 
 
+def _whole_id(value: Any) -> int | None:
+    """The stored ID of a work item as a whole number the table can hold, or None (missing, text, fraction, infinite, too large)."""
+    number = pd.to_numeric(value, errors="coerce")
+    if pd.isna(number) or not math.isfinite(number) or number != int(number) or abs(number) >= 2**63:
+        return None
+    return int(number)
+
+
 def _validate_endpoint(endpoint: str) -> tuple[str, str]:
     endpoint = str(endpoint or "").strip()
     if not endpoint:
@@ -576,10 +584,10 @@ def render_enterprise_integration(tier: str, username: str) -> None:
         if not activity.empty:
             st.dataframe(activity,use_container_width=True,hide_index=True)
             activity=activity.reset_index(drop=True)  # Items are picked by what they are, not by place: older or imported ones may have no ID, or the same one.
-            numbers=pd.to_numeric(activity["id"],errors="coerce")
-            base=pd.Series([str(int(number)) if pd.notna(number) and math.isfinite(number) and number==int(number) else f"{'' if pd.isna(made) else made}|{'' if pd.isna(subject) else subject}" for number,made,subject in zip(numbers,activity["created_at"],activity["subject"])],index=activity.index)
+            whole=[_whole_id(value) for value in activity["id"]]  # A plain list: a column would turn whole numbers into decimals next to a missing one.
+            base=pd.Series([str(number) if number is not None else f"{'' if pd.isna(made) else made}|{'' if pd.isna(subject) else subject}" for number,made,subject in zip(whole,activity["created_at"],activity["subject"])],index=activity.index)
             order=base[::-1].groupby(base[::-1]).cumcount()[::-1]  # 0 for the oldest of items that look the same.
-            token=base+order.map(lambda count: "" if count==0 else f"#{count}")
+            token=order.astype(str)+"#"+base  # The count stands apart from the text, so no subject can look like another item's count.
             open_tokens=token[activity["status"]!="Done"].tolist()
             if open_tokens:
                 label=activity["subject"].fillna("").astype(str)+" · "+activity["created_at"].fillna("").astype(str)  # A missing value must not become a label that is not text.
@@ -594,10 +602,10 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                     new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"_ei_collab_status_{token[pick]}_{present}")
                 with c2:
                     if st.button("✓ Update status",use_container_width=True,key="ei_collab_update_btn"):
-                        stored_id=pd.to_numeric(activity.loc[pick,"id"],errors="coerce")
-                        if pd.notna(stored_id) and math.isfinite(stored_id) and stored_id==int(stored_id):
+                        stored_id=_whole_id(activity.loc[pick,"id"])
+                        if stored_id is not None:
                             with _db() as conn:
-                                conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(stored_id),owner,workspace))
+                                conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,stored_id,owner,workspace))
                                 conn.commit()
                         updated_activity = activity.copy()
                         updated_activity.loc[pick, "status"] = new_status

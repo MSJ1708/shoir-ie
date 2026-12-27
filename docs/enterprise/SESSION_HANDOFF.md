@@ -21,7 +21,7 @@ no second register was made. Where the two disagree, the CSV files win.
 ### What can still be done without anyone else (next actions, in this order)
 
 1. Third independent review of 80f812fc and the commit after it (read-only copy), fix what it finds, then a full run in two halves on the final commit and a row in TEST_EVIDENCE_INDEX.md.
-2. ARC-08 / FU-6: take out of `app.py` (about 11,000 lines) one section at a time into its own module with tests; the compiled script is now part of every rerun, so the size matters.
+2. ARC-08 / FU-6: take out of `app.py` (about 11,000 lines) one section at a time into its own module with tests; every rerun runs all of app.py, so its size matters.
 3. FU-9, FU-10-units, FU-11: row errors with reason and correction, units at the boundary, and limits with the recommendation, for the tools that do not have them yet (the register names which).
 4. R2-20: the earlier independent reviews ran at medium effort; repeat the critical ones at high effort when the session setting allows.
 
