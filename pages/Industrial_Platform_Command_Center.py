@@ -52,10 +52,11 @@ st.divider()
 # Platform Excellence overview: the command center makes the 60 cross-cutting
 # capabilities visible without turning every module into a wall of controls.
 fx = feature_stats()
-p1,p2,p3 = st.columns(3)
+p1,p2,p3,p4 = st.columns(4)
 p1.metric("Platform capabilities", f"{fx['total']}/60", "tracked")
 p2.metric("Active in this build", fx["implemented"], "implemented")
 p3.metric("Deployment hooks", fx["integration_ready"], "integration-ready")
+p4.metric("Not available", fx["not_available"], "not in the app")
 
 with st.expander("✨ Platform Excellence · capability map", expanded=False):
     q = st.text_input("Search capability map", key="cc_capability_search", placeholder="data quality, Copilot, testing, reporting…")

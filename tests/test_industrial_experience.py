@@ -40,8 +40,40 @@ def test_feature_catalog_has_exactly_60_capabilities():
     assert len(FEATURES_60) == 60
     stats = feature_stats()
     assert stats["total"] == 60
-    assert stats["implemented"] == 58
+    # 58 before the Arabic / RTL line was corrected: nothing reads or writes the language and direction table, so item 20 is not available.
+    assert stats["implemented"] == 57
     assert stats["integration_ready"] == 2
+    # Every item is counted once: 57 + 2 + 1 = 60. Without a count of "Not available" the screen showed 59 of 60.
+    assert stats["not_available"] == 1
+    assert stats["implemented"] + stats["integration_ready"] + stats["not_available"] == stats["total"]
+    assert [status for number, _, _, status in FEATURES_60 if number == "20"] == ["Not available"]
+    assert sum(1 for *_, status in FEATURES_60 if status not in ("Implemented", "Integration-ready")) == 1
+
+
+def test_the_command_center_accounts_for_all_60_capabilities_on_a_first_and_a_second_run(monkeypatch, tmp_path):
+    """The screen adds up. By hand from FEATURES_60: 60 items = 57 "Implemented" + 2 "Integration-ready" (items 53 and 54)
+    + 1 "Not available" (item 20, Arabic / RTL). Before the fourth figure was shown, the screen gave 57 and 2 with 60
+    tracked: 59 accounted for, one left unexplained.
+    """
+    from streamlit.testing.v1 import AppTest
+
+    import durable_account_store
+    from fake_edge import FakeEdge
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(durable_account_store, "_edge_call", FakeEdge())
+    page = Path(__file__).resolve().parents[1] / "pages" / "Industrial_Platform_Command_Center.py"
+    at = AppTest.from_file(str(page), default_timeout=90)
+    at.session_state["authenticated"] = True
+    at.session_state["current_user"] = "synthetic-capability-count"
+    at.session_state["user_tier"] = "Enterprise Plus Tier ($399)"
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
+    for run in (1, 2):  # the second run is a rerun in the same session: some faults show only there
+        at.run()
+        assert not at.exception, (run, [e.value for e in at.exception])
+        shown = {metric.label: metric.value for metric in at.metric}
+        assert shown["Platform capabilities"] == "60/60", run
+        assert [int(shown[label]) for label in ("Active in this build", "Deployment hooks", "Not available")] == [57, 2, 1], run
 
 
 def test_experience_database_is_idempotent():

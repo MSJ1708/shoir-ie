@@ -682,7 +682,7 @@ def _platform_health(username: str) -> None:
         {"Control":"Approval gating", "Status":"Source present; e2e UNVERIFIED", "Evidence":"Persistent action ledger exists; authorized browser journey remains open"},
         {"Control":"Data lineage", "Status":"Source present; coverage UNVERIFIED", "Evidence":"Lineage store exists; not every module is proven to emit complete lineage"},
         {"Control":"Accessibility", "Status":"Partially implemented", "Evidence":"Some labels and reduced-motion CSS exist; formal accessibility audit not run"},
-        {"Control":"Arabic / RTL", "Status":"Preference support present", "Evidence":"Locale/direction persistence exists; complete RTL walkthrough not verified"},
+        {"Control":"Arabic / RTL", "Status":"Not available", "Evidence":"A table for a language and a direction exists in the experience database; nothing reads or writes it. No Arabic text and no right-to-left layout."},
     ])
     st.dataframe(checks, use_container_width=True, hide_index=True)
 

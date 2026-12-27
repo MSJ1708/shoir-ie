@@ -5,14 +5,17 @@ listed only when it can be checked on disk:
 
 * ``code_paths`` and ``doc_paths``: files that the register row names and that exist in the repository.
 * ``named_tests``: test files that the row names (``tests/test_x.py`` or the bare ``test_x``) and that exist.
-* ``named_scripts``: scripts that the row names as its check and that exist.
+* ``named_scripts``: scripts and CI workflows that the row names as its check and that exist. A workflow counts as a check; a script counts
+  only if it has a ``--check`` mode (or plants faults), because one that cannot fail proves nothing.
 * ``derived_tests``: test files that import a module the row names, or read a document the row names. This says a test
   touches the code. It does not say that the test proves the requirement, so it never counts as a named test.
 * ``unresolved``: names the row cites that match no file. They are listed, not dropped.
 
-``claim_check`` says whether a row that calls itself finished has a named test. ``--check`` fails when the files are out of date
-for the columns that depend only on the registers and on the files they name. ``derived_tests`` follows the test files that
-exist and is refreshed by ``--write``.
+``claim_check`` says whether a row that calls itself finished has a named test. A named test does not count when the row's own text
+says there is none or that one is only planned, when the file is a helper such as ``conftest.py``, or when a test function is named
+beside a file that does not define it. ``--check`` fails when the files are out of date for the columns that depend only on the
+registers and on the files they name. ``derived_tests`` follows the test files that exist and is refreshed by ``--write``; for the
+same reason a row's level may move between ``DERIVED_ONLY`` and ``NO_TEST_LINK`` without ``--check`` calling that drift.
 
     python scripts/build_traceability_map.py --check
     python scripts/build_traceability_map.py --write
@@ -43,9 +46,14 @@ CODE_SUFFIXES = (".py", ".ts", ".sql", ".yml", ".yaml")
 DENO_TEST_SUFFIX = "_test.ts"
 # A script or a CI workflow named as the check is an executable check, though it is not a test file.
 CHECK_PREFIXES = ("scripts/", ".github/workflows/")
-FILE_NAME = re.compile(r"\.?[A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:py|ts|sql|yml|yaml|md|csv|json)\b")
+FILE_NAME = re.compile(r"\.?[A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:py|ts|sql|yml|yaml|md|csv|json|toml|txt|cfg|ini|sh)\b|\b(?:Dockerfile|Makefile)\b")
 TEST_FUNCTION = re.compile(r"^\s*(?:async\s+)?def (test_[A-Za-z0-9_]+)", re.M)
 TEST_NAME = re.compile(r"\btest_[A-Za-z0-9_]+")
+# ``tests/test_x.py::test_f``, ``tests/test_x.py: test_f`` and ``tests/test_x.py test_f``: the function must be in that file.
+TEST_PAIR = re.compile(r"tests/(test_[A-Za-z0-9_]+)\.py(?:::|:\s*|\s+)(test_[A-Za-z0-9_]+)")
+# Words that say a row has no test, or that one is only planned. A named test next to them proves nothing.
+DENIES_TEST = re.compile(r"\bno automated test\b|\bdoes not cover\b|\bnot covered\b|\bplanned\b", re.I)
+TEST_FILE = re.compile(r"tests/test_[A-Za-z0-9_]+\.py")
 FOLDERS = ("", "pages", "scripts", "tests", "docs", "docs/enterprise", "docs/release", "supabase/functions/shoir-persistence",
            "supabase/migrations", ".github/workflows", ".claude/rules")
 
@@ -97,14 +105,18 @@ def test_functions(root: Path) -> dict[str, list[str]]:
 def named_tests(text: str, root: Path, functions: dict[str, list[str]] | None = None) -> tuple[list[str], list[str]]:
     """Test files named in ``text``: as ``tests/test_x.py``, as the bare file name ``test_x``, or by a test function in the file.
 
-    Returns those files, and the test names that match neither a file nor a function.
+    A function named beside a file (``tests/test_x.py::test_f``) counts only when that file defines it. Returns the files, and
+    the test names that match neither a file nor a function, or that are not in the file named beside them.
     """
     functions = test_functions(root) if functions is None else functions
+    beside = {name: f"tests/{stem}.py" for stem, name in TEST_PAIR.findall(text)}
     found: list[str] = []
     missing: list[str] = []
     for name in dict.fromkeys(TEST_NAME.findall(re.sub(r"tests/(test_[A-Za-z0-9_]+)\.py", r"\1", text))):
         if (root / "tests" / f"{name}.py").is_file():
             found.append(f"tests/{name}.py")
+        elif name in functions and name in beside and beside[name] not in functions[name]:
+            missing.append(f"{name} (not in {beside[name]})")
         elif name in functions:
             found.extend(functions[name])
         else:
@@ -128,6 +140,15 @@ def test_imports(root: Path) -> dict[str, tuple[set[str], str]]:
             pass
         result[path.relative_to(root).as_posix()] = (modules, text)
     return result
+
+
+def is_check(root: Path, path: str) -> bool:
+    """A CI workflow is an executable check. A script is one only when it has a ``--check`` mode or plants faults and fails when one is missed."""
+    if path.startswith(".github/workflows/"):
+        return True
+    name = path.rsplit("/", 1)[-1]
+    text = (root / path).read_text(encoding="utf-8", errors="replace")
+    return "--check" in text or name.startswith("plant_")
 
 
 def derive(paths: list[str], tests: dict[str, tuple[set[str], str]]) -> list[str]:
@@ -157,20 +178,21 @@ def row_for(register: str, row: dict[str, str], root: Path, files, tests, functi
     check_paths, check_unresolved = resolve(check, files, root)
     tests_named, tests_missing = named_tests(check, root, functions)
     scripts = [p for p in check_paths if p.startswith(CHECK_PREFIXES)]
+    checking = [p for p in scripts if is_check(root, p)]
     # A Deno test file (``*_test.ts``) is a test when the row names it as its check, and never counts as implementation.
     deno_tests = [p for p in check_paths if p.endswith(DENO_TEST_SUFFIX)]
     paths = [p for p in dict.fromkeys(paths + [p for p in check_paths if not p.startswith(("tests/",) + CHECK_PREFIXES)])
              if not p.endswith(DENO_TEST_SUFFIX)]
     code = [p for p in paths if p.endswith(CODE_SUFFIXES) and not p.startswith(("tests/",) + CHECK_PREFIXES)]
     docs = [p for p in paths if not p.endswith(CODE_SUFFIXES)]
-    named = sorted(dict.fromkeys(tests_named + [p for p in check_paths if p.startswith("tests/")] + deno_tests))
+    named = sorted(dict.fromkeys(tests_named + [p for p in check_paths if TEST_FILE.fullmatch(p)] + deno_tests))  # not conftest.py or a helper
     derived = [t for t in derive(code + docs, tests) if t not in named]
     unresolved = sorted(dict.fromkeys(unresolved + check_unresolved + tests_missing))
     if register == "requirement" and status == "PROCESS_RULE":
         level = "PROCESS_RULE"
     elif named:
         level = "NAMED_TEST"
-    elif scripts:
+    elif checking:
         level = "NAMED_SCRIPT_ONLY"
     elif derived:
         level = "DERIVED_ONLY"
@@ -180,8 +202,12 @@ def row_for(register: str, row: dict[str, str], root: Path, files, tests, functi
         level = "NO_IMPLEMENTATION_POINTER"
     if not finished:
         claim = "NOT_CLAIMED"
-    elif named or scripts:
+    elif (named or checking) and DENIES_TEST.search(check):
+        claim = "TEXT_DENIES_TEST"
+    elif named or checking:
         claim = "UNRESOLVED_REFERENCE" if unresolved else "OK"
+    elif scripts:
+        claim = "SCRIPT_WITHOUT_CHECK_MODE"
     elif docs and not code:
         claim = "DOCUMENT_ONLY"
     else:
@@ -218,17 +244,24 @@ def render_summary(rows: list[dict[str, str]]) -> str:
         "- `NO_IMPLEMENTATION_POINTER`: the row names no file that exists.",
         "- `PROCESS_RULE`: a rule about how work is done; evidence is that the process was followed.", "",
         "## Rows that call themselves finished", "", "| Claim check | Requirements | Defects |", "|---|---:|---:|",
-        *[f"| {c} | {claims[('requirement', c)]} | {claims[('defect', c)]} |" for c in ("OK", "DOCUMENT_ONLY", "NO_NAMED_TEST", "UNRESOLVED_REFERENCE", "NOT_CLAIMED")], "",
-        "- `OK`: finished, and a named test or script exists.",
-        "- `DOCUMENT_ONLY`: finished, and the evidence is a document; no test applies.",
+        *[f"| {c} | {claims[('requirement', c)]} | {claims[('defect', c)]} |" for c in ("OK", "DOCUMENT_ONLY", "NO_NAMED_TEST", "TEXT_DENIES_TEST", "SCRIPT_WITHOUT_CHECK_MODE", "UNRESOLVED_REFERENCE", "NOT_CLAIMED")], "",
+        "- `OK`: finished, and a named test or script exists. It does not say that the test is the right one for the row: whether it proves the requirement is a person's judgement.",
+        "- `DOCUMENT_ONLY`: finished, and the row names documents and no code and no test. Whether a test applies is not decided here; each row is listed below.",
         "- `NO_NAMED_TEST`: **finished on paper, with no named test.** Each is listed below and is work to do or to explain.",
-        "- `UNRESOLVED_REFERENCE`: finished, but the row names a test or file that does not exist.",
+        "- `TEXT_DENIES_TEST`: finished, and the row names a test but its own text says there is none, or that one is only planned.",
+        "- `SCRIPT_WITHOUT_CHECK_MODE`: finished, and the only check named is a script that has no `--check` mode, so it cannot fail.",
+        "- `UNRESOLVED_REFERENCE`: finished, but the row names a test or file that does not exist, or a test function that is not in the file named beside it.",
         "- `NOT_CLAIMED`: the row does not say it is finished.", "",
     ]
-    flagged = [r for r in rows if r["claim_check"] in ("NO_NAMED_TEST", "UNRESOLVED_REFERENCE")]
+    flagged = [r for r in rows if r["claim_check"] in ("NO_NAMED_TEST", "TEXT_DENIES_TEST", "SCRIPT_WITHOUT_CHECK_MODE", "UNRESOLVED_REFERENCE")]
     lines += [f"## Finished without a named test, or naming a file that does not exist ({len(flagged)})", ""]
     lines += ["| Register | ID | Status | Claim check | Unresolved |", "|---|---|---|---|---|"]
     lines += [f"| {r['register']} | {r['id']} | {r['status']} | {r['claim_check']} | {r['unresolved'] or '—'} |" for r in flagged]
+    document_only = [r for r in rows if r["claim_check"] == "DOCUMENT_ONLY"]
+    lines += ["", f"## Finished with a document as the only evidence ({len(document_only)})", "",
+              "Each of these may need a test. This list does not say that none applies.", "",
+              "| Register | ID | Status | Document |", "|---|---|---|---|"]
+    lines += [f"| {r['register']} | {r['id']} | {r['status']} | {r['doc_paths'] or '—'} |" for r in document_only]
     return "\n".join(lines) + "\n"
 
 
@@ -254,9 +287,25 @@ def problems(rows: list[dict[str, str]], stored: list[dict[str, str]], gaps: lis
     else:
         for have, want in zip(stored, rows):
             for column in STABLE:
+                if column == "trace_level" and {have.get(column), want[column]} <= {"DERIVED_ONLY", "NO_TEST_LINK"}:
+                    continue  # which of these two it is follows the test files that exist; --write refreshes it
                 if have.get(column) != want[column]:
                     found.append(f"{want['id']}: column {column} is out of date; run --write")
     return found
+
+
+_FOLLOWS_TEST_FILES = re.compile(r"^\| (?:DERIVED_ONLY|NO_TEST_LINK) \|.*$", re.M)
+
+
+def summary_is_current(stored: str, rows: list[dict[str, str]]) -> bool:
+    """Whether the stored summary is the one ``rows`` produce, apart from the two lines that follow which test files exist.
+
+    A new test file that only mentions a report moves a row between ``DERIVED_ONLY`` and ``NO_TEST_LINK``, which is not drift in the
+    registers (``problems`` does not call it drift in the CSV either); ``--write`` refreshes those two lines.
+    """
+    def masked(text: str) -> str:
+        return _FOLLOWS_TEST_FILES.sub("| (follows the test files) |", text)
+    return masked(stored) == masked(render_summary(rows))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -271,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     stored = read(MAP_CSV) if MAP_CSV.exists() else []
     found = problems(rows, stored, read(GAP_CSV), read(REQ_CSV))
-    if not MAP_MD.exists() or MAP_MD.read_text(encoding="utf-8") != render_summary(rows):
+    if not MAP_MD.exists() or not summary_is_current(MAP_MD.read_text(encoding="utf-8"), rows):
         found.append("TRACEABILITY_MAP.md is missing or out of date; run --write")
     print(f"{len(rows)} rows; {len(found)} problem(s)")
     for line in found[:20]:

@@ -12,6 +12,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from application_text import application_text
+from package_claims import stale, unreviewed
 
 from scripts import build_arabic_review_terms as terms
 from shoir_excel_studio import process_uploaded_workbook
@@ -19,6 +20,51 @@ from shoir_safe_export import safe_csv
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = (ROOT / "docs" / "enterprise" / "ARABIC_REVIEW_PACKAGE.md").read_text(encoding="utf-8")
+
+
+# Every sentence of the package that holds a number, a benefit word, an approval or result word or a named person (see
+# ``package_claims``). Each was read on 2026-12-27. A new sentence of that kind fails the test below until someone reads it and
+# adds it here, so a reviewer's name, an approval or a figure cannot enter the package unseen.
+READ_AND_ALLOWED = [
+    # Counts and facts about the repository, each held by a test of its own (named in the comment).
+    "The 196 names in ARABIC_REVIEW_TERMS.csv and the screens of section 4",  # test_the_term_sheet_is_the_module_registry...
+    "Term sheet: docs/enterprise/ARABIC_REVIEW_TERMS.csv: 196 names (100 workbench tools and 96 app modules), with the columns "
+    "arabic_term, reviewer_comment and reviewer_decision empty.",  # the same test
+    "The 160-feature list now says Not available for \"Arabic / RTL support\" and \"Arabic / RTL readiness\" (features 81 and 120), "
+    "and neither counts as Implemented.",  # tests/test_shoir_160.py
+    "Two other lists now say \"Not available\": the hub's control table (control \"Arabic / RTL\") and item 20 of the 60-item catalog.",
+    "The catalog figure shown to customers went from 58 of 60 to 57 of 60.",  # tests/test_industrial_experience.py asserts 57
+    "Arabic-Indic digits and the Arabic decimal separator (\u0661\u0662\u066b\u0665) are not read as numbers.",  # the digit-style test
+    # What the table does and does not do.
+    "No code reads or writes it, so no preference can be saved.",
+    "Both described a preference that cannot be saved.",
+    "industrial_experience.py, read; every module of the application was searched for a statement that touches the table, and none "
+    "was found; tests/test_shoir_160.py fails if one appears or if a right-to-left layout appears",
+    "How it was found",
+    # What the two lists said before 2026-12-27, quoted so that the correction is plain.
+    "Both said Operational until 2026-12-27.",
+    "Feature 81 was named \"Arabic / RTL first-class support\" up to commit 1cb32039, and \"Arabic / RTL support (a saved preference; "
+    "no right-to-left layout yet)\" in commit e378c8c9, which was also untrue.",  # git history: git show <commit>:shoir_160.py
+    "Until 2026-12-27 the hub's Status column said \"Preference support present\" (Evidence: \"Locale/direction persistence exists; "
+    "complete RTL walkthrough not verified\") and the catalog said \"Implemented\" (description: \"Persisted locale/direction "
+    "preference.\").",  # git history: git show 1cb32039:industrial_excellence_hub.py, :industrial_experience.py
+    # Conditions of the gate in section 5. They say what must be true before a claim, not that it is true.
+    "A reviewer is named, with the date of the review and the scope, and has approved the terms in writing.",
+    "A lawyer qualified for the country has reviewed the Arabic legal notices.",
+    "Arabic strings alone prove nothing.",
+    # What only the owner decides.
+    "Approval of the final terms",
+    "Whether a layout is built",
+    "Which documents are translated first",
+    # Conditions of the gate in section 5, stated as what must happen before a claim.
+    "A right-to-left layout exists and was walked through in a real browser on every screen of section 4.",
+    "A PDF report with Arabic text was rendered and looked at, with a font that holds the letters.",
+    "tests/test_shoir_160.py was changed together with the change that built the layout, and the capability list was graded again.",
+    # How today's facts were found, and the one that was not checked.
+    "What exists today (measured or read on 2026-12-27)",
+    "PDF reports are made with ReportLab's built-in fonts, which do not hold Arabic letters.",  # test_no_code_registers_a_font...
+    "industrial_platform.py, read; not checked by rendering a PDF",
+]
 
 
 def section(number: int) -> str:
@@ -63,6 +109,35 @@ def test_the_screens_it_asks_the_reviewer_to_open_are_modules_of_the_app():
     assert quoted == ["Excel Data Cleaning & Import", "Time Study and Standard Time", "OEE and Loss Analysis",
                       "Industrial Workbook", "Executive Report Center"]
     assert [name for name in quoted if name not in names] == []
+
+
+def test_every_sentence_that_could_carry_a_figure_a_benefit_a_result_an_approval_or_a_name_has_been_read():
+    assert unreviewed(PACKAGE, READ_AND_ALLOWED) == []
+    assert stale(PACKAGE, READ_AND_ALLOWED) == []  # an entry whose sentence was removed or changed is not left behind
+
+
+@pytest.mark.parametrize("invented", [
+    "Reviewed by Dr. Hassan Al-Qahtani on 3 March.",
+    "The reviewer Fatima Al-Harbi signed the terms.",
+    "The native-speaker review passed.",
+    "Arabic is supported.",
+    "A right-to-left layout was added and every screen was checked.",
+    "Reviewers rated the terms eight out of ten.",
+    "Translation cost forty per cent less than planned.",
+    "The review took three weeks and the owner accepted it.",
+    "Dr Example reviewed it and approved Arabic.",
+])
+def test_an_invented_review_or_result_added_to_the_package_is_found(invented):
+    planted = PACKAGE.replace("## 6. Result sheet", f"{invented}\n\n## 6. Result sheet")
+    assert planted != PACKAGE
+    assert unreviewed(planted, READ_AND_ALLOWED) == [invented]
+
+
+def test_a_count_changed_inside_an_allowed_sentence_is_found():
+    changed = PACKAGE.replace("The 196 names in `ARABIC_REVIEW_TERMS.csv`", "The 250 names in `ARABIC_REVIEW_TERMS.csv`")
+    assert changed != PACKAGE
+    assert unreviewed(changed, READ_AND_ALLOWED) == ["The 250 names in ARABIC_REVIEW_TERMS.csv and the screens of section 4"]
+    assert stale(changed, READ_AND_ALLOWED) == ["The 196 names in ARABIC_REVIEW_TERMS.csv and the screens of section 4"]
 
 
 def test_the_result_sheet_holds_no_result():

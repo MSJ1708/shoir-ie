@@ -32,7 +32,7 @@
 - DEP-01 Pillow advisory with no fixed release; uploaded payment proofs are shown to the administrator.
 - ARC-05, 08, 09, 10: duplicated engines, file size, unpinned requirements, invented value receipts.
 - Bandit findings not triaged (46 SQL-string, 45 hash without `usedforsecurity=False`).
-- `detect_twin_anomalies` pools assets; three panels imported but never called; the multi-objective tab does not say how many incomplete rows were left out; `FEATURES_60` marks 58 of 60 "Implemented" by self-declared labels; LaTeX Formatter pre-fills a real person's name; MTM values need the official card.
+- `detect_twin_anomalies` pools assets; three panels imported but never called; the multi-objective tab does not say how many incomplete rows were left out; `FEATURES_60` marks 57 of 60 "Implemented" by self-declared labels (58 until 2026-12-27, when item 20, Arabic / RTL, was corrected to "Not available"; the other 3 are 2 integration-ready and that one); LaTeX Formatter pre-fills a real person's name; MTM values need the official card.
 - Streamlit's own table CSV download does not neutralise formulas.
 - Payment proofs are saved locally with no reader and no deletion.
 

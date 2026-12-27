@@ -26,6 +26,7 @@ happens next and what happens if you wait.
 | D-13 | Scope questions for this release | Scope | Sites, batches, translation, circular measures |
 | D-14 | Toolset, pull request and review effort | Process | Keeps the process rules honest |
 | D-15 | Other owner decisions already listed | Mixed | One line each, with a recommendation |
+| D-16 | Documents about undeployed security fixes sit in a public repository | High | Anyone can read what is not yet fixed |
 
 ---
 
@@ -311,6 +312,26 @@ These are in `REMAINING_BLOCKERS_AND_RISKS.md`. Recommendation in the last colum
 | Turning on the AI service | Keep off; it needs a paid key and a live evaluation |
 | Alarm limits 7.1 mm/s and 80 °C are starting values | Supply the customer's limits before any customer relies on them |
 | PostgreSQL connectors check the server certificate by default (R2-19) | Confirm; customers with a mismatched certificate write `sslmode=require` |
+
+
+## D-16. Documents about undeployed security fixes sit in a public repository (High)
+
+`SESSION_HANDOFF.md` and D-01 call this repository public; I did not look at the repository setting on GitHub. Three kinds of file
+in it describe weaknesses that are not fixed on the live service: `EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md` (the exact change for
+eight fixes that are **not deployed**, SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41 and R2-16),
+`PENETRATION_TEST_PACKAGE.md` (the attack surface and the cases to try, sections 5 and 6, which names the same eight as
+undeployed) and the rows of the two registers. Nothing here is a secret. Together they tell a reader what to try and which
+of it is still open.
+
+**What is already out.** The dossier and this file were pushed to the branch `claude/friendly-ritchie-2x5tdv` in commit
+`1cb32039` (I checked the remote branch on 2026-12-27). The penetration package and every commit after `1cb32039` are local; I
+push nothing more without your word.
+
+**Options.** A. Deploy the eight fixes first (D-02); the files then describe weaknesses that are closed. B. Make the repository
+private until they are deployed (the dossier is already on the branch, and git history keeps it, so only a private repository
+hides it). C. Keep it as it is and accept that the open items can be read. **Recommendation: A**, because it also closes the
+weakness, and B in the meantime. The penetration package does not need to be in the repository: it can be sent to a tester as
+a file once you choose one, and I will not push it before you answer.
 
 ---
 

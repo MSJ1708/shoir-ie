@@ -10,12 +10,12 @@ Rows: 329 requirements and 273 defects.
 
 | Trace level | Requirements | Defects |
 |---|---:|---:|
-| NAMED_TEST | 93 | 259 |
-| NAMED_SCRIPT_ONLY | 1 | 1 |
-| DERIVED_ONLY | 43 | 6 |
-| NO_TEST_LINK | 89 | 2 |
-| NO_IMPLEMENTATION_POINTER | 61 | 5 |
-| PROCESS_RULE | 42 | 0 |
+| NAMED_TEST | 106 | 260 |
+| NAMED_SCRIPT_ONLY | 0 | 1 |
+| DERIVED_ONLY | 59 | 6 |
+| NO_TEST_LINK | 58 | 2 |
+| NO_IMPLEMENTATION_POINTER | 59 | 4 |
+| PROCESS_RULE | 47 | 0 |
 
 - `NAMED_TEST`: the row names a test file that exists.
 - `NAMED_SCRIPT_ONLY`: the row names a script or a CI workflow as its check, and no test file.
@@ -28,22 +28,31 @@ Rows: 329 requirements and 273 defects.
 
 | Claim check | Requirements | Defects |
 |---|---:|---:|
-| OK | 11 | 256 |
-| DOCUMENT_ONLY | 15 | 1 |
-| NO_NAMED_TEST | 2 | 1 |
+| OK | 23 | 257 |
+| DOCUMENT_ONLY | 0 | 1 |
+| NO_NAMED_TEST | 0 | 0 |
+| TEXT_DENIES_TEST | 0 | 0 |
+| SCRIPT_WITHOUT_CHECK_MODE | 0 | 0 |
 | UNRESOLVED_REFERENCE | 0 | 0 |
-| NOT_CLAIMED | 301 | 15 |
+| NOT_CLAIMED | 306 | 15 |
 
-- `OK`: finished, and a named test or script exists.
-- `DOCUMENT_ONLY`: finished, and the evidence is a document; no test applies.
+- `OK`: finished, and a named test or script exists. It does not say that the test is the right one for the row: whether it proves the requirement is a person's judgement.
+- `DOCUMENT_ONLY`: finished, and the row names documents and no code and no test. Whether a test applies is not decided here; each row is listed below.
 - `NO_NAMED_TEST`: **finished on paper, with no named test.** Each is listed below and is work to do or to explain.
-- `UNRESOLVED_REFERENCE`: finished, but the row names a test or file that does not exist.
+- `TEXT_DENIES_TEST`: finished, and the row names a test but its own text says there is none, or that one is only planned.
+- `SCRIPT_WITHOUT_CHECK_MODE`: finished, and the only check named is a script that has no `--check` mode, so it cannot fail.
+- `UNRESOLVED_REFERENCE`: finished, but the row names a test or file that does not exist, or a test function that is not in the file named beside it.
 - `NOT_CLAIMED`: the row does not say it is finished.
 
-## Finished without a named test, or naming a file that does not exist (3)
+## Finished without a named test, or naming a file that does not exist (0)
 
 | Register | ID | Status | Claim check | Unresolved |
 |---|---|---|---|---|
-| requirement | REQ-006 | IMPLEMENTED | NO_NAMED_TEST | — |
-| requirement | REQ-007 | IMPLEMENTED | NO_NAMED_TEST | — |
-| defect | V11-06 | TEST_PASSED | NO_NAMED_TEST | — |
+
+## Finished with a document as the only evidence (1)
+
+Each of these may need a test. This list does not say that none applies.
+
+| Register | ID | Status | Document |
+|---|---|---|---|
+| defect | HIST-08 | CLOSED | docs/enterprise/TEST_EVIDENCE_INDEX.md |

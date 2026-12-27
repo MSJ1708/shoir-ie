@@ -32,10 +32,10 @@ Total: 273
 |---|---|
 | BLOCKED | 14 |
 | DEFERRED | 2 |
-| IMPLEMENTED | 27 |
+| IMPLEMENTED | 22 |
 | IN_PROGRESS | 234 |
 | NOT_STARTED | 9 |
-| PROCESS_RULE | 42 |
+| PROCESS_RULE | 47 |
 | VERIFIED | 1 |
 
 Total: 329
@@ -44,12 +44,12 @@ Total: 329
 
 | Category | Meaning | Rows |
 |---|---|---|
-| A | Claude can implement and verify within the current environment | 111 |
-| B | Implemented; deployment or infrastructure activation is required | 14 |
-| C | Requires a decision or authorization from the owner | 90 |
+| A | Claude can implement and verify within the current environment | 108 |
+| B | Implemented; deployment or infrastructure activation is required | 13 |
+| C | Requires a decision or authorization from the owner | 89 |
 | D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 60 |
 | E | Intentionally deferred; awaiting an explicit scope decision | 17 |
-| F | Process rule; needs evidence that the process was followed | 68 |
+| F | Process rule; needs evidence that the process was followed | 73 |
 
 Matrix rows: 360 (defects 31, requirements 329).
 
@@ -58,12 +58,12 @@ Matrix rows: 360 (defects 31, requirements 329).
 | Status | Rows |
 |---|---|
 | BLOCKED — EXTERNAL | 60 |
-| BLOCKED — USER | 90 |
+| BLOCKED — USER | 89 |
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
-| IMPLEMENTED | 16 |
-| IMPLEMENTED — AWAITING DEPLOYMENT | 14 |
+| IMPLEMENTED | 13 |
+| IMPLEMENTED — AWAITING DEPLOYMENT | 13 |
 | IN PROGRESS | 95 |
-| PROCESS RULE — EVIDENCE OF FOLLOWING | 68 |
+| PROCESS RULE — EVIDENCE OF FOLLOWING | 73 |
 
 A row in category A has work Claude can still do here. It may also need something from outside to close;
 that is named in `external_dependency`. A deferred row is *awaiting* a scope decision. None is counted as

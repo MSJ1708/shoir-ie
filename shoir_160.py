@@ -131,7 +131,7 @@ FEATURES_160: list[dict[str, Any]] = [
     {"id": 78, "name": "Browser automation hooks", "area": "Quality", "state": "Operational"},
     {"id": 79, "name": "Visual regression hooks", "area": "Quality", "state": "Operational"},
     {"id": 80, "name": "Accessibility foundation", "area": "Accessibility", "state": "Operational"},
-    {"id": 81, "name": "Arabic / RTL support (a saved preference; no right-to-left layout yet)", "area": "Localization", "state": "Operational"},
+    {"id": 81, "name": "Arabic / RTL support (not available: no Arabic text, no right-to-left layout, no saved preference)", "area": "Localization", "state": "Not available"},
     {"id": 82, "name": "Multi-language localization foundation", "area": "Localization", "state": "Operational"},
     {"id": 83, "name": "Enterprise observability", "area": "Observability", "state": "Operational"},
     {"id": 84, "name": "Engineering error explanations", "area": "UX", "state": "Operational"},
@@ -170,7 +170,7 @@ FEATURES_160: list[dict[str, Any]] = [
     {"id": 117, "name": "E2E test hooks", "area": "Quality", "state": "Operational"},
     {"id": 118, "name": "Visual regression hooks", "area": "Quality", "state": "Operational"},
     {"id": 119, "name": "Accessibility", "area": "Accessibility", "state": "Operational"},
-    {"id": 120, "name": "Arabic / RTL readiness", "area": "Localization", "state": "Operational"},
+    {"id": 120, "name": "Arabic / RTL readiness (not available: nothing is translated, saved or laid out)", "area": "Localization", "state": "Not available"},
     {"id": 121, "name": "Command palette", "area": "Navigation", "state": "Operational"},
     {"id": 122, "name": "Universal search", "area": "Navigation", "state": "Operational"},
     {"id": 123, "name": "Saved studies / projects", "area": "Projects", "state": "Operational"},
@@ -347,7 +347,9 @@ _IMPLEMENTED_IDS = {
     150,151,152,154,155,156,157,158,159,160,
 }
 _INTEGRATION_IDS = {19,21,51,53,55,56,57,58,98,153}
-_FOUNDATION_IDS = set(range(1, len(FEATURES_160)+1)) - _IMPLEMENTED_IDS - _INTEGRATION_IDS
+# Arabic and right-to-left: a table for a language and a direction exists in the experience database and nothing reads or writes it.
+_NOT_AVAILABLE_IDS = {81, 120}
+_FOUNDATION_IDS = set(range(1, len(FEATURES_160)+1)) - _IMPLEMENTED_IDS - _INTEGRATION_IDS - _NOT_AVAILABLE_IDS
 
 def capability_coverage(feature_id: int) -> tuple[str, str]:
     """The product team's own description of a capability. It is not a test result."""
@@ -356,6 +358,8 @@ def capability_coverage(feature_id: int) -> tuple[str, str]:
         return "Implemented", "Described by the product team as working in the app."
     if fid in _INTEGRATION_IDS:
         return "Integration-ready", "Needs an outside system, credentials or a service that is not part of this app."
+    if fid in _NOT_AVAILABLE_IDS:
+        return "Not available", "Not in the app: nothing is translated, no preference is saved and no page is laid out right to left."
     return "Foundation", "Only a basic form of this exists in the app."
 
 def feature_matrix() -> pd.DataFrame:
@@ -375,6 +379,7 @@ def feature_matrix_stats() -> dict[str, int]:
         "integration_ready": int(counts.get("Integration-ready", 0)),
         "implemented": int(coverage.get("Implemented", 0)),
         "foundation": int(coverage.get("Foundation", 0)),
+        "not_available": int(counts.get("Not available", 0)),
         "coverage_integration_ready": int(coverage.get("Integration-ready", 0)),
     }
 
@@ -1319,11 +1324,12 @@ def render_160_command_center(username: str,tier: str) -> None:
         if q.strip():
             term=q.strip().lower()
             matrix=matrix[matrix["name"].str.lower().str.contains(term,regex=False)|matrix["area"].str.lower().str.contains(term,regex=False)|matrix["state"].str.lower().str.contains(term,regex=False)]
-        states=st.multiselect("Status filter",["Operational","Integration-ready"],default=["Operational","Integration-ready"],key="os160_state_filter")
+        states=st.multiselect("Status filter",["Operational","Integration-ready","Not available"],default=["Operational","Integration-ready","Not available"],key="os160_state_filter")
         matrix=matrix[matrix["state"].isin(states)]
-        m2,m3,m4=st.columns(3)
+        m2,m3,m4,m5=st.columns(4)
         m2.metric("Implemented",stats["implemented"])
         m3.metric("Foundation",stats["foundation"])
         m4.metric("Integration-ready",stats["coverage_integration_ready"])
-        st.dataframe(matrix.assign(Status=matrix["state"].map({"Operational":"In the app","Integration-ready":"Needs an outside system"})).drop(columns=["state"]),use_container_width=True,hide_index=True,height=520)
-        st.caption("This table is the product team's own description of the app. It is not a test result or a certificate. Foundation: only a basic form exists. Integration-ready: needs an outside system.")
+        m5.metric("Not available",stats["not_available"])
+        st.dataframe(matrix.assign(Status=matrix["state"].map({"Operational":"In the app","Integration-ready":"Needs an outside system","Not available":"Not in the app"})).drop(columns=["state"]),use_container_width=True,hide_index=True,height=520)
+        st.caption("This table is the product team's own description of the app. It is not a test result or a certificate. Foundation: only a basic form exists. Integration-ready: needs an outside system. Not available: not in the app.")

@@ -8,6 +8,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+from package_claims import stale, unreviewed
+
 ROOT = Path(__file__).resolve().parents[1]
 ENTERPRISE = ROOT / "docs" / "enterprise"
 PACKAGE = (ENTERPRISE / "PILOT_PACKAGE.md").read_text(encoding="utf-8")
@@ -28,6 +31,73 @@ ANNEX_7_3 = ["Ideal customer profile", "Customer qualification scorecard", "Desi
              "Problem-validation questionnaire", "Data-readiness checklist", "Security-readiness pack", "Pilot proposal",
              "Evaluation agreement", "Success measurement framework", "Pilot close-out report"]
 CLAIM_KINDS = ["modelled benefit", "pilot-observed benefit", "customer-confirmed benefit", "published case-study claim"]
+
+# The state the package gives each item of its two state tables. The words are pinned because a changed word is a claim: "Exists"
+# for a document that has never been written would pass every other check (the file named beside it exists). Change a state here
+# only together with the file that makes it true.
+EVIDENCE_STATE = {
+    "Target use-case definition": "Partly", "Named personas and workflow": "Not available",
+    "Synthetic demonstration environment": "Partly", "Data onboarding checklist and mapping templates": "Partly",
+    "Security and tenant-isolation evidence": "Exists", "Engineering calculation validation evidence": "Partly",
+    "User guide and training path": "Not available", "Support and incident contact process": "Partly",
+    "Pilot success metrics and exit criteria": "Partly", "Known limitations and excluded use cases": "Exists",
+    "Backup and restore evidence": "Partly", "Release, version and change log": "Exists",
+    "Customer feedback and defect triage process": "Not available",
+}
+DOCUMENT_STATE = {
+    "Ideal customer profile": "Not written", "Customer qualification scorecard": "Not written", "Design-partner invitation": "Not written",
+    "Discovery interview guide": "Not written", "Problem-validation questionnaire": "Not written", "Data-readiness checklist": "Partly",
+    "Security-readiness pack": "Partly", "Pilot proposal": "Not issued", "Evaluation agreement": "Not written",
+    "Success measurement framework": "Exists", "Pilot close-out report": "Exists as a template",
+}
+
+# Every sentence of the package that holds a number, a benefit word, an approval or result word or a named person (see
+# ``package_claims``). Each was read on 2026-12-27 and says what the grouping says. A new sentence of that kind fails the test
+# below until someone reads it and adds it here, so an invented claim cannot enter the package unseen.
+READ_AND_ALLOWED = [
+    # Statements that nothing has happened.
+    "No organisation has been contacted, none has agreed, no price is proposed and no proposal is issued.",
+    "None is contacted and none has agreed.",
+    "No figure of any kind is in this package, and none may be quoted until it has been measured.",
+    "Pilot register (empty until the owner approves a first contact)",
+    # Statements that an approval is needed, and who gives it.
+    "A pilot is not an enterprise production approval: a customer still needs its own security, legal, infrastructure, "
+    "operational and engineering acceptance.",
+    "The owner decides; no one is charged without approval",
+    "The owner approves each of these (OWNER_DECISIONS.md, D-02, D-11, D-12).",
+    "Section 2 is its skeleton; a proposal needs the owner's approval",
+    "Deploy the reviewed version; confirm a backup of the live service and restore it once; approve terms and a data processing "
+    "agreement with a lawyer; name a support contact.",
+    # What a pilot record or report will hold once there is a pilot. Each says what must be agreed or measured, not a result.
+    "The measures of section 4, agreed in writing before the start",
+    "How a change of scope, data or dates is agreed in writing",
+    "PILOT_PACKAGE.md, section 4; the values are agreed per pilot",
+    "The objective of section 2 and whether the sponsor accepted",
+    "In the customer's words, confirmed by the sponsor",
+    "What may be said in public",
+    "Support time and customer-reported issues",
+    # The rules for a value that has not been measured.
+    "A time saving is reported only with the sample size, the median, the range, the method and the limits.",
+    "Four kinds of claim are kept apart: modelled benefit (a calculation or a simulation), pilot-observed benefit (measured during "
+    "the pilot), customer-confirmed benefit (confirmed by an authorised customer representative) and published case-study claim "
+    "(approved for public use).",
+    # The verdict quoted from READINESS_BY_SEGMENT.md, and the one duration the draft in CUSTOMER_TRUST_AND_LIFECYCLE.md gives.
+    "Every other segment is No-Go or NOT YET VERIFIED there.",
+    "A six-week outline in CUSTOMER_TRUST_AND_LIFECYCLE.md (a draft; the owner decides)",
+    # The third stop condition of section 5.
+    "saved work is lost.",
+    # What has not happened, stated as such. test_the_verdict_and_the_open_items_it_quotes... checks the first three against the
+    # files they name.
+    "The eight account-service fixes are not deployed (EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md).",
+    "No load has been measured on the hosted service (HOSTED_LOAD_TEST_PROCEDURE.md, not run).",
+    "The live project was never restored from a backup (PERSISTENCE_AND_RECOVERY_REPORT.md).",
+    "PERSISTENCE_AND_RECOVERY_REPORT.md: a restore drill on a disposable database; the live project was never restored",
+    # How a value is to be measured once there is a pilot.
+    "How value is measured (Annex 7.5 and FU 28)",
+    "The baseline is the customer's own way of working, measured before the pilot, including every step: data cleaning, data "
+    "preparation, upload, configuration, validation, engineering review, analysis, interpretation, export and rework.",
+    "Measured values",
+]
 
 
 def section(number: int, text: str = PACKAGE) -> str:
@@ -76,6 +146,52 @@ def test_the_scan_for_figures_finds_a_price_and_a_percentage():
     assert figures("The pilot costs $4,500 and saves 12%.") == ["$4,500", "12%"]
     assert figures("The fee is SAR 3000, or 40 percent of that.") == ["SAR 3000", "40 percent"]
     assert figures("Six weeks, three to five organisations, version 2026-10-21") == []
+
+
+def test_the_state_of_every_item_in_the_two_state_tables_is_the_one_that_was_read():
+    assert {row[0]: row[1] for row in table(section(3))} == EVIDENCE_STATE
+    assert {row[0]: row[1] for row in table(section(9))} == DOCUMENT_STATE
+
+
+def test_a_state_changed_to_a_better_word_is_found_even_when_a_real_file_is_named_beside_it():
+    planted = PACKAGE.replace("| Named personas and workflow | Not available | — |",
+                              "| Named personas and workflow | Exists | `READINESS_BY_SEGMENT.md` |")
+    assert planted != PACKAGE
+    assert {row[0]: row[1] for row in table(section(3, planted))} != EVIDENCE_STATE
+    # The check that was there before accepts it: the state is allowed and the file exists.
+    row = next(row for row in table(section(3, planted)) if row[0] == "Named personas and workflow")
+    assert row[1] in {"Exists", "Partly", "Not available"} and (ROOT / "docs" / "enterprise" / "READINESS_BY_SEGMENT.md").exists()
+
+
+def test_every_sentence_that_could_carry_a_figure_a_benefit_a_result_or_an_approval_has_been_read():
+    assert unreviewed(PACKAGE, READ_AND_ALLOWED) == []
+    assert stale(PACKAGE, READ_AND_ALLOWED) == []  # an entry whose sentence was removed or changed is not left behind
+
+
+@pytest.mark.parametrize("invented", [
+    "A pilot customer saves 30 minutes a week.",
+    "The first pilot cut set-up time by a third.",
+    "Customers confirmed a 20 % benefit.",
+    "Planners finish the weekly schedule in half the time.",
+    "Pilot fee: forty per cent of the first year.",
+    "Three customers reported less rework.",
+    "The first pilot with Gulf Metals succeeded and the sponsor, Khalid Al-Mansour, signed the close-out report.",
+    "The tenant isolation test passed.",
+    "The pilot costs 5000 dollars a month.",
+    "Two have agreed.",
+    "Example Foods cut planning time in half.",
+])
+def test_an_invented_claim_added_to_the_package_is_found_even_when_the_old_patterns_miss_it(invented):
+    planted = PACKAGE.replace("## 5. Stop at once if", f"{invented}\n\n## 5. Stop at once if")
+    assert planted != PACKAGE
+    assert unreviewed(planted, READ_AND_ALLOWED) == [invented]
+
+
+def test_a_claim_worded_into_an_allowed_sentence_is_found_because_the_sentence_no_longer_matches():
+    changed = PACKAGE.replace("None is contacted and none has agreed.", "Two are contacted and one has agreed.")
+    assert changed != PACKAGE
+    assert unreviewed(changed, READ_AND_ALLOWED) == ["Two are contacted and one has agreed."]
+    assert stale(changed, READ_AND_ALLOWED) == ["None is contacted and none has agreed."]
 
 
 # --- every item the Annex and the follow-up prompt require ---------------------------------------

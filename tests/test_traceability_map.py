@@ -52,7 +52,10 @@ def repo(tmp_path):
     (tmp_path / "supabase/functions/shoir-persistence/handler.ts").write_text("export const x = 1;\n", encoding="utf-8")
     (tmp_path / "supabase/functions/shoir-persistence/handler_test.ts").write_text("Deno.test('x', () => {});\n", encoding="utf-8")
     (tmp_path / ".github/workflows/lint.yml").write_text("name: lint\n", encoding="utf-8")
-    (tmp_path / "scripts" / "check_it.py").write_text("print('ok')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "check_it.py").write_text("import sys\nif '--check' in sys.argv:\n    print('ok')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "make_logo.py").write_text("print('draws a logo')\n", encoding="utf-8")
+    (tmp_path / "tests" / "conftest.py").write_text("# fixtures, not tests\n", encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("streamlit\n", encoding="utf-8")
     (tmp_path / "docs" / "RULES.md").write_text("# rules\n", encoding="utf-8")
     return tmp_path
 
@@ -102,7 +105,7 @@ def test_a_deno_test_file_is_a_test_and_not_the_code_it_checks(repo):
 
 def test_a_ci_workflow_or_a_script_named_as_the_check_is_a_script_not_a_test(repo):
     rows = _rows(repo, [_defect("D-7", "TEST_PASSED", "lint.yml runs ruff check ."), _defect("D-8", "TEST_PASSED", "scripts/check_it.py")])
-    for ident in ("D-7", "D-8"):
+    for ident in ("D-7", "D-8"):  # A workflow, and a script that has a --check mode.
         assert (rows[("defect", ident)]["trace_level"], rows[("defect", ident)]["claim_check"], rows[("defect", ident)]["named_tests"]) \
             == ("NAMED_SCRIPT_ONLY", "OK", "")
     assert rows[("defect", "D-7")]["named_scripts"] == ".github/workflows/lint.yml"
@@ -127,6 +130,74 @@ def test_a_row_that_names_no_file_has_no_implementation_pointer(repo):
     row = _rows(repo, requirements=[_requirement("R-3", "IMPLEMENTED", tests="none", location="done in the first session")])[("requirement", "R-3")]
     assert row["trace_level"] == "NO_IMPLEMENTATION_POINTER"
     assert row["claim_check"] == "NO_NAMED_TEST"
+
+
+def test_text_that_says_there_is_no_test_is_not_backed_by_a_test_name_beside_it(repo):
+    rows = _rows(repo, [
+        _defect("D-10", "TEST_PASSED", "no automated test; tests/test_alpha.py does not cover this"),
+        _defect("D-11", "TEST_PASSED", "no automated test (planned: tests/test_alpha.py)"),
+        _defect("D-12", "TEST_PASSED", "tests/test_alpha.py covers it"),
+    ])
+    assert [rows[("defect", i)]["claim_check"] for i in ("D-10", "D-11", "D-12")] == ["TEXT_DENIES_TEST", "TEXT_DENIES_TEST", "OK"]
+
+
+def test_a_function_named_beside_a_file_must_be_defined_in_that_file(repo):
+    row = _rows(repo, [_defect("D-13", "TEST_PASSED", "tests/test_alpha.py::test_beta_imports")])[("defect", "D-13")]
+    assert row["claim_check"] == "UNRESOLVED_REFERENCE"
+    assert row["unresolved"] == "test_beta_imports (not in tests/test_alpha.py)"
+    ok = _rows(repo, [_defect("D-14", "TEST_PASSED", "tests/test_alpha.py::test_alpha_returns_one")])[("defect", "D-14")]
+    assert (ok["claim_check"], ok["unresolved"]) == ("OK", "")
+
+
+def test_a_test_helper_is_not_a_test_and_a_script_without_a_check_mode_cannot_back_a_row(repo):
+    rows = _rows(repo, [_defect("D-15", "TEST_PASSED", "tests/conftest.py"), _defect("D-16", "TEST_PASSED", "scripts/make_logo.py")])
+    assert (rows[("defect", "D-15")]["named_tests"], rows[("defect", "D-15")]["claim_check"]) == ("", "NO_NAMED_TEST")
+    assert rows[("defect", "D-16")]["claim_check"] == "SCRIPT_WITHOUT_CHECK_MODE"
+    assert rows[("defect", "D-16")]["named_scripts"] == "scripts/make_logo.py"  # Shown, and not counted.
+
+
+def test_a_finished_row_that_rests_on_a_document_alone_is_listed_in_the_summary(repo):
+    rows = _rows(repo, requirements=[_requirement("R-5", "IMPLEMENTED", tests="not applicable", location="RULES.md")])
+    summary = builder.render_summary(list(rows.values()))
+    assert "## Finished with a document as the only evidence (1)" in summary
+    assert "| requirement | R-5 | IMPLEMENTED | docs/RULES.md |" in summary
+    assert "no test applies" not in summary
+
+
+def test_a_name_with_a_file_type_outside_the_code_list_is_resolved_and_not_dropped(repo):
+    row = _rows(repo, requirements=[_requirement("R-6", "IMPLEMENTED", tests="none", location="requirements.txt")])[("requirement", "R-6")]
+    assert row["doc_paths"] == "requirements.txt" and row["unresolved"] == ""
+
+
+def test_a_file_with_no_extension_is_resolved_when_it_exists_and_listed_as_unresolved_when_it_does_not(repo):
+    (repo / "Dockerfile").write_text("FROM python:3.13\n", encoding="utf-8")
+    rows = _rows(repo, requirements=[_requirement("R-7", "IMPLEMENTED", tests="none", location="Dockerfile"),
+                                     _requirement("R-8", "IMPLEMENTED", tests="none", location="Makefile")])
+    assert (rows[("requirement", "R-7")]["doc_paths"], rows[("requirement", "R-7")]["unresolved"]) == ("Dockerfile", "")
+    assert (rows[("requirement", "R-8")]["doc_paths"], rows[("requirement", "R-8")]["unresolved"]) == ("", "Makefile")
+
+
+def test_adding_an_unrelated_test_file_does_not_make_the_stored_map_out_of_date(repo):
+    """The level of a row that no test names falls to DERIVED_ONLY or NO_TEST_LINK by which test files exist; that is not drift."""
+    defects = [_defect("D-17", "TEST_PASSED", "no automated test", component="RULES.md", solution="in RULES.md"),
+               _defect("V11-15", "OPEN", "tests/test_alpha.py"), _defect("V11-16", "OPEN", "tests/test_alpha.py")]  # The two the check requires.
+    _write_csv(repo / "gaps.csv", DEFECT_COLUMNS, defects)
+    _write_csv(repo / "reqs.csv", REQUIREMENT_COLUMNS, [])
+    before = builder.build(repo, repo / "gaps.csv", repo / "reqs.csv")
+    assert before[0]["id"] == "D-17" and before[0]["trace_level"] == "NO_TEST_LINK"
+    (repo / "tests" / "test_reads_the_rules.py").write_text('from pathlib import Path\n\n\ndef test_x():\n    assert Path("docs/RULES.md")\n', encoding="utf-8")
+    after = builder.build(repo, repo / "gaps.csv", repo / "reqs.csv")
+    assert after[0]["id"] == "D-17" and after[0]["trace_level"] == "DERIVED_ONLY"
+    gaps, reqs = builder.read(repo / "gaps.csv"), builder.read(repo / "reqs.csv")
+    assert builder.problems(after, [dict(r) for r in before], gaps, reqs) == []
+    # The stored summary is not out of date either, though two of its lines now differ.
+    assert builder.render_summary(before) != builder.render_summary(after)
+    assert builder.summary_is_current(builder.render_summary(before), after)
+    # A change that is drift still counts: the named test of a row changing.
+    stale = [dict(r) for r in before]
+    stale[0]["claim_check"] = "OK"
+    assert builder.problems(after, stale, gaps, reqs) == ["D-17: column claim_check is out of date; run --write"]
+    assert not builder.summary_is_current(builder.render_summary(before), [{**r, "claim_check": "NO_NAMED_TEST"} for r in after])
 
 
 def test_problems_finds_a_missing_row_a_stale_column_and_the_two_required_defects(repo):
@@ -156,7 +227,7 @@ def test_the_stored_map_agrees_with_the_registers_and_the_files():
     stored = builder.read(builder.MAP_CSV)
     found = builder.problems(rows, stored, builder.read(builder.GAP_CSV), builder.read(builder.REQ_CSV))
     assert found == []
-    assert builder.MAP_MD.read_text(encoding="utf-8") == builder.render_summary(rows)
+    assert builder.summary_is_current(builder.MAP_MD.read_text(encoding="utf-8"), rows)
 
 
 def test_every_requirement_and_every_defect_has_exactly_one_row():

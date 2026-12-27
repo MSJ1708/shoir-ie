@@ -121,3 +121,73 @@ def test_the_scan_catches_a_button_that_does_not_name_the_release(tmp_path):
     found, loose = csv_buttons(tmp_path)
     assert found == 7
     assert loose == ["pages/more.py:2", "shown.py:4", "shown.py:5", "shown.py:6", "shown.py:7"]
+
+
+# --- zip bundles: which ones record the release (the part of V11A-8.7 that is still open) -----------------------
+
+def zip_bundles(root: Path) -> dict[str, tuple[int, bool]]:
+    """Each place that writes a zip: ``file::function`` -> (how many zips it writes, whether that scope calls ``release()``).
+
+    The scope is the function around the zip, or the ``with`` block when the zip is written at the top level of a module.
+    """
+    found: dict[str, list[bool]] = {}
+
+    def writes_zip(node: ast.Call) -> bool:
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        modes = [a for a in node.args[1:2]] + [k.value for k in node.keywords if k.arg == "mode"]
+        return name == "ZipFile" and any(isinstance(m, ast.Constant) and m.value == "w" for m in modes)
+
+    def calls_release(scope: ast.AST) -> bool:
+        return any(isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")) == "release" for n in ast.walk(scope))
+
+    def visit(node: ast.AST, scope: ast.AST | None, label: str, path: str) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope, label = node, node.name
+        elif isinstance(node, ast.With) and scope is None:
+            scope = node
+        if isinstance(node, ast.Call) and writes_zip(node):
+            found.setdefault(f"{path}::{label}", []).append(calls_release(scope if scope is not None else node))
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope, label, path)
+
+    for path in sorted([*root.glob("*.py"), *root.glob("pages/*.py")]):
+        visit(ast.parse(path.read_text(encoding="utf-8")), None, "<module>", path.relative_to(root).as_posix())
+    return {key: (len(values), all(values)) for key, values in found.items()}
+
+
+# Every place in the application that writes a zip, and whether it records the release. Two do. A new zip writer fails the test
+# below until it is added here, which is the moment to decide whether its manifest should say which release wrote it.
+ZIP_WRITERS = {
+    "app.py::<module>": (3, False), "app.py::_zip_bundle": (1, False),
+    "industrial_experience.py::_evidence_bundle": (1, False), "industrial_experience.py::research_evidence_bundle": (1, False),
+    "shoir_160.py::evidence_bundle": (1, False), "shoir_commercial.py::_download_bundle": (1, False),
+    "shoir_copilot_orchestrator.py::build_export_bundle": (1, False), "shoir_data_export.py::build_export": (1, True),
+    "shoir_digital_thread.py::_export_bundle": (1, False), "shoir_enterprise_layer.py::build_research_paper_bundle": (1, False),
+    "shoir_excel_foundation.py::augment_evidence_bundle": (1, False), "shoir_excel_studio.py::build_ultimate_bundle": (2, False),
+    "shoir_industrial_workbook.py::_build_workbook_evidence_bundle": (1, False),
+    "shoir_module_parity.py::_build_export_zip": (1, True), "shoir_target_engines.py::build_reproducibility_pack": (1, False),
+    "shoir_unified_product.py::evidence_bundle": (1, False), "shoir_upgrade.py::build_workbook_bundle": (1, False),
+    "shoir_venture_studio.py::_room_export": (1, False),
+}
+
+
+def test_the_application_writes_21_zips_and_only_the_account_export_and_the_module_export_record_the_release():
+    found = zip_bundles(ROOT)
+    assert found == ZIP_WRITERS
+    assert sum(count for count, _ in found.values()) == 21
+    assert sorted(key for key, (_, records) in found.items() if records) == [
+        "shoir_data_export.py::build_export", "shoir_module_parity.py::_build_export_zip"]
+
+
+def test_the_zip_scan_tells_a_zip_that_records_the_release_from_one_that_does_not_and_ignores_reading(tmp_path):
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "bundles.py").write_text(
+        "import zipfile\nfrom zipfile import ZipFile\n"
+        "def stamped(buffer):\n    with zipfile.ZipFile(buffer, 'w') as z:\n        z.writestr('manifest.json', release())\n"
+        "def plain(buffer):\n    with ZipFile(buffer, mode='w') as z:\n        z.writestr('a.csv', '')\n"
+        "def twice(a, b):\n    ZipFile(a, 'w')\n    ZipFile(b, 'w')\n"
+        "def reads(buffer):\n    return ZipFile(buffer).namelist() + ZipFile(buffer, 'r').namelist()\n"
+        "with ZipFile('top.zip', 'w') as z:\n    z.writestr('m.json', 'no release here')\n", encoding="utf-8")
+    (tmp_path / "pages" / "more.py").write_text("import zipfile\ndef page(b):\n    zipfile.ZipFile(b, 'w'); lineage.release()\n", encoding="utf-8")
+    assert zip_bundles(tmp_path) == {"bundles.py::stamped": (1, True), "bundles.py::plain": (1, False), "bundles.py::twice": (2, False),
+                                     "bundles.py::<module>": (1, False), "pages/more.py::page": (1, True)}

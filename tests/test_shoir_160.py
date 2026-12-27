@@ -35,25 +35,53 @@ def test_exactly_160_features_and_statuses():
     assert len(FEATURES_160) == 160
     stats = feature_matrix_stats()
     assert stats["total"] == 160
-    assert stats["operational"] + stats["integration_ready"] == 160
+    assert stats["operational"] + stats["integration_ready"] + stats["not_available"] == 160
     assert stats["integration_ready"] > 0
+    assert stats["not_available"] == 2  # Arabic / RTL support and Arabic / RTL readiness.
 
 
-def test_arabic_and_right_to_left_are_a_basic_form_until_a_layout_exists():
-    """Only a locale and direction preference is saved; no page is laid out right to left.
+def test_arabic_and_right_to_left_are_not_available_until_a_layout_exists():
+    """Nothing is translated, no preference is saved and no page is laid out right to left.
 
-    The product team must not describe Arabic or right-to-left support as working (V11A-11.4; the follow-up prompt says
-    it is not claimed unless tested). If a right-to-left layout is ever built, the last check fails: grade the claim
-    again together with the Arabic review (docs/enterprise/ARABIC_REVIEW_PACKAGE.md).
+    A table for a language and a direction exists in the experience database, and no code reads or writes it. The product
+    team must not describe Arabic or right-to-left support as working or saved (V11A-11.4; the follow-up prompt says it is
+    not claimed unless tested). If a right-to-left layout is ever built, the last check fails: grade the claim again
+    together with the Arabic review (docs/enterprise/ARABIC_REVIEW_PACKAGE.md).
     """
+    import re
     from shoir_160 import capability_coverage
 
     for number in (81, 120):
         feature = next(f for f in FEATURES_160 if f["id"] == number)
         assert "Arabic" in feature["name"] and "first-class" not in feature["name"]
-        assert capability_coverage(number)[0] == "Foundation", feature["name"]
+        assert feature["state"] == "Not available", feature["name"]
+        assert capability_coverage(number)[0] == "Not available", feature["name"]
+        assert "not available" in feature["name"].lower()
     code = application_text().lower()
-    assert 'dir="rtl"' not in code and "direction: rtl" not in code and "direction:rtl" not in code
+    # A right-to-left layout in any spelling: dir="rtl", dir='rtl', dir=rtl, dir="{d}" built from a variable, direction: rtl.
+    layout = re.compile(r"""\bdir\s*=\s*\\?["']?\s*(?:rtl|\{)|direction\s*:\s*rtl|unicode-bidi""")
+    assert layout.findall(code) == []
+    assert layout.search('<div dir="rtl">') and layout.search("<div dir='rtl'>") and layout.search("<div dir=rtl>")
+    assert layout.search('<div dir="{d}">') and layout.search("direction : RTL".lower())
+
+
+def test_the_60_item_catalog_and_the_160_feature_list_say_the_same_about_arabic():
+    """Two lists once disagreed: the 60-item catalog called Arabic readiness Implemented while the 160-feature list was corrected."""
+    from industrial_experience import FEATURES_60
+
+    sixty = [(number, status) for number, name, _, status in FEATURES_60 if "Arabic" in name]
+    one_sixty = [(feature["id"], feature["state"]) for feature in FEATURES_160 if "Arabic" in feature["name"]]
+    assert sixty == [("20", "Not available")]
+    assert one_sixty == [(81, "Not available"), (120, "Not available")]
+
+
+def test_nothing_reads_or_writes_the_language_and_direction_table():
+    """The table exists (CREATE TABLE) and no statement touches it: that is why Arabic is listed as not available."""
+    import re
+
+    touches = re.compile(r"(?:insert\s+(?:or\s+\w+\s+)?into|update|from|delete\s+from)\s+experience_preferences", re.I)
+    assert touches.findall(application_text()) == []
+    assert touches.search("INSERT OR REPLACE INTO experience_preferences(username) VALUES (?)")
 
 
 def test_schema_migration_is_idempotent_and_non_destructive():
@@ -129,7 +157,7 @@ def test_all_capabilities_have_audit_coverage_and_unique_ids():
     assert audit["extra_ids"] == []
     assert sum(audit["coverage_counts"].values()) == 160
     # The labels describe the app; none of them claims that something was verified.
-    assert set(audit["coverage_counts"]) == {"Implemented", "Foundation", "Integration-ready"}
+    assert set(audit["coverage_counts"]) == {"Implemented", "Foundation", "Integration-ready", "Not available"}
 
 
 def test_ai_knows_all_160_and_has_tool_registry():

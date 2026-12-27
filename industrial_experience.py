@@ -80,7 +80,7 @@ FEATURES_60 = [
     ("17", "E2E test hooks", "Stable keys for browser workflows.", "Implemented"),
     ("18", "Visual regression hooks", "Stable shell classes and empty states.", "Implemented"),
     ("19", "Accessibility", "Clear labels, hierarchy and reduced motion.", "Implemented"),
-    ("20", "Arabic / RTL readiness", "Persisted locale/direction preference.", "Implemented"),
+    ("20", "Arabic / RTL readiness", "Not available: a table for a language and a direction exists, and nothing reads or writes it.", "Not available"),
     ("21", "Command palette", "Global module/action search foundation.", "Implemented"),
     ("22", "Universal search", "Searchable engineering workspace foundation.", "Implemented"),
     ("23", "Saved studies / projects", "Durable studies with ownership.", "Implemented"),
@@ -194,6 +194,7 @@ def feature_stats() -> dict:
         "total": int(len(df)),
         "implemented": int((df["Status"] == "Implemented").sum()),
         "integration_ready": int((df["Status"] == "Integration-ready").sum()),
+        "not_available": int((df["Status"] == "Not available").sum()),
     }
 
 
