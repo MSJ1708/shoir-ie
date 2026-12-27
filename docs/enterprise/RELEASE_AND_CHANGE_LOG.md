@@ -123,6 +123,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 - Mid-Tier users lose six Professional modules in the Workbench. The Research Pack no longer opens Enterprise modules.
 - Reworded catalogue, plan and approval-email text (needs owner review).
 - Rows changed in two places are combined; deleted rows can come back; earlier versions are listed on the account page.
+- Finishing a work item on the integration screen finishes only that item, also when older items have no ID. A connector saved under another ID than the suggested one says which. A registration made while the account service is not connected now says that the request is kept only on this server.
 
 ## Not deployed (needs the owner)
 
