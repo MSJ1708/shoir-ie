@@ -235,6 +235,25 @@ def test_work_items_without_an_id_are_finished_one_at_a_time(opened):
     assert sorted((row["subject"], row["status"]) for row in at.session_state[key]) == [("Imported A", "Done"), ("Imported B", "Open")]
 
 
+def test_older_rows_with_odd_ids_still_list_and_finish_each_item(opened):
+    at, _ = opened
+    write(at, "Subject", "Seed")
+    press(at, "Add work item")
+    key = next(k for k in list(at.session_state) if str(k).startswith("ei_registry_v1_activity_"))
+    base = at.session_state[key][0]
+    odd = [None, float("nan"), float("inf"), "not a number", "12", 1.5, 7.0]
+    at.session_state[key] = [{**base, "id": value, "subject": f"Row {number}", "created_at": None if number == 0 else "2026-01-01T00:00:00+00:00"} for number, value in enumerate(odd)]
+    at.run()
+    assert not at.exception
+    labels = [text.split(" · ")[0] for text in at.selectbox(key="ei_collab_update_select").options]
+    assert labels == [f"Row {number}" for number in range(len(odd))]
+    choose(at, "Row 3")
+    next(box for box in at.selectbox if box.label == "Status").select("Done").run()
+    press(at, "Update status")
+    rows = {row["subject"]: row["status"] for row in at.session_state[key]}
+    assert [name for name, status in rows.items() if status == "Done"] == ["Row 3"]
+
+
 def test_an_unsaved_status_choice_does_not_move_to_a_new_item(opened):
     at, _ = opened
     write(at, "Subject", "Old item")

@@ -577,12 +577,12 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             st.dataframe(activity,use_container_width=True,hide_index=True)
             activity=activity.reset_index(drop=True)  # Items are picked by what they are, not by place: older or imported ones may have no ID, or the same one.
             numbers=pd.to_numeric(activity["id"],errors="coerce")
-            base=pd.Series([str(int(number)) if pd.notna(number) and number==int(number) else f"{made}|{subject}" for number,made,subject in zip(numbers,activity["created_at"],activity["subject"])],index=activity.index)
+            base=pd.Series([str(int(number)) if pd.notna(number) and math.isfinite(number) and number==int(number) else f"{'' if pd.isna(made) else made}|{'' if pd.isna(subject) else subject}" for number,made,subject in zip(numbers,activity["created_at"],activity["subject"])],index=activity.index)
             order=base[::-1].groupby(base[::-1]).cumcount()[::-1]  # 0 for the oldest of items that look the same.
             token=base+order.map(lambda count: "" if count==0 else f"#{count}")
             open_tokens=token[activity["status"]!="Done"].tolist()
             if open_tokens:
-                label=activity["subject"].astype(str)+" · "+activity["created_at"].astype(str)
+                label=activity["subject"].fillna("").astype(str)+" · "+activity["created_at"].fillna("").astype(str)  # A missing value must not become a label that is not text.
                 same=label[::-1].groupby(label[::-1]).cumcount()[::-1]  # Two items with the same subject and time still read differently.
                 names=dict(zip(token,label+same.map(lambda count: "" if count==0 else f" ({count + 1})")))
                 chosen=st.selectbox("Work item to update",open_tokens,format_func=lambda item: names.get(item,item),key="ei_collab_update_select")
@@ -595,7 +595,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 with c2:
                     if st.button("✓ Update status",use_container_width=True,key="ei_collab_update_btn"):
                         stored_id=pd.to_numeric(activity.loc[pick,"id"],errors="coerce")
-                        if pd.notna(stored_id):
+                        if pd.notna(stored_id) and math.isfinite(stored_id) and stored_id==int(stored_id):
                             with _db() as conn:
                                 conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(stored_id),owner,workspace))
                                 conn.commit()
