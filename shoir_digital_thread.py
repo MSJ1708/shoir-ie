@@ -271,80 +271,35 @@ def _safe_workspace_frames() -> Iterable[tuple[str, pd.DataFrame]]:
                 yield module, value.copy(deep=True)
 
 
-def _discover_experience_records(owner: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _discover_experience_records(owner: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """The saved studies, decisions and experiments of this account, and what could not be read.
+
+    Each kind is read on its own, so one that fails does not hide the others, and the failure is said.
+    """
     studies: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []
+    problems: list[str] = []
+    reads = (
+        ("studies", studies, "SELECT study_id,research_id,title,methodology,'' AS module,updated_at FROM experience_research_studies WHERE owner=? ORDER BY updated_at DESC LIMIT 100",
+         lambda row: {"study_id": row[0], "research_id": row[1], "title": row[2], "methodology": row[3], "module": row[4], "updated_at": row[5]}),
+        ("decisions", decisions, "SELECT decision_id,title,module,status,created_at,updated_at FROM experience_decisions WHERE owner=? ORDER BY updated_at DESC LIMIT 100",
+         lambda row: {"decision_id": row[0], "title": row[1], "module": row[2], "status": row[3], "created_at": row[4], "updated_at": row[5]}),
+        ("decisions of the Decision Center", decisions, "SELECT decision_id,title,module,status,created_at,created_at FROM platform_decisions WHERE created_by=? ORDER BY created_at DESC LIMIT 100",
+         lambda row: {"decision_id": row[0], "title": row[1], "module": row[2], "status": row[3], "created_at": row[4], "updated_at": row[5]}),
+        ("experiments", studies, "SELECT experiment_id,name,module,created_by,created_at FROM platform_experiments WHERE created_by=? ORDER BY created_at DESC LIMIT 100",
+         lambda row: {"study_id": row[0], "research_id": row[0], "title": row[1], "methodology": "Platform experiment run", "module": row[2], "updated_at": row[4]}),
+    )
     try:
         with connect_records("enterprise_full_workspace.db", timeout=10) as conn:
-            rows = conn.execute(
-                "SELECT study_id,research_id,title,methodology,module,updated_at FROM experience_research_studies WHERE owner=? ORDER BY updated_at DESC LIMIT 100",
-                (owner,),
-            ).fetchall()
-            for row in rows:
-                studies.append({
-                    "study_id": row[0],
-                    "research_id": row[1],
-                    "title": row[2],
-                    "methodology": row[3],
-                    "module": row[4],
-                    "updated_at": row[5],
-                })
-            rows = conn.execute(
-                "SELECT decision_id,title,module,status,created_at,updated_at FROM experience_decisions WHERE owner=? ORDER BY updated_at DESC LIMIT 100",
-                (owner,),
-            ).fetchall()
-            for row in rows:
-                decisions.append({
-                    "decision_id": row[0],
-                    "title": row[1],
-                    "module": row[2],
-                    "status": row[3],
-                    "created_at": row[4],
-                    "updated_at": row[5],
-                })
-            # Include governed platform Decision Center records when present.
-            try:
-                platform_rows = conn.execute(
-                    "SELECT decision_id,title,module,status,created_at,created_at FROM platform_decisions WHERE created_by=? ORDER BY created_at DESC LIMIT 100",
-                    (owner,),
-                ).fetchall()
-                for row in platform_rows:
-                    decisions.append({
-                        "decision_id": row[0],
-                        "title": row[1],
-                        "module": row[2],
-                        "status": row[3],
-                        "created_at": row[4],
-                        "updated_at": row[5],
-                    })
-            except Exception:
-                pass
-
-            # Include Experiment Engine runs from the platform experiment ledger.
-            try:
-                experiment_rows = conn.execute(
-                    "SELECT experiment_id,name,module,created_by,created_at FROM platform_experiments WHERE created_by=? ORDER BY created_at DESC LIMIT 100",
-                    (owner,),
-                ).fetchall()
-                for row in experiment_rows:
-                    studies.append({
-                        "study_id": row[0],
-                        "research_id": row[0],
-                        "title": row[1],
-                        "methodology": "Platform experiment run",
-                        "module": row[2],
-                        "updated_at": row[4],
-                    })
-            except Exception:
-                pass
-
-            # De-duplicate records across the legacy and platform stores.
-            studies = list({str(x["study_id"]): x for x in studies}.values())
-            decisions = list({str(x["decision_id"]): x for x in decisions}.values())
-
-    except Exception:
-        pass
-    return studies, decisions
+            for kind, into, sql, make in reads:
+                try:
+                    into.extend(make(row) for row in conn.execute(sql, (owner,)).fetchall())
+                except Exception as exc:
+                    problems.append(f"The saved {kind} could not be read ({type(exc).__name__}).")
+    except Exception as exc:
+        problems.append(f"The saved studies, decisions and experiments could not be opened ({type(exc).__name__}).")
+    # The same record can be in the older and in the newer table.
+    return list({str(x["study_id"]): x for x in studies}.values()), list({str(x["decision_id"]): x for x in decisions}.values()), problems
 
 
 def _link_rows(module: str, df: pd.DataFrame, columns: dict[str, list[Any]], found: dict[str, list[str]]) -> list[str]:
@@ -528,7 +483,8 @@ def sync_workspace_to_thread(owner: str, active_module: str | None = None) -> di
         if module in present and source.startswith(f"{module}|") and node["node_type"] not in {"Dataset", "Process"} and (node["node_type"], str(node["name"]).strip()) not in present[module]:
             node["status"] = NOT_IN_TABLE
 
-    studies, decisions = _discover_experience_records(owner)
+    studies, decisions, problems = _discover_experience_records(owner)
+    st.session_state["_thread_read_problems"] = problems
 
     experiment_ids: list[str] = []
     for study in studies:
@@ -1127,6 +1083,8 @@ def render_global_project_digital_thread(module: str, username: str) -> None:
             sync_workspace_to_thread(username, active_module=None)
         except Exception as exc:
             st.warning(f"The thread could not be made from your tables ({type(exc).__name__}). Your tables are not changed.")
+    for problem in st.session_state.get("_thread_read_problems", []):
+        st.warning(problem + " Experiments and decisions of this kind may be missing from the thread.")
     if st.session_state.get("_thread_store_away"):
         st.warning("The record store could not be used at the last sync. The thread is part of your workspace, but removals from another window can be missing. Sync again later.")
 
