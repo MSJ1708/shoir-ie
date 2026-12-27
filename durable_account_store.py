@@ -175,7 +175,8 @@ class EdgeError(RuntimeError):
         self.status = status
 
 
-# Also set as SHOIR_APP_SERVER_SECRET on the account service. Without it, the service limits sign-ins per account only.
+# Also set as SHOIR_APP_SERVER_SECRET on the account service (at least 32 characters). Without it the service cannot tell
+# visitors apart, and it applies its small sign-in limit per calling address, which every customer of this app shares.
 _APP_SERVER_SECRET = os.getenv("SHOIR_APP_SERVER_SECRET", "").strip() or _streamlit_secret("shoir", "app_server_secret")
 
 

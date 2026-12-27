@@ -138,3 +138,17 @@ Edge function `supabase/functions/shoir-persistence/` changes, and the new migra
 | Six requirement rows corrected after checking each claim; `OWNER_DECISIONS.md` written | documents only |
 
 No application code, edge function or migration changed. Nothing was deployed.
+
+## Account service tests and deployment dossier (2026-12-27, not yet committed when written)
+
+| Change | Verification |
+|---|---|
+| `supabase/functions/shoir-persistence/handler_test.ts`: 28 Deno tests that run the real `index.ts` against an in-memory stand-in for the database service. They cover eight fixes (SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41, R2-16); SEC-35, SEC-36 and SEC-37 had no test before | 28 passed; 18 of them fail against the October function (`993b755b`); `scripts/plant_edge_function_faults.py` plants 17 faults and every one is caught |
+| `.github/workflows/edge-function-check.yml`: formats and type-checks the new file and runs it with `--allow-env` limited to three names. No action added, no existing step weakened | the four commands were run locally with the same flags; the workflow has not run on GitHub from this branch |
+| `docs/enterprise/EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md`: the exact change, proving tests, compatibility, secrets, a read-only check of stored plan labels, staging steps, expected results and rollback | `tests/test_edge_function_deployment_dossier.py` (25 tests, five faults planted in copies, each caught) |
+| `durable_account_store.py`: a comment corrected. Without `SHOIR_APP_SERVER_SECRET` the service also applies a limit of 30 sign-ins per calling address, shared by every customer. Behaviour unchanged | comment only |
+| Eight register rows (SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41, R2-16) name the new tests. SEC-15's residual risk now says that it needs the secret on both sides | `tests/test_register_integrity.py`; the status stays IMPLEMENTED |
+
+The function files `index.ts` and `security.ts` are unchanged. Nothing was deployed, no migration was applied and no
+secret was set. The eight fixes stay inactive in production until the owner deploys them; the dossier says how.
+

@@ -1,5 +1,14 @@
 # Session handoff
 
+## Checkpoint 2026-12-27 (account service tests and dossier). Read this first
+
+- **Done:** `supabase/functions/shoir-persistence/handler_test.ts` (28 Deno tests that run the real `index.ts` against an in-memory stand-in for the database service); `scripts/plant_edge_function_faults.py` (17 planted faults, all caught); a CI step for both in `.github/workflows/edge-function-check.yml`; `EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md`; `tests/test_edge_function_deployment_dossier.py` (25 tests: the dossier's hashes, quoted test names, the tables and functions the migrations create, the planted faults and the workflow permissions); the eight register rows name the new tests. SEC-35, SEC-36 and SEC-37 had no test before.
+- **Found while writing it.** (1) SEC-15 does nothing for the shared limit until `SHOIR_APP_SERVER_SECRET` is set in the function and in the app; a comment in `durable_account_store.py` said otherwise and is corrected, and the SEC-15 residual risk says so. (2) The eight fixes need no migration; that comparison was made with regular expressions, and whether production has the tables and functions is for the owner to read (dossier section 7, step 2). (3) One of my first tests (new password too short) passed against the old function for the wrong reason; it now checks the message. (4) `index.ts` and `security.ts` are unchanged since 2a9e69b4.
+- **Not done, owner only:** deploying to staging or production, setting the secret, reading the stored plan labels and the live function versions, running the checks in dossier section 8. Until then SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41 and R2-16 stay IMPLEMENTED.
+- **Full suite:** 5,573 passed, 15 skipped, 0 failed (861 s, three workers), run before the final edits to the evidence and handoff documents. **Not run here:** the workflow on GitHub from this branch. Some existing test reaches for cdnjs.cloudflare.com and www.google.com (the proxy refused both); not yet identified, and tests may not use the network (`.claude/rules/tests.md`).
+
+Next, in this order: the 27 source-text tests before any split of `app.py` (ARC-08), then the packages for the outside parties and the hosted load procedure (V11-43), then a read-only independent review of the whole change set (risk is critical: sign-in, secrets, concurrency). Do not call the task finished before that review.
+
 ## Checkpoint 2026-12-27 (later): final completion and blocker resolution directive. Read this first
 
 The directive is the user's message "FINAL COMPLETION AND BLOCKER RESOLUTION MASTER DIRECTIVE" of 2026-12-27; it is not in the repository. The original prompts (master prompt, the 409 KB annex, follow-up V2) are in the session's upload folder and are not in the repository either. Where this section and the older checkpoint below disagree, this section is newer.
