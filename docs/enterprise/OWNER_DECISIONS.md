@@ -1,0 +1,344 @@
+# Decisions and inputs only the owner can give
+
+Prepared 2026-12-27 on branch `claude/friendly-ritchie-2x5tdv`. Every fact below was read from the registers, the
+code or the git history on that date. Nothing here has been decided, deployed or applied. Work that does not depend on
+these answers continues meanwhile (see `COMPLETION_MATRIX.md`).
+
+How to answer: reply with the decision number and the option letter, for example "D-04: B". Each brief ends with what
+happens next and what happens if you wait.
+
+## Order of urgency
+
+| # | Item | Severity | Why this order |
+|---|---|---|---|
+| D-01 | SEC-33: the administrator account step | High | Old values are in a public repository's history |
+| D-02 | Authorise the edge-function deployment | Critical/High | Three Critical fixes are not active until then |
+| D-03 | R2-14: bare Research Pack opens Enterprise | Medium | Pays $30 for Enterprise, today |
+| D-04 | ARC-07: the live service is the default | Medium | A local copy can change live data |
+| D-05 | QA-N7: accounts with no end date | Medium | Main app and pages disagree |
+| D-06 | ARC-09: pin the installed packages | Medium | A rebuild can change behaviour |
+| D-07 | R2-25: "Keep what is on this screen" | Medium | Wording against behaviour |
+| D-08 | MOD-20: remove four unused files | Low | Needs a CI line changed too |
+| D-09 | Four deferred limits (QA-N9, R2-05, R2-29, R2-33) | Low | Accept or reject each |
+| D-10 | Write-back and public API (FU-12.A.6, FU-12.A.8) | Scope | Deferred without an owner decision |
+| D-11 | Live-service checks only you can authorise | High | Nothing here is verified in production |
+| D-12 | Account deletion and data requests | High | Legal; counsel needed |
+| D-13 | Scope questions for this release | Scope | Sites, batches, translation, circular measures |
+| D-14 | Toolset, pull request and review effort | Process | Keeps the process rules honest |
+| D-15 | Other owner decisions already listed | Mixed | One line each, with a recommendation |
+
+---
+
+## D-01. SEC-33: the administrator account step (High, BLOCKED — USER)
+
+**Decision needed.** What to do about an administrator password hash and the owner's private address that older
+versions of `app.py` wrote into the shared file.
+
+**What the evidence shows.** Commit `b3259393` removed both from the code. Nothing reads the hash and the app writes
+neither now. A test (`tests/test_sign_in_and_password.py`) checks that the shared file holds no password and no
+address. `git show b3259393^:app.py` still contains 13 email-shaped strings and 5 matches for hash or password
+settings (counts only; no value is printed here). The repository is public (`gh api` reports `private: false`), and
+the old commits are readable by anyone. Which of those strings are the owner's private address or the hash is for the
+owner to say; the register keeps those details outside the repository.
+
+| Option | Advantages | Disadvantages |
+|---|---|---|
+| A. Change the administrator password and treat the old address as public. Leave history alone | Fast, reversible, needs no repository change; makes any leaked hash useless | The address stays readable in history |
+| B. A, plus ask GitHub support to purge cached views, and rewrite history | Removes the strings from the repository | `CLAUDE.md` forbids force-push; forks and caches keep copies; breaks every clone and open pull request |
+| C. Do nothing | No work | A hash of a guessable password can be cracked offline |
+
+**Implications.** Security: the hash is only as strong as the password. Financial: none. Operational: option A is
+done in the account service by the owner. Technical: nothing in the code changes; the register row only closes after
+the owner confirms.
+
+**Recommendation: A.** History rewriting does not recall copies and costs more than it protects. Changing the
+password makes the old hash worthless.
+
+**What follows.** A: you confirm "done", I record it with the date and no value, and move SEC-33 to CLOSED with your
+confirmation as the evidence. B: I will not rewrite history without your explicit instruction.
+
+**If postponed.** The exposure continues; nothing else is blocked.
+
+---
+
+## D-02. Authorise the edge-function deployment (Critical and High)
+
+**Decision needed.** Permission to deploy the reviewed `shoir-persistence` function to the live project, and who does it.
+
+**What is waiting.** Three Critical rows (SEC-01, SEC-03, HIST-01) say in their own text that they are not fully
+effective until the function is deployed. Eight rows are `IMPLEMENTED` and wait for it: SEC-15, SEC-20, SEC-23,
+SEC-35, SEC-36, SEC-37, SEC-41, R2-16. R2-14 also needs it. Earlier I told you ten items waited; the correct count
+is eight `IMPLEMENTED` rows (ARC-09 and R2-25 are not edge-function items), plus the three Critical rows above.
+
+**Options.** A. Deploy to a staging project first, run the checks in the deployment dossier, then production.
+B. Deploy straight to production. C. Wait.
+
+**Recommendation: A.** The dossier (`EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md`) lists the exact change, the checks and the
+rollback. Production has no restore rehearsal on record (V11A-5.5), so a rollback is the function bundle only.
+
+**What follows.** A: you name a staging project and approve; I do nothing against it myself unless you say so. The
+change record in `docs/release/PRODUCTION_CHANGE_PLAN_2026-10-26.md` still applies and needs your approver identity.
+
+**If postponed.** The password-change, conflict-detection and rate-limit fixes stay inactive for customers.
+
+---
+
+## D-03. R2-14: a bare "Research Pack" record opens Enterprise (Medium, BLOCKED — USER)
+
+**Decision needed.** What to do about customers whose stored plan is only "Research Pack".
+
+**What the code does.** `plan_at_sign_in` (`shoir_tier_capabilities.py:287`) maps a stored plan that is exactly
+"Research Pack" to Enterprise plus the pack. It exists because, before this release, the pack was stored instead of a
+base plan and opened everything up to Enterprise. The deployed edge function still accepts that bare label for new
+requests, so a $30 request approved by an administrator gets Enterprise. The new function refuses it (`isPlanOnSale`).
+
+| Option | Advantages | Disadvantages |
+|---|---|---|
+| A. Deploy the function (D-02) and refuse to approve bare-pack requests until then. Keep the rule for old records until they expire | Nobody loses what they paid for; closes the hole for new requests | The rule stays in the code until the last old record expires |
+| B. A, plus limit the rule to records created before a date you give | Closes the hole even if the function is not deployed | Needs the date; needs a code change and tests |
+| C. Remove the rule now | Simplest | Takes away access customers already bought, which `CLAUDE.md` forbids |
+
+**Recommendation: A now, B once you give the date** (the date the new rule first reached production).
+
+**What follows.** B: I add the date check with tests and the row closes. A: nothing in the code changes.
+
+**If postponed.** Every new bare-pack request approved by mistake costs the difference between Enterprise and $30.
+
+---
+
+## D-04. ARC-07: the live service is the default (Medium, BLOCKED — USER)
+
+**Decision needed.** Whether the app should refuse to start talking to the live project unless it is told to.
+
+**What the code does.** `durable_account_store.py` reads `SHOIR_ENVIRONMENT` and defaults to "production". With no
+settings, `_resolve_supabase_edge_config` returns the built-in production address and its publishable key (a
+publishable key is public by design). Staging has no fallback and raises if its settings are missing. So any local or
+test copy started without settings signs in and saves against live accounts. Tests avoid this by replacing
+`_edge_call`.
+
+| Option | Advantages | Disadvantages |
+|---|---|---|
+| A. Leave as is | No risk to the live app | A developer copy can change live data |
+| B. Require an explicit setting; with none, registration and sign-in stay closed unless the local opt-in is on | Safe by default | If the live app has no setting, it stops working until one is added |
+| C. First show you, on an administrator screen, whether the live app is using the built-in default; flip to B once it is not | No outage risk | Two steps |
+
+**Recommendation: C, then B.** I cannot see the live app's secrets, so I cannot know whether B would stop it.
+
+**What follows.** C: a small code change and test, then you read the line. B: change the resolver, update
+`DURABLE_ACCOUNTS_SETUP.md`, add tests. Closes V11A-9.1 too.
+
+**If postponed.** Live data stays reachable from any unconfigured copy.
+
+---
+
+## D-05. QA-N7: accounts with no end date (Medium, BLOCKED — USER)
+
+**Decision needed.** What an account without a subscription end date may do.
+
+**What the code does.** `account_is_expired()` (`durable_account_store.py:1258`) returns `False` for an empty end
+date, so the main app lets such an account in. `require_sign_in()` (`shoir_page_access.py:23`) refuses every page for
+a non-owner account with an empty end date and says "The end date of your subscription is not known". The two
+disagree. The local database backfills a missing date with 30 days after creation (`app.py:508`); the account service
+has no such rule that I can see.
+
+| Option | Advantages | Disadvantages |
+|---|---|---|
+| A. Open: no date means no expiry | Matches the main app | A lost or never-set date gives permanent free access; not fail-closed |
+| B. Closed everywhere: no date means locked, with the clear message | Fail-closed; one rule | Anyone with a missing date is locked until you set it |
+| C. B, plus the account service sets a date when it finds none | No lock-out going forward | Needs an edge-function change and your rule for the length |
+
+**Recommendation: B, with a read-only count of live accounts that have no end date first.** Safety rule 2 in
+`CLAUDE.md` says fail closed. The count tells you how many people B would lock.
+
+**What follows.** B: change the main-app gate, add tests for both screens. A: remove the page check and test it.
+
+**If postponed.** The two screens keep disagreeing.
+
+---
+
+## D-06. ARC-09: pin the installed packages (Medium, BLOCKED — USER)
+
+**Decision needed.** Whether `requirements.txt` may be tightened, and the Python version of the live app.
+
+**Facts.** `requirements.txt` pins `pulp` and caps pandas, openpyxl and a few others; `streamlit`, `numpy`, `plotly`,
+`scipy`, `scikit-learn`, `requests` and others have no limit. `requirements-tested.txt` has 74 exact versions from
+Python 3.13. CI uses 3.11, 3.12 and 3.13. No `runtime.txt` or `.python-version` file says which one the live app uses.
+
+| Option | Advantages | Disadvantages |
+|---|---|---|
+| A. Leave | No change | A rebuild can pull a new major version and change behaviour |
+| B. Add an upper bound (next major) to every package, from the tested versions | Prevents surprise majors; installs on every CI Python | A bound is not a pin; minor releases still move |
+| C. Exact pins for one Python version | Reproducible | Needs the live Python version; may not install on the other two |
+
+**Recommendation: B now; C after you tell me the live Python version.**
+
+**What follows.** B: I change `requirements.txt`, run the full suite on 3.13 here and say that 3.11 and 3.12 were not
+run. This changes how the live app builds, so I will not push it to anything you deploy from without your word.
+
+**If postponed.** The risk stays; the app has run this way so far.
+
+---
+
+## D-07. R2-25: "Keep what is on this screen" (Medium, BLOCKED — USER)
+
+**Decision needed.** Whether the button should make the screen's records the version in use.
+
+**Facts.** When a conflict is detected the screen's records have already been replaced by the stored ones (the
+row's root cause). The button saves the screen's other values over the newer version, takes records the server no
+longer held from the saved version, and keeps the customer's records under "Earlier versions of records". Nothing is
+lost. The help text now says so.
+
+| Option | Advantages | Disadvantages |
+|---|---|---|
+| A. Keep the behaviour; change nothing else | Safe; nothing is lost | The label promises more than it does |
+| B. Make the screen's records the version in use | Matches the label | When the server's file was lost, the screen holds few records and this would put the small set in use |
+| C. A, with a clearer button label ("Save this screen; keep stored records in use") | Honest label, no risk | Wording is the owner's |
+
+**Recommendation: C.** B can make a redeploy look like data loss.
+
+**If postponed.** The label and the behaviour keep differing; the help text explains it.
+
+---
+
+## D-08. MOD-20: remove four unused files (Low, BLOCKED — USER)
+
+**Evidence.** A search of every tracked Python file found four top-level modules that nothing imports, in or outside
+the tests, and no dynamic loading of them: `aegis_opt.py` (37 lines), `aegis_sim.py` (57), `database.py` (45),
+`enterprise_engine.py` (194). CI only compiles them (`.github/workflows/platform-tests.yml:24`), so removing them
+also means editing that line. `.claude/rules/api.md` names `enterprise_engine`. The register also mentions panels and
+second branches that nothing uses; those are not in this list.
+
+**Options.** A. Approve removal of these four, with the CI line and the rule text updated and the suite re-run.
+B. Keep them. **Recommendation: A** (deletion is easy to undo with git). **If postponed.** 333 lines to maintain.
+
+---
+
+## D-09. Four deferred limits (Low; DEFERRED — AWAITING SCOPE DECISION)
+
+None has an owner decision recorded. Each is "accept" or "fix".
+
+| ID | Limit | Fix would be | Recommendation |
+|---|---|---|---|
+| QA-N9 | Rows written by an older release on the same disk are not copied after a rollback | Rollback always to a fresh deployment (already documented) | Accept |
+| R2-05 | A value set back by another server within one hour is overwritten (needs two servers) | Change how a server recognises its own content | Accept while there is one server |
+| R2-29 | An undefined ROI is stored as 0.0 because the column is NOT NULL; the safe reader returns None | A nullable column: a migration for your approval | Approve the migration when migrations are next applied |
+| R2-33 | A hand-made table of 19,000 columns takes up to 12 s to open | A tighter column limit; needs the largest real workspace | Accept; set the limit when a real workspace is known |
+
+R2-35 (payback with flows 1e9 times the investment) is not here: it is cheap to make fail closed, so I will do that.
+
+---
+
+## D-10. Write-back and a public API (deferred requirements)
+
+**FU-12.A.6, writing to other systems.** The follow-up prompt (section 12.A.6) says to default new integrations to
+read-only until the use case, data ownership, vendor-supported API and risk controls are approved, and never to
+submit orders or change setpoints from a calculation alone. Deferral is consistent with it. Cost if built: an
+allowlist per entity, dry-run preview, role approval, idempotency, kill switch and external-ID history. **Keep
+deferred** until a customer names a system and a use case.
+
+**FU-12.A.8, public API and webhooks.** Section 12.A.8 treats a public API as a stable product, with versioned paths,
+OpenAPI, scoped service credentials, per-tenant enforcement, signed webhooks and contract tests. The register's reason
+holds: no customer needs one, and it needs a second service beside Streamlit. **Keep deferred.**
+
+**What follows either way.** I write nothing for these until you decide. If you decide to build, I need the first
+customer system and the one workflow to start from.
+
+---
+
+## D-11. Live-service checks only you can authorise or perform
+
+| Row | What is missing | What I prepare |
+|---|---|---|
+| SEC-04, SEC-42 | Not probed on the live site | A list of requests to try, in the dossier |
+| MOD-11 | Plan names stored in the live database | A read-only query |
+| V11-36, V11A-5.5 | Live backups confirmed on; one restored into a disposable project | A checklist; the restore drill ran on a disposable PostgreSQL only |
+| SEC-14, SEC-01 | Old rows still hold values; clearing them changes live data | The query, for your review |
+| V7-101, FU-8 | Live row-level security and storage policies not inspected | A read-only inspection script |
+
+**Recommendation.** Approve a staging project for the same checks, then decide about production.
+
+---
+
+## D-12. Account deletion and data-subject requests (High)
+
+The app exports all data of an account. It has no deletion. Counsel and you must decide retention, what is deleted,
+what is kept for audit, and the reply time. **Options.** A. Support deletes by hand on request. B. A self-service
+button. C. Neither yet. **Recommendation: A until counsel advises**, with a written procedure. I will not build B
+before then, because a deletion path that is wrong cannot be undone.
+
+---
+
+## D-13. Scope questions for this release
+
+For each, "not in this release" is the recommendation unless you say otherwise. Rows stay open until you answer.
+
+| Question | Rows | Recommendation |
+|---|---|---|
+| Organisations, roles and rights per site | V11A-12.9, FU-14.A.1, V11E-H4 | Not now; one account per customer |
+| Batch and event semantics | V11E-H5 | Not now |
+| Circular and sustainability measures | V11E-H8 | Not now |
+| A translation layer, and Arabic | V11A-12.30, V7-128, FU-10-language | Review package only; no Arabic claim until a qualified reviewer approves |
+| SFTP, SOAP, EDI, XML connectors | FU-12.A.2 | Only when a customer names a system |
+| A second host | V11A-12.23 | Decide with the first paying customer |
+| A standards watch | V11F-I16 | Decide when a standard is bought |
+| An e-mail service for registration and forgotten passwords | V11A-8.4 | Needs a sending service (cost unknown); decide with D-12 |
+
+---
+
+## D-14. Toolset, pull request and review effort
+
+- **Hooks, permission policy, extra skills or plugins (REQ-003, REQ-044, V7-060, V11D-G4, REQ-047).** You chose the
+  smallest toolset and to keep ECC. Recommendation: no change.
+- **A pull request (V7-002).** No CI runs on this branch. I read the trigger block of all ten workflows: pushes
+  trigger only on `main`, `feature/**` and two named branches, none of which matches `claude/**`; pull requests
+  trigger on `main` (and a few named branches). I open none unless you ask. Recommendation: open a draft pull
+  request once the first batch is reviewed, so CI runs for the first time. The weekly security scan in
+  `security-quality.yml` is already scheduled; it runs once that file is on `main`.
+- **Reviews at high effort (R2-20, V7-013).** I will run this directive's reviews at `high` effort, because the
+  policy floor in the register is "high or higher". `max` costs more and I will not use it unless you ask.
+- **Measuring AutoMode's effect (V7-015, NOT_STARTED).** Not worth the allowance; recommendation: leave it.
+
+## D-15. Other owner decisions already listed
+
+These are in `REMAINING_BLOCKERS_AND_RISKS.md`. Recommendation in the last column.
+
+| Decision | Recommendation |
+|---|---|
+| Legacy Research Pack accounts keep Enterprise until expiry; which dependencies the pack may open | Keep until expiry (see D-03); list pack dependencies for your review |
+| Mid-Tier users lose six Workbench modules | Tell affected customers before release; do not restore silently |
+| Reworded catalogue, plan and approval-email text; modules named "Real-Time" or "Live" | You review the list I produce; I change no public wording myself |
+| Licence and trial codes are never redeemed | Remove the codes or build redemption; decide before any trial |
+| Turning on the AI service | Keep off; it needs a paid key and a live evaluation |
+| Alarm limits 7.1 mm/s and 80 °C are starting values | Supply the customer's limits before any customer relies on them |
+| PostgreSQL connectors check the server certificate by default (R2-19) | Confirm; customers with a mismatched certificate write `sslmode=require` |
+
+---
+
+# Facts and documents only you can supply
+
+I invent none of these.
+
+| Needed | For rows |
+|---|---|
+| Contracting entity, invoicing, termination terms, company registration | V11A-6.4, V11A-12.33, V11A-12.24 |
+| Prices and what a plan change does | V11A-10.3, V11A-8.3 |
+| Support hours, response targets, ticket severity | V11A-8.8, V7-129 |
+| Hosting plan limits and backup schedule, retention, encryption, alerts | V11F-I15, V11A-9.3 |
+| The original lifting and Gage R&R data behind the historical figures (the figures stay labelled unverified) | REQ-009, V7-091 |
+| The earlier prompts (v6, v2, v4) | V7-005 |
+| Approval to contact customers | V11A-7.2, V11A-7.3, V11E-H10 |
+| The licence for the project | FU-30 |
+| The live app's Python version | D-06 |
+| The date the Research Pack rule first reached production | D-03 |
+
+# Outside parties to engage
+
+| Party | For | What I prepare |
+|---|---|---|
+| An independent penetration tester | V11A-5.1, FU-20 | Scope, data-flow and test-case package |
+| Counsel (privacy, contracts, a Saudi lawyer) | V11A-6.1 to 6.3, D-12 | A list of facts and documents they need |
+| A licensed engineer | V11A-5.3, FU-5 | Calculation list with benchmark cases |
+| A qualified Arabic reviewer | V7-128, V11A-11.4 | Review package |
+| Assistive-technology users | V11A-5.7 | Task list and checklist |
+| Customers for a pilot | V11A-7.3 to 7.5 | Pilot programme |
+| A vendor sandbox and an identity provider | REQ-018, FU-12.A.11, FU-14.B | Access list and test plan |

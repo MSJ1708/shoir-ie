@@ -1,6 +1,6 @@
 # Remaining blockers and risks
 
-Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER.md`; this file lists what stops a full enterprise-ready declaration and who must act.
+**Decisions with options and a recommendation are in `OWNER_DECISIONS.md` (2026-12-27); this file stays the list of risks.** Dated 2026-12-23. Open gap count and statuses come from `ENTERPRISE_GAP_REGISTER.md`; this file lists what stops a full enterprise-ready declaration and who must act.
 
 ## Needs the owner
 

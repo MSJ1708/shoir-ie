@@ -128,3 +128,13 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 ## Not deployed (needs the owner)
 
 Edge function `supabase/functions/shoir-persistence/` changes, and the new migration files (for review only). Check stored plan labels before deploying (unknown labels become Starter).
+
+## Register reconciliation and completion matrix (2026-12-27, not yet committed when written)
+
+| Change | Verification |
+|---|---|
+| `scripts/build_completion_matrix.py`, `COMPLETION_MATRIX.csv` and `.md`: a generated view of every outstanding requirement and defect with a category A to F and a next action | `tests/test_register_integrity.py` (29 tests, with planted errors) |
+| ARC-09 and R2-25 changed from IMPLEMENTED to BLOCKED (partial solution, owner decision open) | the same tests; the consistency rule rejects the old combination |
+| Six requirement rows corrected after checking each claim; `OWNER_DECISIONS.md` written | documents only |
+
+No application code, edge function or migration changed. Nothing was deployed.
