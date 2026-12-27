@@ -22,6 +22,19 @@ Dated 2026-12-23. No cost data, billing export or production metrics were availa
 
 No session received the name of another account. A copy with a planted leak was detected. Heavy modules, saved workspaces and the hosted service were not measured.
 
+## Measured again, with the compiled script kept (2026-12-27)
+
+The load check ran `app.py` with `runpy`, which compiles its 11,000 lines again on every rerun (about 0.1 s here). A hosted Streamlit server keeps the compiled script, so the check now does the same. Both versions were run one after the other on this machine (4 cores, the same options, one run each, so the figures vary from run to run):
+
+| People | Rerun, median, compiled every time | Rerun, median, compiled once | Rerun, 95th percentile, compiled once | First page, median, compiled once |
+|---|---|---|---|---|
+| 1 | 0.21 s | 0.17 s | 0.18 s | 0.23 s |
+| 5 | 0.36 s | 0.17 s | 0.33 s | 0.51 s |
+| 10 | 0.68 s | 0.27 s | 0.53 s | 2.01 s |
+| 20 | 3.51 s | 2.02 s | 2.64 s | 6.0 s |
+
+No session received the name of another account in either run. The figures of 2026-12-25 above were taken with the compile in every rerun and are higher for that reason. At 20 people one rerun still takes about 2 s on this machine. The hosted service has other cores and was not measured.
+
 ## Not measured
 
 Start-up time, the hosted service, size of real workspaces, Supabase usage, and AI cost. The value receipts in the app (ARC-10) show invented savings and are not evidence of cost reduction.

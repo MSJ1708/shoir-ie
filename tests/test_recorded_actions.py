@@ -61,6 +61,23 @@ def test_a_study_snapshot_is_saved_and_a_logged_run_is_not_called_completed():
     assert query("SELECT status, progress, owner FROM experience_jobs") == [("Logged", 0.0, "tenant-a")]
 
 
+def test_the_mapped_figure_counts_the_columns_that_were_mapped():
+    """Four columns: Demand, Quantity and Date are named by the contract, Zzz is not. No required field is missing.
+
+    Counting the columns minus the missing required fields would say 4 of 4; the three mapped columns are 3 of 4.
+    """
+    def script():
+        import pandas as pd
+
+        from shoir_commercial import render_module_enrichment
+
+        render_module_enrichment("MEIO Matrix", "Enterprise Plus", "tenant-a", pd.DataFrame({"Demand": [1], "Quantity": [2], "Date": ["2026-01-01"], "Zzz": [0]}))
+
+    at = signed_in(AppTest.from_function(script, default_timeout=60))
+    assert not at.exception
+    assert {metric.label: metric.value for metric in at.metric}["Mapped"] == "3 of 4 columns"
+
+
 @pytest.mark.parametrize("outcome, shown", [(True, "success"), (False, "warning"), (RuntimeError("down"), "warning")])
 def test_excel_studio_does_not_claim_a_save_that_failed(outcome, shown):
     def script(outcome):

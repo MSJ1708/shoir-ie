@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 _WRAPPER = '''
-import runpy, sys
+import sys
 sys.path[:0] = [{root!r}, {tests!r}]
 import streamlit as st
 import durable_account_store
@@ -38,7 +38,11 @@ if person and "_seeded" not in st.session_state:
     token = durable_account_store._edge_call("login", {{"username": person, "password": "synthetic"}})["token"]
     st.session_state.update(_seeded=True, authenticated=True, current_user=person, user_tier="Enterprise Plus Tier", user_role="User",
         remote_session_token=token, subscription_expires_at="2099-01-01T00:00:00+00:00", user_email=person + "@example.test")
-runpy.run_path({app!r}, run_name="__main__")
+# A hosted server keeps the compiled script between reruns; runpy would compile the 11,000 lines again every time.
+code = getattr(sys, "_load_check_code", None)
+if code is None:
+    code = sys._load_check_code = compile(open({app!r}, encoding="utf-8").read(), {app!r}, "exec")
+exec(code, {{"__name__": "__main__", "__file__": {app!r}}})
 '''
 
 

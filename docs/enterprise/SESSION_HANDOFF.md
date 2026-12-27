@@ -1,5 +1,34 @@
 # Session handoff
 
+## Checkpoint 2026-12-27: follow-up directive to finish every accessible requirement. Read this first
+
+This is the checkpoint the directive asks for. `PROMPT_REQUIREMENTS_TRACEABILITY.csv` is the requirements register and `ENTERPRISE_GAP_REGISTER.csv` the defect register;
+no second register was made. Where the two disagree, the CSV files win.
+
+- **Branch:** `claude/friendly-ritchie-2x5tdv`, pushed. Not merged, no pull request, no deployment, no migration applied, no customer data touched.
+- **Full suite:** 3c6ff76c: 5,499 passed, 15 skipped, 0 failed (two halves); 90.4 % of the critical lines were run (TEST_EVIDENCE_INDEX.md). Later commits were checked with the changed test files only, until the next full run is entered there.
+- **This portion:** V11-91 messages that survive the rerun; V11-92 (review fixes: work items picked by what they are, a registration without the account service says it is kept only on this server, a missing table is not a read failure, connector IDs); V11-42 test; the load check keeps the compiled script like a hosted server (V11-43 measured again: 20 people 2.0 s per rerun instead of 3.5 s on the same machine).
+- **Independent review:** two read-only rounds on 43047e9d to 3c6ff76c. Both said APPROVE WITH NOTES, ran no tests and read only part of the diffs; the findings were checked by reading the code and fixed with tests that fail without the fix (V11-92). A third round on 80f812fc and later is still to be done.
+- **Counts in the registers:** requirements: 235 in progress, 41 process rules, 27 implemented, 14 blocked, 9 not started, 2 deferred, 1 verified. Gaps: all 21 critical and 109 of 111 high are TEST_PASSED; the other two high ones are SEC-33 (blocked, details kept outside this public repository) and SEC-15 (implemented, active only after the edge function is deployed).
+
+### What only the owner, a customer or an outside party can finish
+
+- **Owner decisions:** REQ-038 (legal and privacy texts), V11A-6.4, V11A-12.33 (company facts), V11A-10.3 (prices), V11A-9.1 and ARC-07 (the app falls back to the live service), QA-N7 (accounts with no end date), R2-14 (bare Research Pack record), MOD-20 (prototype files), R2-25 (restore button), SEC-33, FU-30 (licence).
+- **Deployment of the edge function (nothing is active until then):** SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41, R2-16, and the pinning of package versions (ARC-09).
+- **Customers, test accounts or specialists:** V11A-7.1, V11A-7.2, V11A-10.1, V11A-10.2, V11A-11.1, V11A-11.2, V11E-H10, V11F-I11, V11F-I22 (outside assurance), V11F-I23 (go-live), FU-12.A.9 (plant gateway), FU-12.A.11 (ERP sandbox account), FU-14.B (identity provider), FU-20 (outside penetration test), FU-29 and FU-28 (pilot), V7-128 and FU-10-language (Arabic needs a qualified reviewer).
+- **Accepted limits:** QA-N9, R2-05, R2-29, R2-33, R2-35, FU-12.A.6 (no writing to other systems), FU-12.A.8 (no public API).
+
+### What can still be done without anyone else (next actions, in this order)
+
+1. Third independent review of 80f812fc and the commit after it (read-only copy), fix what it finds, then a full run in two halves on the final commit and a row in TEST_EVIDENCE_INDEX.md.
+2. ARC-08 / FU-6: take out of `app.py` (about 11,000 lines) one section at a time into its own module with tests; the compiled script is now part of every rerun, so the size matters.
+3. FU-9, FU-10-units, FU-11: row errors with reason and correction, units at the boundary, and limits with the recommendation, for the tools that do not have them yet (the register names which).
+4. R2-20: the earlier independent reviews ran at medium effort; repeat the critical ones at high effort when the session setting allows.
+
+### Automatic continuation
+
+Not verified in this session and not claimed. If a usage limit stops the work, resume from this section: read it, run `git log --oneline -5` and `git status`, and start with the first action above. Nothing is waiting in a scheduled task.
+
 ## Execution state: V11.4, unattended portion (2026-12-24 and 25). Read this first
 
 - **Branch:** `claude/friendly-ritchie-2x5tdv`, last code commit: the newest one named in RELEASE_AND_CHANGE_LOG.md, pushed. Not merged, no pull request, no
