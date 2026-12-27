@@ -14,6 +14,8 @@ import pytest
 from hypothesis import given, settings, strategies as st
 from streamlit.testing.v1 import AppTest
 
+from application_text import application_text
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # AIAG Measurement Systems Analysis reference study: 10 parts, 3 appraisers, 3 trials.
@@ -281,7 +283,8 @@ def test_the_posture_tab_gives_no_score_it_cannot_support():
 
 
 def test_the_invented_results_are_gone_from_the_application():
-    source = (ROOT / "app.py").read_text(encoding="utf-8")
+    # Every module, not only app.py: an invented figure must not survive by moving to another file.
+    source = application_text()
     assert "94.2%" not in source
     assert "base_score / 3.0" not in source
     assert "0.60 if lifts_per_min" not in source

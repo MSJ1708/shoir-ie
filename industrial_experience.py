@@ -34,7 +34,7 @@ from shoir_module_customization import (
     display_field_label,
     get_module_profile,
 )
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING
 from shoir_table_editor import keeping_editor
 import shoir_notices
@@ -1152,7 +1152,7 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
                 st.download_button(
                     "📥 Download saved inputs",
                     safe_csv(record["input_df"], index=False).encode("utf-8"),
-                    file_name=f"shoir_ie_{token}_{record['run_id'].lower()}_inputs.csv",
+                    file_name=release_file_name(f"shoir_ie_{token}_{record['run_id'].lower()}_inputs.csv"),
                     mime="text/csv", use_container_width=True,
                     key=f"module_run_inputs_download_{token}_{record['run_id']}",
                 )
@@ -1161,7 +1161,7 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
                 st.download_button(
                     "📥 Download saved results",
                     safe_csv(record["result_df"], index=False).encode("utf-8"),
-                    file_name=f"shoir_ie_{token}_{record['run_id'].lower()}_results.csv",
+                    file_name=release_file_name(f"shoir_ie_{token}_{record['run_id'].lower()}_results.csv"),
                     mime="text/csv", use_container_width=True,
                     key=f"module_run_results_download_{token}_{record['run_id']}",
                 )

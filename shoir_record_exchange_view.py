@@ -14,7 +14,7 @@ import shoir_record_analysis as analysis
 import shoir_record_exchange as exchange
 from shoir_data_dictionary import TIME_ZONES
 from shoir_lineage import SHARED_TABLE_KEYS, activate_dataset, data_context, release
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 
 NONE = "Not in this table"
 SHOWN = 500
@@ -56,8 +56,8 @@ def render_record_exchange(workspace: str, username: str) -> None:
         one, two, three = st.columns(3)
         name = one.selectbox("Contract", list(exchange.CONTRACTS), format_func=lambda key: exchange.CONTRACTS[key].title, key="exchange_doc")
         one.caption(f"Used for: {exchange.CONTRACTS[name].uses}")
-        two.download_button("Field list (CSV)", safe_csv(exchange.field_matrix(), index=False).encode("utf-8-sig"), "record_contracts.csv", "text/csv", key="exchange_doc_csv")
-        two.download_button("Empty table (CSV)", (",".join(item.name for item in exchange.CONTRACTS[name].items) + "\n").encode(), f"{name}_template.csv", "text/csv", key="exchange_doc_template")
+        two.download_button("Field list (CSV)", safe_csv(exchange.field_matrix(), index=False).encode("utf-8-sig"), release_file_name("record_contracts.csv"), "text/csv", key="exchange_doc_csv")
+        two.download_button("Empty table (CSV)", (",".join(item.name for item in exchange.CONTRACTS[name].items) + "\n").encode(), release_file_name(f"{name}_template.csv"), "text/csv", key="exchange_doc_template")
         three.download_button("JSON schema", json.dumps(exchange.json_schema(name), indent=2).encode(), f"{name}.schema.json", "application/json", key="exchange_doc_schema")
 
 
@@ -263,7 +263,7 @@ def _accepted(workspace: str, known: pd.DataFrame) -> None:
         activate_dataset(st.session_state, table, source=f"{source}: {exchange.CONTRACTS[name].title}", status="CONTRACT CHECKED", source_key="record_exchange", version=exchange.CONTRACTS[name].version)
         _say(f"{len(table):,} records are the active dataset.")
         st.rerun()
-    two.download_button("Records (CSV)", safe_csv(table, index=False).encode("utf-8-sig"), f"{name}.csv", "text/csv", key="exchange_records_csv")
+    two.download_button("Records (CSV)", safe_csv(table, index=False).encode("utf-8-sig"), release_file_name(f"{name}.csv"), "text/csv", key="exchange_records_csv")
 
 
 LOSSES, PLACES, LOAD, DELIVERY, ORDER, CHART, REPAIR = "Production losses and OEE", "Lost time by site, area or line", "Capacity and bottleneck", "Supplier delivery", "Should an item be ordered now?", "Control chart of a measurement", "MTBF and MTTR of a machine"
@@ -435,7 +435,7 @@ def _history(workspace: str, known: pd.DataFrame) -> None:
         counts = pd.DataFrame([json.loads(text) for text in every["counts_json"]])
         shown = pd.concat([every[["run_id", "started_at", "ended_at", "source", "contract", "contract_version", "status", "actor", "correlation_id", "table_sha256", "message"]], counts], axis=1)
         st.dataframe(shown.head(SHOWN), hide_index=True, width="stretch")
-        st.download_button("Runs (CSV)", safe_csv(shown, index=False).encode("utf-8-sig"), "exchange_runs.csv", "text/csv", key="exchange_runs_csv")
+        st.download_button("Runs (CSV)", safe_csv(shown, index=False).encode("utf-8-sig"), release_file_name("exchange_runs.csv"), "text/csv", key="exchange_runs_csv")
         run_id = st.selectbox("Reconciliation of run", every["run_id"], key="exchange_reconcile")
         row = every.set_index("run_id").loc[run_id]
         if row["status"] == "Failed":

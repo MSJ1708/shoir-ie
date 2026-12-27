@@ -53,7 +53,7 @@ from industrial_experience import (
     save_module_analysis_run,
 )
 from shoir_lineage import activate_dataset, release, table_fingerprint
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING, is_sample, shared_table_source
 from shoir_table_editor import has_typed_changes, keeping_editor
 
@@ -1003,7 +1003,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                 st.download_button(
                     "📄 Download CSV results",
                     data=st.session_state[csv_key],
-                    file_name=f"shoir_ie_{_slug(module)}_results.csv",
+                    file_name=release_file_name(f"shoir_ie_{_slug(module)}_results.csv"),
                     mime="text/csv",
                     use_container_width=True,
                     key=f"module_parity_csv_{token}",
@@ -1041,7 +1041,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
             if xlsx_bytes is not None:
                 st.download_button("📥 Download Excel evidence", data=xlsx_bytes, file_name=f"shoir_ie_{_slug(module)}_parity.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True, key=f"module_parity_xlsx_{token}")
         with eb:
-            st.download_button("📄 Download CSV results", data=safe_csv(result_df, index=False).encode("utf-8"), file_name=f"shoir_ie_{_slug(module)}_results.csv", mime="text/csv", use_container_width=True, key=f"module_parity_csv_{token}")
+            st.download_button("📄 Download CSV results", data=safe_csv(result_df, index=False).encode("utf-8"), file_name=release_file_name(f"shoir_ie_{_slug(module)}_results.csv"), mime="text/csv", use_container_width=True, key=f"module_parity_csv_{token}")
         with ec:
             zip_bytes = _build_export_zip(module, result_df, validation, summary, xlsx_bytes or b"", figure_json if isinstance(figure_json, str) else None)
             st.download_button("🗂️ Download evidence bundle", data=zip_bytes, file_name=f"shoir_ie_{_slug(module)}_evidence.zip", mime="application/zip", use_container_width=True, key=f"module_parity_zip_{token}")

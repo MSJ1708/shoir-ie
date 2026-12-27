@@ -39,7 +39,7 @@ from shoir_module_customization import (
     evaluate_kpi_target,
     get_module_profile,
 )
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 
 
 def _module_widget_token(module: str) -> str:
@@ -848,13 +848,13 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
                 if isinstance(st.session_state.get(csv_key), (bytes, bytearray)):
                     st.download_button(
                         "📄 Download chart data (CSV)", data=st.session_state[csv_key],
-                        file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv",
+                        file_name=release_file_name(f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv"),
                         mime="text/csv", use_container_width=True, key=f"liveviz_csv_{chart_token}",
                     )
             else:
                 st.download_button(
                     "📄 Download chart data (CSV)", data=safe_csv(prepared, index=False).encode("utf-8"),
-                    file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv",
+                    file_name=release_file_name(f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv"),
                     mime="text/csv", use_container_width=True, key=f"liveviz_csv_{chart_token}",
                 )
 

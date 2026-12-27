@@ -30,7 +30,7 @@ from shoir_series_identity import SheetSeries, choice_notes, identify, name_colu
 from shoir_numbers import LEFT_AS_TEXT, UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_operations import record_failure
 from shoir_table_checks import duplicated_rows
-from shoir_safe_export import chart_text, excel_writer, safe_csv
+from shoir_safe_export import chart_text, excel_writer, release_file_name, safe_csv
 import shoir_notices
 
 
@@ -4110,7 +4110,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
         st.subheader("Dataset versions")
         st.dataframe(pd.DataFrame(st.session_state.get("excel_studio_versions", [])), use_container_width=True, hide_index=True)
         st.download_button("Export lineage JSON", _excel_export_json(result), file_name="shoir_ie_excel_lineage.json", mime="application/json", use_container_width=True)
-        st.download_button("Export clean CSV package", _excel_export_clean_csv(result), file_name="shoir_ie_excel_clean.csv", mime="text/csv", use_container_width=True)
+        st.download_button("Export clean CSV package", _excel_export_clean_csv(result), file_name=release_file_name("shoir_ie_excel_clean.csv"), mime="text/csv", use_container_width=True)
         parquet = _excel_export_parquet(result)
         if parquet:
             st.download_button("Export Parquet", parquet, file_name="shoir_ie_excel_clean.parquet", mime="application/octet-stream", use_container_width=True)
@@ -4551,7 +4551,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
             ok = _excel_persist_result(username, result)
             st.success("Dataset workspace snapshot saved.") if ok else st.warning("Durable persistence is not available; dataset remains active for this session.")
         st.download_button("Export lineage JSON", _excel_export_json(result), "shoir_ie_excel_lineage.json", "application/json", use_container_width=True)
-        st.download_button("Export clean CSV", _excel_export_clean_csv(result), "shoir_ie_excel_clean.csv", "text/csv", use_container_width=True)
+        st.download_button("Export clean CSV", _excel_export_clean_csv(result), release_file_name("shoir_ie_excel_clean.csv"), "text/csv", use_container_width=True)
         parquet = _excel_export_parquet(result)
         if parquet:
             st.download_button("Export Parquet", parquet, "shoir_ie_excel_clean.parquet", "application/octet-stream", use_container_width=True)

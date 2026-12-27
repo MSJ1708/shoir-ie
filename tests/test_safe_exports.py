@@ -318,7 +318,19 @@ def test_workbook_page_exports_the_applied_formula_and_the_imported_text(app, do
 
 # --------------------------------------------------------------------------- the real app
 
-def test_enterprise_integration_pack_and_csv(app, downloads):
+@pytest.fixture
+def named_release(monkeypatch):
+    """The app is told its release, so a download's name can be compared with a name written out in the test."""
+    import shoir_lineage
+
+    monkeypatch.setenv("SHOIR_RELEASE", "test-2026.12")
+    shoir_lineage.release.cache_clear()
+    yield "test-2026.12"
+    monkeypatch.undo()
+    shoir_lineage.release.cache_clear()
+
+
+def test_enterprise_integration_pack_and_csv(app, downloads, named_release):
     import shoir_enterprise_integration as integration
 
     at = app("Enterprise Integration & Collaboration", section="DECISIONS")
@@ -330,10 +342,12 @@ def test_enterprise_integration_pack_and_csv(app, downloads):
     at.run()
     assert not at.exception
     assert_text(downloads["shoir_ie_enterprise_workspace.xlsx"], LINK, COMMAND, URL, "-2+3")
-    assert_inert_csv(downloads["enterprise_collaboration.csv"], "'" + LINK, "'-2+3")
+    # V11A-8.7: the CSV file names the release in its name, and its content is still the plain table.
+    assert_inert_csv(downloads["enterprise_collaboration_release-test-2026.12.csv"], "'" + LINK, "'-2+3")
+    assert "enterprise_collaboration.csv" not in downloads
 
 
-def test_literature_table_csv_download(app, downloads):
+def test_literature_table_csv_download(app, downloads, named_release):
     at = app("Literature & Citation Matrix", tier="Research Pack Tier", section="RESEARCH")
     for key, value in (("lit_new_authors", COMMAND), ("lit_new_year", "2019"), ("lit_new_title", LINK), ("lit_new_gap", "-5")):
         at.text_input(key=key).input(value)
@@ -341,7 +355,8 @@ def test_literature_table_csv_download(app, downloads):
     downloads.clear()
     at.run()
     assert not at.exception
-    assert_inert_csv(downloads["synthesis_matrix_export.csv"], "'" + LINK, "-5")
+    assert_inert_csv(downloads["synthesis_matrix_export_release-test-2026.12.csv"], "'" + LINK, "-5")
+    assert "synthesis_matrix_export.csv" not in downloads
 
 
 def test_statistics_workbook_from_an_uploaded_file(app, downloads):

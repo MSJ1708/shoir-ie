@@ -21,7 +21,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import shoir_notices
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_checks import table_quality
 from shoir_lineage import NOT_RECORDED, activate_dataset
 from shoir_records import connect_records
@@ -856,7 +856,7 @@ def render_inspector(module: str, username: str, tier: str) -> None:
             st.download_button(
                 "📥 Export evidence snapshot",
                 data=safe_csv(snapshot, index=False).encode("utf-8"),
-                file_name="shoir_ie_knowledge_trust_snapshot.csv",
+                file_name=release_file_name("shoir_ie_knowledge_trust_snapshot.csv"),
                 mime="text/csv",
                 use_container_width=True,
                 key="kt_export_snapshot",

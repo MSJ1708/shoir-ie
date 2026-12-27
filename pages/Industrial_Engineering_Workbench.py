@@ -34,7 +34,7 @@ from shoir_tool_trust_center import (classify_diagnostic, summarize_capability_r
 from shoir_ergonomics import calculate_rnle_lifting_index
 from shoir_remaining_tool_engines import get_tool_example_json, run_additional_tool
 from shoir_tool_file_intake import render_tool_file_intake
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_editor import keeping_editor
 
 _ADDITIONAL_TOOL_IDS = {"T006", "T020", "T060", "T074", "T080", "T094", "T096", "T097", "T098", "T099"}
@@ -230,7 +230,7 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
                     st.download_button(
                         "Download this table (CSV)",
                         data=safe_csv(frame, index=False).encode("utf-8-sig"),
-                        file_name=f"{safe_key}.csv",
+                        file_name=release_file_name(f"{safe_key}.csv"),
                         mime="text/csv",
                         key=f"{safe_key}_download",
                     )
@@ -274,7 +274,7 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
             st.download_button(
                 "Download table (CSV)",
                 data=safe_csv(value, index=False).encode("utf-8-sig"),
-                file_name=f"{re.sub(r'[^a-zA-Z0-9_]+', '_', str(key_prefix)).strip('_')}.csv",
+                file_name=release_file_name(f"{re.sub(r'[^a-zA-Z0-9_]+', '_', str(key_prefix)).strip('_')}.csv"),
                 mime="text/csv",
                 key=f"{key_prefix}_download",
             )
@@ -3466,7 +3466,7 @@ for key in ["wb_validation_result","wb_schedule","wb_spc","wb_pareto","wb_robust
 if source_tables:
     manifest=export_manifest_tables(selected,source_tables,USER)
     csv=safe_csv(manifest, index=False).encode()
-    st.download_button("📋 Download audit manifest",csv,f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',selected).lower()}_manifest.csv","text/csv",use_container_width=False)
+    st.download_button("📋 Download audit manifest",csv,release_file_name(f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',selected).lower()}_manifest.csv"),"text/csv",use_container_width=False)
     # Keep the platform's existing export engine as the canonical workbook/PDF/PPT path.
     from industrial_platform import render_export_bar
     render_export_bar(selected,source_tables,[],RAW_TIER,USER,place="workbench")

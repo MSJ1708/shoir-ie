@@ -48,7 +48,7 @@ from PIL import Image
 from scipy import stats
 from shoir_table_checks import duplicated_rows, refuse_large_pivot
 from shoir_upgrade import (align_imported_table, clean_dataframe, build_excel_report, build_workbook_bundle, read_uploaded_workbook, apply_excel_function, EXCEL_FUNCTIONS, copilot_module_recommendation)
-from shoir_safe_export import excel_writer, safe_csv
+from shoir_safe_export import excel_writer, release_file_name, safe_csv
 from industrial_platform import PLATFORM_CATALOG, render_module as render_industrial_module, ml_demand_forecast, slotting_velocity_match, tier_allows as platform_tier_allows
 from industrial_operating_system import render_industrial_operating_system
 from industrial_experience import ensure_experience_db, feature_stats, load_research_protocol, list_research_studies, register_research_run, log_copilot_action, benchmark_duration
@@ -3263,7 +3263,7 @@ elif selected_module == "Autonomous Parametric Surrogate Swarm":
         st.dataframe(surrogate_result, use_container_width=True, hide_index=True)
         st.plotly_chart(px.scatter(surrogate_result, x=surrogate_objectives[0], y=surrogate_objectives[1], color="Pareto result", text="Policy", title="Cost and Risk by Policy", template="plotly_white").update_traces(textposition="top center"), use_container_width=True)
         st.caption("A policy is dominated when another one is at least as good on both measures and better on one. Choosing between the rest is a judgement about how much risk is worth.")
-        st.download_button("📥 Download Comparison (CSV)", safe_csv(surrogate_result, index=False).encode("utf-8"), "policy_comparison.csv", "text/csv", use_container_width=True, key="surrogate_csv_btn")
+        st.download_button("📥 Download Comparison (CSV)", safe_csv(surrogate_result, index=False).encode("utf-8"), release_file_name("policy_comparison.csv"), "text/csv", use_container_width=True, key="surrogate_csv_btn")
 elif selected_module == "Decentralized Cryptographic Reproducibility Vault":
     st.markdown("### 🔐 Reproducibility Record")
     st.markdown("Record the hash of each study file with your seed, solver and package versions, so a reader can check that they have the same files.")
@@ -4218,7 +4218,7 @@ elif selected_module == "Advanced Regression Analysis":
             with col_ex1:
                 st.download_button("📥 Download LaTeX Table (.tex)", data=latex_table.encode("utf-8"), file_name="regression_table.tex", mime="text/plain", type="primary")
             with col_ex2:
-                st.download_button("📥 Download Summary Statistics (CSV)", data=safe_csv(summary_table).encode("utf-8"), file_name="regression_summary.csv", mime="text/csv")
+                st.download_button("📥 Download Summary Statistics (CSV)", data=safe_csv(summary_table).encode("utf-8"), file_name=release_file_name("regression_summary.csv"), mime="text/csv")
         else:
             st.info("Fit an OLS model to unlock exports.")
 
@@ -4430,7 +4430,7 @@ elif selected_module == "Literature & Citation Matrix":
             st.download_button(
                 "📥 Download Table (CSV)",
                 data=csv_data,
-                file_name="synthesis_matrix_export.csv",
+                file_name=release_file_name("synthesis_matrix_export.csv"),
                 mime="text/csv"
             )
 
@@ -8908,7 +8908,7 @@ if mod == "Carbon Accounting":
         with carb_tab3:
             st.markdown("This table is your own calculation. No outside body has checked it. For assurance, give it to an accredited verifier with your meter readings, invoices and factor sources.")
             st.dataframe(carbon_result, use_container_width=True, hide_index=True)
-            st.download_button("📥 Download Emissions Table (CSV)", safe_csv(carbon_result, index=False).encode("utf-8"), "emissions_table.csv", "text/csv", use_container_width=True, key="carbon_csv_btn")
+            st.download_button("📥 Download Emissions Table (CSV)", safe_csv(carbon_result, index=False).encode("utf-8"), release_file_name("emissions_table.csv"), "text/csv", use_container_width=True, key="carbon_csv_btn")
 
 # =========================================================
 # IOT DIGITAL TWIN: a register of hand-entered readings, no device connection
@@ -8940,7 +8940,7 @@ elif mod == "IoT Digital Twin":
     col_i2.metric("Outside Limits", int(sensor_outside.sum()))
     col_i3.metric("Reading or Limit Missing", int((~sensor_complete).sum()))
     st.dataframe(sensor_status, use_container_width=True, hide_index=True)
-    st.download_button("📥 Download Sensor Table (CSV)", safe_csv(sensor_status, index=False).encode("utf-8"), "sensor_register.csv", "text/csv", key="iot_register_csv_btn")
+    st.download_button("📥 Download Sensor Table (CSV)", safe_csv(sensor_status, index=False).encode("utf-8"), release_file_name("sensor_register.csv"), "text/csv", key="iot_register_csv_btn")
 
 # =========================================================
 # WAREHOUSE ASSIGNMENT OPTIMIZER (MILP)
@@ -9055,7 +9055,7 @@ elif mod == "MILP Solvers":
                     st.download_button(
                         label="📥 Download Plan (CSV)",
                         data=safe_csv(raw_res_df, index=False).encode('utf-8'),
-                        file_name="milp_optimization_report.csv",
+                        file_name=release_file_name("milp_optimization_report.csv"),
                         mime="text/csv",
                         use_container_width=True,
                         key="download_csv_cost_breakdown"
@@ -9169,7 +9169,7 @@ if mod == "Inventory Playback":
     st.download_button(
         label="📥 Download Inventory Simulation CSV",
         data=csv_inv_data,
-        file_name="inventory_simulation_playback.csv",
+        file_name=release_file_name("inventory_simulation_playback.csv"),
         mime="text/csv",
         use_container_width=True,
         key="download_inventory_csv_btn"
@@ -9247,7 +9247,7 @@ if mod == "MEIO Matrix":
         st.download_button(
             label="📥 Download Safety Stock Table (CSV)",
             data=csv_meio,
-            file_name="echelon_safety_stock.csv",
+            file_name=release_file_name("echelon_safety_stock.csv"),
             mime="text/csv",
             key="download_meio_csv_btn"
         )
@@ -9342,7 +9342,7 @@ elif mod == "Slotting & Gantt":
         st.download_button(
             label="📥 Download Slotting Optimization Report (CSV)",
             data=csv_slot,
-            file_name="warehouse_slotting_report.csv",
+            file_name=release_file_name("warehouse_slotting_report.csv"),
             mime="text/csv",
             key="download_slotting_csv_btn"
         )
@@ -9620,7 +9620,7 @@ if mod == "Monte Carlo Sim":
         st.download_button(
             label="📥 Download Full Monte Carlo Simulation Dataset (CSV)",
             data=csv_data,
-            file_name="monte_carlo_demand_simulation.csv",
+            file_name=release_file_name("monte_carlo_demand_simulation.csv"),
             mime="text/csv",
             key="download_mc_csv_btn"
         )
@@ -9694,7 +9694,7 @@ elif mod == "Warehouse Heatmap":
     st.download_button(
         label="📥 Download Pick Grid (CSV)",
         data=csv_heat,
-        file_name="warehouse_pick_heatmap_data.csv",
+        file_name=release_file_name("warehouse_pick_heatmap_data.csv"),
         mime="text/csv",
         key="download_heatmap_csv_btn"
     )
@@ -10159,7 +10159,7 @@ elif mod == "Persistence":
         st.info("No activity is recorded for your account since the app last restarted.")
     else:
         st.dataframe(own_activity, use_container_width=True, hide_index=True)
-        st.download_button("📥 Download Activity (CSV)", safe_csv(own_activity, index=False).encode("utf-8"), "my_activity.csv", "text/csv", key="download_audit_csv_btn")
+        st.download_button("📥 Download Activity (CSV)", safe_csv(own_activity, index=False).encode("utf-8"), release_file_name("my_activity.csv"), "text/csv", key="download_audit_csv_btn")
     st.caption("The list shows your own actions only, newest first, up to 200. It is kept on this server and is cleared when the app is redeployed, so download it if you need a record.")
 
 # =========================================================
@@ -10900,7 +10900,7 @@ if mod == "Cryptographic Ledger":
             st.error(f"Record {broken_at} does not match its hash. It or a record before it was changed.")
         ledger_df = pd.DataFrame(ledger)
         st.dataframe(ledger_df, use_container_width=True, hide_index=True)
-        st.download_button("📥 Download Records (CSV)", safe_csv(ledger_df, index=False).encode("utf-8"), "product_record_chain.csv", "text/csv", key="ledger_csv_btn")
+        st.download_button("📥 Download Records (CSV)", safe_csv(ledger_df, index=False).encode("utf-8"), release_file_name("product_record_chain.csv"), "text/csv", key="ledger_csv_btn")
         st.caption("Keep a copy of the last hash somewhere else. Someone who can rewrite the whole list could also recalculate every hash.")
     else:
         st.info("No records yet. Add the first one above.")

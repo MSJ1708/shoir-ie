@@ -115,6 +115,8 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 - The forecasting studio asks which column names the series and which one to forecast, names the series in the result and its download, removes a forecast when its inputs change, and takes an imported table.
 - The IoT Telemetry tab of Digital Twin & DES now shows an anomaly check of the entered readings, with a choice of the columns that name the machine or sensor. With one reading per sensor it says "Insufficient data".
 - A table of machines with one reading each gives "Insufficient data" for each machine, where it used to compare the machines with one another.
+- Every CSV download is named with the release of the app that wrote it, for example `emissions_table_release-<release>.csv`. The file itself is unchanged and reads back as the same table. CSV files inside a zip keep their own names. The whole-account export already records the release in its manifest.
+- The 160-feature list no longer calls Arabic "first-class": feature 81 reads "Arabic / RTL support (a saved preference; no right-to-left layout yet)". Features 81 and 120 ("Arabic / RTL readiness") no longer count as Implemented, so the "Implemented" figure in the health view is two lower (135 to 133).
 
 - Saved workbooks with NPV, CAPEX_NPV, CPK or OEE formulas, `-x^2`, `a^b^c`, and AVERAGE, COUNT or MIN over blanks now evaluate differently.
 - Maintenance scores stay blank until limits are entered; Cp/Cpk and Pp/Ppk are named correctly; IRR is omitted when the signs change several times; footprint, FMEA, MRP and currency tables refuse blanks.
@@ -139,16 +141,27 @@ Edge function `supabase/functions/shoir-persistence/` changes, and the new migra
 
 No application code, edge function or migration changed. Nothing was deployed.
 
-## Account service tests and deployment dossier (2026-12-27, not yet committed when written)
+## Account service tests and deployment dossier (2026-12-27, commit 1cb32039, corrected after an independent review)
 
 | Change | Verification |
 |---|---|
-| `supabase/functions/shoir-persistence/handler_test.ts`: 28 Deno tests that run the real `index.ts` against an in-memory stand-in for the database service. They cover eight fixes (SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41, R2-16); SEC-35, SEC-36 and SEC-37 had no test before | 28 passed; 18 of them fail against the October function (`993b755b`); `scripts/plant_edge_function_faults.py` plants 17 faults and every one is caught |
+| `supabase/functions/shoir-persistence/handler_test.ts`: 34 Deno tests that run the real `index.ts` against an in-memory stand-in for the database service. They cover eight fixes (SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41, R2-16); SEC-35, SEC-36 and SEC-37 had no test before | 34 passed; 20 of them fail against the October function (`993b755b`); `scripts/plant_edge_function_faults.py` plants 31 faults and every one is caught |
 | `.github/workflows/edge-function-check.yml`: formats and type-checks the new file and runs it with `--allow-env` limited to three names. No action added, no existing step weakened | the four commands were run locally with the same flags; the workflow has not run on GitHub from this branch |
-| `docs/enterprise/EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md`: the exact change, proving tests, compatibility, secrets, a read-only check of stored plan labels, staging steps, expected results and rollback | `tests/test_edge_function_deployment_dossier.py` (25 tests, five faults planted in copies, each caught) |
+| `docs/enterprise/EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md`: the exact change, proving tests, compatibility, secrets, a read-only check of stored plan labels, staging steps, expected results and rollback | `tests/test_edge_function_deployment_dossier.py` (39 tests; five faults planted in copies at 1cb32039, each caught) |
+| Corrections after an independent review: the SEC-15 check in the dossier could pass without the fix and is replaced; the new tests cover the password-change limit, the limit keys, the saved workspace itself and ended sessions; the dossier says what the throttle SQL accepts, when the secret is not enough, and what an older app sends | the numbers above; the new SEC-15 check was played through against `index.ts` in the scratchpad, not on a live service |
 | `durable_account_store.py`: a comment corrected. Without `SHOIR_APP_SERVER_SECRET` the service also applies a limit of 30 sign-ins per calling address, shared by every customer. Behaviour unchanged | comment only |
 | Eight register rows (SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41, R2-16) name the new tests. SEC-15's residual risk now says that it needs the secret on both sides | `tests/test_register_integrity.py`; the status stays IMPLEMENTED |
 
 The function files `index.ts` and `security.ts` are unchanged. Nothing was deployed, no migration was applied and no
 secret was set. The eight fixes stay inactive in production until the owner deploys them; the dossier says how.
 
+## Closure work: traceability map, release names, review packages (2026-12-27, not yet committed when written)
+
+| Change | Verification |
+|---|---|
+| `docs/enterprise/TRACEABILITY_MAP.csv` and `.md`, built by `scripts/build_traceability_map.py`: one row for each of the 329 requirements and 273 defects, with the code, documents, tests and scripts that the row names and that exist on disk. A test that only imports a module is shown and never counted. The builder reads a Deno `*_test.ts` file as a test and a CI workflow as an executable check | `tests/test_traceability_map.py` (15 tests; three faults planted in the builder, each caught); `--check`: 602 rows, 0 problems |
+| Rows that finished on paper with no named test were fixed or explained: SEC-34 (new `tests/test_customer_files_ignored.py`, asks git itself), MOD-16 (the CI lint step, run with the pinned ruff: all checks passed), ARC-10, V11-17 (the test had been renamed), V11-05 (new `tests/test_requirements_declared.py`), V11-20 (new `tests/test_sidebar_start_state.py`; the browser run was by hand and is not repeatable from the repository), V7-005, V11D-G6 (new `tests/test_project_agents_and_skills.py`). V11E-H12 is now a process rule: overlays 19 to 24 are not agent files and none was launched. Three rows stay listed: REQ-006, REQ-007 and V11-06 | `tests/test_register_integrity.py`; `build_completion_matrix.py --check`: 360 rows, 0 problems |
+| `shoir_safe_export.release_file_name` and 50 CSV download buttons | `tests/test_csv_release_name.py` (7 tests), `tests/test_safe_exports.py` |
+| `docs/enterprise/ARABIC_REVIEW_PACKAGE.md`, `ARABIC_REVIEW_TERMS.csv` (196 terms, reviewer columns empty) and `PILOT_PACKAGE.md`. Both packages say "not sent". No reviewer was chosen, no organisation was contacted, no price is proposed and Arabic is not claimed | `tests/test_arabic_review_package.py` (12), `tests/test_pilot_package.py` (12); `build_arabic_review_terms.py --check`: 196 rows, 0 problems |
+
+Nothing was deployed, no migration was applied, no secret was changed and nothing was pushed or merged.

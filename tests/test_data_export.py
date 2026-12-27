@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 import workspace_persistence as store
+from application_text import application_text
 from shoir_data_export import _READY, build_export, check_export
 from shoir_records import acting_for, connect_records
 from test_sign_in_and_password import edge, open_app, sign_in  # noqa: F401  (edge is a fixture)
@@ -136,8 +137,8 @@ def test_what_is_not_in_the_file_is_named(folder):
 
 
 def test_the_regression_table_is_saved_with_the_workspace():
-    source = (Path(__file__).resolve().parents[1] / "app.py").read_text(encoding="utf-8")
-    assert "reg_dataset" not in source and not store._excluded("regression_dataset")
+    # Every module, not only app.py: the old name must not come back wherever the code is moved to.
+    assert "reg_dataset" not in application_text() and not store._excluded("regression_dataset")
 
 
 def test_a_column_that_can_hold_passwords_is_pointed_out(folder):

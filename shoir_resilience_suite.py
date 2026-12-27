@@ -19,7 +19,7 @@ from shoir_records import connect_records
 import numpy as np
 import pandas as pd
 from scipy.optimize import Bounds, LinearConstraint, milp
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_editor import keeping_editor
 
 
@@ -1143,7 +1143,7 @@ def _render_transport(module: str, tier: str, username: str, *, humanitarian: bo
                 if unknown:
                     st.warning(f"{unknown} of {len(sim)} trials have no service figure and are left out. Check the solver status column in the download.")
                 st.plotly_chart(px.histogram(sim, x="Service %", nbins=20, title="On-time service under random shocks", template="plotly_white"), use_container_width=True)
-                st.download_button("Download stress-test CSV", safe_csv(sim, index=False).encode("utf-8"), file_name="resilience_stress_test.csv", mime="text/csv", key=_state_key(module, "mc_csv"))
+                st.download_button("Download stress-test CSV", safe_csv(sim, index=False).encode("utf-8"), file_name=release_file_name("resilience_stress_test.csv"), mime="text/csv", key=_state_key(module, "mc_csv"))
             else:
                 st.caption("Run the stress test to create a reproducible uncertainty distribution.")
     with method_tab:
@@ -1205,9 +1205,9 @@ def _render_transport_results(st: Any, px: Any, go: Any, module: str, model: Map
     with tab_c:
         st.markdown("**Allocated route ledger**")
         st.dataframe(routes, use_container_width=True, hide_index=True)
-        st.download_button("Download allocation CSV", safe_csv(routes, index=False).encode("utf-8"), file_name="resilience_allocations.csv", mime="text/csv", key=_state_key(module, "allocation_csv"))
-        st.download_button("Download demand / shortage CSV", safe_csv(shortages, index=False).encode("utf-8"), file_name="resilience_demand_status.csv", mime="text/csv", key=_state_key(module, "shortage_csv"))
-        st.download_button("Download supplier summary CSV", safe_csv(utilization, index=False).encode("utf-8"), file_name="resilience_supplier_summary.csv", mime="text/csv", key=_state_key(module, "capacity_csv"))
+        st.download_button("Download allocation CSV", safe_csv(routes, index=False).encode("utf-8"), file_name=release_file_name("resilience_allocations.csv"), mime="text/csv", key=_state_key(module, "allocation_csv"))
+        st.download_button("Download demand / shortage CSV", safe_csv(shortages, index=False).encode("utf-8"), file_name=release_file_name("resilience_demand_status.csv"), mime="text/csv", key=_state_key(module, "shortage_csv"))
+        st.download_button("Download supplier summary CSV", safe_csv(utilization, index=False).encode("utf-8"), file_name=release_file_name("resilience_supplier_summary.csv"), mime="text/csv", key=_state_key(module, "capacity_csv"))
 
 
 def _render_closed_loop(module: str, username: str) -> None:
@@ -1258,7 +1258,7 @@ def _render_closed_loop(module: str, username: str) -> None:
             st.plotly_chart(fig, use_container_width=True)
     with tabs[1]:
         st.dataframe(analysis["results"], use_container_width=True, hide_index=True)
-        st.download_button("Download circularity ledger", safe_csv(analysis["results"], index=False).encode("utf-8"), file_name="industrial_symbiosis_ledger.csv", mime="text/csv", key=_state_key(module, "ledger_csv"))
+        st.download_button("Download circularity ledger", safe_csv(analysis["results"], index=False).encode("utf-8"), file_name=release_file_name("industrial_symbiosis_ledger.csv"), mime="text/csv", key=_state_key(module, "ledger_csv"))
     with tabs[2]:
         st.write("Per process, reusable material is the smaller of waste multiplied by capture efficiency and downstream reuse demand. Captured heat and water are scenario estimates, not measured energy or water balances.")
         st.write("The economic estimate is a simple gross opportunity based on the rates you provide. It is not net savings, because treatment costs, contamination, transport, capital costs, yield loss and quality approvals have not been modeled.")
@@ -1304,7 +1304,7 @@ def _render_urban_mobility(module: str, username: str) -> None:
             st.plotly_chart(px.bar(result, x="Junction", y="Modeled emissions kg/hr", title="Modeled emissions proxy by corridor", template="plotly_white"), use_container_width=True)
     with tabs[2]:
         st.dataframe(result, use_container_width=True, hide_index=True)
-        st.download_button("Download mobility scenario CSV", safe_csv(result, index=False).encode("utf-8"), file_name="urban_mobility_scenario.csv", mime="text/csv", key=_state_key(module, "mobility_csv"))
+        st.download_button("Download mobility scenario CSV", safe_csv(result, index=False).encode("utf-8"), file_name=release_file_name("urban_mobility_scenario.csv"), mime="text/csv", key=_state_key(module, "mobility_csv"))
         st.write(f"The model splits observed synthetic passenger demand using the chosen mode share, estimates road and transit utilization, and applies a simple capacity-sensitive delay factor. Emissions scale with car trips, served or queued, against today's demand at a {REFERENCE_CAR_SHARE_PCT:g}% car share, so the emissions you enter should match that share. Extra idling in queues is not modelled. Calibration against local traffic, signal timing and transit data is required before policy decisions.")
     _render_snapshot_actions(st, module, username, {"junctions": junctions}, {"results": result, "metrics": m})
 
@@ -1382,8 +1382,8 @@ def _render_l_sims(module: str, username: str) -> None:
     with tabs[3]:
         st.write("Demand is matched by the editable, generic industrial spare-part family. A supplier from a different family cannot fill that demand in this model. A supplier is on time when its lead days are no more than the due days; late units never count as fulfilled. Capacity, cost, confidence and local-content values are user inputs and require evidence.")
         st.dataframe(analysis["supplier_summary"], use_container_width=True, hide_index=True)
-        st.download_button("Download local capability allocation CSV", safe_csv(analysis["routes"], index=False).encode("utf-8"), file_name="lsims_local_capability.csv", mime="text/csv", key=_state_key(module, "lsims_routes_csv"))
-        st.download_button("Download capability gap CSV", safe_csv(analysis["shortages"], index=False).encode("utf-8"), file_name="lsims_capability_gaps.csv", mime="text/csv", key=_state_key(module, "lsims_gaps_csv"))
+        st.download_button("Download local capability allocation CSV", safe_csv(analysis["routes"], index=False).encode("utf-8"), file_name=release_file_name("lsims_local_capability.csv"), mime="text/csv", key=_state_key(module, "lsims_routes_csv"))
+        st.download_button("Download capability gap CSV", safe_csv(analysis["shortages"], index=False).encode("utf-8"), file_name=release_file_name("lsims_capability_gaps.csv"), mime="text/csv", key=_state_key(module, "lsims_gaps_csv"))
     _render_snapshot_actions(st, module, username, {"suppliers": suppliers, "demands": demands}, {"routes": analysis["routes"], "shortages": analysis["shortages"], "supplier_summary": analysis["supplier_summary"], "scenario_comparison": local_comparison})
 
 
@@ -1421,7 +1421,7 @@ def _render_snapshot_actions(st: Any, module: str, username: str, inputs: Mappin
                 st.info("No saved snapshots for this module and user yet.")
             else:
                 st.dataframe(history, use_container_width=True, hide_index=True)
-                st.download_button("Download saved-run index", safe_csv(history, index=False).encode("utf-8"), file_name="resilience_saved_runs.csv", mime="text/csv", key=_state_key(module, "history_csv"))
+                st.download_button("Download saved-run index", safe_csv(history, index=False).encode("utf-8"), file_name=release_file_name("resilience_saved_runs.csv"), mime="text/csv", key=_state_key(module, "history_csv"))
                 selected_run = st.selectbox("Snapshot to inspect", history["run_id"].astype(str).tolist(), format_func=lambda value: value[:12], key=_state_key(module, "inspect_run_id"))
                 if st.button("Inspect selected snapshot", key=_state_key(module, "inspect_run_button")):
                     snapshot = load_resilience_run(selected_run, module, username)

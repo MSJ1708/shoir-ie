@@ -44,7 +44,7 @@ from industrial_experience import (
 )
 from industrial_platform import init_platform_db, PLATFORM_CATALOG
 from industrial_platform_excellence import dataframe_fingerprint, connector_validation
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_data_dictionary import (DICTIONARY_VERSION, PACKS, TIME_ZONES, UNMAPPED, dictionary_frame, fields_of, map_columns,
                                    pack_report, to_canonical)
 from shoir_table_editor import keeping_editor
@@ -131,7 +131,7 @@ FEATURES_160: list[dict[str, Any]] = [
     {"id": 78, "name": "Browser automation hooks", "area": "Quality", "state": "Operational"},
     {"id": 79, "name": "Visual regression hooks", "area": "Quality", "state": "Operational"},
     {"id": 80, "name": "Accessibility foundation", "area": "Accessibility", "state": "Operational"},
-    {"id": 81, "name": "Arabic / RTL first-class support", "area": "Localization", "state": "Operational"},
+    {"id": 81, "name": "Arabic / RTL support (a saved preference; no right-to-left layout yet)", "area": "Localization", "state": "Operational"},
     {"id": 82, "name": "Multi-language localization foundation", "area": "Localization", "state": "Operational"},
     {"id": 83, "name": "Enterprise observability", "area": "Observability", "state": "Operational"},
     {"id": 84, "name": "Engineering error explanations", "area": "UX", "state": "Operational"},
@@ -341,8 +341,8 @@ def init_160_platform(db_path: str = "enterprise_full_workspace.db") -> bool:
 # Coverage is the product team's own description: Implemented, Foundation, or Integration-ready.
 _IMPLEMENTED_IDS = {
     1,2,3,4,5,6,7,8,9,10,11,12,15,17,18,20,22,23,24,26,27,29,30,31,34,35,36,37,39,40,41,42,43,45,46,47,48,
-    49,50,52,54,59,61,62,63,64,65,67,68,71,72,73,74,75,77,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,
-    96,97,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,
+    49,50,52,54,59,61,62,63,64,65,67,68,71,72,73,74,75,77,79,80,82,83,84,85,86,87,88,89,90,91,92,93,94,95,
+    96,97,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,121,122,123,
     124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,
     150,151,152,154,155,156,157,158,159,160,
 }
@@ -944,8 +944,8 @@ def _render_column_meaning(df: pd.DataFrame, name: str, fingerprint: str) -> Non
         if missing: st.warning("This pack also needs: "+", ".join(missing)+".")
         st.dataframe(measures,use_container_width=True,hide_index=True)
     a,b=st.columns(2)
-    a.download_button("Download the table with normalised columns",data=safe_csv(canonical),file_name="normalised_data.csv",mime="text/csv",key="os160_canonical_csv")
-    b.download_button("Download the column meanings",data=safe_csv(mapping.assign(Dataset=name)),file_name="column_meanings.csv",mime="text/csv",key="os160_mapping_csv")
+    a.download_button("Download the table with normalised columns",data=safe_csv(canonical),file_name=release_file_name("normalised_data.csv"),mime="text/csv",key="os160_canonical_csv")
+    b.download_button("Download the column meanings",data=safe_csv(mapping.assign(Dataset=name)),file_name=release_file_name("column_meanings.csv"),mime="text/csv",key="os160_mapping_csv")
     with st.expander(f"Data dictionary, version {DICTIONARY_VERSION}"):
         st.dataframe(dictionary_frame(pack),use_container_width=True,hide_index=True)
 
@@ -1097,7 +1097,7 @@ def render_160_command_center(username: str,tier: str) -> None:
                 if st.button("💾 Register dataset",key="os160_register_data"):
                     did=save_dataset(df,source_label,source_label,username); st.success(f"Dataset registered as {did}.")
             with z:
-                st.download_button("📥 Download CSV",data=safe_csv(df, index=False).encode("utf-8"),file_name="shoir_ie_dataset.csv",mime="text/csv",key="os160_dataset_dl")
+                st.download_button("📥 Download CSV",data=safe_csv(df, index=False).encode("utf-8"),file_name=release_file_name("shoir_ie_dataset.csv"),mime="text/csv",key="os160_dataset_dl")
             if "os160_cleaned_df" in st.session_state:
                 st.markdown("**Cleaned preview**"); st.dataframe(st.session_state["os160_cleaned_df"],use_container_width=True,hide_index=True)
                 if st.session_state.get("os160_clean_audit"): st.dataframe(pd.DataFrame(st.session_state["os160_clean_audit"]),use_container_width=True,hide_index=True)

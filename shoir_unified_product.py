@@ -34,7 +34,7 @@ from industrial_experience import (
     register_lineage,
     transition_decision,
 )
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_editor import keeping_editor
 
 
@@ -640,8 +640,8 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         st.download_button("📦 Download Complete Evidence Pack", evidence_bundle(study, data, scenarios, implementation, ready, username), file_name="shoir_ie_unified_evidence.zip", mime="application/zip", type="primary", use_container_width=True)
         e1,e2,e3 = st.columns(3)
         e1.download_button("📄 Download Study Manifest", json.dumps(study, indent=2).encode(), file_name="study_manifest.json", mime="application/json", use_container_width=True)
-        e2.download_button("📊 Download Scenario CSV", safe_csv(scenarios, index=False).encode(), file_name="scenario_comparison.csv", mime="text/csv", use_container_width=True)
-        e3.download_button("🛠 Download Implementation CSV", safe_csv(implementation, index=False).encode(), file_name="implementation_tracker.csv", mime="text/csv", use_container_width=True)
+        e2.download_button("📊 Download Scenario CSV", safe_csv(scenarios, index=False).encode(), file_name=release_file_name("scenario_comparison.csv"), mime="text/csv", use_container_width=True)
+        e3.download_button("🛠 Download Implementation CSV", safe_csv(implementation, index=False).encode(), file_name=release_file_name("implementation_tracker.csv"), mime="text/csv", use_container_width=True)
 
 
 def render_global_product_dock(module: str, tier: str, username: str) -> None:

@@ -25,7 +25,7 @@ import shoir_notices
 from shoir_forecasting import names_each_row, series_key, shown_name
 from shoir_table_view import show_first
 from shoir_records import connect_records
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_editor import keeping_editor
 
 
@@ -303,7 +303,7 @@ def render_digital_twin_extension(username: str = "unknown") -> None:
             st.dataframe(result, use_container_width=True, hide_index=True)
             fig = px.line(result, x="Tick", y=["WIP", "Utilization %"], title="Digital Twin Scenario Replay")
             st.plotly_chart(fig, use_container_width=True)
-            st.download_button("📥 Download replay evidence", safe_csv(result, index=False).encode(), "shoir_ie_twin_replay.csv", "text/csv", use_container_width=True)
+            st.download_button("📥 Download replay evidence", safe_csv(result, index=False).encode(), release_file_name("shoir_ie_twin_replay.csv"), "text/csv", use_container_width=True)
 
 
 # ---------------------------------------------------------------------------

@@ -6,11 +6,15 @@ Excel file and every CSV file that a person opens is written through this module
 """
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 
 import pandas as pd
 
+import shoir_lineage
+
+_NOT_FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠")
 _PLAIN_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
@@ -32,6 +36,20 @@ def excel_writer(target: Any, **options: Any) -> pd.ExcelWriter:
 def chart_text(text: Any) -> str:
     """A chart or axis title. xlsxwriter reads a title such as "Sheet1!A1" as a cell reference."""
     return str(text).replace("!", "! ")
+
+
+def release_file_name(name: str) -> str:
+    """``name.csv`` becomes ``name_release-<release>.csv``, so a file says which release of the app wrote it.
+
+    The release goes in the name and not in the file: a line or a column added to the data would stop
+    the file from being read back as the table that was exported. The release is the one that
+    ``shoir_lineage.release()`` reports; when it is not known the name says ``Not-recorded``.
+    A name that already carries the release is returned as it is.
+    """
+    release = _NOT_FILE_NAME.sub("-", shoir_lineage.release()).strip("-.")[:40].strip("-.") or "Not-recorded"
+    stem, extension = os.path.splitext(name)
+    tag = f"_release-{release}"
+    return name if stem.endswith(tag) else f"{stem}{tag}{extension}"
 
 
 def safe_csv(frame: pd.DataFrame, **options: Any) -> str:

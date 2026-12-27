@@ -3,6 +3,7 @@ import tempfile
 from pathlib import Path
 
 import pandas as pd
+from application_text import application_text
 
 from shoir_160 import (
     FEATURES_160,
@@ -36,6 +37,23 @@ def test_exactly_160_features_and_statuses():
     assert stats["total"] == 160
     assert stats["operational"] + stats["integration_ready"] == 160
     assert stats["integration_ready"] > 0
+
+
+def test_arabic_and_right_to_left_are_a_basic_form_until_a_layout_exists():
+    """Only a locale and direction preference is saved; no page is laid out right to left.
+
+    The product team must not describe Arabic or right-to-left support as working (V11A-11.4; the follow-up prompt says
+    it is not claimed unless tested). If a right-to-left layout is ever built, the last check fails: grade the claim
+    again together with the Arabic review (docs/enterprise/ARABIC_REVIEW_PACKAGE.md).
+    """
+    from shoir_160 import capability_coverage
+
+    for number in (81, 120):
+        feature = next(f for f in FEATURES_160 if f["id"] == number)
+        assert "Arabic" in feature["name"] and "first-class" not in feature["name"]
+        assert capability_coverage(number)[0] == "Foundation", feature["name"]
+    code = application_text().lower()
+    assert 'dir="rtl"' not in code and "direction: rtl" not in code and "direction:rtl" not in code
 
 
 def test_schema_migration_is_idempotent_and_non_destructive():

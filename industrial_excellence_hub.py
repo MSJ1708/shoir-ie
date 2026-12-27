@@ -41,7 +41,7 @@ from industrial_experience import (
     compute_evidence_roi,
     verification_snapshot,
 )
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 
 
 def _db():
@@ -288,7 +288,7 @@ def _benchmark_lab(username: str) -> None:
         st.download_button(
             "📥 Download benchmark evidence (CSV)",
             safe_csv(results, index=False).encode("utf-8"),
-            "shoir_ie_standard_benchmark_evidence.csv",
+            release_file_name("shoir_ie_standard_benchmark_evidence.csv"),
             "text/csv",
             use_container_width=True,
             key="px_download_benchmark_results",

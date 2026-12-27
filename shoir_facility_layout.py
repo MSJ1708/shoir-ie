@@ -20,7 +20,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import shoir_notices
-from shoir_safe_export import excel_writer, safe_csv
+from shoir_safe_export import excel_writer, release_file_name, safe_csv
 from shoir_numbers import plain_number
 
 
@@ -1192,7 +1192,7 @@ def render_facility_layout(tier: str, username: str) -> None:
         st.markdown("#### Export current facility model")
         export=_export_workbook(depts,flows,slp)
         st.download_button("📥 Download Facility Model Workbook",data=export,file_name="shoir_ie_facility_layout.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="fl_export_workbook")
-        st.download_button("📄 Download From-To CSV",data=safe_csv(flows, index=False).encode("utf-8"),file_name="facility_from_to.csv",mime="text/csv",use_container_width=True,key="fl_export_fromto")
+        st.download_button("📄 Download From-To CSV",data=safe_csv(flows, index=False).encode("utf-8"),file_name=release_file_name("facility_from_to.csv"),mime="text/csv",use_container_width=True,key="fl_export_fromto")
         st.caption("The workbook contains Departments, From_To_Flows, SLP_Relationships and SLP_Matrix sheets.")
 
     # Keep the legacy state contract synchronized for older modules that read it.

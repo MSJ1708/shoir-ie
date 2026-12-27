@@ -11,7 +11,7 @@ from typing import Any, Callable, MutableMapping
 
 import streamlit as st
 
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 from shoir_visual_system import render_workspace_status
 from workspace_persistence import (
     LOADED_FOR,
@@ -168,7 +168,7 @@ def render_earlier_versions() -> None:
     except ValueError as exc:
         st.error(str(exc))
         return
-    st.download_button("Download as CSV", safe_csv(everything), f"{table}_earlier_version.csv", "text/csv",
+    st.download_button("Download as CSV", safe_csv(everything), release_file_name(f"{table}_earlier_version.csv"), "text/csv",
                        key="download_earlier_version")
 
 

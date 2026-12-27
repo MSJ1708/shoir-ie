@@ -22,7 +22,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 import shoir_notices
-from shoir_safe_export import excel_writer, safe_csv
+from shoir_safe_export import excel_writer, release_file_name, safe_csv
 
 
 DB_PATH = "enterprise_full_workspace.db"
@@ -637,7 +637,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             activity.to_excel(writer,index=False,sheet_name="Collaboration")
             pd.DataFrame(audit_rows).to_excel(writer,index=False,sheet_name="Audit")
         st.download_button("📥 Download Enterprise Workspace Pack",data=out.getvalue(),file_name="shoir_ie_enterprise_workspace.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="ei_export_pack")
-        st.download_button("📄 Download collaboration CSV",data=safe_csv(activity, index=False).encode("utf-8"),file_name="enterprise_collaboration.csv",mime="text/csv",use_container_width=True,key="ei_export_collab")
+        st.download_button("📄 Download collaboration CSV",data=safe_csv(activity, index=False).encode("utf-8"),file_name=release_file_name("enterprise_collaboration.csv"),mime="text/csv",use_container_width=True,key="ei_export_collab")
 
     with tabs[5]:
         from shoir_record_exchange_view import render_record_exchange

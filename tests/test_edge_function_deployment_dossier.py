@@ -126,3 +126,18 @@ def test_the_workflow_gives_the_deno_tests_no_more_than_the_three_names() -> Non
         if command.startswith("deno test"):
             flags = {part for part in command.split() if part.startswith("-")}
             assert flags <= allowed, f"{name}: unexpected permission flags {sorted(flags - allowed)}"
+
+
+def test_the_setup_guide_states_the_sign_in_limits_the_function_sets() -> None:
+    """The guide once said that, without the secret, only the account is limited. The function limits the address too."""
+    guide = read(ROOT / "docs" / "release" / "REMAINING_TOOLS_CONFIG_SETUP.md")
+    section = guide[guide.index("## Account service: naming the app server") :]
+    section = section[: section.index("\n## ", 5)]
+    security = read(ROOT / "supabase" / "functions" / "shoir-persistence" / "security.ts")
+    # The numbers in the guide are the ones the function counts with.
+    assert "add(`user:${usernameLc}`, 8, true);" in security
+    assert "add(`ip:${serverAddress}`, visitor ? 600 : 30)" in security
+    assert "add(`user-total:${usernameLc}`, 60);" in security and "add(`visitor:${visitor}`, 60);" in security
+    for stated in ("(8 in ten minutes)", "(30 in ten minutes)", "per visitor (8)", "each visitor (60)", "rises to 600"):
+        assert stated in section, stated
+    assert "limits sign-ins for each account only" not in section

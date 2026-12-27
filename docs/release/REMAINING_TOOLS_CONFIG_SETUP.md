@@ -77,15 +77,15 @@ To disable the connector, set `SHOIR_CONNECTOR_PLANT_ENABLED=false` or remove th
 
 `SHOIR_APP_SERVER_SECRET` is optional. It lets the account service tell one visitor from another when it limits failed sign-ins.
 
-- Without it, the service limits sign-ins for each account only. Someone who tries many different accounts from one place is not slowed down.
-- With it, the service also limits sign-ins for each visitor. The app sends a keyed hash of the visitor's address, not the address.
+- Without it, the service limits sign-ins for each account (8 in ten minutes) and for the calling address (30 in ten minutes). Every customer reaches the service through the app server's one address, so those 30 are shared by all customers and cannot tell them apart.
+- With it, the service also names the visitor: it limits each account per visitor (8) and each visitor (60), so someone guessing passwords is stopped without locking the account's owner out, and the shared address limit rises to 600. The app sends a keyed hash of the visitor's address, not the address.
 
 Use one long random value, and set it in both places:
 
 1. In the app: the environment variable `SHOIR_APP_SERVER_SECRET`, or `app_server_secret` under `[shoir]` in the Streamlit secrets.
 2. On the `shoir-persistence` edge function: a secret with the name `SHOIR_APP_SERVER_SECRET`.
 
-If the two values differ, the service ignores the visitor and limits by account only. The version of the edge function in this repository reads this setting; the deployed version does so only after the owner approves and deploys the update.
+If the two values differ, or the app finds no public address for the visitor, the service ignores the visitor and keeps the smaller limits above. Nothing says so on screen; the SEC-15 check in section 8 of `docs/enterprise/EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md` shows which case applies. The version of the edge function in this repository reads this setting; the deployed version does so only after the owner approves and deploys the update.
 
 ## T098 — Enterprise Identity and Audit Center configuration
 

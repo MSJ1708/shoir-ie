@@ -179,11 +179,15 @@ function accountsRule(...stored: Record<string, unknown>[]): Rule {
 }
 
 /** Any session token belongs to this customer. */
-function sessionRule(usernameLc = "alice", scope = "workspace"): Rule {
+function sessionRule(
+  usernameLc = "alice",
+  scope = "workspace",
+  expiresAt = inThirtyDays(),
+): Rule {
   return (seen) => {
     if (seen.method !== "GET" || seen.table !== "shoir_sessions") return;
     return {
-      rows: [{ username_lc: usernameLc, expires_at: inThirtyDays(), scope }],
+      rows: [{ username_lc: usernameLc, expires_at: expiresAt, scope }],
     };
   };
 }
@@ -224,6 +228,32 @@ function attemptLimitsSeen(): unknown[] {
     .map((s) => s.body?.p_max_attempts);
 }
 
+/** The hashed limit keys of one mode, in the order they were sent. */
+function throttleKeys(mode: "attempt" | "clear"): string[] {
+  const keys = sent("POST", THROTTLE).filter((s) => s.body?.p_mode === mode)
+    .map((s) => String(s.body?.p_key_hash));
+  for (const key of keys) {
+    assert(/^[0-9a-f]{64}$/.test(key), "A limit key is not a SHA-256 value.");
+  }
+  return keys;
+}
+
+/** The limit keys that one refused sign-in counts against. */
+async function keysCountedFor(
+  username: string,
+  headers: Record<string, string>,
+): Promise<string[]> {
+  seenRequests = [];
+  await call(signIn("not-the-password", username), headers);
+  return throttleKeys("attempt");
+}
+
+/** For each limit in turn, whether two sign-ins count against the same key. */
+function sharedKeys(first: string[], second: string[]): boolean[] {
+  same(first.length, second.length, "number of limits");
+  return first.map((key, position) => key === second[position]);
+}
+
 async function countKeyDerivations(run: () => Promise<void>): Promise<number> {
   const subtle = crypto.subtle as unknown as Record<string, unknown>;
   const original = (crypto.subtle.deriveBits as (...a: unknown[]) => unknown)
@@ -247,6 +277,14 @@ const signIn = (password = PASSWORD, username = "alice") => ({
   password,
 });
 const fromOneAddress = { "cf-connecting-ip": "203.0.113.9" };
+/** Headers of the application server, which names the visitor it is serving. */
+const namedBy = (visitor: string) => ({
+  ...fromOneAddress,
+  "x-shoir-visitor": visitor,
+  "x-shoir-app-secret": APP_SECRET,
+});
+const FIRST_VISITOR = "ab".repeat(32);
+const SECOND_VISITOR = "ba".repeat(32);
 
 // SEC-36: no cross-origin permission.
 
@@ -455,6 +493,59 @@ scenario(
   },
 );
 
+scenario(
+  "SEC-15: two accounts at one address have their own limits",
+  [accountsRule(account(), account({ username_lc: "bob", username: "Bob" }))],
+  async () => {
+    const alice = await keysCountedFor("alice", fromOneAddress);
+    const bob = await keysCountedFor("bob", fromOneAddress);
+    // The limits are: the account, the address.
+    same(sharedKeys(alice, bob), [false, true], "keys shared by two accounts");
+  },
+);
+
+scenario(
+  "SEC-15: named visitors and accounts are counted apart",
+  [accountsRule(account(), account({ username_lc: "bob", username: "Bob" }))],
+  async () => {
+    const alice = await keysCountedFor("alice", namedBy(FIRST_VISITOR));
+    const bob = await keysCountedFor("bob", namedBy(FIRST_VISITOR));
+    const elsewhere = await keysCountedFor("alice", namedBy(SECOND_VISITOR));
+    // The limits are: the account for this visitor, the account in total, the
+    // visitor, the address.
+    same(
+      sharedKeys(alice, bob),
+      [false, false, true, true],
+      "keys shared by two accounts of one visitor",
+    );
+    same(
+      sharedKeys(alice, elsewhere),
+      [false, true, false, true],
+      "keys shared by two visitors of one account",
+    );
+  },
+);
+
+scenario(
+  "SEC-15: a successful sign-in clears the count of that account and no shared one",
+  [accountsRule(account())],
+  async () => {
+    for (const headers of [fromOneAddress, namedBy(FIRST_VISITOR)]) {
+      seenRequests = [];
+      const refused = await call(signIn("not-the-password"), headers);
+      same(refused.status, 401, "refused sign-in status");
+      same(throttleKeys("clear"), [], "keys cleared by a refused sign-in");
+
+      seenRequests = [];
+      const accepted = await call(signIn(), headers);
+      same(accepted.status, 200, "accepted sign-in status");
+      // The first limit is the account's own; the others are shared or totals.
+      const [ownKey] = throttleKeys("attempt");
+      same(throttleKeys("clear"), [ownKey], "keys cleared by a sign-in");
+    }
+  },
+);
+
 // SEC-20: a save names the revision it read.
 
 const saveBody = (extra: Record<string, unknown> = {}) => ({
@@ -466,6 +557,16 @@ const saveBody = (extra: Record<string, unknown> = {}) => ({
 });
 const BASE = "2026-12-01T00:00:00.000Z";
 const NEWER = "2026-12-02T00:00:00.000Z";
+const SAVED_TEXT = '{"notes":"synthetic"}';
+
+/** The new revision must be the time of this save, not the one it replaces. */
+function assertSavedNow(value: unknown) {
+  const age = Date.now() - Date.parse(String(value));
+  assert(
+    age >= 0 && age < 60_000,
+    `The saved revision is not the current time: ${value}.`,
+  );
+}
 
 scenario(
   "SEC-20: a save of the revision the client read replaces it",
@@ -485,6 +586,8 @@ scenario(
     same(updates.length, 1, "updates");
     same(updates[0].query.get("username_lc"), "eq.alice", "customer filter");
     same(updates[0].query.get("updated_at"), `eq.${BASE}`, "revision filter");
+    same(updates[0].body?.state_json, SAVED_TEXT, "saved workspace");
+    assertSavedNow(updates[0].body?.updated_at);
     same(sent("POST", "shoir_workspace_states").length, 0, "upserts");
   },
 );
@@ -518,6 +621,9 @@ scenario(
     const upserts = sent("POST", "shoir_workspace_states");
     same(upserts.length, 1, "upserts");
     same(upserts[0].query.get("on_conflict"), "username_lc", "conflict column");
+    same(upserts[0].body?.username_lc, "alice", "saved customer");
+    same(upserts[0].body?.state_json, SAVED_TEXT, "saved workspace");
+    assertSavedNow(upserts[0].body?.updated_at);
     same(sent("PATCH", "shoir_workspace_states").length, 0, "updates");
   },
 );
@@ -546,6 +652,51 @@ scenario(
     same(result.json, { error: "Unauthorized session." }, "answer");
     same(sent("PATCH", "shoir_workspace_states").length, 0, "updates");
     same(sent("POST", "shoir_workspace_states").length, 0, "upserts");
+  },
+);
+
+scenario(
+  "SEC-20: a session past its end time can neither load nor save",
+  [
+    sessionRule("alice", "workspace", "2026-01-01T00:00:00.000Z"),
+    accountsRule(account()),
+  ],
+  async () => {
+    const attempts = [
+      { action: "workspace_load", token: TOKEN, username: "alice" },
+      saveBody(),
+      saveBody({ base_updated_at: BASE }),
+    ];
+    for (const body of attempts) {
+      const result = await call(body);
+      same(result.status, 401, "status");
+      same(result.json, { error: "Unauthorized session." }, "answer");
+    }
+    same(
+      seenRequests.filter((s) => s.table === "shoir_workspace_states").length,
+      0,
+      "workspace requests",
+    );
+  },
+);
+
+scenario(
+  "SEC-20: a session is looked up by the SHA-256 of its token",
+  [sessionRule(), accountsRule(account())],
+  async () => {
+    const result = await call({
+      action: "workspace_load",
+      token: TOKEN,
+      username: "alice",
+    });
+    same(result.status, 200, "status");
+    const lookups = sent("GET", "shoir_sessions");
+    same(lookups.length, 1, "session lookups");
+    same(
+      lookups[0].query.get("token_hash"),
+      `eq.${await sha256Hex(TOKEN)}`,
+      "token filter",
+    );
   },
 );
 
@@ -616,6 +767,29 @@ scenario(
       { error: "Password must be between 8 and 128 characters." },
       "answer",
     );
+    same(sent("PATCH", "shoir_accounts").length, 0, "account updates");
+    same(sent("DELETE", "shoir_sessions").length, 0, "session removals");
+  },
+);
+
+scenario(
+  "SEC-41: a password change is limited and changes nothing when the limit is reached",
+  [
+    (seen) =>
+      seen.table === THROTTLE ? { rows: [{ blocked: true }] } : undefined,
+    sessionRule(),
+    accountsRule(account()),
+  ],
+  async () => {
+    // The current password is right, so only the limit can refuse this.
+    const result = await call(changeBody());
+    same(result.status, 429, "status");
+    same(
+      result.json,
+      { error: "Too many attempts. Please wait and try again." },
+      "answer",
+    );
+    same(attemptLimitsSeen(), [8], "limits");
     same(sent("PATCH", "shoir_accounts").length, 0, "account updates");
     same(sent("DELETE", "shoir_sessions").length, 0, "session removals");
   },

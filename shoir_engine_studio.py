@@ -25,7 +25,7 @@ import pulp
 from shoir_forecasting import BAND_NOTE, design_matrix, has_full_year, measured_coverage, next_dates, prediction_band, require_one_series, series_rows_message, set_aside_by_user, usable_rows_of_series
 from shoir_table_view import show_first
 from shoir_optimization import pareto_mask, solve_quadratic_program
-from shoir_safe_export import safe_csv
+from shoir_safe_export import release_file_name, safe_csv
 
 
 # ---------------------------------------------------------------------------
@@ -767,7 +767,7 @@ def _df_download(df: pd.DataFrame, filename: str) -> None:
     st.download_button(
         "📥 Download CSV evidence",
         data=safe_csv(df, index=False).encode("utf-8"),
-        file_name=filename,
+        file_name=release_file_name(filename),
         mime="text/csv",
         use_container_width=True,
     )

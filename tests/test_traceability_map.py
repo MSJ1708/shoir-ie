@@ -1,0 +1,178 @@
+"""The traceability map: every requirement and every defect, with links that can be checked on disk.
+
+``scripts/build_traceability_map.py`` reads the two registers. These tests build a small synthetic repository, give it
+rows whose right answer is known, and require the builder to find that answer: a finished row with a named test, a
+finished row with none, a row that names a test that does not exist, a Deno test, a CI workflow, a process rule.
+The last tests run the builder on the real registers and require the stored map to agree with them.
+"""
+from __future__ import annotations
+
+import csv
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("build_traceability_map", ROOT / "scripts" / "build_traceability_map.py")
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+
+DEFECT_COLUMNS = ["id", "status", "component", "evidence", "solution", "test_method"]
+REQUIREMENT_COLUMNS = ["requirement_id", "status", "requirement_summary", "implementation_location", "destination_section",
+                       "tests", "expected_evidence"]
+
+
+def _defect(ident, status, test_method, component="alpha.py", solution="fixed in alpha.py"):
+    return {"id": ident, "status": status, "component": component, "evidence": "it broke", "solution": solution,
+            "test_method": test_method}
+
+
+def _requirement(ident, status, tests="", location="alpha.py", evidence=""):
+    return {"requirement_id": ident, "status": status, "requirement_summary": "a rule", "implementation_location": location,
+            "destination_section": "", "tests": tests, "expected_evidence": evidence}
+
+
+def _write_csv(path: Path, columns, rows):
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    """A repository with one module, one test of it, one Deno test, one CI workflow, one script and one document."""
+    for folder in ("tests", "scripts", "docs", "supabase/functions/shoir-persistence", ".github/workflows"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "alpha.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "beta.py").write_text("def beta():\n    return 2\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_alpha.py").write_text("import alpha\n\n\ndef test_alpha_returns_one():\n    assert alpha.alpha() == 1\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_beta_import_only.py").write_text("import beta\n\n\ndef test_beta_imports():\n    assert beta.beta() == 2\n", encoding="utf-8")
+    (tmp_path / "supabase/functions/shoir-persistence/handler.ts").write_text("export const x = 1;\n", encoding="utf-8")
+    (tmp_path / "supabase/functions/shoir-persistence/handler_test.ts").write_text("Deno.test('x', () => {});\n", encoding="utf-8")
+    (tmp_path / ".github/workflows/lint.yml").write_text("name: lint\n", encoding="utf-8")
+    (tmp_path / "scripts" / "check_it.py").write_text("print('ok')\n", encoding="utf-8")
+    (tmp_path / "docs" / "RULES.md").write_text("# rules\n", encoding="utf-8")
+    return tmp_path
+
+
+def _rows(repo, defects=(), requirements=()):
+    _write_csv(repo / "gaps.csv", DEFECT_COLUMNS, list(defects))
+    _write_csv(repo / "reqs.csv", REQUIREMENT_COLUMNS, list(requirements))
+    rows = builder.build(repo, repo / "gaps.csv", repo / "reqs.csv")
+    return {(r["register"], r["id"]): r for r in rows}
+
+
+def test_a_finished_defect_that_names_an_existing_test_file_is_backed(repo):
+    row = _rows(repo, [_defect("D-1", "TEST_PASSED", "tests/test_alpha.py")])[("defect", "D-1")]
+    assert (row["trace_level"], row["claim_check"], row["named_tests"]) == ("NAMED_TEST", "OK", "tests/test_alpha.py")
+    assert row["code_paths"] == "alpha.py"
+
+
+def test_a_test_function_name_leads_to_the_file_that_defines_it(repo):
+    row = _rows(repo, [_defect("D-2", "TEST_PASSED", "test_alpha_returns_one")])[("defect", "D-2")]
+    assert (row["trace_level"], row["named_tests"]) == ("NAMED_TEST", "tests/test_alpha.py")
+
+
+def test_a_finished_defect_with_no_automated_test_is_flagged(repo):
+    row = _rows(repo, [_defect("D-3", "TEST_PASSED", "no automated test")])[("defect", "D-3")]
+    assert (row["claim_check"], row["named_tests"]) == ("NO_NAMED_TEST", "")
+
+
+def test_a_test_that_only_imports_the_module_is_shown_but_never_counted(repo):
+    row = _rows(repo, [_defect("D-4", "TEST_PASSED", "no automated test", component="beta.py", solution="fixed in beta.py")])[("defect", "D-4")]
+    assert row["trace_level"] == "DERIVED_ONLY"
+    assert row["derived_tests"] == "tests/test_beta_import_only.py"
+    assert row["claim_check"] == "NO_NAMED_TEST"  # An import is not proof.
+
+
+def test_a_finished_defect_that_names_a_test_that_does_not_exist_is_flagged(repo):
+    row = _rows(repo, [_defect("D-5", "TEST_PASSED", "tests/test_alpha.py::test_renamed_away")])[("defect", "D-5")]
+    assert (row["claim_check"], row["unresolved"]) == ("UNRESOLVED_REFERENCE", "test_renamed_away")
+
+
+def test_a_deno_test_file_is_a_test_and_not_the_code_it_checks(repo):
+    row = _rows(repo, [_defect("D-6", "IMPLEMENTED", "supabase/functions/shoir-persistence/handler_test.ts (Deno)",
+                               component="handler.ts", solution="in handler.ts")])[("defect", "D-6")]
+    assert (row["trace_level"], row["claim_check"]) == ("NAMED_TEST", "OK")
+    assert row["named_tests"] == "supabase/functions/shoir-persistence/handler_test.ts"
+    assert row["code_paths"] == "supabase/functions/shoir-persistence/handler.ts"
+
+
+def test_a_ci_workflow_or_a_script_named_as_the_check_is_a_script_not_a_test(repo):
+    rows = _rows(repo, [_defect("D-7", "TEST_PASSED", "lint.yml runs ruff check ."), _defect("D-8", "TEST_PASSED", "scripts/check_it.py")])
+    for ident in ("D-7", "D-8"):
+        assert (rows[("defect", ident)]["trace_level"], rows[("defect", ident)]["claim_check"], rows[("defect", ident)]["named_tests"]) \
+            == ("NAMED_SCRIPT_ONLY", "OK", "")
+    assert rows[("defect", "D-7")]["named_scripts"] == ".github/workflows/lint.yml"
+
+
+def test_a_row_that_is_not_finished_is_not_judged(repo):
+    row = _rows(repo, [_defect("D-9", "OPEN", "no automated test")])[("defect", "D-9")]
+    assert row["claim_check"] == "NOT_CLAIMED"
+
+
+def test_a_document_is_enough_for_a_finished_row_that_names_no_code(repo):
+    row = _rows(repo, requirements=[_requirement("R-1", "IMPLEMENTED", tests="not applicable", location="RULES.md")])[("requirement", "R-1")]
+    assert (row["trace_level"], row["claim_check"]) == ("NO_TEST_LINK", "DOCUMENT_ONLY")
+
+
+def test_a_process_rule_is_its_own_level(repo):
+    row = _rows(repo, requirements=[_requirement("R-2", "PROCESS_RULE", tests="see expected_evidence", location="RULES.md")])[("requirement", "R-2")]
+    assert (row["trace_level"], row["claim_check"]) == ("PROCESS_RULE", "NOT_CLAIMED")
+
+
+def test_a_row_that_names_no_file_has_no_implementation_pointer(repo):
+    row = _rows(repo, requirements=[_requirement("R-3", "IMPLEMENTED", tests="none", location="done in the first session")])[("requirement", "R-3")]
+    assert row["trace_level"] == "NO_IMPLEMENTATION_POINTER"
+    assert row["claim_check"] == "NO_NAMED_TEST"
+
+
+def test_problems_finds_a_missing_row_a_stale_column_and_the_two_required_defects(repo):
+    defects = [_defect("V11-15", "TEST_PASSED", "tests/test_alpha.py"), _defect("V11-16", "TEST_PASSED", "tests/test_alpha.py")]
+    _write_csv(repo / "gaps.csv", DEFECT_COLUMNS, defects)
+    _write_csv(repo / "reqs.csv", REQUIREMENT_COLUMNS, [_requirement("R-4", "IMPLEMENTED", tests="tests/test_alpha.py")])
+    rows = builder.build(repo, repo / "gaps.csv", repo / "reqs.csv")
+    gaps, reqs = builder.read(repo / "gaps.csv"), builder.read(repo / "reqs.csv")
+    assert builder.problems(rows, [dict(r) for r in rows], gaps, reqs) == []
+
+    assert builder.problems(rows, [dict(r) for r in rows][:-1], gaps, reqs) == [
+        "TRACEABILITY_MAP.csv does not list the same rows, in the same order; run --write"]
+
+    stale = [dict(r) for r in rows]
+    stale[0]["named_tests"] = "tests/test_somewhere_else.py"
+    assert builder.problems(rows, stale, gaps, reqs) == ["R-4: column named_tests is out of date; run --write"]
+
+    one_gone = [d for d in gaps if d["id"] != "V11-16"]
+    assert "defect V11-16 is not in the map" in builder.problems([r for r in rows if r["id"] != "V11-16"], [], one_gone, reqs)
+
+
+# --- the real registers ------------------------------------------------------------------------------
+
+
+def test_the_stored_map_agrees_with_the_registers_and_the_files():
+    rows = builder.build()
+    stored = builder.read(builder.MAP_CSV)
+    found = builder.problems(rows, stored, builder.read(builder.GAP_CSV), builder.read(builder.REQ_CSV))
+    assert found == []
+    assert builder.MAP_MD.read_text(encoding="utf-8") == builder.render_summary(rows)
+
+
+def test_every_requirement_and_every_defect_has_exactly_one_row():
+    reqs, gaps = builder.read(builder.REQ_CSV), builder.read(builder.GAP_CSV)
+    stored = builder.read(builder.MAP_CSV)
+    assert (len(reqs), len(gaps)) == (329, 273)
+    assert sorted(r["id"] for r in stored if r["register"] == "requirement") == sorted(r["requirement_id"] for r in reqs)
+    assert sorted(r["id"] for r in stored if r["register"] == "defect") == sorted(g["id"] for g in gaps)
+    assert len({(r["register"], r["id"]) for r in stored}) == len(stored) == 602
+
+
+def test_every_link_in_the_stored_map_is_a_file_that_exists():
+    missing = []
+    for row in builder.read(builder.MAP_CSV):
+        for column in ("code_paths", "doc_paths", "named_tests", "named_scripts"):
+            for path in filter(None, (p.strip() for p in row[column].split(";"))):
+                if not (ROOT / path).is_file():
+                    missing.append((row["id"], column, path))
+    assert missing == []
