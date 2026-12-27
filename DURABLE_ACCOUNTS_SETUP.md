@@ -9,14 +9,10 @@ The master admin sho is exempt from the paid subscription expiry rule.
 
 Accounts that were already lost from a previous non-persistent deployment cannot be reconstructed by code alone unless a backup exists.
 
-## Important production safeguard
+## What happens when the account service is not connected
 
-The application no longer silently accepts production account creation when the managed database is missing. Without PostgreSQL/Supabase, production account creation and approval are blocked so users cannot create accounts that later disappear after a platform restart.
+Registration is not blocked. The request is stored only in this server's own file, which is lost when the server restarts or is deployed again. The registration screen says so ("kept only on this server"). Sign-in, approval and saved workspaces then also depend on that local file.
 
-For local-only development, you may explicitly enable the SQLite fallback with:
+The configuration key `allow_ephemeral_local_storage` and the environment variable `SHOIR_ALLOW_EPHEMERAL_LOCAL_STORAGE` are read by `ephemeral_local_storage_allowed()` in `durable_account_store.py`, but nothing in the app calls that function, so setting them changes nothing today. Blocking registration without the account service would change how sign-up works; it is recorded as an owner decision in `docs/enterprise/ENTERPRISE_GAP_REGISTER.csv` (V11-92).
 
-```toml
-allow_ephemeral_local_storage = true
-```
-
-Do not enable that setting for the production deployment.
+For the production deployment, connect the account service (the Edge Function above) before accepting any request.
