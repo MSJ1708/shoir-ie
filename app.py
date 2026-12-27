@@ -1955,6 +1955,8 @@ if not st.session_state.get("current_user"):
                             if referral_code and _registration_result.get("referral_attributed") is not True:
                                 shoir_notices.warning(str(_registration_result.get("referral_warning") or "The account service did not confirm referral attribution. No reward or discount is implied."))
                         shoir_notices.success("Request received. Account activation still requires manual payment review.")
+                        if not _durable_accounts_ready:
+                            shoir_notices.warning("The account service is not connected, so this request is kept only on this server and can be lost when the server restarts. Tell the administrator before you rely on it.")
                         st.session_state.show_qr = False
                         st.session_state.pop("_registration_accepted_terms_version", None)
                         st.session_state.pop("_registration_accepted_policy_versions", None)

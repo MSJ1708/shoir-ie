@@ -44,6 +44,43 @@ def test_the_app_confirms_a_registration_and_a_sign_in(monkeypatch, tmp_path):
     assert "Welcome back" not in said(at, "success")
 
 
+def test_what_was_said_to_one_account_is_not_shown_after_signing_out(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store, "_edge_call", FakeEdge())
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    at.text_input(key="signin_username_input").input(OWNER)
+    at.text_input(key="signin_password_input").input("synthetic-1")
+    at.button(key="btn_sign_action").click().run()
+    assert not at.exception and at.session_state["current_user"] == OWNER
+    at.session_state["_shoir_notices"] = [("warning", "Private to tenant-a: a save was not confirmed.")]
+    at.session_state["_workspace_sign_out_requested"] = True
+    at.run()
+    assert not at.exception and not at.session_state["current_user"], "signed out"
+    assert "Private to tenant-a" not in said(at, "warning") and "_shoir_notices" not in at.session_state
+    at.run()
+    assert "Private to tenant-a" not in said(at, "warning")
+
+
+def test_a_registration_without_the_account_service_says_it_is_kept_only_here(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(store, "_edge_call", FakeEdge())
+    monkeypatch.setattr(store, "edge_backend_configured", lambda: False)
+    monkeypatch.setattr(store, "postgres_backend_configured", lambda: False)
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120).run()
+    at.text_input(key="reg_name").input("local-tenant")
+    at.text_input(key="reg_email").input("local-tenant@example.test")
+    at.text_input(key="reg_pass").input("synthetic-pass-1")
+    at.checkbox(key="reg_chk").check().run()
+    at.button(key="btn_confirm_pay").click().run()
+    at.file_uploader(key="payment_screenshot_upload").upload("receipt.png", b"\x89PNG\r\n\x1a\nmade-up", "image/png")
+    at.checkbox(key="reg_confirm_delivery").check().run()
+    at.button(key="btn_send_request").click().run()
+    assert not at.exception and "Request received" in said(at, "success")
+    assert "only on this server" in said(at, "warning") and "lost" in said(at, "warning")
+    at.run()
+    assert "only on this server" not in said(at, "warning"), "shown once"
+
+
 # --- the integration screen -----------------------------------------------------------
 
 
@@ -92,7 +129,7 @@ def test_a_save_that_was_not_confirmed_is_said_after_every_step(opened):
     at, kept = opened
     kept["answer"] = False
     register(at, "Line server")
-    assert "Connector registered" in said(at, "success") and "did not confirm the save" in said(at, "warning")
+    assert "Connector CON-001 registered" in said(at, "success") and "did not confirm the save" in said(at, "warning")
     at.run()
     assert "did not confirm the save" not in said(at, "warning"), "shown once"
     write(at, "System name", "Line server 2", last=True)
@@ -106,7 +143,7 @@ def test_a_save_that_was_not_confirmed_is_said_after_every_step(opened):
     assert "No connectors are registered." in said(at, "info")
     kept["answer"] = True
     register(at, "Line server")
-    assert "Connector registered" in said(at, "success") and "did not confirm" not in said(at, "warning")
+    assert "Connector CON-001 registered" in said(at, "success") and "did not confirm" not in said(at, "warning")
 
 
 def test_a_new_connector_never_replaces_another_one(opened):
@@ -148,6 +185,7 @@ def test_a_connector_added_in_another_window_is_never_replaced(opened):
     with _records() as conn:
         rows = dict(conn.execute("SELECT connector_id, name FROM workspace_connectors ORDER BY connector_id"))
     assert rows == {"CON-001": "First", "CON-002": "Other window", "CON-003": "Second"}
+    assert "Connector CON-003 registered" in said(at, "success") and "CON-002 was already taken" in said(at, "success")
     _added_in_another_window("CON-009")
     register(at, "Typed by hand", "con-009")
     with _records() as conn:
@@ -156,23 +194,24 @@ def test_a_connector_added_in_another_window_is_never_replaced(opened):
     assert "already a connector" in said(at, "warning")
 
 
-def test_a_work_item_without_a_whole_number_id_can_still_be_finished(opened):
+def test_work_items_without_an_id_are_finished_one_at_a_time(opened):
     at, _ = opened
-    write(at, "Subject", "Imported item")
-    press(at, "Add work item")
-    with _records() as conn:
-        conn.execute("UPDATE workspace_collaboration SET id=1000 WHERE subject='Imported item'")
-        conn.commit()
+    for subject in ("Imported A", "Imported B"):
+        write(at, "Subject", subject)
+        press(at, "Add work item")
     key = next(k for k in list(at.session_state) if str(k).startswith("ei_registry_v1_activity_"))
-    frame = at.session_state[key]
-    frame[0]["id"] = None  # An older record: no ID was kept.
-    at.session_state[key] = frame
+    rows = at.session_state[key]
+    for row in rows:
+        row["id"] = None  # Older records: no ID was kept.
+    at.session_state[key] = rows
     at.run()
-    assert at.selectbox(key="ei_collab_update_select").options == ["Imported item"]
+    select = lambda: at.selectbox(key="ei_collab_update_select")  # noqa: E731
+    assert select().options == ["Imported B", "Imported A"]
     next(box for box in at.selectbox if box.label == "Status").select("Done").run()
     press(at, "Update status")
     assert "Work item updated" in said(at, "success")
-    assert "ei_collab_update_select" not in [box.key for box in at.selectbox]
+    assert select().options == ["Imported A"], "only the picked item is finished"
+    assert sorted((row["subject"], row["status"]) for row in at.session_state[key]) == [("Imported A", "Open"), ("Imported B", "Done")]
 
 
 def test_a_blocked_work_item_can_be_finished(opened):

@@ -25,8 +25,11 @@ def fill(owner, tag):
             conn.execute("INSERT INTO experience_decisions(decision_id,title,module,status,owner,created_at,updated_at) VALUES(?,?,?,?,?,'t','2026-01-02')", (f"D-{tag}", f"Decision {tag}", "Packing", "Approved", owner))
             conn.execute("INSERT INTO platform_decisions(decision_id,title,module,created_by,created_at,status) VALUES(?,?,?,?,'2026-01-03','Proposed')", (f"P-{tag}", f"Platform decision {tag}", "Layout", owner))
             conn.execute("INSERT INTO platform_experiments(experiment_id,name,module,created_by,created_at) VALUES(?,?,?,?,'2026-01-04')", (f"E-{tag}", f"Run {tag}", "Simulation", owner))
-            # A row of somebody else that was written into this account's file by mistake must not be taken.
+            # Rows of somebody else that were written into this account's file by mistake must not be taken, in any of the four tables.
             conn.execute("INSERT INTO experience_decisions(decision_id,title,module,status,owner,created_at,updated_at) VALUES(?,?,?,?,?,'t','2026-01-02')", (f"D-other-{tag}", "Not mine", "Packing", "Approved", "mallory"))
+            conn.execute("INSERT INTO experience_research_studies(study_id,research_id,title,methodology,owner,created_at,updated_at) VALUES(?,?,?,?,?,'t','2026-01-02')", (f"S-other-{tag}", "R-x", "Not mine", "DOE", "mallory"))
+            conn.execute("INSERT INTO platform_decisions(decision_id,title,module,created_by,created_at,status) VALUES(?,?,?,?,'2026-01-03','Proposed')", (f"P-other-{tag}", "Not mine", "Layout", "mallory"))
+            conn.execute("INSERT INTO platform_experiments(experiment_id,name,module,created_by,created_at) VALUES(?,?,?,?,'2026-01-04')", (f"E-other-{tag}", "Not mine", "Simulation", "mallory"))
             conn.commit()
 
 
@@ -49,10 +52,16 @@ def test_a_kind_that_cannot_be_read_is_said_and_does_not_hide_the_others():
     fill("alice", "a")
     with records.acting_for("alice"):
         with records.connect_records("enterprise_full_workspace.db") as conn:
-            conn.execute("DROP TABLE platform_experiments")
+            conn.execute("ALTER TABLE platform_experiments RENAME COLUMN created_by TO made_by")
         studies, decisions, problems = thread._discover_experience_records("alice")
     assert [row["study_id"] for row in studies] == ["S-a"] and sorted(row["decision_id"] for row in decisions) == ["D-a", "P-a"]
     assert problems == ["The saved experiments could not be read (OperationalError)."]
+
+
+def test_an_account_that_never_opened_those_screens_has_nothing_to_report():
+    with records.acting_for("carol"):  # No table of the research or decision screens exists in this file.
+        studies, decisions, problems = thread._discover_experience_records("carol")
+    assert (studies, decisions, problems) == ([], [], [])
 
 
 def test_a_sync_makes_nodes_of_them_and_the_screen_says_what_was_missing():

@@ -200,15 +200,6 @@ def _asset_list(owner: str, workspace: str) -> pd.DataFrame:
     return _registry_frame("assets", owner, workspace)
 
 
-def _item_key(value: Any) -> str:
-    """How an item's ID is shown and compared: a whole number as such, anything else as its text."""
-    try:
-        number = float(value)
-        return str(int(number)) if number == int(number) else str(value)
-    except (TypeError, ValueError, OverflowError):
-        return "no ID" if value is None or str(value) == "nan" else str(value)
-
-
 def _validate_endpoint(endpoint: str) -> tuple[str, str]:
     endpoint = str(endpoint or "").strip()
     if not endpoint:
@@ -396,7 +387,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                     connector_row["connector_id"] = connector_id
                 if connector_id.casefold() in stored:
                     conn.rollback()
-                    shoir_notices.warning(f"There is already a connector {connector_id}, added in another window. Choose another ID.")
+                    shoir_notices.warning(f"There is already a connector {connector_id}, added in another window of this account that this window may not show yet. Choose another ID, or reload the page.")
                     st.rerun()
                 conn.execute(
                     "INSERT INTO workspace_connectors(owner,workspace,connector_id,name,system_type,endpoint,status,last_validated,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -407,7 +398,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             updated = pd.concat([updated, pd.DataFrame([connector_row])], ignore_index=True)
             _write_registry_frame("connectors", owner, workspace, updated)
             durable = _persist_owner_workspace(owner)
-            shoir_notices.success(f"Connector registered · {status}. {detail}")
+            shoir_notices.success(f"Connector {connector_id} registered · {status}. {detail}" + (f" The ID {(cid.strip() or free)} was already taken, so {connector_id} was used." if connector_id != (cid.strip() or free) else ""))
             if not durable:
                 shoir_notices.warning("The connector was recorded in this session, but durable workspace storage did not confirm the save. Check your managed persistence configuration.")
             st.rerun()
@@ -583,24 +574,25 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             st.rerun()
         if not activity.empty:
             st.dataframe(activity,use_container_width=True,hide_index=True)
-            labels=activity["id"].map(_item_key)  # Older or imported items may have no whole-number ID.
-            open_ids=labels[activity["status"]!="Done"].tolist()
-            if open_ids:
-                subjects=dict(zip(labels,activity["subject"].astype(str)))
-                pick=st.selectbox("Work item to update",open_ids,format_func=lambda number: subjects.get(number,str(number)),key="ei_collab_update_select")
+            activity=activity.reset_index(drop=True)  # Items are picked by row, because older or imported ones may have no ID, or the same one.
+            open_rows=activity.index[activity["status"]!="Done"].tolist()
+            if open_rows:
+                subjects=activity["subject"].astype(str)
+                pick=st.selectbox("Work item to update",open_rows,format_func=lambda row: subjects[row],key="ei_collab_update_select")
                 c1,c2=st.columns(2)
                 with c1:
                     states=["Open","In Review","Blocked","Done"]
-                    present=str(activity.loc[labels==pick,"status"].iloc[0])
-                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"_ei_collab_status_{pick}")
+                    present=str(activity.loc[pick,"status"])
+                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"_ei_collab_status_{pick}_{present}")
                 with c2:
                     if st.button("✓ Update status",use_container_width=True,key="ei_collab_update_btn"):
-                        with _db() as conn:
-                            raw=activity.loc[labels==pick,"id"].iloc[0]
-                            conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(raw) if pick.isdigit() else raw,owner,workspace))
-                            conn.commit()
+                        stored_id=pd.to_numeric(activity.loc[pick,"id"],errors="coerce")
+                        if pd.notna(stored_id):
+                            with _db() as conn:
+                                conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(stored_id),owner,workspace))
+                                conn.commit()
                         updated_activity = activity.copy()
-                        updated_activity.loc[labels == pick, "status"] = new_status
+                        updated_activity.loc[pick, "status"] = new_status
                         _write_registry_frame("activity", owner, workspace, updated_activity)
                         durable = _persist_owner_workspace(owner)
                         shoir_notices.success("Work item updated.")

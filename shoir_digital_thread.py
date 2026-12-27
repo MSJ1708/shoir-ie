@@ -294,6 +294,9 @@ def _discover_experience_records(owner: str) -> tuple[list[dict[str, Any]], list
             for kind, into, sql, make in reads:
                 try:
                     into.extend(make(row) for row in conn.execute(sql, (owner,)).fetchall())
+                except sqlite3.OperationalError as exc:
+                    if "no such table" not in str(exc):  # An account that never opened that screen has no such table, and nothing saved in it.
+                        problems.append(f"The saved {kind} could not be read ({type(exc).__name__}).")
                 except Exception as exc:
                     problems.append(f"The saved {kind} could not be read ({type(exc).__name__}).")
     except Exception as exc:
