@@ -110,6 +110,9 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 - What is typed into a table stays, also the second and later changes.
 - New users see two first steps, which they can skip.
 - The digital-twin check needs 10 readings of a series before it judges it, and says when it cannot judge.
+- Chart pictures in the PDF, the PowerPoint, the research bundle and the Copilot package no longer ask cdnjs.cloudflare.com for MathJax (R2-37).
+- The PDF and PowerPoint buttons, the Copilot "Workbook + Chart Package" and the HTML chart download now prepare the file when the button is clicked, so the first click takes a few seconds; the page itself draws without making any chart picture. An error in making the file shows when it is made, not as the old warning.
+- Exported HTML charts carry plotly.js inside the file (about 4.7 MB each) and open with no connection; before, they loaded plotly.js from a CDN and were small.
 - A forecast table that holds several products, sites or assets over the same dates is refused with an explanation.
 - A forecast table with an unrecognised text column whose values take turns in time (rigs A and B on alternate days) is refused unless the user chooses one value or sets the column aside. A text column that follows from the date (a season) or is free text is not refused.
 - The forecasting studio asks which column names the series and which one to forecast, names the series in the result and its download, removes a forecast when its inputs change, and takes an imported table.
@@ -218,3 +221,13 @@ Nothing was deployed, no migration was applied, no secret was changed and nothin
 | REQ-008 says the register has 274 entries; the evidence index sum is written out; the handoff and the pin-check docstring say a paragraph merge was checked directly, not through the tests | documents only |
 
 Nothing was deployed, no migration was applied, no secret was changed and nothing was pushed or merged.
+
+### Chart export without an outside request (R2-37, 2026-12-28, the commit after f2b21554)
+
+| Change | Verification |
+|---|---|
+| New `shoir_chart_image.py`: `chart_png` draws with kaleido and `mathjax=False`, `chart_png_later` gives `st.download_button` a function so the picture is made on a click, `chart_html` writes plotly.js into the file. All 5 `to_image` sites and all 5 `include_plotlyjs="cdn"` sites in `industrial_platform.py`, `shoir_upgrade.py`, `shoir_enterprise_layer.py`, `shoir_copilot_orchestrator.py`, `shoir_module_parity.py`, `shoir_live_visuals.py` and `app.py` use it. The PDF, the PowerPoint and the Copilot package are made on a click | `tests/test_chart_export_offline.py`: 12 pass; 8 of the 12 fail on the committed product files of f2b21554 (scratch copy from `git archive`, observed); the 4 that pass there test the helper only. The 74 existing test files that touch these modules: 3,428 passed, 9 skipped, 0 failed (run before the tests were rewritten) |
+| The first version of the test searched every module for `.to_image(`; it was replaced by tests that run each export path, because the test rules say tests do not search source text. The HTML button in `shoir_live_visuals.py` and the PNG button in `shoir_enterprise_layer.py` have no test that runs them, and a new call that goes round the helper is not caught | R2-37 `residual_risk` |
+| R2-37 is `TEST_PASSED`, not independently reviewed. Chromium made one request to `www.google.com` in one run; it did not come back in 2 further runs and 4 single renders, and its source is not known. kaleido accepts a `proxy_server` option that would stop every outside request from the browser; it is not used (map tiles in a picture were not checked), so it is for the owner | register, map and matrix `--check`, 0 problems (map 603 rows, matrix 360 rows) |
+
+Nothing was deployed, no migration was applied, no secret was changed and nothing was merged. The branch was pushed once, at f2b21554, on the owner's "Push branch"; this commit is local.

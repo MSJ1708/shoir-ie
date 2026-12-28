@@ -40,6 +40,7 @@ from shoir_module_customization import (
     get_module_profile,
 )
 from shoir_safe_export import release_file_name, safe_csv
+from shoir_chart_image import chart_html
 
 
 def _module_widget_token(module: str) -> str:
@@ -819,7 +820,7 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
             if len(prepared) >= 50_000:
                 if st.button("📦 Prepare interactive chart (HTML)", use_container_width=True, key=f"liveviz_prepare_html_{chart_token}"):
                     try:
-                        st.session_state[html_key] = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
+                        st.session_state[html_key] = chart_html(fig).encode("utf-8")
                     except Exception as exc:
                         st.error(f"Interactive export unavailable: {exc}")
                 if isinstance(st.session_state.get(html_key), (bytes, bytearray)):
@@ -833,9 +834,9 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
                     )
             else:
                 try:
-                    html_bytes = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
+                    # Made when the button is clicked: the page carries plotly.js, about 4.7 MB.
                     st.download_button(
-                        "📥 Download interactive chart (HTML)", data=html_bytes,
+                        "📥 Download interactive chart (HTML)", data=lambda: chart_html(fig).encode("utf-8"),
                         file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart.html",
                         mime="text/html", use_container_width=True, key=f"liveviz_html_{chart_token}",
                     )

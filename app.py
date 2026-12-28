@@ -8630,8 +8630,9 @@ else:
                 export_tables=[(name,data) for name,data in workbook.items()]
                 excel_bytes=build_excel_report("Shoir-IE Copilot Cleaned Workbook",export_tables,audit=st.session_state.get("copilot_clean_audit",[]))
                 st.download_button("📥 Download Cleaned & Formatted Excel",excel_bytes,"shoir_ie_copilot_cleaned.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",use_container_width=True)
-                bundle=build_workbook_bundle("Shoir-IE Copilot Cleaned Workbook",export_tables,figures=[(selected_sheet,fig)] if fig is not None else [],audit=st.session_state.get("copilot_clean_audit",[]))
-                st.download_button("📦 Download Workbook + Chart Package",bundle,"shoir_ie_copilot_package.zip","application/zip",use_container_width=True)
+                copilot_audit=st.session_state.get("copilot_clean_audit",[])
+                # Made when the button is clicked: the chart pictures start a browser and the pages carry plotly.js.
+                st.download_button("📦 Download Workbook + Chart Package",lambda: build_workbook_bundle("Shoir-IE Copilot Cleaned Workbook",export_tables,figures=[(selected_sheet,fig)] if fig is not None else [],audit=copilot_audit),"shoir_ie_copilot_package.zip","application/zip",use_container_width=True)
     
                 with st.expander("🔎 Cleaning audit"):
                     audit_df=pd.DataFrame(st.session_state.get("copilot_clean_audit",[]))

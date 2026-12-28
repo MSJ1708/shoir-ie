@@ -20,9 +20,9 @@ copied columns are out of date.
 | DEFERRED | 5 |
 | IMPLEMENTED | 8 |
 | INDEPENDENTLY_VALIDATED | 2 |
-| ISSUE_IDENTIFIED | 3 |
+| ISSUE_IDENTIFIED | 2 |
 | OPEN | 1 |
-| TEST_PASSED | 246 |
+| TEST_PASSED | 247 |
 
 Total: 274
 
@@ -44,14 +44,14 @@ Total: 329
 
 | Category | Meaning | Rows |
 |---|---|---|
-| A | Claude can implement and verify within the current environment | 109 |
+| A | Claude can implement and verify within the current environment | 108 |
 | B | Implemented; deployment or infrastructure activation is required | 13 |
 | C | Requires a decision or authorization from the owner | 89 |
 | D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 60 |
 | E | Intentionally deferred; awaiting an explicit scope decision | 17 |
 | F | Process rule; needs evidence that the process was followed | 73 |
 
-Matrix rows: 361 (defects 32, requirements 329).
+Matrix rows: 360 (defects 31, requirements 329).
 
 ## Matrix rows by status in the words of the directive
 
@@ -62,7 +62,7 @@ Matrix rows: 361 (defects 32, requirements 329).
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
 | IMPLEMENTED | 11 |
 | IMPLEMENTED — AWAITING DEPLOYMENT | 13 |
-| IN PROGRESS | 98 |
+| IN PROGRESS | 97 |
 | PROCESS RULE — EVIDENCE OF FOLLOWING | 73 |
 
 A row in category A has work Claude can still do here. It may also need something from outside to close;

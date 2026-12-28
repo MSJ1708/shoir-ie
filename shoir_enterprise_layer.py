@@ -40,6 +40,7 @@ from shoir_records import connect_records, keep_account
 
 import shoir_connector_guard as connector_guard
 from shoir_safe_export import safe_csv
+from shoir_chart_image import chart_png, chart_png_later
 
 try:
     from durable_account_store import _pg_connect, database_url, postgres_backend_configured
@@ -2877,7 +2878,7 @@ def build_research_paper_bundle(
             latex.append("Rows: " + str(len(data)) + r"\\")
         for idx, (label, fig) in enumerate(figures, 1):
             try:
-                png = fig.to_image(format="png", width=1400, height=800, scale=2)
+                png = chart_png(fig, width=1400, height=800, scale=2)
                 fname = safe_module + "_figure_" + str(idx) + ".png"
                 zf.writestr(fname, png)
                 figure_names.append(fname)
@@ -3554,7 +3555,7 @@ def _render_enterprise_visual_evidence(module: str, username: str, workspace: st
                     st.download_button(
                         "📥 Download exact figure · PNG",
                         # Drawn when it is clicked: each image starts a browser and takes seconds.
-                        data=lambda fig=fig: fig.to_image(format="png", width=1600, height=900, scale=2),
+                        data=chart_png_later(fig, width=1600, height=900, scale=2),
                         file_name=re.sub(r"[^A-Za-z0-9]+","_",title).strip("_").lower()+".png",
                         mime="image/png",
                         key="ent_fig_png_"+hashlib.sha1((module+"|"+label+"|"+title).encode()).hexdigest()[:12],

@@ -54,6 +54,7 @@ from industrial_experience import (
 )
 from shoir_lineage import activate_dataset, release, table_fingerprint
 from shoir_safe_export import release_file_name, safe_csv
+from shoir_chart_image import chart_html
 from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING, is_sample, shared_table_source
 from shoir_table_editor import has_typed_changes, keeping_editor
 
@@ -541,7 +542,7 @@ def _build_export_zip(
         if figure_json:
             try:
                 fig = go.Figure(json.loads(figure_json))
-                zf.writestr(f"{safe}_live_chart.html", fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8"))
+                zf.writestr(f"{safe}_live_chart.html", chart_html(fig).encode("utf-8"))
                 zf.writestr(f"{safe}_live_chart.json", figure_json.encode("utf-8"))
             except Exception:
                 pass

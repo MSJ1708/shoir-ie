@@ -820,6 +820,8 @@ def _report_parts(label: Any, df: pd.DataFrame, limit: int) -> list[tuple[str, p
         parts.append((f"{label} ({', '.join(notes)})" if notes else str(label),cells))
     return parts
 
+from shoir_chart_image import chart_png
+
 def _report_source() -> str:
     return f"Made {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC with Shoir-IE release {release()}. Not certified or approved by a person."
 
@@ -841,7 +843,7 @@ def export_pdf(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: S
     for label,fig in figures:
         safe_label=html.escape(str(label), quote=False)
         try:
-            png=fig.to_image(format="png",width=1200,height=650,scale=2)
+            png=chart_png(fig,width=1200,height=650,scale=2)
             story += [Paragraph(safe_label,styles["Heading2"]),Image(io.BytesIO(png),width=10.5*inch,height=5.7*inch)]
         except Exception:
             # Keep the report complete and explain the missing static chart,
@@ -859,7 +861,7 @@ def export_pptx(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: 
     for label,fig in figures:
         safe_label=str(label or "Chart")[:180]
         try:
-            png=fig.to_image(format="png",width=1600,height=900,scale=2)
+            png=chart_png(fig,width=1600,height=900,scale=2)
             s=prs.slides.add_slide(prs.slide_layouts[5]); s.shapes.title.text=safe_label
             s.shapes.add_picture(io.BytesIO(png),Inches(.4),Inches(1.3),width=prs.slide_width-Inches(.8))
         except Exception:
@@ -932,16 +934,15 @@ def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], fi
     with b:
         if tier_allows(tier,"Enterprise"):
             try:
-                y=export_pdf("Shoir-IE | "+module,tables,figures)
-                if st.download_button("📄 Download PDF",y,f"shoir_ie_{slug}.pdf","application/pdf",use_container_width=True,key=key("pdf")): log_security_event(username,"report_export",module+"|pdf")
+                # Made when the button is clicked: each chart picture starts a browser and takes seconds.
+                if st.download_button("📄 Download PDF",lambda: export_pdf("Shoir-IE | "+module,tables,figures),f"shoir_ie_{slug}.pdf","application/pdf",use_container_width=True,key=key("pdf")): log_security_event(username,"report_export",module+"|pdf")
             except Exception:
                 st.warning("PDF export could not be generated for this result set.")
         else: st.info("PDF export: Enterprise")
     with c:
         if tier_allows(tier,"Enterprise"):
             try:
-                z=export_pptx("Shoir-IE | "+module,tables,figures)
-                if st.download_button("📽️ Download PowerPoint",z,f"shoir_ie_{slug}.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",use_container_width=True,key=key("pptx")): log_security_event(username,"report_export",module+"|pptx")
+                if st.download_button("📽️ Download PowerPoint",lambda: export_pptx("Shoir-IE | "+module,tables,figures),f"shoir_ie_{slug}.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",use_container_width=True,key=key("pptx")): log_security_event(username,"report_export",module+"|pptx")
             except Exception:
                 st.warning("PowerPoint export could not be generated for this result set.")
         else: st.info("PowerPoint: Enterprise")

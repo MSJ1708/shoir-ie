@@ -27,6 +27,7 @@ from shoir_table_checks import duplicated_rows
 
 from shoir_live_visuals import build_visualization_suite, figure_fingerprint
 from shoir_safe_export import safe_csv
+from shoir_chart_image import chart_html
 from shoir_search import find_modules, method_note, recommend
 from shoir_tier_capabilities import MODULE_REQUIREMENTS
 
@@ -503,7 +504,7 @@ def build_export_bundle(
             zf.writestr("knowledge_context.txt", str(knowledge_context)[:12000].encode("utf-8"))
         zf.writestr("copilot_analysis.xlsx", xlsx)
         if figure is not None:
-            zf.writestr("chart.html", figure.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8"))
+            zf.writestr("chart.html", chart_html(figure).encode("utf-8"))
             zf.writestr("chart.json", figure.to_json().encode("utf-8"))
         zf.writestr("manifest.json", json.dumps({
             "contract": WORKFLOW_STEPS,

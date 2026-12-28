@@ -14,6 +14,7 @@ import numpy as np
 from shoir_safe_export import chart_text, excel_writer
 from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
+from shoir_chart_image import chart_html, chart_png
 from shoir_search import method_note, recommend
 from shoir_tier_capabilities import MODULE_REQUIREMENTS
 
@@ -376,11 +377,11 @@ def build_workbook_bundle(title: str, tables: Iterable[Tuple[str,pd.DataFrame]],
             for idx,(label,fig) in enumerate(figures,1):
                 safe_label=re.sub(r'[^A-Za-z0-9]+','_',str(label)).lower()
                 try:
-                    z.writestr(f"charts/chart_{idx}_{safe_label}.html",fig.to_html(include_plotlyjs="cdn",full_html=True))
+                    z.writestr(f"charts/chart_{idx}_{safe_label}.html",chart_html(fig))
                 except Exception:
                     pass
                 try:
-                    z.writestr(f"charts/chart_{idx}_{safe_label}.png",fig.to_image(format="png",width=1600,height=900,scale=2))
+                    z.writestr(f"charts/chart_{idx}_{safe_label}.png",chart_png(fig,width=1600,height=900,scale=2))
                 except Exception:
                     pass
         readme=(
