@@ -105,7 +105,7 @@ def _pin_units(text: str) -> list[str]:
     structure of a table: ``[row]`` after each row, ``[empty cell]`` for an empty cell and ``[separator]`` for a separator row.
 
     Not seen (the independent review of b13ba188 planted each in the Arabic package and all 38 tests passed): a table cell split in
-    two at a sentence end; a numbered condition indented under the one above it; a paragraph split or merged at a sentence end.
+    two at a sentence end; a numbered condition indented under the one above it; a paragraph split at a sentence end (a merge was checked with ``unpinned()`` directly, not through the package tests).
     Also not seen: a blank line between table rows, text indented into a code block, column alignment, an empty fence, a ``- ``
     followed by a lone fence, and a mark such as ``7*.4`` (asterisks and backticks are removed before comparing).
     """

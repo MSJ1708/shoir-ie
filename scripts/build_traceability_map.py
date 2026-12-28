@@ -58,7 +58,7 @@ CLAUSE = re.compile(r"[;\n|]")
 DENIES_TEST = re.compile(
     r"\bno\s+(?:(?:automated|unit|integration|regression|browser|end-to-end|e2e|manual|real|live)\s+){0,3}tests?\b"
     r"(?!\s+(?:(?:was|were|is|are|has|have)\s+)?(?:failed|fails|failures?|skipped)\b)"
-    r"(?!\s+(?:databases?|db|data|fixtures?|accounts?|users?|environments?|servers?|harness)\b)"
+    r"(?!\s+(?:databases?|db|data|fixtures?|accounts?|users?|environments?|servers?|harness)\s+(?:(?:is|are)\s+)?(?:needed|required|used)\b)"
     r"|\buntested\b(?!\s+(?:input|inputs|values?)\b)"
     r"|(?:\bnot|n['\u2019]t)\s+(?:yet\s+)?(?:automated|covered|tested|written)\b"
     r"|\b(?:does|did|do)(?:\s+not|n['\u2019]t)(?:\s+yet)?\s+(?:cover|test)\b|\bcan(?:not|['\u2019]t)\s+(?:cover|test)\b"

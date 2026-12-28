@@ -205,4 +205,16 @@ Nothing was deployed, no migration was applied, no secret was changed and nothin
 | New defect row R2-37 (Medium, `ISSUE_IDENTIFIED`): chart export fetches MathJax from cdnjs.cloudflare.com through kaleido, and builds the PDF and PowerPoint on every redraw. No export code changed | register 274 defects, map 603 rows and matrix 361 rows, `--check` 0 problems; counts in `tests/test_traceability_map.py` updated |
 | `_pin_units` docstring lists what the pin check does not see; V11D-G3 `defer_reason` and the citation in the fourth-review table corrected; three wrong statements in the handoff corrected | documents only |
 
+Full suite on that tree: **1 failed**, 5,864 passed, 15 skipped (646 s). The failure was the generated `ENTERPRISE_GAP_REGISTER.md` not being regenerated after R2-37 was added; it was regenerated and the register and map tests pass (106), but the whole suite was not run again. PostgreSQL tests not run.
+
+Nothing was deployed, no migration was applied, no secret was changed and nothing was pushed or merged.
+
+### Answers to the review of 79451d72 (2026-12-28, the commit after 79451d72)
+
+| Change | Verification |
+|---|---|
+| `scripts/build_traceability_map.py`: "no test <database, data, fixture, account, user, environment, server>" is ordinary only when it goes on to say nothing is "needed", "required" or "used"; "no test environment exists", "no test data for this" and the like are denials again. The review advises no more phrase tuning; none was done | 7 new cases in `tests/test_traceability_map.py` (84 pass); no stored row changed |
+| R2-37 widened: the AI Copilot page builds chart images on every redraw on every plan, Executive Report Center and 3D Factory Designer draw two on opening, only three of the five call sites run on a redraw, "Enterprise or higher", and the HTML charts that load plotly.js from a CDN are named as a related item. The page probes were run by the review, not by me | register, map and matrix `--check`, 0 problems |
+| REQ-008 says the register has 274 entries; the evidence index sum is written out; the handoff and the pin-check docstring say a paragraph merge was checked directly, not through the tests | documents only |
+
 Nothing was deployed, no migration was applied, no secret was changed and nothing was pushed or merged.

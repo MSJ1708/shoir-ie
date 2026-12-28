@@ -334,6 +334,17 @@ REVIEW_CASES += [
     ("tests/test_alpha.py; no test accounts are used", "OK"),
 ]
 
+# Independent review of 79451d72: "no test <word>" is ordinary only when it goes on to say nothing is needed or used.
+REVIEW_CASES += [
+    ("tests/test_alpha.py; no test environment exists", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test server, so not run", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test data for this", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test fixture covers it", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test db available", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test user journey", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test data is required", "OK"),
+]
+
 
 @pytest.mark.parametrize(("test_method", "expected"), REVIEW_CASES)
 def test_the_map_gives_the_claim_check_the_review_asked_for(repo, test_method, expected):
