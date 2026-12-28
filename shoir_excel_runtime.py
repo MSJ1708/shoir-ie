@@ -33,6 +33,11 @@ MAX_UPLOAD_BYTES = 75 * 1024 * 1024
 
 SERIES_RULES = 4  # Raise this when the rules for telling machines apart change: results made by earlier rules are checked again.
 
+# The workbook and the evidence package that the Export tab makes on a click. They are kept here and not in the result: the
+# result (the cleaned tables of the import) is saved with the workspace, and the two files add over a megabyte to it, which
+# pushed a customer's own table out of the saved workspace. The workspace leaves this key out (workspace_persistence).
+EXPORT_FILES_KEY = "excel_studio_safe_files"
+
 
 def _load_primitives():
     from shoir_excel_studio import (
@@ -241,6 +246,8 @@ def set_series(result: dict[str, Any], sheet: str, columns: list[Any] | None, co
     for key, rows in (("field_intelligence", p["field_intelligence"](frame, sheet, split)), ("review_register", p["review"](frame, sheet, split))):
         result[key] = [row for row in result.get(key) or [] if row.get("Sheet") != sheet] + rows
     result["xlsx"] = result["bundle"] = None
+    # The files that the page prepared are not in the result (see EXPORT_FILES_KEY). They name the revision they were made from.
+    result["export_revision"] = int(result.get("export_revision") or 0) + 1
 
 
 def check_by_current_rules(result: dict[str, Any]) -> bool:
@@ -284,6 +291,7 @@ def _source_metadata(result: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _clear_previous_upload(session_state: Any) -> None:
     """Clear any previous workbook before attempting to load a different upload."""
     session_state["excel_studio_safe_result"] = None
+    session_state.pop(EXPORT_FILES_KEY, None)
     session_state.pop("excel_studio_safe_signature", None)
     session_state.pop("excel_studio_safe_error_signature", None)
     session_state.pop("excel_studio_safe_error", None)
@@ -292,6 +300,7 @@ def _clear_previous_upload(session_state: Any) -> None:
 def _record_upload_failure(session_state: Any, signature: str, error: Exception) -> str:
     """Hide stale exports and cache a clear error for the currently selected file."""
     session_state["excel_studio_safe_result"] = None
+    session_state.pop(EXPORT_FILES_KEY, None)
     session_state.pop("excel_studio_safe_signature", None)
     message = str(error) if isinstance(error, ValueError) else f"The file could not be processed ({type(error).__name__}). Save a copy as .xlsx or CSV and import that."
     session_state["excel_studio_safe_error_signature"] = str(signature)
@@ -300,6 +309,16 @@ def _record_upload_failure(session_state: Any, signature: str, error: Exception)
 
 
 def prepare_exports(result: dict[str, Any]) -> None:
+    """Make the workbook and the evidence package and put them in ``result``.
+
+    The page does not use this: its result is saved with the workspace, and the files are over a megabyte. It calls
+    ``build_export_files`` and keeps them under ``EXPORT_FILES_KEY``.
+    """
+    result.update(build_export_files(result))
+
+
+def build_export_files(result: dict[str, Any]) -> dict[str, bytes]:
+    """Make the workbook and the evidence package of a result. Returns ``{"xlsx": ..., "bundle": ...}`` and changes nothing."""
     if not isinstance(result, dict) or not result.get("cleaned_sheets"):
         raise ValueError("There is no processed workbook available to export.")
 
@@ -315,7 +334,7 @@ def prepare_exports(result: dict[str, Any]) -> None:
     source_metadata = _source_metadata(result)
 
     title = f"Shoir-IE — {result.get('filename', 'Industrial Workbook')}"
-    result["xlsx"] = p["build_workbook"](
+    xlsx = p["build_workbook"](
         title,
         cleaned,
         raw_sheets,
@@ -328,9 +347,9 @@ def prepare_exports(result: dict[str, Any]) -> None:
         formula_inventory=[],
         cross_sheet_map=cross_sheet_map,
     )
-    result["bundle"] = p["build_bundle"](
+    bundle = p["build_bundle"](
         title,
-        result["xlsx"],
+        xlsx,
         audits,
         profiles,
         cleaned_sheets=cleaned,
@@ -339,6 +358,17 @@ def prepare_exports(result: dict[str, Any]) -> None:
         review_register=review_register,
         source_metadata=source_metadata,
     )
+    return {"xlsx": xlsx, "bundle": bundle}
+
+
+def current_export_files(session_state: Any, result: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The files that were prepared for this result as it is now, or None. A new choice of series or another file makes them stale."""
+    files = session_state.get(EXPORT_FILES_KEY)
+    if not isinstance(files, dict) or not isinstance(files.get("xlsx"), (bytes, bytearray)):
+        return None
+    if files.get("signature") != result.get("signature") or files.get("revision") != int(result.get("export_revision") or 0):
+        return None
+    return files
 
 
 def _activate_shared_dataset(df: pd.DataFrame, filename: str, sheet: str, signature: str) -> None:
@@ -416,6 +446,10 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
         return
 
     cleaned = result.get("cleaned_sheets") or {}
+    if result.get("xlsx") is not None or result.get("bundle") is not None:
+        # An earlier version kept the prepared files in the result, so they were saved with the workspace and could push the
+        # customer's table out of it. They are made again on a click.
+        result["xlsx"] = result["bundle"] = None
     if check_by_current_rules(result):
         st.session_state["excel_studio_safe_result"] = result
         st.info("This workbook was checked by an earlier version. It has been checked again, so outliers may differ. Prepare the export again before you download it.")
@@ -504,7 +538,8 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
 
     with tabs[4]:
         st.markdown("### Download center")
-        if result.get("xlsx") is None:
+        files = current_export_files(st.session_state, result)
+        if files is None:
             st.info(
                 "The Excel report has not been made yet. For a large file it can take a while."
             )
@@ -516,28 +551,34 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
             ):
                 try:
                     with st.spinner("Assembling the downloadable workbook…"):
-                        prepare_exports(result)
-                    st.session_state["excel_studio_safe_result"] = result
+                        made = build_export_files(result)
+                    # Not in the result: the result is saved with the workspace, and these files are over a megabyte.
+                    st.session_state[EXPORT_FILES_KEY] = {
+                        "signature": result.get("signature"),
+                        "revision": int(result.get("export_revision") or 0),
+                        **made,
+                    }
+                    files = current_export_files(st.session_state, result)
                     st.success("Download package prepared.")
                 except Exception as exc:
                     st.error(
                         f"The source workbook is loaded, but the download could not be prepared: {exc}"
                     )
-        if result.get("xlsx") is not None:
+        if files is not None:
             safe_name = re.sub(r"[^A-Za-z0-9]+", "_", str(result["filename"])).strip("_").lower()
             st.download_button(
                 "📥 Download Industrial Excel Intelligence Workbook",
-                result["xlsx"],
+                files["xlsx"],
                 file_name=f"shoir_ie_industrial_{safe_name}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary",
                 use_container_width=True,
                 key="excel_studio_safe_download_xlsx",
             )
-            if result.get("bundle") is not None:
+            if files.get("bundle") is not None:
                 st.download_button(
                     "📦 Download Complete Evidence Package",
-                    result["bundle"],
+                    files["bundle"],
                     file_name=f"shoir_ie_industrial_{safe_name}.zip",
                     mime="application/zip",
                     use_container_width=True,

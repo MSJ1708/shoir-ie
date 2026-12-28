@@ -429,6 +429,76 @@ def test_the_rollback_run_by_a_role_that_does_not_own_the_functions_also_stops_w
         assert _pgcrypto_open_to(cur, "anon") == total and _pgcrypto_open_to(cur, "authenticated") == total
 
 
+@pytest.mark.parametrize("browser", ["anon", "authenticated"])
+def test_the_proposal_stops_when_one_browser_role_keeps_the_right_through_a_group(db, browser):
+    """Review of 1ee3361c, finding 5. The check at the end of the file looks at anon and at authenticated. A group that holds
+    EXECUTE and has only one of them as a member leaves the other closed, so only that half of the check can see it."""
+    with rolled_back(db) as cur:
+        total = len(_pgcrypto_functions(cur))
+        cur.execute("CREATE ROLE synthetic_exec_group NOLOGIN")
+        cur.execute(f"GRANT synthetic_exec_group TO {browser}")
+        cur.execute("SELECT format('GRANT EXECUTE ON FUNCTION %s TO synthetic_exec_group', p.oid::regprocedure) FROM pg_proc p"
+                    " JOIN pg_depend d ON d.objid=p.oid AND d.deptype='e' JOIN pg_extension e ON e.oid=d.refobjid WHERE e.extname='pgcrypto'")
+        for (statement,) in cur.fetchall():
+            cur.execute(statement)
+        cur.execute("SAVEPOINT attempt")
+        with pytest.raises(psycopg2.errors.RaiseException, match="can still be run by anon or authenticated"):
+            cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        cur.execute("ROLLBACK TO SAVEPOINT attempt")
+        assert _pgcrypto_open_to(cur, browser) == total  # nothing changed: the whole block was rolled back
+        other = "authenticated" if browser == "anon" else "anon"
+        assert _pgcrypto_open_to(cur, other) == total  # and the other one is still open too, as before
+
+
+def test_the_proposal_stops_when_service_role_ends_up_without_the_right(db):
+    """Review of 1ee3361c, finding 5. Nothing in a plain run takes the grant from service_role again, so this guard could not
+    fail. A hook on the project can: here an event trigger takes it back after every GRANT, as a platform hook might."""
+    with rolled_back(db) as cur:
+        total = len(_pgcrypto_functions(cur))
+        cur.execute(
+            """CREATE FUNCTION public.synthetic_undo_grant() RETURNS event_trigger LANGUAGE plpgsql AS $$
+            DECLARE fn regprocedure;
+            BEGIN
+              FOR fn IN SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_depend d ON d.objid = p.oid AND d.deptype = 'e'
+                        JOIN pg_extension e ON e.oid = d.refobjid WHERE e.extname = 'pgcrypto'
+              LOOP EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM service_role', fn); END LOOP;
+            END $$"""
+        )
+        cur.execute("CREATE EVENT TRIGGER synthetic_undo_grant ON ddl_command_end WHEN TAG IN ('GRANT') EXECUTE FUNCTION public.synthetic_undo_grant()")
+        cur.execute("SAVEPOINT attempt")
+        with pytest.raises(psycopg2.errors.RaiseException, match="cannot be run by service_role"):
+            cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        cur.execute("ROLLBACK TO SAVEPOINT attempt")
+        assert _pgcrypto_open_to(cur, "anon") == total  # the block was rolled back, so the functions are as they were
+
+
+def test_the_proposal_takes_the_right_from_every_other_role_that_had_it_through_public(db):
+    """Review of 1ee3361c, finding 3. Only service_role gets the right back. A role that ran these functions through PUBLIC
+    (a migrator, a reporting role) cannot afterwards, and the file says so before it is run."""
+    with rolled_back(db) as cur:
+        cur.execute("CREATE ROLE synthetic_reporting NOLOGIN")
+        assert _pgcrypto_open_to(cur, "synthetic_reporting") >= 30  # through PUBLIC, before
+        cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        assert _pgcrypto_open_to(cur, "synthetic_reporting") == 0
+        assert _pgcrypto_open_to(cur, "service_role") >= 30
+
+
+@pytest.mark.parametrize("file", [PROPOSED, ROLLBACK], ids=["proposal", "rollback"])
+def test_both_files_say_so_when_pgcrypto_is_not_installed_and_change_nothing(db, file):
+    """Review of 1ee3361c, finding 7. Both files used to end successfully with no message, which reads as 'done'."""
+    with rolled_back(db) as cur:
+        cur.execute("DROP EXTENSION pgcrypto")
+        del db.notices[:]  # the driver keeps the last 50 only, so a length taken before the run would not say what is new
+        cur.execute(file.read_text(encoding="utf-8"))
+        said = " ".join(db.notices)
+        assert "pgcrypto is not installed" in said and "Nothing was changed" in said
+    # With the extension there the same file says nothing of the kind.
+    with rolled_back(db) as cur:
+        del db.notices[:]
+        cur.execute(file.read_text(encoding="utf-8"))
+        assert "pgcrypto is not installed" not in " ".join(db.notices)
+
+
 def _held_by(cur, role):
     """Every privilege a role holds on a table, view, materialized view or foreign table of public, on any column of one, or on a sequence."""
     # format('%I.%I') always writes the schema, which ::regclass::text leaves off for names on the search path.
@@ -489,13 +559,14 @@ def _policies_open_to_browser_roles(cur):
     rows = cur.fetchall()
 
     def reaches_a_browser_role(roles):
-        # A policy for a group role also reaches every browser role that is a member of the group and inherits its rights.
-        # pg_has_role(role, role, 'USAGE') is true, so a policy named for anon or authenticated itself is found the same way.
+        # A policy for a group role also reaches every browser role that is a member of the group. 'MEMBER' counts a member that
+        # does not inherit the group's rights (WITH INHERIT FALSE, SET TRUE) as well: it can SET ROLE to the group. 'USAGE'
+        # would not. pg_has_role(role, role, 'MEMBER') is true, so a policy named for anon or authenticated itself is found too.
         if "public" in roles:
             return True
         for role in roles:
             for browser in ROLES:
-                cur.execute("SELECT pg_has_role(%s, %s, 'USAGE')", (browser, role))
+                cur.execute("SELECT pg_has_role(%s, %s, 'MEMBER')", (browser, role))
                 if cur.fetchone()[0]:
                     return True
         return False
@@ -539,6 +610,18 @@ def test_the_check_above_sees_a_policy_given_to_a_group_role_that_a_browser_role
         cur.execute("SET LOCAL ROLE anon")
         cur.execute("SELECT count(*) FROM public.shoir_accounts")
         assert cur.fetchone()[0] == SEEDED["shoir_accounts"]
+
+
+def test_the_check_above_sees_a_policy_given_to_a_group_that_a_browser_role_joined_without_inheriting_it(db):
+    """Review of 1ee3361c, finding 6. WITH INHERIT FALSE, SET TRUE keeps the group's rights from flowing to the member, but the
+    member can still SET ROLE to the group. The check used pg_has_role(..., 'USAGE'), which needs inheritance, and missed it."""
+    with rolled_back(db) as cur:
+        cur.execute("CREATE ROLE synthetic_group NOLOGIN")
+        cur.execute("GRANT synthetic_group TO anon WITH INHERIT FALSE, SET TRUE")
+        cur.execute("SELECT pg_has_role('anon', 'synthetic_group', 'USAGE'), pg_has_role('anon', 'synthetic_group', 'MEMBER')")
+        assert cur.fetchone() == (False, True)  # the layout of the finding: a member that does not inherit
+        cur.execute("CREATE POLICY synthetic_group_open ON public.shoir_accounts FOR ALL TO synthetic_group USING (true)")
+        assert ("shoir_accounts", "synthetic_group_open") in _policies_open_to_browser_roles(cur)[1]
 
 
 @pytest.mark.parametrize("role", ROLES)

@@ -20,6 +20,18 @@
 --   select distinct p.proowner::regrole from pg_proc p join pg_depend d on d.objid = p.oid and d.deptype = 'e'
 --     join pg_extension e on e.oid = d.refobjid where e.extname = 'pgcrypto';
 --
+-- Who loses the right: PUBLIC is every role, so every role that could run these functions only through PUBLIC loses it. That is
+-- every role except the owner, a superuser and service_role (the one role that gets an explicit grant below). A role of the
+-- project that calls crypt, gen_salt, digest, hmac or a pgp_ function in SQL (a migrator, a reporting role, a platform role) gets
+-- "permission denied" afterwards, unless it is given EXECUTE first. No migration and no Edge Function in supabase/ of this
+-- repository calls them in SQL (read); the roles and functions that are not in the repository are unknown, so look before the run.
+--
+-- On a hosted project: the role that you can sign in as is usually not a superuser, and the platform may own the extension's
+-- functions (NOT checked). Then this file stops at its own check below and changes nothing. That is safe. It also means the
+-- exposure above cannot be closed with this file there; decision D-17 says what to decide in that case.
+--
+-- If pgcrypto is not installed in the database, the block says so (a notice) and changes nothing.
+--
 -- What it does NOT do: it does not cover a function made later. In PostgreSQL the right of PUBLIC to run a new function is built
 -- in, and ALTER DEFAULT PRIVILEGES ... IN SCHEMA public REVOKE ... cannot remove it (tested on the replay). A new function must
 -- revoke EXECUTE from PUBLIC itself, as the migrations of the Shoir-IE functions do. tests/test_rls_adversarial_postgres.py fails
@@ -35,6 +47,11 @@ DO $$
 DECLARE
   fn regprocedure;
 BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') THEN
+    RAISE NOTICE 'pgcrypto is not installed in this database. Nothing was changed.';
+    RETURN;
+  END IF;
+
   FOR fn IN
     SELECT p.oid::regprocedure
     FROM pg_proc p

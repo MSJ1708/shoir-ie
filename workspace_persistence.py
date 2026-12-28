@@ -121,6 +121,9 @@ _EXACT_EXCLUDE = {
     # The graph of the last Copilot run, as JSON. On a large table it has a point for every row (over a megabyte). A new run makes
     # it again, and the run it belongs to cannot be saved (it holds plotly figures), so a restored copy is never used.
     "copilot_orchestrator_figure_json",
+    # The workbook and the evidence package that the Excel page made on a click (over a megabyte together). The page makes them
+    # again on a click and says so when they are not there. The cleaned tables of the import stay saved, in another key.
+    "excel_studio_safe_files",
 }
 
 _PREFIX_EXCLUDE = (
@@ -148,7 +151,9 @@ _PREFIX_EXCLUDE = (
     "liveviz_csv_bytes_",
     # The JSON of the last chart that the live visual studio drew, one key for each module (117 KB for a table of 50,500 rows).
     # The studio sets it again each time it draws a chart, and the module page reads it a few lines later in the same run, so a
-    # saved copy is never used. The keys of the modules that a customer opened add up and could push their table out.
+    # saved copy is not needed. Where the studio draws nothing in a run (it raised), a saved copy would be read as the chart of
+    # that run, and it belongs to an earlier table; the page handles a missing key. The keys of the modules that a customer
+    # opened add up and could push their table out.
     "liveviz_last_figure_json_",
     # The ZIP that a workbench tool made for its download button (tool T087). It is made again by running the tool, and with a
     # large result table it is over a megabyte. The page says so when the result is there and the file is not.

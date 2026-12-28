@@ -268,7 +268,8 @@ def test_chart_files_prepared_for_a_big_table_are_not_saved_with_the_workspace(d
 def test_the_last_chart_of_each_module_is_not_saved_with_the_workspace(db, table):
     """The live visual studio keeps the JSON of the chart it drew, one key for each module (117 KB for a table of 50,500 rows).
     It is drawn again at every page view and the module page reads it a few lines later in the same run, so a saved copy is
-    never used. A customer who opened many modules has many of them, and together they push a table near the limit out."""
+    not needed (and where the studio raised, it would be the chart of an earlier table). A customer who opened many modules has
+    many of them, and together they push a table near the limit out."""
     from streamlit.testing.v1 import AppTest
 
     app = AppTest.from_function(_studio_page, default_timeout=180).run()
@@ -277,12 +278,154 @@ def test_the_last_chart_of_each_module_is_not_saved_with_the_workspace(db, table
     assert drawn and all(isinstance(value, str) and len(value) > 50_000 for value in drawn.values())
     chart = next(iter(drawn.values()))
     opened = 12  # modules opened by the customer, each with its own key
+    # Each module draws its own chart. The same text under twelve names would be one chart: the workspace leaves a copy out before
+    # a table that is held once (tests/test_saved_copies_are_left_out_first.py), and the control below would push nothing out.
+    charts = [f"{chart}{i:02d}" for i in range(opened)]
 
-    # The same text under a name that the workspace keeps pushes the table out: the control.
-    kept, status, _ = save_and_sign_in_again(db, {TABLE: table, **{f"kept_chart_{i}": chart for i in range(opened)}})
+    # Twelve different charts of this size under names that the workspace keeps push the table out: the control.
+    kept, status, _ = save_and_sign_in_again(db, {TABLE: table, **{f"kept_chart_{i}": text for i, text in enumerate(charts)}})
     assert TABLE not in kept and TABLE in " ".join(status["left_out"])
 
-    restored, status, _ = save_and_sign_in_again(db, {TABLE: table, **{f"liveviz_last_figure_json_{i:012x}": chart for i in range(opened)}})
+    restored, status, _ = save_and_sign_in_again(
+        db, {TABLE: table, **{f"liveviz_last_figure_json_{i:012x}": text for i, text in enumerate(charts)}}
+    )
     assert TABLE in restored and restored[TABLE].shape == table.shape
     assert not [name for name in status["left_out"] if TABLE in name]
     assert not [key for key in restored if str(key).startswith("liveviz_last_figure_json_")]
+
+
+# --------------------------------------------------------------------------- the Excel page (review of 1ee3361c, finding 1)
+
+def _excel_page():
+    import shoir_excel_runtime as runtime
+
+    runtime.render_excel_intelligence_safe("Enterprise", "synthetic-owner-a")  # the page runs from its own source: no module names
+
+
+def _orders(rows: int, measures: int = 16) -> pd.DataFrame:
+    rng = np.random.default_rng(1)
+    data = {"id": np.arange(rows), "line": rng.choice(list("ABCDEFGH"), rows)}
+    for i in range(measures):
+        data[f"m{i:02d}"] = np.round(rng.uniform(0, 1000, rows), 3)
+    return pd.DataFrame(data)
+
+
+@pytest.fixture
+def imported_file(monkeypatch):
+    """The page after a file was imported on an earlier run: the uploader shows nothing and the result is in the session."""
+    import streamlit as st
+
+    monkeypatch.setattr(st, "file_uploader", lambda *a, **k: None)
+
+
+def _excel_app(result: dict, **session):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_function(_excel_page, default_timeout=300)
+    app.session_state["excel_studio_safe_result"] = result
+    for key, value in session.items():
+        app.session_state[key] = value
+    return app.run()
+
+
+def _prepare_button(app):
+    return next((b for b in app.button if b.key == "excel_studio_safe_prepare_export"), None)
+
+
+def _downloads(app) -> list[str]:
+    return [str(d.label) for d in app.download_button]
+
+
+def test_the_excel_workbook_prepared_by_a_button_is_not_saved_with_the_workspace(db, imported_file):
+    """A 196 KB file gives a workbook and an evidence package of about 1.4 MB. Kept in the saved result they pushed a customer
+    table of 38,000 rows (5.5 MB) out of the workspace, after one click."""
+    import shoir_excel_runtime as runtime
+
+    mine = _orders(38_000)
+    upload = _orders(1_500).to_csv(index=False).encode()
+    alone, status, _ = save_and_sign_in_again(db, {TABLE: mine})
+    assert TABLE in alone and not status["left_out"]  # the control: the table fits by itself
+
+    app = _excel_app(runtime.process_fast(upload, "orders.csv"), **{TABLE: mine})
+    assert not app.exception and not _downloads(app) and _prepare_button(app) is not None
+    session = app.session_state.to_dict()
+    before, status, _ = save_and_sign_in_again(db, session)
+    assert TABLE in before and not status["left_out"]  # opening the page leaves the table in
+
+    # The control for the size: the same session with the result as the page used to leave it after the click.
+    made = runtime.process_fast(upload, "orders.csv")
+    runtime.prepare_exports(made)
+    assert len(made["xlsx"]) + len(made["bundle"]) > 1_000_000
+    _, status, _ = save_and_sign_in_again(db, {**session, "excel_studio_safe_result": made})
+    # Over the limit with the files in it, so the workspace leaves something out. It leaves out the copies of the import first (the
+    # cleaned table is also kept under other names), which is why the 38,000-row table stays; the files still cost those copies.
+    assert status["left_out"] and TABLE not in " ".join(status["left_out"])
+
+    _prepare_button(app).click().run()
+    assert not app.exception
+    assert _downloads(app) == ["📥 Download Industrial Excel Intelligence Workbook", "📦 Download Complete Evidence Package"]
+    restored, status, _ = save_and_sign_in_again(db, app.session_state.to_dict())
+    assert status["state"] == "saved" and not status["left_out"]  # nothing at all is left out after the click
+    assert TABLE in restored and restored[TABLE].shape == mine.shape
+    # What the customer imported is kept: the cleaned table is the part that cannot be made again without the file.
+    kept_result = restored["excel_studio_safe_result"]
+    assert kept_result["cleaned_sheets"]["CSV"].shape == (1_500, 18)  # a CSV file is read as one sheet called CSV
+    assert not kept_result.get("xlsx") and not kept_result.get("bundle")
+    assert not [key for key, value in restored.items() if isinstance(value, (bytes, bytearray)) and len(value) > 100_000]
+
+    # After the next sign-in the page says the workbook is not made and offers the button again, as it does for a new import.
+    again = _excel_app(kept_result, **{TABLE: restored[TABLE]})
+    assert not again.exception and not _downloads(again) and _prepare_button(again) is not None
+
+
+def test_a_workbook_that_an_older_version_saved_inside_the_result_is_dropped_and_not_saved_again(db, imported_file):
+    import shoir_excel_runtime as runtime
+
+    mine = _orders(38_000)
+    result = runtime.process_fast(_orders(1_500).to_csv(index=False).encode(), "orders.csv")
+    runtime.prepare_exports(result)  # what the page used to leave in the result, and so in the saved workspace
+    assert result["xlsx"] and result["bundle"]
+    app = _excel_app(result, **{TABLE: mine})
+    assert not app.exception
+    shown = app.session_state["excel_studio_safe_result"]
+    assert shown["xlsx"] is None and shown["bundle"] is None
+    assert not _downloads(app) and _prepare_button(app) is not None  # it is made again on a click, as for a new import
+    restored, status, _ = save_and_sign_in_again(db, app.session_state.to_dict())
+    assert TABLE in restored and not [name for name in status["left_out"] if TABLE in name]
+
+
+def test_a_prepared_workbook_is_not_offered_after_the_choice_that_names_the_series_changes():
+    """A download made before the choice no longer fits the result. It used to be dropped by clearing the result's files."""
+    import shoir_excel_runtime as runtime
+
+    rng = np.random.default_rng(7)
+    index = np.arange(24)
+    frame = pd.DataFrame({"Rig": ["A" if k % 2 == 0 else "B" for k in index], "Temp": np.where(index % 2 == 0, 20.0, 80.0) + rng.normal(0, 1, 24)})
+    frame.loc[4, "Temp"] = 50.0
+    book = io.BytesIO()
+    with pd.ExcelWriter(book) as writer:
+        frame.to_excel(writer, sheet_name="Log", index=False)
+
+    import streamlit as st
+
+    original = st.file_uploader
+    st.file_uploader = lambda *a, **k: None
+    try:
+        app = _excel_app(runtime.process_fast(book.getvalue(), "log.xlsx"))
+        _prepare_button(app).click().run()
+        assert not app.exception and len(_downloads(app)) == 2
+        next(m for m in app.multiselect if m.label.startswith("Columns that name")).set_value(["Rig"]).run()
+        next(b for b in app.button if b.label == "Compare each Rig on its own").click().run()
+        assert not app.exception
+        assert not _downloads(app) and _prepare_button(app) is not None
+        _prepare_button(app).click().run()
+        assert not app.exception and len(_downloads(app)) == 2  # made again for the new choice
+    finally:
+        st.file_uploader = original
+
+
+def test_the_name_the_page_keeps_the_prepared_files_under_is_one_the_workspace_leaves_out():
+    import shoir_excel_runtime as runtime
+
+    assert wp._excluded(runtime.EXPORT_FILES_KEY)
+    assert not wp._excluded("excel_studio_safe_result")  # the cleaned tables of the import are kept

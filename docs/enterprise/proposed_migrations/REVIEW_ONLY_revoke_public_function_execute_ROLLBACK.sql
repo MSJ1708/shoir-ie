@@ -7,11 +7,16 @@
 -- Run it as the role that owns the pgcrypto functions, or a superuser (see the forward file). A role that holds no right on the
 -- functions is refused by PostgreSQL ("permission denied"). A role that can run them without owning them only gets a warning
 -- from GRANT and changes nothing, so the block ends with a check that raises an error, and rolls the block back, if a browser
--- role still cannot run a function.
+-- role still cannot run a function. If pgcrypto is not installed in the database, the block says so (a notice) and changes nothing.
 DO $$
 DECLARE
   fn regprocedure;
 BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto') THEN
+    RAISE NOTICE 'pgcrypto is not installed in this database. Nothing was changed.';
+    RETURN;
+  END IF;
+
   FOR fn IN
     SELECT p.oid::regprocedure
     FROM pg_proc p

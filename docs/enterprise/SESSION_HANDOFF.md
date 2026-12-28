@@ -1,5 +1,13 @@
 # Session handoff
 
+## Checkpoint 2026-12-28 (answer to the review of 1ee3361c: CHANGES REQUIRED; the commit after 1ee3361c, local). Read this first
+
+- **Review.** The internal agent review of `9a528b48` and `1ee3361c` returned **CHANGES REQUIRED** (one should-fix, one should-fix or register row, five notes). It found no regression in those two commits. Its first finding showed that the defect it was meant to close still happens through the Excel page. All seven are answered in the commit after `1ee3361c` (table in RELEASE_AND_CHANGE_LOG.md). No review has seen that commit and nothing is called independently reviewed.
+- **What changed.** The Excel page keeps the files it makes on a click under their own key, which the workspace leaves out. Over the size limit, a copy of a table goes before the largest item. The review-only SQL says who loses the right and what may be impossible on the hosted project, both files print a notice when pgcrypto is missing, and the PostgreSQL tests now fail for each part of the check.
+- **Numbers.** Full suite 5,992 passed, 56 skipped, 0 failed (185 test files in three parts run at the same time, 861 s); PostgreSQL 76 passed; `ruff check .` clean.
+- **Still true.** Nothing is pushed, merged, deployed or applied. The SQL is review-only. The throwaway PostgreSQL of this session is at 127.0.0.1:55432 (data in `/var/tmp/shoir_pg_test`) and is stopped when the PostgreSQL work is finished (said again in the last checkpoint).
+- **Next.** (1) A new internal review of the exact commit, at high effort. (2) The category A work in the list below, by risk.
+
 ## Checkpoint 2026-12-28 (answer to the review of e7f6da92: CHANGES REQUIRED; 9a528b48 and the commit after it, local). Read this first
 
 - **Review.** `a7db6dc7bc06e2005` judged e7f6da92 and returned **CHANGES REQUIRED** (M1 high; S1, S2 medium; S3 to S5 low; one key named as open). It is an internal agent review, not an external audit, and it has not seen the changes below. **Nothing after f2b21554 is called independently reviewed.** The next step is a new review of the exact final commit of this answer.

@@ -432,13 +432,37 @@ def _to_json(value: Any) -> str:
         return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
 
+# The app keeps the table that was imported last under five names (shoir_lineage.SHARED_TABLE_KEYS), and each name is stored on
+# its own. When the workspace is over its limit, a copy goes before anything that is held only once, so that a customer's other
+# table is not the one that is left out. Below this size a copy saves too little to be worth losing its name.
+COPY_MIN_BYTES = 50_000
+# A name that holds one sheet of another value, which the page of that value makes again at its next draw. It goes first
+# only while the other value is kept: the Industrial Workbook page keeps its sheets in one name and the sheet it shows in another.
+COPY_OF = {"industrial_workbook_current_df": "industrial_workbook"}
+
+
+def _copies(parts: dict[str, str], sizes: dict[str, int]) -> set[str]:
+    """Names whose value the workspace holds anyway: the same large text under an earlier name, or a named copy of a kept value."""
+    seen: set[str] = set()
+    copies: set[str] = set()
+    for key, text in parts.items():
+        if sizes[key] < COPY_MIN_BYTES:
+            continue
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if digest in seen:
+            copies.add(key)
+        seen.add(digest)
+    copies.update(copy for copy, source in COPY_OF.items() if copy in parts and source in parts)
+    return copies
+
+
 def build_snapshot(
     session_state: MutableMapping[str, Any], excluded, max_bytes: int, ready: dict[str, Any] | None = None,
 ) -> tuple[str, list[str], list[str], list[str]]:
     """Return ``(json_text, too_large, unsupported, secret)``. ``ready`` holds items that are already in stored form.
 
-    When the workspace is over ``max_bytes``, earlier versions of records and then the largest items are left out
-    until the rest fits, so one big table cannot stop everything else saving.
+    When the workspace is over ``max_bytes``, earlier versions of records, then copies of what is kept under another name, and
+    then the largest items are left out until the rest fits, so one big table cannot stop everything else saving.
     """
     pressed = pressed_widget_keys(session_state)
     columns_left = [MAX_COLUMNS]
@@ -470,14 +494,16 @@ def build_snapshot(
     total = sum(sizes.values()) + 64
     too_large: list[str] = []
     dropped: dict[str, str] = {}
-    for key in sorted(sizes, key=lambda name: (name.startswith(EARLIER_PREFIX), sizes[name]), reverse=True):
+    copies = _copies(parts, sizes) if total > max_bytes else set()
+    # Earlier versions go first, then a name that holds nothing that another name does not, then the largest item.
+    for key in sorted(sizes, key=lambda name: (name.startswith(EARLIER_PREFIX), name in copies, sizes[name]), reverse=True):
         if total <= max_bytes:
             break
         total -= sizes[key]
         too_large.append(key)
         dropped[key] = parts.pop(key)
-    # An earlier version is left out first, but only if that helped: put back what fits after the large item went.
-    for key in sorted((name for name in too_large if name.startswith(EARLIER_PREFIX)), key=sizes.__getitem__):
+    # An earlier version or a copy is left out first, but only if that helped: put back what fits after the large item went.
+    for key in sorted((name for name in too_large if name.startswith(EARLIER_PREFIX) or name in copies), key=sizes.__getitem__):
         if total + sizes[key] <= max_bytes:
             total += sizes[key]
             too_large.remove(key)
