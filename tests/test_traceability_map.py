@@ -301,6 +301,22 @@ REVIEW_CASES += [
     ("tests/test_alpha.py (test missing)", "TEXT_DENIES_TEST"),
     ("tests/test_alpha.py doesn't cover it", "TEXT_DENIES_TEST"),
     ("tests/test_alpha.py; a test without a fixture is also shown", "OK"),
+    # Independent review of eb1c700e: ordinary wording that is not a denial, and denials in other words.
+    ("tests/test_alpha.py tests missing values", "OK"),
+    ("tests/test_alpha.py; a test missing its unit is refused", "OK"),
+    ("tests/test_alpha.py; runs without a test database", "OK"),
+    ("tests/test_alpha.py; works without test data", "OK"),
+    ("tests/test_alpha.py; untested input is refused", "OK"),
+    ("tests/test_alpha.py; no tests were skipped", "OK"),
+    ("tests/test_alpha.py; no regression test of this", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no end-to-end test", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no automated unit test", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py (missing test)", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; the failure path isn't tested", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; does not yet test the failure path", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; did not cover it", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; cannot test it here", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py doesn\u2019t cover it", "TEXT_DENIES_TEST"),
 ]
 
 

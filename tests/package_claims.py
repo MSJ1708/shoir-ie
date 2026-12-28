@@ -94,13 +94,15 @@ def _code_units(block: str) -> list[str]:
     return [f"{_CODE}{line.strip()}" for line in block[3:-3].splitlines() if line.strip()]
 
 
-def sentences(text: str, pin: bool = False) -> list[str]:
-    """The units of a Markdown file, in file order: a heading, a list item, a table cell or a sentence of a paragraph.
+_MARKER = re.compile(r"(#+\s*)?((?:[-*]|\d+\.)\s+)?")
 
-    Markdown emphasis and backticks are removed so that ``**No-Go**`` and ``No-Go`` read the same. By default code blocks are dropped
-    and a unit that is only digits or a dash is dropped (it is a list or table number, not a claim). With ``pin=True`` nothing is
-    dropped: each line of a code block is a unit ``[code] ...`` at its place, and digits and dashes are kept, so that a number written
-    into an empty cell or a line of its own is seen.
+
+def _pin_units(text: str) -> list[str]:
+    """Every unit of ``text`` in file order, with nothing dropped, for ``unpinned``.
+
+    Kept: the heading marker (``## ``) and the list marker (``1. ``, ``- ``) in front of their first unit; a bare number or a dash; each
+    line of a fenced block as ``[code] ...`` (also a fence opened and closed on one line, and a fence line that never closes); and the
+    structure of a table: ``[row]`` after each row, ``[empty cell]`` for an empty cell and ``[separator]`` for a separator row.
     """
     code: list[list[str]] = []
 
@@ -108,7 +110,66 @@ def sentences(text: str, pin: bool = False) -> list[str]:
         code.append(_code_units(match.group(0)))
         return f"\n@@CODE{len(code) - 1}@@\n"
 
-    text = _FENCE.sub(stash if pin else " ", text)
+    def pieces(chunk: str) -> list[str]:
+        found = (re.sub(r"\s+", " ", re.sub(r"[*`]", "", part)).strip() for part in _SENTENCE_END.split(re.sub(r"[*`]", "", chunk)))
+        return [part for part in found if part]
+
+    units: list[str] = []
+    paragraph: list[str] = []
+    prefix = ""
+
+    def flush() -> None:
+        nonlocal prefix
+        if paragraph:
+            parts = pieces(" ".join(paragraph))
+            if parts:
+                parts[0] = prefix + parts[0]
+            units.extend(parts)
+            paragraph.clear()
+        prefix = ""
+
+    for raw in _FENCE.sub(stash, text).splitlines():
+        stripped = raw.strip()
+        marker = _MARKER.match(stripped)
+        body = stripped[marker.end():]
+        if placed := re.fullmatch(r"@@CODE(\d+)@@", stripped):
+            flush()
+            units.extend(code[int(placed.group(1))])
+        elif not stripped:
+            flush()
+        elif stripped.startswith("```"):
+            flush()
+            units.append(f"{_CODE}{stripped}")
+        elif stripped.startswith("|"):
+            flush()
+            if re.fullmatch(r"\|[\s:|-]+\|?", stripped):
+                units.append("[separator]")
+            else:
+                for cell in stripped.strip("|").split("|"):
+                    units.extend(pieces(cell) or ["[empty cell]"])
+                units.append("[row]")
+        elif marker.group(1) or marker.group(2):
+            flush()
+            prefix = marker.group(0)
+            paragraph.append(body)
+            if marker.group(1):
+                flush()
+        else:
+            paragraph.append(stripped)
+    flush()
+    return units
+
+
+def sentences(text: str, pin: bool = False) -> list[str]:
+    """The units of a Markdown file, in file order: a heading, a list item, a table cell or a sentence of a paragraph.
+
+    Markdown emphasis and backticks are removed so that ``**No-Go**`` and ``No-Go`` read the same. By default code blocks are dropped,
+    list and heading markers are removed, and a unit that is only digits or a dash is dropped (it is a list or table number, not a
+    claim). With ``pin=True`` (``_pin_units``) the markers stay and the structure is a unit too, so that a change of either is seen.
+    """
+    if pin:
+        return _pin_units(text)
+    text = _FENCE.sub(" ", text)
     units: list[str] = []
     paragraph: list[str] = []
 
@@ -121,10 +182,7 @@ def sentences(text: str, pin: bool = False) -> list[str]:
     for raw in text.splitlines():
         # A list number or a heading number is a marker, not a sentence: "2. Screens" must not split into "2." and "Screens".
         line = re.sub(r"^((?:#+\s*)?)(?:[-*]|\d+\.)\s+", r"\1", raw.strip())
-        if pin and (placed := re.fullmatch(r"@@CODE(\d+)@@", line)):
-            flush()
-            units.extend(code[int(placed.group(1))])
-        elif not line:
+        if not line:
             flush()
         elif line.startswith("|"):
             flush()
@@ -141,12 +199,9 @@ def sentences(text: str, pin: bool = False) -> list[str]:
     flush()
     out = []
     for unit in units:
-        if unit.startswith(_CODE):
-            out.append(unit)
-            continue
         cleaned = re.sub(r"^(?:[-*]|\d+\.)\s+", "", re.sub(r"\s+", " ", re.sub(r"[*`]", "", unit)).strip())
         unmarked = re.sub(r"^#+\s*", "", cleaned)
-        if unmarked and (pin or (unmarked != "—" and not unmarked.isdigit())):
+        if unmarked and unmarked != "—" and not unmarked.isdigit():
             out.append(unmarked)
     return out
 
@@ -168,9 +223,9 @@ def unreviewed(text: str, allowed: list[str] | set[str]) -> list[str]:
 
 
 def pinned(name: str) -> list[str]:
-    """The units pinned for package ``name`` (a file of ``tests/package_sentences/``): one per line, ``# `` lines are comments."""
+    """The units pinned for package ``name`` (a file of ``tests/package_sentences/``): one per line, ``// `` lines are comments (a heading unit starts with ``# ``)."""
     lines = (PINS / name).read_text(encoding="utf-8").splitlines()
-    return [line for line in lines if line.strip() and not line.startswith("# ")]
+    return [line for line in lines if line.strip() and not line.startswith("// ")]
 
 
 def unpinned(text: str, pins: list[str]) -> tuple[list[str], list[str]]:

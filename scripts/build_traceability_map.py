@@ -56,9 +56,13 @@ CLAUSE = re.compile(r"[;\n|]")
 # is a list of phrases, not a reading of the sentence: a row can still be worded in a way that is not listed, and ``OK`` never says that
 # the test is the right one. "planned" counts only in the forms below, so "checks the planned dates" does not.
 DENIES_TEST = re.compile(
-    r"\bno\s+(?:(?:automated|unit|integration)\s+)?tests?\b(?!\s+(?:failed|fails|failures?|skipped)\b)|\buntested\b"
-    r"|\bnot\s+(?:yet\s+)?(?:automated|covered|tested|written)\b|\bdoes(?:\s+not|n't)\s+(?:cover|test)\b"
-    r"|\b(?:lacks?|without)\s+(?:an?\s+|any\s+)?tests?\b|\btests?\s+(?:is\s+|are\s+)?missing\b"
+    r"\bno\s+(?:(?:automated|unit|integration|regression|browser|end-to-end|e2e|manual|real|live)\s+){0,3}tests?\b"
+    r"(?!\s+(?:(?:was|were|is|are|has|have)\s+)?(?:failed|fails|failures?|skipped)\b)"
+    r"|\buntested\b(?!\s+(?:input|inputs|values?|data|cases?|rows?|files?|paths?)\b)"
+    r"|(?:\bnot|n['\u2019]t)\s+(?:yet\s+)?(?:automated|covered|tested|written)\b"
+    r"|\b(?:does|did|do)(?:\s+not|n['\u2019]t)(?:\s+yet)?\s+(?:cover|test)\b|\bcan(?:not|['\u2019]t)\s+(?:cover|test)\b"
+    r"|\b(?:lacks?|without)\s+(?:an?\s+|any\s+)?tests?\b(?!\s+(?:databases?|data|fixtures?|environments?|harness|servers?|db|files?|accounts?|users?)\b)"
+    r"|\btests?\s+(?:is\s+|are\s+)?missing\b(?!\s+\w)|\bmissing\s+tests?\b(?!\s+(?:data|files?|fixtures?)\b)"
     r"|\b(?:manual|manually|by\s+hand)\s+(?:check|test|only)\b|\b(?:to|will|yet\s+to)\s+be\s+(?:written|added|done)\b"
     r"|\b(?:is|are|only|still)\s+planned\b|\bplanned\s*[:)]|\(\s*planned\b|\bplanned\s+(?:tests?|checks?)\b", re.I)
 TEST_FILE = re.compile(r"tests/test_[A-Za-z0-9_]+\.py")

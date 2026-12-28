@@ -88,13 +88,17 @@ def _move_two_gate_conditions_under_the_status_paragraph(text: str) -> str:
     ("a line of only a year", lambda s: s.replace("## 5. Gate before any Arabic claim", "2026\n\n## 5. Gate before any Arabic claim")),
     ("a line of only a number", lambda s: s.replace("## 5. Gate before any Arabic claim", "12000\n\n## 5. Gate before any Arabic claim")),
     ("a list item of only a number", lambda s: s.replace("## 5. Gate before any Arabic claim", "- 95\n\n## 5. Gate before any Arabic claim")),
+    # Independent review of eb1c700e: markers and structure.
+    ("a number written as a list marker", lambda s: s.replace("5. A lawyer qualified for the country", "50. A lawyer qualified for the country")),
+    ("a list item turned into a paragraph", lambda s: s.replace("4. A PDF report with Arabic text", "A PDF report with Arabic text")),
+    ("a heading level changed", lambda s: s.replace("## 5. Gate before any Arabic claim", "### 5. Gate before any Arabic claim")),
 ])
 def test_a_change_that_got_through_an_earlier_pin_check_is_now_reported(name, plant):
     planted = plant(PACKAGE)
     assert planted != PACKAGE, name
     added, removed = unpinned(planted, pinned("ARABIC_REVIEW_PACKAGE.txt"))
     assert added or removed, name
-    if "fence" in name:
+    if "opened and closed" in name:
         assert "[code] The interface is available in Arabic." in added
 
 

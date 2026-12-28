@@ -177,12 +177,22 @@ secret was set. The eight fixes stay inactive in production until the owner depl
 | The hub's control table row "Arabic / RTL" has its own test; V11-06 says 3 passed; V11M-3 `tests` cell says a deliverable | `tests/test_excellence_hub_security.py` (fails when the row says "Preference support present"), map and matrix `--check` |
 
 
-### Answers to the fourth review (2026-12-28, working tree, not yet committed when written)
+### Answers to the fourth review (2026-12-28, commit eb1c700e)
 
 | Change | Verification |
 |---|---|
 | `tests/package_claims.py` pins every unit of a package in file order, including dashes, bare numbers and each code line (also a fence opened and closed on one line or inside a paragraph), and compares the two lists as sequences. Pins: pilot 293, Arabic review 124 | 10 new unit tests in `tests/test_package_claims.py` (failed before); 9 plants in the real pilot package and 6 in the Arabic package (failed on the old check, 15 in all) |
 | V11D-G3 is `IN_PROGRESS` (the loading of CLAUDE.md is not tested). Requirements: 237 in progress, 46 process rules, 20 implemented | map and matrix `--check`, `tests/test_governance_registers.py` |
 | `scripts/build_traceability_map.py`: more denial wordings ("untested", "no unit test", "does not test", "lacks a test", "without a test", "test missing", "doesn't cover"), "no test failed" and "no tests skipped" are not denials, `startswith("--check=")` counts; known limits written in the docstring | 12 new cases in `tests/test_traceability_map.py`: 6 failed on the earlier builder, 2 controls passed, 4 were not run on it; no stored row changed |
+
+Nothing was deployed, no migration was applied, no secret was changed and nothing was pushed or merged.
+
+### Answers to the notes on the fourth review (2026-12-28, the commit after eb1c700e)
+
+| Change | Verification |
+|---|---|
+| `tests/package_claims.py` keeps a list marker with a number, every code line, every table cell and a bare number; pin files re-written (pilot 372 lines, Arabic review 154). The owner has not read them | new unit tests in `tests/test_package_claims.py`, plants in the real pilot and Arabic packages (a fence that never closes, a lone number, two cells swapped); 204 tests in the four affected files pass |
+| `scripts/build_traceability_map.py`: `DENIES_TEST` widened and its exceptions listed ("no test failed", "untested input", "without a test database") | `tests/test_traceability_map.py`: 66 pass; no stored row changed |
+| The refused connections to cdnjs.cloudflare.com and www.google.com traced to a Chromium process started by kaleido for chart images (not to the screens under test); **no code changed**, the fix is described in the handoff | whole-file run of `tests/test_platform_calculations.py` refused 5 and 4 connections on two runs; none in any subset; a log of subprocess starts shows the Chromium launch |
 
 Nothing was deployed, no migration was applied, no secret was changed and nothing was pushed or merged.

@@ -235,13 +235,20 @@ PINNED_PILOT = "PILOT_PACKAGE.txt"
     ("a list item of only a number", lambda s: s.replace("## 5. Stop at once if", "- 95\n\n## 5. Stop at once if")),
     ("a heading of only a number", lambda s: s.replace("## 5. Stop at once if", "### 40\n\n## 5. Stop at once if")),
     ("a numbered item of only a number", lambda s: s.replace("## 5. Stop at once if", "1. 95\n\n## 5. Stop at once if")),
+    # Independent review of eb1c700e: markers and the shape of a table.
+    ("a number written as a list marker at the start of a line", lambda s: s.replace("\nWritten 2026-12-27.", "\n40. Written 2026-12-27.")),
+    ("a number written as a marker in a dash cell", lambda s: s.replace("| Named people and their roles | — |", "| Named people and their roles | 12000. — |")),
+    ("a heading level changed", lambda s: s.replace("## 5. Stop at once if", "### 5. Stop at once if")),
+    ("an empty cell inserted", lambda s: s.replace("| Named people and their roles | — |", "| Named people and their roles |  | — |")),
+    ("an extra separator row", lambda s: re.sub(r"(\n\|[-| :]+\|\n)", r"\1|---|---|\n", s, count=1)),
+    ("a fence line that never closes", lambda s: s.replace("## 5. Stop at once if", "```\n\n## 5. Stop at once if")),
 ])
 def test_a_change_that_got_through_an_earlier_pin_check_is_now_reported(name, plant):
     planted = plant(PACKAGE)
     assert planted != PACKAGE, name
     added, removed = unpinned(planted, pinned(PINNED_PILOT))
     assert added, name
-    if "fence" in name:
+    if "opened and closed" in name:
         assert "[code] Fifty companies are waiting and Gulf Metals runs the pilot." in added
 
 

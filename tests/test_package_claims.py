@@ -104,7 +104,7 @@ def test_a_sentence_in_a_code_block_is_not_prose():
 
 def test_unpinned_finds_an_added_a_removed_a_repeated_and_a_code_block_sentence():
     text = "# Title\n\nFirst sentence. Second sentence.\n\n| Cell one | Cell two |\n"
-    pins = ["Title", "First sentence.", "Second sentence.", "Cell one", "Cell two"]
+    pins = ["# Title", "First sentence.", "Second sentence.", "Cell one", "Cell two", "[row]"]
     assert unpinned(text, pins) == ([], [])
     assert unpinned(text + "\nA new sentence.\n", pins) == (["A new sentence."], [])
     assert unpinned(text.replace("Second", "Third"), pins) == (["Third sentence."], ["Second sentence."])
@@ -115,35 +115,77 @@ def test_unpinned_finds_an_added_a_removed_a_repeated_and_a_code_block_sentence(
 # Independent review of a2eef4a0 (finding D): the pin check did not compare order, dropped a fence that opens and closes on one line,
 # and dropped a unit that is only digits or a dash. Each case below got through; each is now reported.
 def test_a_sentence_moved_to_another_place_is_reported_as_added_and_as_removed():
-    pins = ["Title", "First sentence.", "Second sentence.", "Third sentence."]
+    pins = ["# Title", "First sentence.", "Second sentence.", "Third sentence."]
     moved = "# Title\n\nSecond sentence. First sentence. Third sentence.\n"
     added, removed = unpinned(moved, pins)
     assert added == removed and len(added) == 1, (added, removed)
 
 
 def test_two_cells_swapped_in_a_table_are_reported():
-    pins = ["Item", "Evidence", "Security", "Exists", "Report one", "Limits", "Exists", "Report two"]
     table = "| Item | Evidence |\n|---|---|\n| Security | Exists | Report one |\n| Limits | Exists | Report two |\n"
+    pins = sentences(table, pin=True)
+    assert pins[-1] == "[row]" and "Report one" in pins
     assert unpinned(table, pins) == ([], [])
     swapped = table.replace("Report one", "@@").replace("Report two", "Report one").replace("@@", "Report two")
     assert unpinned(swapped, pins) != ([], [])
 
 
 @pytest.mark.parametrize(("planted", "pins"), [
-    ("```Fifty companies are waiting.```", ["Title"]),
-    ("Some text ```Fifty companies are waiting.``` more text.", ["Title", "Some text", "more text."]),  # the fence splits the paragraph
+    ("```Fifty companies are waiting.```", ["# Title"]),
+    ("Some text ```Fifty companies are waiting.``` more text.", ["# Title", "Some text", "more text."]),  # the fence splits the paragraph
 ])
 def test_a_fence_that_opens_and_closes_on_one_line_is_pinned_as_code(planted, pins):
     assert unpinned(f"# Title\n\n{planted}\n", pins) == (["[code] Fifty companies are waiting."], [])
 
 
-@pytest.mark.parametrize(("line", "unit"), [("12000", "12000"), ("- 95", "95"), ("### 40", "40"), ("1. 95", "95"), ("2026", "2026")])
+@pytest.mark.parametrize(("line", "unit"), [("12000", "12000"), ("- 95", "- 95"), ("### 40", "### 40"), ("1. 95", "1. 95"), ("2026", "2026")])
 def test_a_line_that_is_only_a_number_is_not_ignored(line, unit):
-    assert unpinned(f"# Title\n\n{line}\n", ["Title"]) == ([unit], [])
+    assert unpinned(f"# Title\n\n{line}\n", ["# Title"]) == ([unit], [])
+
+
+# Independent review of eb1c700e: a number written as a list marker in front of a pinned unit, and structure (heading level, list item
+# turned paragraph, empty cell, row boundary, separator row, a lone fence line) were not compared. Markers and structure are pinned now.
+
+def test_a_number_written_as_a_list_marker_is_seen():
+    base = "# Title\n\nNone is contacted and none has agreed.\n"
+    pins = sentences(base, pin=True)
+    assert unpinned(base, pins) == ([], [])
+    planted = base.replace("None is", "40. None is")
+    assert unpinned(planted, pins) == (["40. None is contacted and none has agreed."], ["None is contacted and none has agreed."])
+    cell = "| Item | Value |\n|---|---|\n| Agreement | — |\n"
+    cell_pins = sentences(cell, pin=True)
+    assert unpinned(cell.replace("| — |", "| 12000. — |"), cell_pins) == (["12000. —"], ["—"])
+
+
+def test_a_marker_that_is_pinned_passes_and_one_that_changed_is_reported():
+    text = "# Title\n\n## 5. Gate\n\n1. First item.\n2. Second item.\n\nPlain paragraph.\n"
+    pins = ["# Title", "## 5. Gate", "1. First item.", "2. Second item.", "Plain paragraph."]
+    assert unpinned(text, pins) == ([], [])
+    for changed in (text.replace("## 5. Gate", "### 5. Gate"),              # heading level
+                    text.replace("## 5. Gate", "5. Gate"),                  # heading turned into a list item
+                    text.replace("## 5. Gate", "Gate"),                    # heading turned into plain text
+                    text.replace("2. Second item.", "Second item."),       # list item turned into a paragraph
+                    text.replace("2. Second item.", "3. Second item.")):   # renumbered
+        assert unpinned(changed, pins) != ([], []), changed
+
+
+def test_table_structure_is_pinned():
+    table = "| A | B |\n|---|---|\n| x | y |\n| z | w |\n"
+    pins = sentences(table, pin=True)
+    assert unpinned(table, pins) == ([], [])
+    for changed in (table.replace("| x | y |", "| x |  | y |"),               # an empty cell inserted
+                    table.replace("| x | y |\n| z | w |", "| x | y | z | w |"),  # two rows merged
+                    table.replace("|---|---|\n", "|---|---|\n|---|---|\n"),  # an extra separator row
+                    table.replace("| z | w |", "| z |  | w |")):
+        assert unpinned(changed, pins) != ([], []), changed
+
+
+def test_a_lone_fence_line_is_seen():
+    assert unpinned("# Title\n\n```\n\nPlain paragraph.\n", ["# Title", "Plain paragraph."]) != ([], [])
 
 
 def test_a_dash_cell_is_pinned_and_a_number_in_its_place_is_reported():
-    pins = ["Participants", "—"]
+    pins = ["Participants", "—", "[row]"]
     assert unpinned("| Participants | — |\n", pins) == ([], [])
     assert unpinned("| Participants | 40 |\n", pins) == (["40"], ["—"])
     assert unpinned("| Participants | 12000 |\n", pins) == (["12000"], ["—"])
@@ -152,8 +194,8 @@ def test_a_dash_cell_is_pinned_and_a_number_in_its_place_is_reported():
 def test_the_pin_files_hold_comments_and_sentences_and_nothing_else():
     for name in ("PILOT_PACKAGE.txt", "ARABIC_REVIEW_PACKAGE.txt"):
         raw = (PINS / name).read_text(encoding="utf-8").splitlines()
-        assert raw[0].startswith("# ") and "owner has not read them" in raw[1]
-        assert len(pinned(name)) == len([line for line in raw if line.strip() and not line.startswith("# ")]) > 100
+        assert raw[0].startswith("// ") and "owner has not read them" in raw[1]
+        assert len(pinned(name)) == len([line for line in raw if line.strip() and not line.startswith("// ")]) > 100
 
 
 def test_unreviewed_and_stale_work_in_both_directions():
