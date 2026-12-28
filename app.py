@@ -25,6 +25,7 @@ import json
 import datetime
 import secrets
 import string
+from functools import partial
 from urllib.parse import quote, urlencode
 import pandas as pd
 from shoir_operations import failure_text
@@ -8529,12 +8530,14 @@ else:
                 st.info("Proposed decision: " + str(st.session_state["copilot_staged_decision_id"]) + " · approval/implementation remains governed by the Decision Center.")
 
             # Made when the button is clicked. The package holds plotly.js; kept in the session it would be saved with
-            # the workspace and could push a customer's table out of it. The closure holds this run only.
+            # the workspace and could push a customer's table out of it. The run and its graph are bound now (as the
+            # evidence bundle of a module page does), so the click packages what this page shows and does not look up
+            # a name when it is clicked.
             package_run, package_figure = dict(saved_run), st.session_state.get("copilot_orchestrator_figure_json")
             if isinstance(package_run.get("result"), pd.DataFrame):
                 st.download_button(
                     "📦 Download Copilot Engineering Evidence Package",
-                    data=lambda: export_package_for_run(package_run, package_figure),
+                    data=partial(export_package_for_run, package_run, package_figure),
                     file_name=f"shoir_ie_copilot_{saved_run.get('run_id','workflow').lower()}.zip",
                     mime="application/zip",
                     type="primary",

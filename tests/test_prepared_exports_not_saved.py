@@ -263,3 +263,26 @@ def test_chart_files_prepared_for_a_big_table_are_not_saved_with_the_workspace(d
     assert status["state"] == "saved" and not [name for name in status["left_out"] if TABLE in name]
     assert TABLE in restored and restored[TABLE].shape == table.shape
     assert not [key for key, value in restored.items() if isinstance(value, (bytes, bytearray))]
+
+
+def test_the_last_chart_of_each_module_is_not_saved_with_the_workspace(db, table):
+    """The live visual studio keeps the JSON of the chart it drew, one key for each module (117 KB for a table of 50,500 rows).
+    It is drawn again at every page view and the module page reads it a few lines later in the same run, so a saved copy is
+    never used. A customer who opened many modules has many of them, and together they push a table near the limit out."""
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_function(_studio_page, default_timeout=180).run()
+    assert not app.exception
+    drawn = {key: value for key, value in app.session_state.to_dict().items() if str(key).startswith("liveviz_last_figure_json_")}
+    assert drawn and all(isinstance(value, str) and len(value) > 50_000 for value in drawn.values())
+    chart = next(iter(drawn.values()))
+    opened = 12  # modules opened by the customer, each with its own key
+
+    # The same text under a name that the workspace keeps pushes the table out: the control.
+    kept, status, _ = save_and_sign_in_again(db, {TABLE: table, **{f"kept_chart_{i}": chart for i in range(opened)}})
+    assert TABLE not in kept and TABLE in " ".join(status["left_out"])
+
+    restored, status, _ = save_and_sign_in_again(db, {TABLE: table, **{f"liveviz_last_figure_json_{i:012x}": chart for i in range(opened)}})
+    assert TABLE in restored and restored[TABLE].shape == table.shape
+    assert not [name for name in status["left_out"] if TABLE in name]
+    assert not [key for key in restored if str(key).startswith("liveviz_last_figure_json_")]

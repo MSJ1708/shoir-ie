@@ -146,6 +146,10 @@ _PREFIX_EXCLUDE = (
     # chart page with plotly.js is several megabytes.
     "liveviz_html_bytes_",
     "liveviz_csv_bytes_",
+    # The JSON of the last chart that the live visual studio drew, one key for each module (117 KB for a table of 50,500 rows).
+    # The studio sets it again each time it draws a chart, and the module page reads it a few lines later in the same run, so a
+    # saved copy is never used. The keys of the modules that a customer opened add up and could push their table out.
+    "liveviz_last_figure_json_",
     # The ZIP that a workbench tool made for its download button (tool T087). It is made again by running the tool, and with a
     # large result table it is over a megabyte. The page says so when the result is there and the file is not.
     "shoir_tool_bundle_bytes_",

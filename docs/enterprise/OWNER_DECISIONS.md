@@ -352,6 +352,8 @@ those functions only. (The first version of this file offered `GRANT EXECUTE ON 
 That line also opens the five Shoir-IE functions, which are closed on purpose; the independent review of `e2e0b922` found it.) Both files were
 applied only to the local replay, inside a transaction that was rolled back. **B does not cover a function made later**: a new function in `public`
 can be run by `PUBLIC` until its own migration revokes that, and a schema default privilege cannot change it (tested). C. Leave it.
+**Whoever runs B must be the role that owns the functions, or a superuser.** pgcrypto is a trusted extension: if a role without superuser rights made it, its functions belong to the bootstrap superuser, and a REVOKE by that role prints a warning and changes nothing. The first version of the file ended without an error in that case and left all 36 open (found by the independent review of `e7f6da92`; shown on the replay with a role that is not a superuser). The file now raises an error, and rolls the block back, if a function can still be run by a browser role, and so does the rollback file. With A, also ask who owns them: `select distinct p.proowner::regrole from pg_proc p join pg_depend d on d.objid = p.oid and d.deptype = 'e' join pg_extension e on e.oid = d.refobjid where e.extname = 'pgcrypto'`.
+
 **Recommendation: A first**; if pgcrypto is in `public`, B. I applied nothing to any database and will not.
 
 ---

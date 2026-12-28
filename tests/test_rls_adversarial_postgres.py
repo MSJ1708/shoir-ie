@@ -337,6 +337,98 @@ def test_the_rollback_gives_the_pgcrypto_functions_back_and_leaves_the_shoir_fun
         assert _can_run(cur, "anon", "shoir_cleanup_sessions()") is True
 
 
+def _pgcrypto_made_by_a_role_that_is_not_a_superuser(cur):
+    """The layout of a project where a migration role without superuser rights made the extension. pgcrypto is a trusted
+    extension, so that is allowed, and its functions then belong to the bootstrap superuser and not to that role. The caller
+    rolls everything back. Returns the role's name."""
+    cur.execute("DROP EXTENSION pgcrypto")
+    cur.execute("CREATE ROLE synthetic_migrator NOLOGIN NOSUPERUSER")
+    cur.execute(f'GRANT CREATE ON DATABASE "{DATABASE}" TO synthetic_migrator')
+    cur.execute("GRANT USAGE, CREATE ON SCHEMA public TO synthetic_migrator")
+    cur.execute("SET LOCAL ROLE synthetic_migrator")
+    cur.execute("CREATE EXTENSION pgcrypto SCHEMA public")
+    cur.execute("RESET ROLE")
+    return "synthetic_migrator"
+
+
+def _pgcrypto_functions(cur):
+    cur.execute(
+        "SELECT p.oid, p.proowner::regrole::text FROM pg_proc p JOIN pg_depend d ON d.objid=p.oid AND d.deptype='e'"
+        " JOIN pg_extension e ON e.oid=d.refobjid WHERE e.extname='pgcrypto'"
+    )
+    return cur.fetchall()
+
+
+def _pgcrypto_open_to(cur, role):
+    cur.execute(
+        "SELECT count(*) FROM pg_proc p JOIN pg_depend d ON d.objid=p.oid AND d.deptype='e'"
+        " JOIN pg_extension e ON e.oid=d.refobjid WHERE e.extname='pgcrypto' AND has_function_privilege(%s, p.oid, 'EXECUTE')",
+        (role,),
+    )
+    return cur.fetchone()[0]
+
+
+def test_the_proposal_run_by_a_role_that_does_not_own_the_functions_stops_with_an_error_and_changes_nothing(db):
+    """Review of e7f6da92, finding S1. REVOKE and GRANT by a role that does not own a function print a warning and change nothing.
+    The first version of the file ended without an error and left every function open to anon. The check at its end raises."""
+    with rolled_back(db) as cur:
+        migrator = _pgcrypto_made_by_a_role_that_is_not_a_superuser(cur)
+        functions = _pgcrypto_functions(cur)
+        owners = {owner for _, owner in functions}
+        total = len(functions)
+        assert total >= 30 and len(owners) == 1 and migrator not in owners  # the layout of the finding
+        assert _pgcrypto_open_to(cur, "anon") == total and _pgcrypto_open_to(cur, "authenticated") == total  # before
+
+        cur.execute(f"SET LOCAL ROLE {migrator}")
+        cur.execute("SAVEPOINT attempt")
+        with pytest.raises(psycopg2.errors.RaiseException, match="can still be run by anon or authenticated") as raised:
+            cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        assert f"owned by {next(iter(owners))}" in str(raised.value)  # the message names the role that has to run it
+        cur.execute("ROLLBACK TO SAVEPOINT attempt")
+        cur.execute("RESET ROLE")
+        assert _pgcrypto_open_to(cur, "anon") == total and _pgcrypto_open_to(cur, "authenticated") == total  # nothing changed
+
+        # Control: on the same layout the owner (here a superuser) can run it, and the check lets that through.
+        cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        assert _pgcrypto_open_to(cur, "anon") == 0 and _pgcrypto_open_to(cur, "authenticated") == 0
+        assert _pgcrypto_open_to(cur, "service_role") == total
+
+
+def test_the_rollback_run_by_a_role_that_does_not_own_the_functions_also_stops_with_an_error(db):
+    """After the forward file a role that does not own the functions holds no right on them, and PostgreSQL itself refuses the
+    GRANT. A role that holds EXECUTE without owning them only gets a warning from GRANT, and then the check at the end raises."""
+    with rolled_back(db) as cur:
+        migrator = _pgcrypto_made_by_a_role_that_is_not_a_superuser(cur)
+        total = len(_pgcrypto_functions(cur))
+        cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        assert _pgcrypto_open_to(cur, "anon") == 0
+
+        # No right on the functions: PostgreSQL refuses, and nothing changes.
+        cur.execute(f"SET LOCAL ROLE {migrator}")
+        cur.execute("SAVEPOINT attempt")
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            cur.execute(ROLLBACK.read_text(encoding="utf-8"))
+        cur.execute("ROLLBACK TO SAVEPOINT attempt")
+        cur.execute("RESET ROLE")
+        assert _pgcrypto_open_to(cur, "anon") == 0
+
+        # EXECUTE without ownership: GRANT only warns ("no privileges were granted"), so the check is what stops it.
+        cur.execute("SELECT format('GRANT EXECUTE ON FUNCTION %s TO synthetic_migrator', p.oid::regprocedure) FROM pg_proc p"
+                    " JOIN pg_depend d ON d.objid=p.oid AND d.deptype='e' JOIN pg_extension e ON e.oid=d.refobjid WHERE e.extname='pgcrypto'")
+        for (statement,) in cur.fetchall():
+            cur.execute(statement)
+        cur.execute(f"SET LOCAL ROLE {migrator}")
+        cur.execute("SAVEPOINT attempt")
+        with pytest.raises(psycopg2.errors.RaiseException, match="still cannot be run by anon or authenticated"):
+            cur.execute(ROLLBACK.read_text(encoding="utf-8"))
+        cur.execute("ROLLBACK TO SAVEPOINT attempt")
+        cur.execute("RESET ROLE")
+        assert _pgcrypto_open_to(cur, "anon") == 0  # still closed: the failed rollback changed nothing
+
+        cur.execute(ROLLBACK.read_text(encoding="utf-8"))  # control: the owner can give them back
+        assert _pgcrypto_open_to(cur, "anon") == total and _pgcrypto_open_to(cur, "authenticated") == total
+
+
 def _held_by(cur, role):
     """Every privilege a role holds on a table, view, materialized view or foreign table of public, on any column of one, or on a sequence."""
     # format('%I.%I') always writes the schema, which ::regclass::text leaves off for names on the search path.
@@ -395,9 +487,22 @@ def test_the_check_above_sees_a_view_a_column_grant_and_a_sequence_grant(db):
 def _policies_open_to_browser_roles(cur):
     cur.execute("SELECT tablename, policyname, roles, qual, with_check FROM pg_policies WHERE schemaname='public' ORDER BY 1, 2")
     rows = cur.fetchall()
+
+    def reaches_a_browser_role(roles):
+        # A policy for a group role also reaches every browser role that is a member of the group and inherits its rights.
+        # pg_has_role(role, role, 'USAGE') is true, so a policy named for anon or authenticated itself is found the same way.
+        if "public" in roles:
+            return True
+        for role in roles:
+            for browser in ROLES:
+                cur.execute("SELECT pg_has_role(%s, %s, 'USAGE')", (browser, role))
+                if cur.fetchone()[0]:
+                    return True
+        return False
+
     return rows, [
         (table, policy) for table, policy, roles, qual, with_check in rows
-        if {"public", "anon", "authenticated"} & set(roles) and (qual != "false" or with_check not in (None, "false"))
+        if reaches_a_browser_role(roles) and (qual != "false" or with_check not in (None, "false"))
     ]
 
 
@@ -416,3 +521,40 @@ def test_the_check_above_sees_an_open_policy_on_a_table_that_is_not_seeded(db):
         assert open_ones == [("shoir_subscription_requests", "synthetic_open")]
         cur.execute("CREATE POLICY synthetic_open_to_all ON public.shoir_platform_artifacts FOR SELECT TO public USING (true)")
         assert ("shoir_platform_artifacts", "synthetic_open_to_all") in _policies_open_to_browser_roles(cur)[1]
+
+
+def test_the_check_above_sees_a_policy_given_to_a_group_role_that_a_browser_role_belongs_to(db):
+    """Review of e7f6da92, finding S4. The check used to compare role names, so a policy for a group that anon belongs to was missed."""
+    with rolled_back(db) as cur:
+        cur.execute("CREATE ROLE synthetic_group NOLOGIN")
+        cur.execute("GRANT synthetic_group TO anon")
+        cur.execute("CREATE ROLE synthetic_staff NOLOGIN")  # a group that no browser role belongs to
+        cur.execute("CREATE POLICY synthetic_group_open ON public.shoir_accounts FOR ALL TO synthetic_group USING (true)")
+        cur.execute("CREATE POLICY synthetic_staff_open ON public.shoir_accounts FOR ALL TO synthetic_staff USING (true)")
+        open_ones = _policies_open_to_browser_roles(cur)[1]
+        assert ("shoir_accounts", "synthetic_group_open") in open_ones
+        assert ("shoir_accounts", "synthetic_staff_open") not in open_ones
+        # And the group does hand the accounts to anon, which is why the check has to look through it.
+        cur.execute("GRANT SELECT ON public.shoir_accounts TO synthetic_group")
+        cur.execute("SET LOCAL ROLE anon")
+        cur.execute("SELECT count(*) FROM public.shoir_accounts")
+        assert cur.fetchone()[0] == SEEDED["shoir_accounts"]
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_browser_role_cannot_create_anything_in_the_public_schema(db, role):
+    """Review of e7f6da92, finding S4. With CREATE on the schema a browser role could make a function or a view there."""
+    with rolled_back(db) as cur:
+        cur.execute("SELECT has_schema_privilege(%s, 'public', 'CREATE')", (role,))
+        assert cur.fetchone()[0] is False
+
+
+def test_the_check_above_sees_a_create_grant_on_the_schema_and_what_it_allows(db):
+    with rolled_back(db) as cur:
+        cur.execute("GRANT CREATE ON SCHEMA public TO anon")
+        cur.execute("SELECT has_schema_privilege('anon', 'public', 'CREATE'), has_schema_privilege('authenticated', 'public', 'CREATE')")
+        assert cur.fetchone() == (True, False)
+        cur.execute("SET LOCAL ROLE anon")
+        cur.execute("CREATE FUNCTION public.synthetic_made_by_anon() RETURNS integer LANGUAGE sql AS 'SELECT 1'")
+        cur.execute("SELECT public.synthetic_made_by_anon()")
+        assert cur.fetchone()[0] == 1
