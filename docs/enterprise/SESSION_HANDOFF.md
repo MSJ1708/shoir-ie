@@ -1,5 +1,13 @@
 # Session handoff
 
+## Checkpoint 2026-12-28 (answer to the review of 886b5035: APPROVED WITH NOTES, provisional; the commit after 886b5035, local). Read this first
+
+- **Review.** The internal agent review of `886b5035` returned **APPROVED WITH NOTES (provisional)**: it could run only `git diff` and `git status`, so it ran no test and opened no log, and it ran at the agent's default effort (not high). Two should-fix defects in the copy rule (a sheet counted as a copy of a workbook that does not hold it; the main shared name `universal_active_dataset` could be the one left out) and two notes (wording in D-17; the tag of the prepared Excel files is a counter) are answered in the commit after `886b5035` (table in RELEASE_AND_CHANGE_LOG.md). No review has seen that commit and nothing is called independently reviewed.
+- **What changed.** `workspace_snapshot._copies`: a sheet is a copy of the workbook only when its stored text is inside the workbook's; of names that hold one text, the first of `SHARED_TABLE_KEYS` stays. The three register places that said "independent" for an internal agent review now say "internal agent review".
+- **Numbers.** Full suite 5,995 passed, 56 skipped, 0 failed (185 test files, 4 workers, 615 s); PostgreSQL 76 passed; `ruff check .` clean.
+- **Still true.** Nothing is pushed, merged, deployed or applied. The SQL is review-only. The throwaway PostgreSQL of this session is at 127.0.0.1:55432 (data in `/var/tmp/shoir_pg_test`) and is stopped when the PostgreSQL work is finished.
+- **Next.** (1) A review that can run tests on the exact commit (the reviewer role used last time could not). (2) The category A work in the list below, by risk. (3) The status name `INDEPENDENTLY_VALIDATED` (V11-15, V11-16) and the 144 mentions of "independent" in the gap register describe reviews by an agent of the same toolchain; whether to rename them is an owner decision.
+
 ## Checkpoint 2026-12-28 (answer to the review of 1ee3361c: CHANGES REQUIRED; the commit after 1ee3361c, local). Read this first
 
 - **Review.** The internal agent review of `9a528b48` and `1ee3361c` returned **CHANGES REQUIRED** (one should-fix, one should-fix or register row, five notes). It found no regression in those two commits. Its first finding showed that the defect it was meant to close still happens through the Excel page. All seven are answered in the commit after `1ee3361c` (table in RELEASE_AND_CHANGE_LOG.md). No review has seen that commit and nothing is called independently reviewed.

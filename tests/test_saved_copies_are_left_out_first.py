@@ -89,6 +89,36 @@ def test_an_earlier_version_still_goes_before_a_copy():
     assert text.count(copy_text) == 2
 
 
+def test_a_sheet_the_workbook_does_not_hold_is_not_a_copy_of_it():
+    """Review of 886b5035, finding 1. An import writes its table under industrial_workbook_current_df and leaves the workbook as
+    it was, so two names being present says nothing about one holding the other. Only a sheet that is inside the workbook's own
+    text is a copy of it."""
+    orders, shown, other = frame(2_000, 10, seed=11), frame(2_000, 10, seed=12), frame(4_000, 10, seed=13)
+    state = {"industrial_workbook": {"Orders": orders}, "industrial_workbook_current_df": shown, "customer_other_df": other}
+    sizes = {k: len(snapshot.build_snapshot({k: v}, snapshot.is_identity_key, 10**9)[0]) for k, v in state.items()}
+    assert sizes["customer_other_df"] > sizes["industrial_workbook_current_df"]
+    # Room for the workbook and the other table, not for all three: leaving the sheet out alone would be enough. The sheet is held
+    # nowhere else, so it competes by size like any value and the largest goes. Treated as a copy of the workbook it would go
+    # first (and would not be put back, because the other table fills the room), and the table in it would be lost.
+    text, too_large = build(state, limit=sizes["industrial_workbook"] + sizes["customer_other_df"] + 5_000)
+    assert too_large == ["customer_other_df"], too_large
+    assert '"industrial_workbook_current_df"' in text
+
+
+def test_the_main_shared_name_is_the_one_that_stays_whatever_order_the_session_was_built_in():
+    """Review of 886b5035, finding 2. The readers of the shared dataset (shoir_lineage.data_context and the model registry) look
+    at SHARED_TABLE_KEYS[0] only. Which name stayed used to depend on which page had run first."""
+    table = "t" * 60_000
+    other = "o" * 70_000
+    for order in (SHARED_TABLE_KEYS, tuple(reversed(SHARED_TABLE_KEYS)), SHARED_TABLE_KEYS[2:] + SHARED_TABLE_KEYS[:2]):
+        state = {key: table for key in order}
+        state["customer_other_df"] = other
+        text, too_large = build(state, limit=len(table) + len(other) + 5_000)  # room for the table once, and for the other value
+        assert SHARED_TABLE_KEYS[0] not in too_large, (order, too_large)
+        assert sorted(too_large) == sorted(SHARED_TABLE_KEYS[1:]), (order, too_large)
+        assert other in text
+
+
 # --------------------------------------------------------------------------- the app, through the save the product makes
 
 @pytest.fixture
@@ -154,3 +184,31 @@ def test_opening_the_industrial_workbook_page_does_not_push_the_workbook_out(db)
     assert status["state"] == "saved"
     assert "industrial_workbook" in restored and restored["industrial_workbook"]["Orders"].shape == orders.shape
     assert status["left_out"] == ["industrial_workbook_current_df"]  # only the copy of the sheet went
+
+
+def test_an_import_after_the_workbook_page_was_opened_keeps_the_shared_dataset_over_the_limit(db, monkeypatch):
+    """Review of 886b5035, findings 1 and 2 through the save the product makes. The workbook page was opened first, so its
+    two names come first in the session; a file is then imported under all five names and another table is larger than the
+    import. After the next sign-in the shared dataset must still be there under its main name."""
+    from shoir_lineage import data_context
+
+    imported, other, shown = frame(1_200, 16, seed=2), frame(2_600, 16, seed=3), frame(20, 3, seed=4)
+    state: dict = {"industrial_workbook_current_df": shown, "industrial_workbook": {"Sheet1": shown}}
+    activate_dataset(state, imported, source="orders.csv", sheet="CSV", file_hash="abc")
+    state["customer_other_df"] = other
+    assert list(state)[:2] == ["industrial_workbook_current_df", "industrial_workbook"]  # the page came first
+
+    def size(value) -> int:
+        return len(snapshot.build_snapshot({"k": value}, snapshot.is_identity_key, 10**9)[0])
+
+    room = size(other) + size(imported) + size({"Sheet1": shown}) + 100_000  # the import once, with the other table and the workbook
+    assert size(other) + 5 * size(imported) > room  # the control: the import held under five names does not fit
+    monkeypatch.setattr(wp, "MAX_SNAPSHOT_BYTES", room)
+
+    restored, status = save_and_sign_in_again(db, state)
+    assert status["state"] == "saved"
+    assert "customer_other_df" in restored and restored["customer_other_df"].shape == other.shape
+    assert SHARED_TABLE_KEYS[0] not in status["left_out"]
+    assert restored[SHARED_TABLE_KEYS[0]].shape == imported.shape
+    described = data_context(restored)
+    assert described["data_state"] != "No shared dataset" and described["table_rows"] == len(imported)

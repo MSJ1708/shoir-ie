@@ -30,6 +30,8 @@ from typing import Any, Iterable, MutableMapping
 import numpy as np
 import pandas as pd
 
+from shoir_lineage import SHARED_TABLE_KEYS
+
 VERSION_KEY = "__snapshot_version__"
 # An earlier release saves this again as a plain 2, which tells its snapshots from ours.
 SNAPSHOT_VERSION = {"__type__": "snapshot_version", "value": 2}
@@ -437,22 +439,29 @@ def _to_json(value: Any) -> str:
 # table is not the one that is left out. Below this size a copy saves too little to be worth losing its name.
 COPY_MIN_BYTES = 50_000
 # A name that holds one sheet of another value, which the page of that value makes again at its next draw. It goes first
-# only while the other value is kept: the Industrial Workbook page keeps its sheets in one name and the sheet it shows in another.
+# only while the other value holds that sheet: the Industrial Workbook page keeps its sheets in one name and the sheet it shows in
+# another, but an import writes its table under the second name and leaves the first as it was. So the test is the text itself:
+# the sheet is a copy only when its stored text is inside the stored text of the workbook.
 COPY_OF = {"industrial_workbook_current_df": "industrial_workbook"}
 
 
 def _copies(parts: dict[str, str], sizes: dict[str, int]) -> set[str]:
-    """Names whose value the workspace holds anyway: the same large text under an earlier name, or a named copy of a kept value."""
+    """Names whose value the workspace holds anyway: the same large text under another name, or a sheet that a kept value holds.
+
+    Of the names that hold one text, the one that stays is the first in ``SHARED_TABLE_KEYS`` and then the first in the session. The
+    readers of the shared dataset look at ``SHARED_TABLE_KEYS[0]`` only, and the session's own order depends on which page ran first.
+    """
+    rank = {name: place for place, name in enumerate(SHARED_TABLE_KEYS)}
     seen: set[str] = set()
     copies: set[str] = set()
-    for key, text in parts.items():
+    for key in sorted(parts, key=lambda name: rank.get(name, len(rank))):  # a stable sort: the session's order within the rest
         if sizes[key] < COPY_MIN_BYTES:
             continue
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(parts[key].encode("utf-8")).hexdigest()
         if digest in seen:
             copies.add(key)
         seen.add(digest)
-    copies.update(copy for copy, source in COPY_OF.items() if copy in parts and source in parts)
+    copies.update(copy for copy, source in COPY_OF.items() if copy in parts and source in parts and parts[copy] in parts[source])
     return copies
 
 
