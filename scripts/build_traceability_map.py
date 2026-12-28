@@ -1,6 +1,6 @@
 """Write docs/enterprise/TRACEABILITY_MAP.csv and .md: every requirement and every defect, with the files and tests that back it.
 
-One row for each of the 329 requirements and each of the 274 defects. Nothing is inferred from a name or a guess. A link is
+One row for each of the 329 requirements and each of the 275 defects. Nothing is inferred from a name or a guess. A link is
 listed only when it can be checked on disk:
 
 * ``code_paths`` and ``doc_paths``: files that the register row names and that exist in the repository.

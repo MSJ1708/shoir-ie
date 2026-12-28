@@ -7,7 +7,7 @@ copied columns are out of date.
 
 ## Reconciled totals
 
-- Defects: 274 rows, 274 unique IDs.
+- Defects: 275 rows, 275 unique IDs.
 - Requirements: 329 rows, 329 unique IDs.
 - Each row has exactly one status. The counts below add up to the row totals.
 
@@ -15,7 +15,7 @@ copied columns are out of date.
 
 | Status | Rows |
 |---|---|
-| BLOCKED | 7 |
+| BLOCKED | 8 |
 | CLOSED | 2 |
 | DEFERRED | 5 |
 | IMPLEMENTED | 8 |
@@ -24,7 +24,7 @@ copied columns are out of date.
 | OPEN | 1 |
 | TEST_PASSED | 247 |
 
-Total: 274
+Total: 275
 
 ### Requirements by register status
 
@@ -46,19 +46,19 @@ Total: 329
 |---|---|---|
 | A | Claude can implement and verify within the current environment | 108 |
 | B | Implemented; deployment or infrastructure activation is required | 13 |
-| C | Requires a decision or authorization from the owner | 89 |
+| C | Requires a decision or authorization from the owner | 90 |
 | D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 60 |
 | E | Intentionally deferred; awaiting an explicit scope decision | 17 |
 | F | Process rule; needs evidence that the process was followed | 73 |
 
-Matrix rows: 360 (defects 31, requirements 329).
+Matrix rows: 361 (defects 32, requirements 329).
 
 ## Matrix rows by status in the words of the directive
 
 | Status | Rows |
 |---|---|
 | BLOCKED — EXTERNAL | 60 |
-| BLOCKED — USER | 89 |
+| BLOCKED — USER | 90 |
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
 | IMPLEMENTED | 11 |
 | IMPLEMENTED — AWAITING DEPLOYMENT | 13 |

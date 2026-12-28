@@ -27,6 +27,7 @@ happens next and what happens if you wait.
 | D-14 | Toolset, pull request and review effort | Process | Keeps the process rules honest |
 | D-15 | Other owner decisions already listed | Mixed | One line each, with a recommendation |
 | D-16 | Documents about undeployed security fixes sit in a public repository | High | Anyone can read what is not yet fixed |
+| D-17 | R2-38: browser roles can call the pgcrypto functions | Low | Found on a local replay; the hosted project is unchecked |
 
 ---
 
@@ -332,6 +333,20 @@ private until they are deployed (the dossier is already on the branch, and git h
 hides it). C. Keep it as it is and accept that the open items can be read. **Recommendation: A**, because it also closes the
 weakness, and B in the meantime. The penetration package does not need to be in the repository: it can be sent to a tester as
 a file once you choose one, and I will not push it before you answer.
+
+
+## D-17. R2-38: browser roles can call the pgcrypto functions (Low, BLOCKED — USER)
+
+On a local replay of the 18 tracked migrations, `CREATE EXTENSION pgcrypto` (migration `20260925093546`) puts the extension in schema `public`, and
+all 36 of its functions can be run by the browser roles `anon` and `authenticated`. They read no customer table. Some cost server time on
+purpose. In the same replay no Shoir-IE table row and none of its own functions can be reached by those roles
+(`tests/test_rls_adversarial_postgres.py`). **I have not looked at the hosted project**, so I do not know whether it has the same layout.
+
+**Options.** A. Someone with access runs `select extnamespace::regnamespace from pg_extension where extname='pgcrypto'` on the hosted project
+and tells me the answer; nothing changes. B. Approve `docs/enterprise/proposed_migrations/REVIEW_ONLY_revoke_public_function_execute.sql`
+(removes EXECUTE from `PUBLIC`, `anon` and `authenticated`, keeps it for `service_role`; rollback is one line, in the file). It was applied
+only to the local replay, inside a transaction that was rolled back. C. Leave it. **Recommendation: A first**; if pgcrypto is in `public`, B.
+I applied nothing to any database and will not.
 
 ---
 
