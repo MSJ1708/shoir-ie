@@ -37,7 +37,8 @@ def test_exactly_160_features_and_statuses():
     assert stats["total"] == 160
     assert stats["operational"] + stats["integration_ready"] + stats["not_available"] == 160
     assert stats["integration_ready"] > 0
-    assert stats["not_available"] == 2  # Arabic / RTL support and Arabic / RTL readiness.
+    assert stats["not_available"] == 3  # Arabic / RTL support, multi-language localization and Arabic / RTL readiness.
+    assert stats["operational"] == 147 and stats["implemented"] == 132, "135 and 150 at 1cb32039, before 81, 82 and 120 were regraded"
 
 
 def test_arabic_and_right_to_left_are_not_available_until_a_layout_exists():
@@ -63,6 +64,26 @@ def test_arabic_and_right_to_left_are_not_available_until_a_layout_exists():
     assert layout.findall(code) == []
     assert layout.search('<div dir="rtl">') and layout.search("<div dir='rtl'>") and layout.search("<div dir=rtl>")
     assert layout.search('<div dir="{d}">') and layout.search("direction : RTL".lower())
+
+
+def test_multi_language_localization_is_not_available_until_a_translation_layer_exists():
+    """All screen text is English and is written in the code; no language can be chosen and nothing is translated.
+
+    The Excel studio guesses a decimal style from imported text (`_excel_detect_locale`); that is a hint about a file, not a
+    localization of the application. Feature 82 said "foundation" and counted as Implemented until 2026-12-27. If a translation
+    layer or a language setting is ever added, the last check fails: grade the claim again with the Arabic review.
+    """
+    import re
+    from shoir_160 import capability_coverage
+
+    feature = next(f for f in FEATURES_160 if f["id"] == 82)
+    assert feature["state"] == "Not available" and capability_coverage(82)[0] == "Not available"
+    assert "not available" in feature["name"].lower() and "English" in feature["name"]
+    machinery = re.compile(
+        r"""\b(?:import|from)\s+(?:gettext|babel|polib)\b|\bngettext\s*\(|session_state\s*\[\s*["'](?:language|locale|lang)["']\s*\]|\.mo["']""")
+    assert machinery.findall(application_text()) == []
+    assert machinery.search("import gettext") and machinery.search("from babel import Locale")
+    assert machinery.search("""st.session_state["language"] = "ar" """) and machinery.search("ngettext('a', 'b', n)")
 
 
 def test_the_60_item_catalog_and_the_160_feature_list_say_the_same_about_arabic():

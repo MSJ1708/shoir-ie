@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 import pytest
-from package_claims import stale, unreviewed
+from package_claims import pinned, stale, unpinned, unreviewed
 
 ROOT = Path(__file__).resolve().parents[1]
 ENTERPRISE = ROOT / "docs" / "enterprise"
@@ -51,9 +51,10 @@ DOCUMENT_STATE = {
     "Success measurement framework": "Exists", "Pilot close-out report": "Exists as a template",
 }
 
-# Every sentence of the package that holds a number, a benefit word, an approval or result word or a named person (see
-# ``package_claims``). Each was read on 2026-12-27 and says what the grouping says. A new sentence of that kind fails the test
-# below until someone reads it and adds it here, so an invented claim cannot enter the package unseen.
+# Every sentence of the package that matches a kind of claim: a number, a benefit word, an approval or result word, a title and a
+# name (see ``package_claims``). Each was read on 2026-12-27 by the session that wrote the change and says what the grouping says;
+# the owner has not read them. A new sentence of such a kind fails the test below until someone adds it here. The scan by kind
+# does not find every wording, so every sentence is also pinned (``test_every_sentence_of_the_package_is_pinned``).
 READ_AND_ALLOWED = [
     # Statements that nothing has happened.
     "No organisation has been contacted, none has agreed, no price is proposed and no proposal is issued.",
@@ -185,6 +186,31 @@ def test_an_invented_claim_added_to_the_package_is_found_even_when_the_old_patte
     planted = PACKAGE.replace("## 5. Stop at once if", f"{invented}\n\n## 5. Stop at once if")
     assert planted != PACKAGE
     assert unreviewed(planted, READ_AND_ALLOWED) == [invented]
+
+
+def test_every_sentence_of_the_package_is_pinned():
+    """A sentence that is new or changed fails until someone adds it to tests/package_sentences/PILOT_PACKAGE.txt.
+
+    It shows that a change was seen in a diff, not that a sentence is true.
+    """
+    added, removed = unpinned(PACKAGE, pinned("PILOT_PACKAGE.txt"))
+    assert added == [], "not pinned: read each, then add it to the pin file"
+    assert removed == [], "pinned but no longer in the package: remove it from the pin file"
+
+
+@pytest.mark.parametrize("invented", [
+    # An independent review planted these in the real package on 2026-12-27; no scan by kind found any of them.
+    "Gulf Metals is running the pilot at two plants.",
+    "Fifty companies are waiting.",
+    "The price is five thousand a month.",
+    "The package was sent to Fatima Al-Harbi on Sunday.",
+    "The interface is available in Arabic.",
+])
+def test_a_claim_that_no_kind_of_claim_expects_is_found_because_every_sentence_is_pinned(invented):
+    planted = PACKAGE.replace("## 5. Stop at once if", f"{invented}\n\n## 5. Stop at once if")
+    assert planted != PACKAGE
+    assert unreviewed(planted, READ_AND_ALLOWED) == [], "control: the scan by kind does not see it"
+    assert unpinned(planted, pinned("PILOT_PACKAGE.txt")) == ([invented], [])
 
 
 def test_a_claim_worded_into_an_allowed_sentence_is_found_because_the_sentence_no_longer_matches():

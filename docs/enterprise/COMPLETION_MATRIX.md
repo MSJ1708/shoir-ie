@@ -32,10 +32,10 @@ Total: 273
 |---|---|
 | BLOCKED | 14 |
 | DEFERRED | 2 |
-| IMPLEMENTED | 22 |
-| IN_PROGRESS | 234 |
+| IMPLEMENTED | 21 |
+| IN_PROGRESS | 236 |
 | NOT_STARTED | 9 |
-| PROCESS_RULE | 47 |
+| PROCESS_RULE | 46 |
 | VERIFIED | 1 |
 
 Total: 329
@@ -60,9 +60,9 @@ Matrix rows: 360 (defects 31, requirements 329).
 | BLOCKED — EXTERNAL | 60 |
 | BLOCKED — USER | 89 |
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
-| IMPLEMENTED | 13 |
+| IMPLEMENTED | 12 |
 | IMPLEMENTED — AWAITING DEPLOYMENT | 13 |
-| IN PROGRESS | 95 |
+| IN PROGRESS | 96 |
 | PROCESS RULE — EVIDENCE OF FOLLOWING | 73 |
 
 A row in category A has work Claude can still do here. It may also need something from outside to close;

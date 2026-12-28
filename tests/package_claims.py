@@ -2,16 +2,26 @@
 
 The pilot package and the Arabic review package are templates. Nothing in them has been measured, approved or reviewed, so a
 sentence that says otherwise is an invented claim. A list of known bad patterns only finds the claims someone thought of.
-This module works the other way round: it finds **every** sentence that could carry such a claim, and a package test compares
-that list with the sentences the owner has read and allowed. A new sentence of that kind, whatever its wording, fails until
-someone reads it and adds it to the allowed list in the test, where the change can be seen in the review.
+This module works the other way round: it finds the sentences that match a *kind* of claim (a figure, a benefit, a result, an
+approval, a title and a name), and a package test compares that list with an allowed list in the test, where a change can be seen
+in a review.
 
-The scan is deliberately wide. It does not decide that a sentence is false; it decides that a person must look at it.
+A scan by kind does not find every wording. "Fifty companies are waiting", "The price is five thousand a month", "The package was
+sent to Fatima Al-Harbi" and "The interface is available in Arabic" all pass it (an independent review planted them, 2026-12-27).
+So the sentences themselves are also pinned: ``sentences(text)`` of each package is compared with a file in
+``tests/package_sentences/``, and any new or changed sentence fails until a person adds it there (``unpinned``).
+
+What neither check shows: that a sentence is true. The pins were made on 2026-12-27 from the text as it stood, by the session that
+wrote this change. The owner has not read them.
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
+from pathlib import Path
+
+PINS = Path(__file__).resolve().parent / "package_sentences"
 
 _DIGITS = r"\d+(?:[.,]\d+)*"
 _WORD_NUMBERS = (r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety|"
@@ -125,6 +135,21 @@ def unreviewed(text: str, allowed: list[str] | set[str]) -> list[str]:
     """Claim-bearing sentences of ``text`` that are not in ``allowed``."""
     allowed = set(allowed)
     return [sentence for sentence, _ in claim_sentences(text) if sentence not in allowed]
+
+
+def pinned(name: str) -> list[str]:
+    """The sentences pinned for package ``name`` (a file of ``tests/package_sentences/``): one per line, ``# `` lines are comments."""
+    lines = (PINS / name).read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if line.strip() and not line.startswith("# ")]
+
+
+def unpinned(text: str, pins: list[str]) -> tuple[list[str], list[str]]:
+    """(sentences of ``text`` that are not pinned, pinned sentences that are no longer in ``text``), each sorted. Order is not compared."""
+    # sentences() leaves fenced code out; a claim in a code block must not escape, so each of its lines is pinned as "[code] ...".
+    code = [f"[code] {line.strip()}" for block in re.findall(r"```.*?```", text, flags=re.S)
+            for line in block.splitlines()[1:-1] if line.strip()]
+    have, pin = Counter(sentences(text) + code), Counter(pins)
+    return sorted((have - pin).elements()), sorted((pin - have).elements())
 
 
 def stale(text: str, allowed: list[str] | set[str]) -> list[str]:

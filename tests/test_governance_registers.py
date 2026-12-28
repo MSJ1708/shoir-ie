@@ -3,7 +3,8 @@
 Those rows said "checked by script", "not applicable" or "see expected_evidence", and no test stood behind them (independent review,
 finding 3). The checks here are the ones that a test can make: the skills registry is complete and agrees with the folders and the
 provenance file, no row claims an effect that was never measured, the claims table promises nothing without evidence, and the
-documents that section 13 of the v7 prompt asks for exist.
+four documents that section 13 of the v7 prompt asks for exist. The rest of section 13 is not checked: its list is in the v7 prompt,
+which is not in this repository (V7-130 is therefore IN_PROGRESS).
 
 They do not decide whether the 50 repositories are the 50 that the v7 prompt names: that list is in a prompt, not in this
 repository, and it was compared once by a script that is not kept here.
@@ -113,7 +114,8 @@ def test_every_test_file_the_claims_table_cites_exists():
 # --- the documents section 13 of the v7 prompt asks for (V7-130) ----------------------------------------------
 
 def test_the_required_documents_exist_under_the_names_this_repository_uses():
-    # Name in the v7 prompt -> the file that holds it here. The register row says which names differ.
+    # Name in the v7 prompt -> the file that holds it here. Only these four are known from the register row; the whole of section 13
+    # is not in this repository, so this test does not show that "all artefacts in section 13 exist".
     held = {"SKILL_RESOURCE_REGISTRY.csv": "SKILLS_AND_RESOURCES_REGISTRY.csv",
             "ENGINEERING_METHOD_REGISTER.md": "ENGINEERING_METHODOLOGY_REGISTER.csv",
             "ARCHITECTURE_DECISIONS.md": "ARCHITECTURE_ASSESSMENT.md",

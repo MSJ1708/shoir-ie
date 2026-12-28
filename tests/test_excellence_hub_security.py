@@ -116,3 +116,26 @@ def test_hub_decision_transition_and_history_are_owner_scoped(tmp_path, monkeypa
             (alice_decision,),
         ).fetchone()[0]
     assert state == "Review"
+
+
+def test_the_hub_control_table_says_arabic_and_right_to_left_are_not_available(tmp_path, monkeypatch):
+    """Independent review of e0d44164, finding E3: the Arabic review package cites a test for the hub's control table, and none read it.
+
+    The table is shown on the platform-health tab. The row for "Arabic / RTL" said "Preference support present" until 2026-12-27,
+    although nothing reads or writes the language and direction table. The test captures the table the screen draws.
+    """
+    import industrial_excellence_hub as hub
+    import pandas as pd
+
+    monkeypatch.chdir(tmp_path)
+    ensure_experience_db()
+    hub._init_extra_tables()
+    drawn = []
+    monkeypatch.setattr(hub.st, "dataframe", lambda frame, *a, **k: drawn.append(frame))
+    hub._platform_health("synthetic-user")
+
+    controls = [f for f in drawn if isinstance(f, pd.DataFrame) and {"Control", "Status", "Evidence"} <= set(f.columns)]
+    assert len(controls) == 1, "the delivery verification table was not drawn"
+    row = controls[0].loc[controls[0]["Control"] == "Arabic / RTL"].iloc[0]
+    assert row["Status"] == "Not available"
+    assert "Preference support present" not in " ".join(controls[0].astype(str).values.ravel())

@@ -12,8 +12,8 @@ listed only when it can be checked on disk:
 * ``unresolved``: names the row cites that match no file. They are listed, not dropped.
 
 ``claim_check`` says whether a row that calls itself finished has a named test. A named test does not count when the row's own text
-says there is none or that one is only planned, when the file is a helper such as ``conftest.py``, or when a test function is named
-beside a file that does not define it. ``--check`` fails when the files are out of date for the columns that depend only on the
+uses one of the phrases in ``DENIES_TEST`` (a list: a row worded another way is not caught), when the file is a helper such as
+``conftest.py``, or when a test function is named in a clause whose test files do not define it. ``--check`` fails when the files are out of date for the columns that depend only on the
 registers and on the files they name. ``derived_tests`` follows the test files that exist and is refreshed by ``--write``; for the
 same reason a row's level may move between ``DERIVED_ONLY`` and ``NO_TEST_LINK`` without ``--check`` calling that drift.
 
@@ -49,10 +49,16 @@ CHECK_PREFIXES = ("scripts/", ".github/workflows/")
 FILE_NAME = re.compile(r"\.?[A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:py|ts|sql|yml|yaml|md|csv|json|toml|txt|cfg|ini|sh)\b|\b(?:Dockerfile|Makefile)\b")
 TEST_FUNCTION = re.compile(r"^\s*(?:async\s+)?def (test_[A-Za-z0-9_]+)", re.M)
 TEST_NAME = re.compile(r"\btest_[A-Za-z0-9_]+")
-# ``tests/test_x.py::test_f``, ``tests/test_x.py: test_f`` and ``tests/test_x.py test_f``: the function must be in that file.
-TEST_PAIR = re.compile(r"tests/(test_[A-Za-z0-9_]+)\.py(?:::|:\s*|\s+)(test_[A-Za-z0-9_]+)")
-# Words that say a row has no test, or that one is only planned. A named test next to them proves nothing.
-DENIES_TEST = re.compile(r"\bno automated test\b|\bdoes not cover\b|\bnot covered\b|\bplanned\b", re.I)
+# A clause is the text between ``;``, a line break or ``|``. A test function named in a clause that names test files must be defined in one of
+# them (``tests/test_x.py::test_f``, ``tests/test_x.py: test_a, test_b``, ``test_x.py::TestX::test_f``, `` `test_x.py` `test_f` ``).
+CLAUSE = re.compile(r"[;\n|]")
+# Phrases that say a row has no test, or that one is only planned or only done by hand. A named test next to them proves nothing. This
+# is a list of phrases, not a reading of the sentence: a row can still be worded in a way that is not listed, and ``OK`` never says that
+# the test is the right one. "planned" counts only in the forms below, so "checks the planned dates" does not.
+DENIES_TEST = re.compile(
+    r"\bno\s+(?:automated\s+)?tests?\b|\bnot\s+(?:yet\s+)?(?:automated|covered|tested|written)\b|\bdoes\s+not\s+cover\b"
+    r"|\b(?:manual|manually|by\s+hand)\s+(?:check|test|only)\b|\b(?:to|will|yet\s+to)\s+be\s+(?:written|added|done)\b"
+    r"|\b(?:is|are|only|still)\s+planned\b|\bplanned\s*[:)]|\(\s*planned\b|\bplanned\s+(?:tests?|checks?)\b", re.I)
 TEST_FILE = re.compile(r"tests/test_[A-Za-z0-9_]+\.py")
 FOLDERS = ("", "pages", "scripts", "tests", "docs", "docs/enterprise", "docs/release", "supabase/functions/shoir-persistence",
            "supabase/migrations", ".github/workflows", ".claude/rules")
@@ -109,14 +115,22 @@ def named_tests(text: str, root: Path, functions: dict[str, list[str]] | None = 
     the test names that match neither a file nor a function, or that are not in the file named beside them.
     """
     functions = test_functions(root) if functions is None else functions
-    beside = {name: f"tests/{stem}.py" for stem, name in TEST_PAIR.findall(text)}
+    # For each test function name: the test files named in the clauses where it appears.
+    beside: dict[str, set[str]] = {}
+    for clause in CLAUSE.split(text):
+        plain = re.sub(r"(?:tests/)?(test_[A-Za-z0-9_]+)\.py", r"\1", clause)
+        names = TEST_NAME.findall(plain)
+        files = {f"tests/{n}.py" for n in names if (root / "tests" / f"{n}.py").is_file()}
+        for name in names:
+            if files and name not in {n for n in names if (root / "tests" / f"{n}.py").is_file()}:
+                beside.setdefault(name, set()).update(files)
     found: list[str] = []
     missing: list[str] = []
-    for name in dict.fromkeys(TEST_NAME.findall(re.sub(r"tests/(test_[A-Za-z0-9_]+)\.py", r"\1", text))):
+    for name in dict.fromkeys(TEST_NAME.findall(re.sub(r"(?:tests/)?(test_[A-Za-z0-9_]+)\.py", r"\1", text))):
         if (root / "tests" / f"{name}.py").is_file():
             found.append(f"tests/{name}.py")
-        elif name in functions and name in beside and beside[name] not in functions[name]:
-            missing.append(f"{name} (not in {beside[name]})")
+        elif name in functions and name in beside and not beside[name] & set(functions[name]):
+            missing.append(f"{name} (not in {', '.join(sorted(beside[name]))})")
         elif name in functions:
             found.extend(functions[name])
         else:
@@ -142,13 +156,32 @@ def test_imports(root: Path) -> dict[str, tuple[set[str], str]]:
     return result
 
 
+def _exits_with_failure(node: ast.AST) -> bool:
+    """A call such as ``sys.exit(1)`` or ``sys.exit(main())``: an exit call whose argument is not the constant 0 or None."""
+    if not isinstance(node, ast.Call) or getattr(node.func, "attr", getattr(node.func, "id", "")) not in ("exit", "_exit", "SystemExit"):
+        return False
+    return not (not node.args or (isinstance(node.args[0], ast.Constant) and node.args[0].value in (0, None)))
+
+
 def is_check(root: Path, path: str) -> bool:
-    """A CI workflow is an executable check. A script is one only when it has a ``--check`` mode or plants faults and fails when one is missed."""
+    """A CI workflow is an executable check. A script is one only when it has a ``--check`` mode (or is named ``plant_*``) and can fail.
+
+    Python scripts are read as code: ``--check`` counts only as a string in the program (``add_argument("--check")``, ``"--check" in
+    sys.argv``), not in a comment or a docstring, and the script must contain a way to fail (``assert``, ``raise`` or an exit call).
+    Other scripts count when a line that is not a comment contains ``--check``.
+    """
     if path.startswith(".github/workflows/"):
         return True
     name = path.rsplit("/", 1)[-1]
     text = (root / path).read_text(encoding="utf-8", errors="replace")
-    return "--check" in text or name.startswith("plant_")
+    if name.endswith(".py"):
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            return False
+        has_mode = name.startswith("plant_") or any(isinstance(n, ast.Constant) and n.value == "--check" for n in ast.walk(tree))
+        return has_mode and any(isinstance(n, (ast.Assert, ast.Raise)) or _exits_with_failure(n) for n in ast.walk(tree))
+    return any("--check" in line for line in text.splitlines() if not line.lstrip().startswith("#")) or name.startswith("plant_")
 
 
 def derive(paths: list[str], tests: dict[str, tuple[set[str], str]]) -> list[str]:

@@ -52,7 +52,7 @@ def repo(tmp_path):
     (tmp_path / "supabase/functions/shoir-persistence/handler.ts").write_text("export const x = 1;\n", encoding="utf-8")
     (tmp_path / "supabase/functions/shoir-persistence/handler_test.ts").write_text("Deno.test('x', () => {});\n", encoding="utf-8")
     (tmp_path / ".github/workflows/lint.yml").write_text("name: lint\n", encoding="utf-8")
-    (tmp_path / "scripts" / "check_it.py").write_text("import sys\nif '--check' in sys.argv:\n    print('ok')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "check_it.py").write_text("import sys\nif '--check' in sys.argv:\n    sys.exit(1)\n", encoding="utf-8")
     (tmp_path / "scripts" / "make_logo.py").write_text("print('draws a logo')\n", encoding="utf-8")
     (tmp_path / "tests" / "conftest.py").write_text("# fixtures, not tests\n", encoding="utf-8")
     (tmp_path / "requirements.txt").write_text("streamlit\n", encoding="utf-8")
@@ -247,3 +247,46 @@ def test_every_link_in_the_stored_map_is_a_file_that_exists():
                 if not (ROOT / path).is_file():
                     missing.append((row["id"], column, path))
     assert missing == []
+
+
+# The cases below come from the independent review of e0d44164 (finding E2). Each row is finished (TEST_PASSED) and names its check in
+# ``test_method``; the second column is what the map must say. The fixture files are written here, so the cases do not depend on the
+# stored registers.
+def _review_repo(repo):
+    (repo / "tests" / "test_alpha.py").write_text("import alpha\n\n\ndef test_one():\n    assert alpha.alpha() == 1\n", encoding="utf-8")
+    (repo / "tests" / "test_beta.py").write_text("import beta\n\n\ndef test_beta_only():\n    assert beta.beta() == 2\n", encoding="utf-8")
+    (repo / "scripts" / "gen.py").write_text("# git diff --check is not used here\nprint(1)\n", encoding="utf-8")
+    (repo / "scripts" / "plant_x.py").write_text("print(1)\n", encoding="utf-8")
+    (repo / "scripts" / "plant_real.py").write_text("import sys\n\nif sys.argv[1:] != ['--ok']:\n    sys.exit(1)\n", encoding="utf-8")
+    (repo / "scripts" / "check_real.py").write_text(
+        "import argparse\nimport sys\n\np = argparse.ArgumentParser()\np.add_argument('--check', action='store_true')\n"
+        "if p.parse_args().check:\n    sys.exit(1)\n", encoding="utf-8")
+    return repo
+
+
+REVIEW_CASES = [
+    ("not automated; see tests/test_beta.py", "TEXT_DENIES_TEST"),
+    ("no test; tests/test_alpha.py is unrelated", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py to be written", "TEXT_DENIES_TEST"),
+    ("manual check only (tests/test_alpha.py tests something else)", "TEXT_DENIES_TEST"),
+    ("No automated tests; tests/test_alpha.py", "TEXT_DENIES_TEST"),
+    ("no automated  test tests/test_alpha.py", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py checks the planned dates", "OK"),
+    ("tests/test_alpha.py::test_one", "OK"),
+    ("tests/test_alpha.py: test_one, test_beta_only", "UNRESOLVED_REFERENCE"),
+    ("test_alpha.py::test_beta_only", "UNRESOLVED_REFERENCE"),
+    ("tests/test_alpha.py::TestX::test_beta_only", "UNRESOLVED_REFERENCE"),
+    ("`tests/test_alpha.py` `test_beta_only`", "UNRESOLVED_REFERENCE"),
+    ("tests/test_alpha.py (test_one) and tests/test_beta.py (test_beta_only)", "OK"),
+    ("scripts/gen.py", "SCRIPT_WITHOUT_CHECK_MODE"),
+    ("scripts/plant_x.py", "SCRIPT_WITHOUT_CHECK_MODE"),
+    ("scripts/check_real.py", "OK"),
+    ("scripts/plant_real.py", "OK"),
+]
+
+
+@pytest.mark.parametrize(("test_method", "expected"), REVIEW_CASES)
+def test_the_map_gives_the_claim_check_the_review_asked_for(repo, test_method, expected):
+    _review_repo(repo)
+    row = _rows(repo, [_defect("D-90", "TEST_PASSED", test_method)])[("defect", "D-90")]
+    assert row["claim_check"] == expected, (test_method, row["claim_check"], row["unresolved"], row["named_scripts"])

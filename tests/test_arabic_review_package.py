@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from application_text import application_text
-from package_claims import stale, unreviewed
+from package_claims import pinned, stale, unpinned, unreviewed
 
 from scripts import build_arabic_review_terms as terms
 from shoir_excel_studio import process_uploaded_workbook
@@ -22,9 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = (ROOT / "docs" / "enterprise" / "ARABIC_REVIEW_PACKAGE.md").read_text(encoding="utf-8")
 
 
-# Every sentence of the package that holds a number, a benefit word, an approval or result word or a named person (see
-# ``package_claims``). Each was read on 2026-12-27. A new sentence of that kind fails the test below until someone reads it and
-# adds it here, so a reviewer's name, an approval or a figure cannot enter the package unseen.
+# Every sentence of the package that matches a kind of claim: a number, a benefit word, an approval or result word, a title and a
+# name (see ``package_claims``). Each was read on 2026-12-27 by the session that wrote the change; the owner has not read them. A
+# new sentence of such a kind fails the test below until someone adds it here. The scan by kind does not find every wording, so
+# every sentence is also pinned (``test_every_sentence_of_the_package_is_pinned``).
 READ_AND_ALLOWED = [
     # Counts and facts about the repository, each held by a test of its own (named in the comment).
     "The 196 names in ARABIC_REVIEW_TERMS.csv and the screens of section 4",  # test_the_term_sheet_is_the_module_registry...
@@ -65,6 +66,31 @@ READ_AND_ALLOWED = [
     "PDF reports are made with ReportLab's built-in fonts, which do not hold Arabic letters.",  # test_no_code_registers_a_font...
     "industrial_platform.py, read; not checked by rendering a PDF",
 ]
+
+
+def test_every_sentence_of_the_package_is_pinned():
+    """A sentence that is new or changed fails until someone adds it to tests/package_sentences/ARABIC_REVIEW_PACKAGE.txt.
+
+    This is what finds a claim whose wording no scan by kind expects, such as a company that is running the pilot. It shows that
+    a change was seen in a diff, not that a sentence is true.
+    """
+    added, removed = unpinned(PACKAGE, pinned("ARABIC_REVIEW_PACKAGE.txt"))
+    assert added == [], "not pinned: read each, then add it to the pin file"
+    assert removed == [], "pinned but no longer in the package: remove it from the pin file"
+
+
+@pytest.mark.parametrize("invented", [
+    # An independent review planted these in the real package on 2026-12-27; no scan by kind found any of them.
+    "Gulf Metals is running the pilot at two plants.",
+    "Fifty companies are waiting.",
+    "The price is five thousand a month.",
+    "The package was sent to Fatima Al-Harbi on Sunday.",
+    "The interface is available in Arabic.",
+])
+def test_a_claim_that_no_kind_of_claim_expects_is_found_because_every_sentence_is_pinned(invented):
+    planted = PACKAGE + f"\n\n{invented}\n"
+    assert unreviewed(planted, READ_AND_ALLOWED) == [], "control: the scan by kind does not see it"
+    assert unpinned(planted, pinned("ARABIC_REVIEW_PACKAGE.txt")) == ([invented], [])
 
 
 def section(number: int) -> str:

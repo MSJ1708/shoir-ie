@@ -2,9 +2,10 @@
 
 Both packages promise that nothing in them has been measured, approved or reviewed. Their tests used to look for a few
 patterns (a price, a percentage, "saves ... minutes"), so a sentence worded another way passed. The scan in
-``package_claims`` finds every sentence that could carry a figure, a benefit, a result, an approval or a named person, and the
-package tests require each one to have been read. These tests show that the scan finds sentences that someone could invent,
-including ones that the old patterns missed, and that it leaves plain sentences alone.
+``package_claims`` finds sentences of certain kinds (a figure, a benefit, a result, an approval, a title and a name). It does not
+find every wording: a review planted "Two plants use the product today", "The contract is in place" and "The product is secure",
+and the scan does not see them. So the package tests also pin every sentence of each package (``unpinned``). These tests show what
+the scan finds, what the pin check finds, and that plain sentences are left alone.
 
 The sentences below are invented for this test. None of them is in either package.
 """
@@ -13,7 +14,7 @@ from __future__ import annotations
 import re
 
 import pytest
-from package_claims import claim_sentences, numbers, sentences, stale, unreviewed
+from package_claims import PINS, claim_sentences, numbers, pinned, sentences, stale, unpinned, unreviewed
 
 # (invented sentence, a kind the scan must report for it)
 INVENTED = [
@@ -99,6 +100,24 @@ def test_a_sentence_in_a_table_cell_is_found():
 
 def test_a_sentence_in_a_code_block_is_not_prose():
     assert claim_sentences("```\nsaves 30 minutes\n```\nNothing else.") == []
+
+
+def test_unpinned_finds_an_added_a_removed_a_repeated_and_a_code_block_sentence_and_ignores_order():
+    text = "# Title\n\nFirst sentence. Second sentence.\n\n| Cell one | Cell two |\n"
+    pins = ["Title", "First sentence.", "Second sentence.", "Cell one", "Cell two"]
+    assert unpinned(text, pins) == ([], [])
+    assert unpinned(text, list(reversed(pins))) == ([], []), "order is not compared"
+    assert unpinned(text + "\nA new sentence.\n", pins) == (["A new sentence."], [])
+    assert unpinned(text.replace("Second", "Third"), pins) == (["Third sentence."], ["Second sentence."])
+    assert unpinned(text + "\nFirst sentence.\n", pins) == (["First sentence."], []), "a sentence repeated once more is new"
+    assert unpinned(text + "\n```\nFifty companies are waiting.\n```\n", pins) == (["[code] Fifty companies are waiting."], [])
+
+
+def test_the_pin_files_hold_comments_and_sentences_and_nothing_else():
+    for name in ("PILOT_PACKAGE.txt", "ARABIC_REVIEW_PACKAGE.txt"):
+        raw = (PINS / name).read_text(encoding="utf-8").splitlines()
+        assert raw[0].startswith("# ") and "owner has not read them" in raw[1]
+        assert len(pinned(name)) == len([line for line in raw if line.strip() and not line.startswith("# ")]) > 100
 
 
 def test_unreviewed_and_stale_work_in_both_directions():

@@ -132,7 +132,7 @@ FEATURES_160: list[dict[str, Any]] = [
     {"id": 79, "name": "Visual regression hooks", "area": "Quality", "state": "Operational"},
     {"id": 80, "name": "Accessibility foundation", "area": "Accessibility", "state": "Operational"},
     {"id": 81, "name": "Arabic / RTL support (not available: no Arabic text, no right-to-left layout, no saved preference)", "area": "Localization", "state": "Not available"},
-    {"id": 82, "name": "Multi-language localization foundation", "area": "Localization", "state": "Operational"},
+    {"id": 82, "name": "Multi-language localization (not available: all screen text is English; the Excel studio only guesses a decimal style from imported text)", "area": "Localization", "state": "Not available"},
     {"id": 83, "name": "Enterprise observability", "area": "Observability", "state": "Operational"},
     {"id": 84, "name": "Engineering error explanations", "area": "UX", "state": "Operational"},
     {"id": 85, "name": "Recoverable failure states", "area": "Reliability", "state": "Operational"},
@@ -341,14 +341,15 @@ def init_160_platform(db_path: str = "enterprise_full_workspace.db") -> bool:
 # Coverage is the product team's own description: Implemented, Foundation, or Integration-ready.
 _IMPLEMENTED_IDS = {
     1,2,3,4,5,6,7,8,9,10,11,12,15,17,18,20,22,23,24,26,27,29,30,31,34,35,36,37,39,40,41,42,43,45,46,47,48,
-    49,50,52,54,59,61,62,63,64,65,67,68,71,72,73,74,75,77,79,80,82,83,84,85,86,87,88,89,90,91,92,93,94,95,
+    49,50,52,54,59,61,62,63,64,65,67,68,71,72,73,74,75,77,79,80,83,84,85,86,87,88,89,90,91,92,93,94,95,
     96,97,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,121,122,123,
     124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,
     150,151,152,154,155,156,157,158,159,160,
 }
 _INTEGRATION_IDS = {19,21,51,53,55,56,57,58,98,153}
-# Arabic and right-to-left: a table for a language and a direction exists in the experience database and nothing reads or writes it.
-_NOT_AVAILABLE_IDS = {81, 120}
+# Arabic and right-to-left (81, 120): a table for a language and a direction exists in the experience database and nothing reads or
+# writes it. Multi-language localization (82): all screen text is English and written in the code; no translation layer exists.
+_NOT_AVAILABLE_IDS = {81, 82, 120}
 _FOUNDATION_IDS = set(range(1, len(FEATURES_160)+1)) - _IMPLEMENTED_IDS - _INTEGRATION_IDS - _NOT_AVAILABLE_IDS
 
 def capability_coverage(feature_id: int) -> tuple[str, str]:
