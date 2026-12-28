@@ -233,10 +233,10 @@ def test_the_stored_map_agrees_with_the_registers_and_the_files():
 def test_every_requirement_and_every_defect_has_exactly_one_row():
     reqs, gaps = builder.read(builder.REQ_CSV), builder.read(builder.GAP_CSV)
     stored = builder.read(builder.MAP_CSV)
-    assert (len(reqs), len(gaps)) == (329, 273)
+    assert (len(reqs), len(gaps)) == (329, 274)
     assert sorted(r["id"] for r in stored if r["register"] == "requirement") == sorted(r["requirement_id"] for r in reqs)
     assert sorted(r["id"] for r in stored if r["register"] == "defect") == sorted(g["id"] for g in gaps)
-    assert len({(r["register"], r["id"]) for r in stored}) == len(stored) == 602
+    assert len({(r["register"], r["id"]) for r in stored}) == len(stored) == 603
 
 
 def test_every_link_in_the_stored_map_is_a_file_that_exists():
@@ -317,6 +317,21 @@ REVIEW_CASES += [
     ("tests/test_alpha.py; did not cover it", "TEXT_DENIES_TEST"),
     ("tests/test_alpha.py; cannot test it here", "TEXT_DENIES_TEST"),
     ("tests/test_alpha.py doesn\u2019t cover it", "TEXT_DENIES_TEST"),
+]
+
+# Independent review of b13ba188: denials that the exceptions let through, and two ordinary phrases that were flagged.
+REVIEW_CASES += [
+    ("tests/test_alpha.py; test missing for the failure path", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; tests missing for import", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; tests are missing for import", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; untested cases: import, export", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; untested paths remain", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; untested data path", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; without a test file", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; without any test files", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; lacks a test file", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test database needed", "OK"),
+    ("tests/test_alpha.py; no test accounts are used", "OK"),
 ]
 
 

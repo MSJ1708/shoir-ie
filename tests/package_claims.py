@@ -98,11 +98,16 @@ _MARKER = re.compile(r"(#+\s*)?((?:[-*]|\d+\.)\s+)?")
 
 
 def _pin_units(text: str) -> list[str]:
-    """Every unit of ``text`` in file order, with nothing dropped, for ``unpinned``.
+    """Every unit of ``text`` in file order, for ``unpinned``. It keeps much more than the claim scan does; it does not keep everything.
 
     Kept: the heading marker (``## ``) and the list marker (``1. ``, ``- ``) in front of their first unit; a bare number or a dash; each
     line of a fenced block as ``[code] ...`` (also a fence opened and closed on one line, and a fence line that never closes); and the
     structure of a table: ``[row]`` after each row, ``[empty cell]`` for an empty cell and ``[separator]`` for a separator row.
+
+    Not seen (the independent review of b13ba188 planted each in the Arabic package and all 38 tests passed): a table cell split in
+    two at a sentence end; a numbered condition indented under the one above it; a paragraph split or merged at a sentence end.
+    Also not seen: a blank line between table rows, text indented into a code block, column alignment, an empty fence, a ``- ``
+    followed by a lone fence, and a mark such as ``7*.4`` (asterisks and backticks are removed before comparing).
     """
     code: list[list[str]] = []
 

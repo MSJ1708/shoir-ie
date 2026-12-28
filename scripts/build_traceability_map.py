@@ -1,6 +1,6 @@
 """Write docs/enterprise/TRACEABILITY_MAP.csv and .md: every requirement and every defect, with the files and tests that back it.
 
-One row for each of the 329 requirements and each of the 273 defects. Nothing is inferred from a name or a guess. A link is
+One row for each of the 329 requirements and each of the 274 defects. Nothing is inferred from a name or a guess. A link is
 listed only when it can be checked on disk:
 
 * ``code_paths`` and ``doc_paths``: files that the register row names and that exist in the repository.
@@ -58,11 +58,12 @@ CLAUSE = re.compile(r"[;\n|]")
 DENIES_TEST = re.compile(
     r"\bno\s+(?:(?:automated|unit|integration|regression|browser|end-to-end|e2e|manual|real|live)\s+){0,3}tests?\b"
     r"(?!\s+(?:(?:was|were|is|are|has|have)\s+)?(?:failed|fails|failures?|skipped)\b)"
-    r"|\buntested\b(?!\s+(?:input|inputs|values?|data|cases?|rows?|files?|paths?)\b)"
+    r"(?!\s+(?:databases?|db|data|fixtures?|accounts?|users?|environments?|servers?|harness)\b)"
+    r"|\buntested\b(?!\s+(?:input|inputs|values?)\b)"
     r"|(?:\bnot|n['\u2019]t)\s+(?:yet\s+)?(?:automated|covered|tested|written)\b"
     r"|\b(?:does|did|do)(?:\s+not|n['\u2019]t)(?:\s+yet)?\s+(?:cover|test)\b|\bcan(?:not|['\u2019]t)\s+(?:cover|test)\b"
-    r"|\b(?:lacks?|without)\s+(?:an?\s+|any\s+)?tests?\b(?!\s+(?:databases?|data|fixtures?|environments?|harness|servers?|db|files?|accounts?|users?)\b)"
-    r"|\btests?\s+(?:is\s+|are\s+)?missing\b(?!\s+\w)|\bmissing\s+tests?\b(?!\s+(?:data|files?|fixtures?)\b)"
+    r"|\b(?:lacks?|without)\s+(?:an?\s+|any\s+)?tests?\b(?!\s+(?:databases?|data|fixtures?|environments?|harness|servers?|db|accounts?|users?)\b)"
+    r"|\btests?\s+(?:is\s+|are\s+)?missing\b(?!\s+(?!(?:for|in|from|on)\b)\w)|\bmissing\s+tests?\b(?!\s+(?:data|files?|fixtures?)\b)"
     r"|\b(?:manual|manually|by\s+hand)\s+(?:check|test|only)\b|\b(?:to|will|yet\s+to)\s+be\s+(?:written|added|done)\b"
     r"|\b(?:is|are|only|still)\s+planned\b|\bplanned\s*[:)]|\(\s*planned\b|\bplanned\s+(?:tests?|checks?)\b", re.I)
 TEST_FILE = re.compile(r"tests/test_[A-Za-z0-9_]+\.py")
