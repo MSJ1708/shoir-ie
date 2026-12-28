@@ -189,7 +189,7 @@ def test_an_invented_claim_added_to_the_package_is_found_even_when_the_old_patte
 
 
 def test_every_sentence_of_the_package_is_pinned():
-    """A sentence that is new or changed fails until someone adds it to tests/package_sentences/PILOT_PACKAGE.txt.
+    """A unit that is new, changed, moved or repeated fails until someone changes tests/package_sentences/PILOT_PACKAGE.txt.
 
     It shows that a change was seen in a diff, not that a sentence is true.
     """
@@ -211,6 +211,38 @@ def test_a_claim_that_no_kind_of_claim_expects_is_found_because_every_sentence_i
     assert planted != PACKAGE
     assert unreviewed(planted, READ_AND_ALLOWED) == [], "control: the scan by kind does not see it"
     assert unpinned(planted, pinned("PILOT_PACKAGE.txt")) == ([invented], [])
+
+
+def _swap_two_evidence_cells(text: str) -> str:
+    one = "`TENANT_SECURITY_AND_ACCESS_REPORT.md`; internal reviews only, no outside test"
+    two = "`REMAINING_BLOCKERS_AND_RISKS.md`; `READINESS_BY_SEGMENT.md`"
+    assert one in text and two in text
+    return text.replace(one, "@@").replace(two, one).replace("@@", two)
+
+
+FENCED = "```Fifty companies are waiting and Gulf Metals runs the pilot.```"
+PINNED_PILOT = "PILOT_PACKAGE.txt"
+
+
+@pytest.mark.parametrize(("name", "plant"), [
+    # Independent review of a2eef4a0 (finding D): each of these passed the pin check of that commit.
+    ("a fence opened and closed on its own line", lambda s: s.replace("## 5. Stop at once if", f"{FENCED}\n\n## 5. Stop at once if")),
+    ("a fence opened and closed inside a paragraph", lambda s: s.replace("It holds no result.", f"It holds no result. {FENCED}")),
+    ("two evidence cells swapped", _swap_two_evidence_cells),
+    ("a dash replaced by 40", lambda s: s.replace("| Named people and their roles | — |", "| Named people and their roles | 40 |")),
+    ("a dash replaced by 12000", lambda s: s.replace("| One named person who accepts the result | — |", "| One named person who accepts the result | 12000 |")),
+    ("a line of only a number", lambda s: s.replace("## 5. Stop at once if", "12000\n\n## 5. Stop at once if")),
+    ("a list item of only a number", lambda s: s.replace("## 5. Stop at once if", "- 95\n\n## 5. Stop at once if")),
+    ("a heading of only a number", lambda s: s.replace("## 5. Stop at once if", "### 40\n\n## 5. Stop at once if")),
+    ("a numbered item of only a number", lambda s: s.replace("## 5. Stop at once if", "1. 95\n\n## 5. Stop at once if")),
+])
+def test_a_change_that_got_through_an_earlier_pin_check_is_now_reported(name, plant):
+    planted = plant(PACKAGE)
+    assert planted != PACKAGE, name
+    added, removed = unpinned(planted, pinned(PINNED_PILOT))
+    assert added, name
+    if "fence" in name:
+        assert "[code] Fifty companies are waiting and Gulf Metals runs the pilot." in added
 
 
 def test_a_claim_worded_into_an_allowed_sentence_is_found_because_the_sentence_no_longer_matches():

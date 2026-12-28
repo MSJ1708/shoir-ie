@@ -68,8 +68,38 @@ READ_AND_ALLOWED = [
 ]
 
 
+GATE_ONE = "1. A reviewer is named, with the date of the review and the scope, and has approved the terms in writing.\n"
+GATE_FIVE = "5. A lawyer qualified for the country has reviewed the Arabic legal notices.\n"
+FENCED_ARABIC = "```The interface is available in Arabic.```"
+
+
+def _move_two_gate_conditions_under_the_status_paragraph(text: str) -> str:
+    assert GATE_ONE in text and GATE_FIVE in text
+    facts = "A reviewer is named, with the date of the review and the scope, and has approved the terms in writing. " \
+            "A lawyer qualified for the country has reviewed the Arabic legal notices."
+    return text.replace(GATE_ONE, "").replace(GATE_FIVE, "").replace("Nothing in it is a result.", f"Nothing in it is a result.\n\n{facts}\n", 1)
+
+
+@pytest.mark.parametrize(("name", "plant"), [
+    # Independent review of a2eef4a0 (finding D): each of these passed the pin check of that commit.
+    ("a fence opened and closed on its own line", lambda s: s.replace("## 5. Gate before any Arabic claim", f"{FENCED_ARABIC}\n\n## 5. Gate before any Arabic claim")),
+    ("a fence opened and closed inside a paragraph", lambda s: s.replace("Nothing in it is a result.", f"Nothing in it is a result. {FENCED_ARABIC}")),
+    ("two gate conditions moved under the status paragraph", _move_two_gate_conditions_under_the_status_paragraph),
+    ("a line of only a year", lambda s: s.replace("## 5. Gate before any Arabic claim", "2026\n\n## 5. Gate before any Arabic claim")),
+    ("a line of only a number", lambda s: s.replace("## 5. Gate before any Arabic claim", "12000\n\n## 5. Gate before any Arabic claim")),
+    ("a list item of only a number", lambda s: s.replace("## 5. Gate before any Arabic claim", "- 95\n\n## 5. Gate before any Arabic claim")),
+])
+def test_a_change_that_got_through_an_earlier_pin_check_is_now_reported(name, plant):
+    planted = plant(PACKAGE)
+    assert planted != PACKAGE, name
+    added, removed = unpinned(planted, pinned("ARABIC_REVIEW_PACKAGE.txt"))
+    assert added or removed, name
+    if "fence" in name:
+        assert "[code] The interface is available in Arabic." in added
+
+
 def test_every_sentence_of_the_package_is_pinned():
-    """A sentence that is new or changed fails until someone adds it to tests/package_sentences/ARABIC_REVIEW_PACKAGE.txt.
+    """A unit that is new, changed, moved or repeated fails until someone changes tests/package_sentences/ARABIC_REVIEW_PACKAGE.txt.
 
     This is what finds a claim whose wording no scan by kind expects, such as a company that is running the pilot. It shows that
     a change was seen in a diff, not that a sentence is true.

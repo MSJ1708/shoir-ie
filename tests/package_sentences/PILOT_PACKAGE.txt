@@ -1,6 +1,6 @@
-# Every sentence of docs/enterprise/PILOT_PACKAGE.md, one per line, pinned on 2026-12-27 by the session that wrote this change.
-# The owner has not read them. A sentence that is new or changed fails tests/test_pilot_package.py until it is added here by a person who has read it.
-# Lines that start with '# ' are comments. This file shows that a change was seen in a diff, not that a sentence is true.
+# Every unit of docs/enterprise/PILOT_PACKAGE.md, one per line and in file order, pinned by the session that wrote this change (sentences first pinned on 2026-12-27; headings, table cells, dashes, numbers and code lines in order added on 2026-12-28).
+# The owner has not read them. A unit that is new, changed, moved or repeated fails the package test until it is changed here by a person who has read it. Code lines are '[code] ...'.
+# Lines that start with '# ' are comments. This file shows that a change was seen in a diff, not that a unit is true.
 Pilot package (V11A-7.3, V11A-7.4, V11A-7.5, FU-29)
 Status: not sent.
 No organisation has been contacted, none has agreed, no price is proposed and no proposal is issued.
@@ -27,76 +27,112 @@ Item
 Filled by
 What the record must say
 Draft statement in the repository
+1
 Objective
 Joint
 One question, in one sentence, that the pilot answers
+—
+2
 Customer problem
 Customer
 The problem, in the customer's words
+—
+3
 Participants
 Customer
 Named people and their roles
+—
+4
 Business sponsor
 Customer
 One named person who accepts the result
+—
+5
 Technical owner
 Customer
 One named person for data and systems
+—
+6
 Module or workflow being evaluated
 Joint
 One workflow from the workflows in READINESS_BY_SEGMENT.md
+—
+7
 Scope and exclusions
 Joint
 What is in; what is not, including any safety decision
 The three stop conditions in section 5
+8
 Duration
 Owner
 Dates
 A six-week outline in CUSTOMER_TRUST_AND_LIFECYCLE.md (a draft; the owner decides)
+9
 Customer data ownership
 Owner and customer
 The customer owns its data and can download it at the end
 CUSTOMER_TRUST_AND_LIFECYCLE.md, "Export and deletion"
+10
 Data handling
 Owner and customer
 What is stored, where, and who can read it
 CUSTOMER_TRUST_AND_LIFECYCLE.md, "Data inventory"
+11
 Security responsibilities
 Owner and customer
 Who does what, with the limits that are open today
 TENANT_SECURITY_AND_ACCESS_REPORT.md
+12
 Confidentiality
 Owner and customer, with a lawyer
 The agreement
+—
+13
 Support responsibilities
 Owner
 A named person and hours
 — (the owner decides support hours)
+14
 Deliverables
 Joint
 What the customer receives, in files
+—
+15
 Price and payment conditions
 Owner
 Not proposed here.
 The owner decides; no one is charged without approval
+—
+16
 Success metrics
 Joint
 The measures of section 4, agreed in writing before the start
+—
+17
 Acceptance criteria
 Joint
 The values at which the sponsor accepts
+—
+18
 Failure criteria
 Joint
 The values at which the pilot is called failed
+—
+19
 Change control
 Joint
 How a change of scope, data or dates is agreed in writing
+—
+20
 Completion and termination
 Joint
 How it ends, what is handed back, what is deleted and when
+—
+21
 Permission for case studies or public claims
 Customer
 Written permission, or "none"
+—
 Evidence a pilot needs, and where it is (FU-29)
 "Exists" means the file is in this repository and says what it says.
 It does not mean the thing was shown to work for a customer.
@@ -108,6 +144,7 @@ Partly
 READINESS_BY_SEGMENT.md (segments and workflows); no named customer or persona
 Named personas and workflow
 Not available
+—
 Synthetic demonstration environment
 Partly
 Labelled sample data and guided examples (tests/test_first_steps.py, tests/test_worked_workflows.py); a reset of a demonstration account is not assessed
@@ -123,6 +160,7 @@ Partly
 ENGINEERING_METHODOLOGY_REGISTER.csv; no licensed engineer has read the second calculations
 User guide and training path
 Not available
+—
 Support and incident contact process
 Partly
 OPERATIONS_INCIDENT_AND_RECOVERY_RUNBOOK.md; no named support person
@@ -141,6 +179,7 @@ Exists
 RELEASE_AND_CHANGE_LOG.md
 Customer feedback and defect triage process
 Not available
+—
 How value is measured (Annex 7.5 and FU 28)
 The baseline is the customer's own way of working, measured before the pilot, including every step: data cleaning, data preparation, upload, configuration, validation, engineering review, analysis, interpretation, export and rework.
 The product is never compared with only the last step of the old way.
@@ -196,6 +235,24 @@ Sponsor
 Start
 End
 Decision
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—
 The design-partner documents of Annex 7.3
 The planning aim is three to five organisations.
 None is contacted and none has agreed.
@@ -208,12 +265,16 @@ Not written
 The segments in READINESS_BY_SEGMENT.md say which segment is nearest to a pilot
 Customer qualification scorecard
 Not written
+—
 Design-partner invitation
 Not written
+—
 Discovery interview guide
 Not written
+—
 Problem-validation questionnaire
 Not written
+—
 Data-readiness checklist
 Partly
 CUSTOMER_TRUST_AND_LIFECYCLE.md, "Implementation method", stages 4, 6 and 9

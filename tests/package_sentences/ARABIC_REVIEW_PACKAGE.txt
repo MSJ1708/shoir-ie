@@ -1,6 +1,6 @@
-# Every sentence of docs/enterprise/ARABIC_REVIEW_PACKAGE.md, one per line, pinned on 2026-12-27 by the session that wrote this change.
-# The owner has not read them. A sentence that is new or changed fails tests/test_arabic_review_package.py until it is added here by a person who has read it.
-# Lines that start with '# ' are comments. This file shows that a change was seen in a diff, not that a sentence is true.
+# Every unit of docs/enterprise/ARABIC_REVIEW_PACKAGE.md, one per line and in file order, pinned by the session that wrote this change (sentences first pinned on 2026-12-27; headings, table cells, dashes, numbers and code lines in order added on 2026-12-28).
+# The owner has not read them. A unit that is new, changed, moved or repeated fails the package test until it is changed here by a person who has read it. Code lines are '[code] ...'.
+# Lines that start with '# ' are comments. This file shows that a change was seen in a diff, not that a unit is true.
 Arabic review package (V11A-11.4, V7-128, FU-10-language)
 Status: not sent.
 No reviewer is chosen.
@@ -115,3 +115,13 @@ Reviewer (name, qualification)
 Scope
 Findings
 Decision
+—
+—
+—
+—
+—
+—
+—
+—
+—
+—

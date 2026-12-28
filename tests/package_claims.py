@@ -8,8 +8,10 @@ in a review.
 
 A scan by kind does not find every wording. "Fifty companies are waiting", "The price is five thousand a month", "The package was
 sent to Fatima Al-Harbi" and "The interface is available in Arabic" all pass it (an independent review planted them, 2026-12-27).
-So the sentences themselves are also pinned: ``sentences(text)`` of each package is compared with a file in
-``tests/package_sentences/``, and any new or changed sentence fails until a person adds it there (``unpinned``).
+So every unit is also pinned: ``sentences(text, pin=True)`` of each package (sentences, headings, list items, table cells, dashes,
+bare numbers and each line of a code block, in file order) is compared as a sequence with a file in ``tests/package_sentences/``, and
+any new, changed, moved or repeated unit fails until a person changes the file (``unpinned``). A second review (of a2eef4a0) found that
+the first version of this check ignored order, a fence on one line, and units that are only a number or a dash; each is now a test.
 
 What neither check shows: that a sentence is true. The pins were made on 2026-12-27 from the text as it stood, by the session that
 wrote this change. The owner has not read them.
@@ -17,7 +19,7 @@ wrote this change. The owner has not read them.
 from __future__ import annotations
 
 import re
-from collections import Counter
+from difflib import SequenceMatcher
 from collections.abc import Callable
 from pathlib import Path
 
@@ -83,12 +85,30 @@ KINDS: dict[str, Callable[[str], bool]] = {
 _SENTENCE_END = re.compile(r"(?<!\bDr\.)(?<!\bProf\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bEng\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=[.!?;])\s+(?=[A-Z\"(])")
 
 
-def sentences(text: str) -> list[str]:
-    """The units of a Markdown file: a heading, a list item, a table cell or a sentence of a paragraph.
+_CODE = "[code] "
+_FENCE = re.compile(r"```.*?```", re.S)
 
-    Code blocks are dropped. Markdown emphasis and backticks are removed so that ``**No-Go**`` and ``No-Go`` read the same.
+
+def _code_units(block: str) -> list[str]:
+    """The lines of a fenced block, including text on the opening and closing fence line (``` X ``` on one line is one unit)."""
+    return [f"{_CODE}{line.strip()}" for line in block[3:-3].splitlines() if line.strip()]
+
+
+def sentences(text: str, pin: bool = False) -> list[str]:
+    """The units of a Markdown file, in file order: a heading, a list item, a table cell or a sentence of a paragraph.
+
+    Markdown emphasis and backticks are removed so that ``**No-Go**`` and ``No-Go`` read the same. By default code blocks are dropped
+    and a unit that is only digits or a dash is dropped (it is a list or table number, not a claim). With ``pin=True`` nothing is
+    dropped: each line of a code block is a unit ``[code] ...`` at its place, and digits and dashes are kept, so that a number written
+    into an empty cell or a line of its own is seen.
     """
-    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    code: list[list[str]] = []
+
+    def stash(match: re.Match[str]) -> str:
+        code.append(_code_units(match.group(0)))
+        return f"\n@@CODE{len(code) - 1}@@\n"
+
+    text = _FENCE.sub(stash if pin else " ", text)
     units: list[str] = []
     paragraph: list[str] = []
 
@@ -101,7 +121,10 @@ def sentences(text: str) -> list[str]:
     for raw in text.splitlines():
         # A list number or a heading number is a marker, not a sentence: "2. Screens" must not split into "2." and "Screens".
         line = re.sub(r"^((?:#+\s*)?)(?:[-*]|\d+\.)\s+", r"\1", raw.strip())
-        if not line:
+        if pin and (placed := re.fullmatch(r"@@CODE(\d+)@@", line)):
+            flush()
+            units.extend(code[int(placed.group(1))])
+        elif not line:
             flush()
         elif line.startswith("|"):
             flush()
@@ -116,9 +139,16 @@ def sentences(text: str) -> list[str]:
         else:
             paragraph.append(line)
     flush()
-    cleaned = (re.sub(r"^(?:[-*]|\d+\.)\s+", "", re.sub(r"\s+", " ", re.sub(r"[*`]", "", unit)).strip()) for unit in units)
-    unmarked = (re.sub(r"^#+\s*", "", unit) for unit in cleaned)
-    return [unit for unit in unmarked if unit and unit != "—" and not unit.isdigit()]
+    out = []
+    for unit in units:
+        if unit.startswith(_CODE):
+            out.append(unit)
+            continue
+        cleaned = re.sub(r"^(?:[-*]|\d+\.)\s+", "", re.sub(r"\s+", " ", re.sub(r"[*`]", "", unit)).strip())
+        unmarked = re.sub(r"^#+\s*", "", cleaned)
+        if unmarked and (pin or (unmarked != "—" and not unmarked.isdigit())):
+            out.append(unmarked)
+    return out
 
 
 def claim_sentences(text: str) -> list[tuple[str, tuple[str, ...]]]:
@@ -138,18 +168,27 @@ def unreviewed(text: str, allowed: list[str] | set[str]) -> list[str]:
 
 
 def pinned(name: str) -> list[str]:
-    """The sentences pinned for package ``name`` (a file of ``tests/package_sentences/``): one per line, ``# `` lines are comments."""
+    """The units pinned for package ``name`` (a file of ``tests/package_sentences/``): one per line, ``# `` lines are comments."""
     lines = (PINS / name).read_text(encoding="utf-8").splitlines()
     return [line for line in lines if line.strip() and not line.startswith("# ")]
 
 
 def unpinned(text: str, pins: list[str]) -> tuple[list[str], list[str]]:
-    """(sentences of ``text`` that are not pinned, pinned sentences that are no longer in ``text``), each sorted. Order is not compared."""
-    # sentences() leaves fenced code out; a claim in a code block must not escape, so each of its lines is pinned as "[code] ...".
-    code = [f"[code] {line.strip()}" for block in re.findall(r"```.*?```", text, flags=re.S)
-            for line in block.splitlines()[1:-1] if line.strip()]
-    have, pin = Counter(sentences(text) + code), Counter(pins)
-    return sorted((have - pin).elements()), sorted((pin - have).elements())
+    """(units of ``text`` that are not pinned, pinned units that are no longer in ``text``), each sorted, in file order compared.
+
+    The units are ``sentences(text, pin=True)``: every sentence, heading, list item and table cell, every line of a code block as
+    ``[code] ...``, and bare numbers and dashes. The two lists are compared as sequences, so a unit that moved is reported on both sides
+    (removed from its old place, added at its new one), and so are two cells swapped in a table.
+    """
+    have = sentences(text, pin=True)
+    added: list[str] = []
+    removed: list[str] = []
+    for op, a0, a1, b0, b1 in SequenceMatcher(None, pins, have, autojunk=False).get_opcodes():
+        if op in ("replace", "delete"):
+            removed.extend(pins[a0:a1])
+        if op in ("replace", "insert"):
+            added.extend(have[b0:b1])
+    return sorted(added), sorted(removed)
 
 
 def stale(text: str, allowed: list[str] | set[str]) -> list[str]:

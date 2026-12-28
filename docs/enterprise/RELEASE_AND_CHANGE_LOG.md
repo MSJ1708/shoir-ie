@@ -116,7 +116,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 - The IoT Telemetry tab of Digital Twin & DES now shows an anomaly check of the entered readings, with a choice of the columns that name the machine or sensor. With one reading per sensor it says "Insufficient data".
 - A table of machines with one reading each gives "Insufficient data" for each machine, where it used to compare the machines with one another.
 - Every CSV download is named with the release of the app that wrote it, for example `emissions_table_release-<release>.csv`. The file itself is unchanged and reads back as the same table. CSV files inside a zip keep their own names. The whole-account export already records the release in its manifest.
-- Arabic and right-to-left are listed as "Not available" everywhere: features 81 and 120 of the 160-feature list (a new status, shown as "Not in the app"; they no longer count as Implemented; with feature 82, "Multi-language localization", moved after the second review because all screen text is English, 135 to 132), item 20 of the 60-item catalog ("Platform capabilities" goes from 58/60 to 57/60) and the control table of the excellence hub. They said "first-class support", "Implemented" and "Preference support present". No code reads or writes the language and direction table, so no preference can be saved. Found while checking the counts: the Command Center showed 57 implemented and 2 integration-ready of 60, so one item was left out of the figures. `feature_stats()` now also returns `not_available` and the page shows it as a fourth figure (57 + 2 + 1 = 60); `tests/test_industrial_experience.py` checks the sum, and a screen test runs the page twice. The open-risk list said 58 of 60 and now says 57.
+- Arabic and right-to-left are listed as "Not available" everywhere: features 81 and 120 of the 160-feature list (a new status, shown as "Not in the app"; they no longer count as Implemented; with feature 82, "Multi-language localization", moved after the third review because all screen text is English, 135 to 132), item 20 of the 60-item catalog ("Platform capabilities" goes from 58/60 to 57/60) and the control table of the excellence hub. They said "first-class support", "Implemented" and "Preference support present". No code reads or writes the language and direction table, so no preference can be saved. Found while checking the counts: the Command Center showed 57 implemented and 2 integration-ready of 60, so one item was left out of the figures. `feature_stats()` now also returns `not_available` and the page shows it as a fourth figure (57 + 2 + 1 = 60); `tests/test_industrial_experience.py` checks the sum, and a screen test runs the page twice. The open-risk list said 58 of 60 and now says 57.
 
 - Saved workbooks with NPV, CAPEX_NPV, CPK or OEE formulas, `-x^2`, `a^b^c`, and AVERAGE, COUNT or MIN over blanks now evaluate differently.
 - Maintenance scores stay blank until limits are entered; Cp/Cpk and Pp/Ppk are named correctly; IRR is omitted when the signs change several times; footprint, FMEA, MRP and currency tables refuse blanks.
@@ -131,7 +131,7 @@ V11-09 in the gap register. The second portion, commit 618d4c78, adds V11-07, V1
 
 Edge function `supabase/functions/shoir-persistence/` changes, and the new migration files (for review only). Check stored plan labels before deploying (unknown labels become Starter).
 
-## Register reconciliation and completion matrix (2026-12-27, not yet committed when written)
+## Register reconciliation and completion matrix (2026-12-27, commit 76de6603)
 
 | Change | Verification |
 |---|---|
@@ -155,7 +155,7 @@ No application code, edge function or migration changed. Nothing was deployed.
 The function files `index.ts` and `security.ts` are unchanged. Nothing was deployed, no migration was applied and no
 secret was set. The eight fixes stay inactive in production until the owner deploys them; the dossier says how.
 
-## Closure work: traceability map, release names, review packages (2026-12-27, not yet committed when written)
+## Closure work: traceability map, release names, review packages (2026-12-27, commits e378c8c9 and e0d44164)
 
 | Change | Verification |
 |---|---|
@@ -166,14 +166,23 @@ secret was set. The eight fixes stay inactive in production until the owner depl
 | `tests/test_no_invented_roi_value.py` (V11-06): a fault in the test, not in the product. Its fixture left `durable_account_store._edge_call` replaced by the stand-in of the app-check script, so five cases of `tests/test_operations.py` failed whenever one worker ran the two in that order. The first full run on four workers showed it (5 failed, 5,750 passed); the same cases passed on their own and in the earlier two-shard run. The fixture now restores the original, as `test_platform_calculations.py` and `test_app_calculations.py` already did, and a new test runs the fixture's set-up and tear-down by hand and checks what is left | the restore line taken out of a copy: the new test and the five cases fail (6 failed, 2 passed); with the line: 8 passed. Each of the other 178 test files was run before the failing test: only this file made it fail. Second full run: 5,756 passed, 15 skipped, 0 failed |
 
 
-### Answers to the third review (2026-12-28, working tree, not yet committed when written)
+### Answers to the third review (2026-12-28, commit a2eef4a0)
 
 | Change | Verification |
 |---|---|
 | Feature 82 "Multi-language localization" is `Not available` in the 160-feature list (all screen text is English). Operational 148 to 147, implemented 133 to 132, not available 2 to 3 | `tests/test_shoir_160.py` (the count test and a new test; both fail on the earlier `shoir_160.py`) |
 | V7-130 and V11M-3 no longer claim to be finished; the section 13 test says it covers four documents | `tests/test_governance_registers.py`, `tests/test_traceability_map.py` |
-| Every sentence of `PILOT_PACKAGE.md` (232) and `ARABIC_REVIEW_PACKAGE.md` (114) is pinned in `tests/package_sentences/`; texts that said the scan finds every sentence are corrected | `tests/test_pilot_package.py`, `tests/test_arabic_review_package.py`, `tests/test_package_claims.py`; the review's planted passages are each reported |
+| Every sentence of `PILOT_PACKAGE.md` (232) and `ARABIC_REVIEW_PACKAGE.md` (114) was pinned in `tests/package_sentences/` (the fourth review found gaps, answered below); texts that said the scan finds every sentence are corrected | `tests/test_pilot_package.py`, `tests/test_arabic_review_package.py`, `tests/test_package_claims.py`; the review's planted passages are each reported |
 | `scripts/build_traceability_map.py`: phrases that deny a test are a documented list, "planned" counts only in set forms, a test function must be defined in a file named in its clause, `--check` must be code and the script must be able to fail. One stored row changed (V11D-G3, `OK` to `TEXT_DENIES_TEST`) | 17 cases in `tests/test_traceability_map.py`; 13 failed before the change |
 | The hub's control table row "Arabic / RTL" has its own test; V11-06 says 3 passed; V11M-3 `tests` cell says a deliverable | `tests/test_excellence_hub_security.py` (fails when the row says "Preference support present"), map and matrix `--check` |
+
+
+### Answers to the fourth review (2026-12-28, working tree, not yet committed when written)
+
+| Change | Verification |
+|---|---|
+| `tests/package_claims.py` pins every unit of a package in file order, including dashes, bare numbers and each code line (also a fence opened and closed on one line or inside a paragraph), and compares the two lists as sequences. Pins: pilot 293, Arabic review 124 | 10 new unit tests in `tests/test_package_claims.py` (failed before); 9 plants in the real pilot package and 6 in the Arabic package (failed on the old check, 15 in all) |
+| V11D-G3 is `IN_PROGRESS` (the loading of CLAUDE.md is not tested). Requirements: 237 in progress, 46 process rules, 20 implemented | map and matrix `--check`, `tests/test_governance_registers.py` |
+| `scripts/build_traceability_map.py`: more denial wordings ("untested", "no unit test", "does not test", "lacks a test", "without a test", "test missing", "doesn't cover"), "no test failed" and "no tests skipped" are not denials, `startswith("--check=")` counts; known limits written in the docstring | 12 new cases in `tests/test_traceability_map.py`: 6 failed on the earlier builder, 2 controls passed, 4 were not run on it; no stored row changed |
 
 Nothing was deployed, no migration was applied, no secret was changed and nothing was pushed or merged.

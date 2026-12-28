@@ -56,7 +56,9 @@ CLAUSE = re.compile(r"[;\n|]")
 # is a list of phrases, not a reading of the sentence: a row can still be worded in a way that is not listed, and ``OK`` never says that
 # the test is the right one. "planned" counts only in the forms below, so "checks the planned dates" does not.
 DENIES_TEST = re.compile(
-    r"\bno\s+(?:automated\s+)?tests?\b|\bnot\s+(?:yet\s+)?(?:automated|covered|tested|written)\b|\bdoes\s+not\s+cover\b"
+    r"\bno\s+(?:(?:automated|unit|integration)\s+)?tests?\b(?!\s+(?:failed|fails|failures?|skipped)\b)|\buntested\b"
+    r"|\bnot\s+(?:yet\s+)?(?:automated|covered|tested|written)\b|\bdoes(?:\s+not|n't)\s+(?:cover|test)\b"
+    r"|\b(?:lacks?|without)\s+(?:an?\s+|any\s+)?tests?\b|\btests?\s+(?:is\s+|are\s+)?missing\b"
     r"|\b(?:manual|manually|by\s+hand)\s+(?:check|test|only)\b|\b(?:to|will|yet\s+to)\s+be\s+(?:written|added|done)\b"
     r"|\b(?:is|are|only|still)\s+planned\b|\bplanned\s*[:)]|\(\s*planned\b|\bplanned\s+(?:tests?|checks?)\b", re.I)
 TEST_FILE = re.compile(r"tests/test_[A-Za-z0-9_]+\.py")
@@ -167,8 +169,10 @@ def is_check(root: Path, path: str) -> bool:
     """A CI workflow is an executable check. A script is one only when it has a ``--check`` mode (or is named ``plant_*``) and can fail.
 
     Python scripts are read as code: ``--check`` counts only as a string in the program (``add_argument("--check")``, ``"--check" in
-    sys.argv``), not in a comment or a docstring, and the script must contain a way to fail (``assert``, ``raise`` or an exit call).
-    Other scripts count when a line that is not a comment contains ``--check``.
+    sys.argv``, ``startswith("--check=")``), not in a comment or a docstring, and the script must contain a way to fail (``assert``,
+    ``raise`` or an exit call with an argument other than 0). Other scripts count when a line that is not a comment contains
+    ``--check``. Known limits: a script that only runs ``git diff --check`` and has an unrelated ``raise`` counts, and so does a shell
+    script that only echoes ``--check``; a person has to judge whether the check is the right one.
     """
     if path.startswith(".github/workflows/"):
         return True
@@ -179,7 +183,8 @@ def is_check(root: Path, path: str) -> bool:
             tree = ast.parse(text)
         except SyntaxError:
             return False
-        has_mode = name.startswith("plant_") or any(isinstance(n, ast.Constant) and n.value == "--check" for n in ast.walk(tree))
+        has_mode = name.startswith("plant_") or any(isinstance(n, ast.Constant) and isinstance(n.value, str) and (n.value == "--check" or n.value.startswith("--check="))
+            for n in ast.walk(tree))
         return has_mode and any(isinstance(n, (ast.Assert, ast.Raise)) or _exits_with_failure(n) for n in ast.walk(tree))
     return any("--check" in line for line in text.splitlines() if not line.lstrip().startswith("#")) or name.startswith("plant_")
 

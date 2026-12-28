@@ -102,15 +102,51 @@ def test_a_sentence_in_a_code_block_is_not_prose():
     assert claim_sentences("```\nsaves 30 minutes\n```\nNothing else.") == []
 
 
-def test_unpinned_finds_an_added_a_removed_a_repeated_and_a_code_block_sentence_and_ignores_order():
+def test_unpinned_finds_an_added_a_removed_a_repeated_and_a_code_block_sentence():
     text = "# Title\n\nFirst sentence. Second sentence.\n\n| Cell one | Cell two |\n"
     pins = ["Title", "First sentence.", "Second sentence.", "Cell one", "Cell two"]
     assert unpinned(text, pins) == ([], [])
-    assert unpinned(text, list(reversed(pins))) == ([], []), "order is not compared"
     assert unpinned(text + "\nA new sentence.\n", pins) == (["A new sentence."], [])
     assert unpinned(text.replace("Second", "Third"), pins) == (["Third sentence."], ["Second sentence."])
     assert unpinned(text + "\nFirst sentence.\n", pins) == (["First sentence."], []), "a sentence repeated once more is new"
     assert unpinned(text + "\n```\nFifty companies are waiting.\n```\n", pins) == (["[code] Fifty companies are waiting."], [])
+
+
+# Independent review of a2eef4a0 (finding D): the pin check did not compare order, dropped a fence that opens and closes on one line,
+# and dropped a unit that is only digits or a dash. Each case below got through; each is now reported.
+def test_a_sentence_moved_to_another_place_is_reported_as_added_and_as_removed():
+    pins = ["Title", "First sentence.", "Second sentence.", "Third sentence."]
+    moved = "# Title\n\nSecond sentence. First sentence. Third sentence.\n"
+    added, removed = unpinned(moved, pins)
+    assert added == removed and len(added) == 1, (added, removed)
+
+
+def test_two_cells_swapped_in_a_table_are_reported():
+    pins = ["Item", "Evidence", "Security", "Exists", "Report one", "Limits", "Exists", "Report two"]
+    table = "| Item | Evidence |\n|---|---|\n| Security | Exists | Report one |\n| Limits | Exists | Report two |\n"
+    assert unpinned(table, pins) == ([], [])
+    swapped = table.replace("Report one", "@@").replace("Report two", "Report one").replace("@@", "Report two")
+    assert unpinned(swapped, pins) != ([], [])
+
+
+@pytest.mark.parametrize(("planted", "pins"), [
+    ("```Fifty companies are waiting.```", ["Title"]),
+    ("Some text ```Fifty companies are waiting.``` more text.", ["Title", "Some text", "more text."]),  # the fence splits the paragraph
+])
+def test_a_fence_that_opens_and_closes_on_one_line_is_pinned_as_code(planted, pins):
+    assert unpinned(f"# Title\n\n{planted}\n", pins) == (["[code] Fifty companies are waiting."], [])
+
+
+@pytest.mark.parametrize(("line", "unit"), [("12000", "12000"), ("- 95", "95"), ("### 40", "40"), ("1. 95", "95"), ("2026", "2026")])
+def test_a_line_that_is_only_a_number_is_not_ignored(line, unit):
+    assert unpinned(f"# Title\n\n{line}\n", ["Title"]) == ([unit], [])
+
+
+def test_a_dash_cell_is_pinned_and_a_number_in_its_place_is_reported():
+    pins = ["Participants", "—"]
+    assert unpinned("| Participants | — |\n", pins) == ([], [])
+    assert unpinned("| Participants | 40 |\n", pins) == (["40"], ["—"])
+    assert unpinned("| Participants | 12000 |\n", pins) == (["12000"], ["—"])
 
 
 def test_the_pin_files_hold_comments_and_sentences_and_nothing_else():

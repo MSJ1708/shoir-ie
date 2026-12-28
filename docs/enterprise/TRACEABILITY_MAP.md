@@ -12,8 +12,8 @@ Rows: 329 requirements and 273 defects.
 |---|---:|---:|
 | NAMED_TEST | 106 | 260 |
 | NAMED_SCRIPT_ONLY | 0 | 1 |
-| DERIVED_ONLY | 60 | 6 |
-| NO_TEST_LINK | 58 | 2 |
+| DERIVED_ONLY | 67 | 6 |
+| NO_TEST_LINK | 51 | 2 |
 | NO_IMPLEMENTATION_POINTER | 59 | 4 |
 | PROCESS_RULE | 46 | 0 |
 
@@ -31,10 +31,10 @@ Rows: 329 requirements and 273 defects.
 | OK | 21 | 257 |
 | DOCUMENT_ONLY | 0 | 1 |
 | NO_NAMED_TEST | 0 | 0 |
-| TEXT_DENIES_TEST | 1 | 0 |
+| TEXT_DENIES_TEST | 0 | 0 |
 | SCRIPT_WITHOUT_CHECK_MODE | 0 | 0 |
 | UNRESOLVED_REFERENCE | 0 | 0 |
-| NOT_CLAIMED | 307 | 15 |
+| NOT_CLAIMED | 308 | 15 |
 
 - `OK`: finished, and a named test or script exists. It does not say that the test is the right one for the row: whether it proves the requirement is a person's judgement.
 - `DOCUMENT_ONLY`: finished, and the row names documents and no code and no test. Whether a test applies is not decided here; each row is listed below.
@@ -44,11 +44,10 @@ Rows: 329 requirements and 273 defects.
 - `UNRESOLVED_REFERENCE`: finished, but the row names a test or file that does not exist, or a test function that is not in the file named beside it.
 - `NOT_CLAIMED`: the row does not say it is finished.
 
-## Finished without a named test, or naming a file that does not exist (1)
+## Finished without a named test, or naming a file that does not exist (0)
 
 | Register | ID | Status | Claim check | Unresolved |
 |---|---|---|---|---|
-| requirement | V11D-G3 | IMPLEMENTED | TEXT_DENIES_TEST | — |
 
 ## Finished with a document as the only evidence (1)
 

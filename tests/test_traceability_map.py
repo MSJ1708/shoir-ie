@@ -258,6 +258,8 @@ def _review_repo(repo):
     (repo / "scripts" / "gen.py").write_text("# git diff --check is not used here\nprint(1)\n", encoding="utf-8")
     (repo / "scripts" / "plant_x.py").write_text("print(1)\n", encoding="utf-8")
     (repo / "scripts" / "plant_real.py").write_text("import sys\n\nif sys.argv[1:] != ['--ok']:\n    sys.exit(1)\n", encoding="utf-8")
+    (repo / "scripts" / "check_prefix.py").write_text(
+        "import sys\n\nif any(a.startswith('--check=') for a in sys.argv[1:]):\n    sys.exit(2)\n", encoding="utf-8")
     (repo / "scripts" / "check_real.py").write_text(
         "import argparse\nimport sys\n\np = argparse.ArgumentParser()\np.add_argument('--check', action='store_true')\n"
         "if p.parse_args().check:\n    sys.exit(1)\n", encoding="utf-8")
@@ -282,6 +284,23 @@ REVIEW_CASES = [
     ("scripts/plant_x.py", "SCRIPT_WITHOUT_CHECK_MODE"),
     ("scripts/check_real.py", "OK"),
     ("scripts/plant_real.py", "OK"),
+]
+
+
+# Independent review of a2eef4a0: wordings that still passed, and wordings that were flagged though they deny nothing.
+REVIEW_CASES += [
+    ("untested; tests/test_alpha.py", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py: no unit test of this", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py does not test this", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py does not cover this", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; no test failed", "OK"),
+    ("tests/test_alpha.py; no tests skipped", "OK"),
+    ("scripts/check_prefix.py", "OK"),
+    ("tests/test_alpha.py; lacks a test of the failure case", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py, without a test for this row", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py (test missing)", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py doesn't cover it", "TEXT_DENIES_TEST"),
+    ("tests/test_alpha.py; a test without a fixture is also shown", "OK"),
 ]
 
 
