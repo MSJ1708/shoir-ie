@@ -118,6 +118,9 @@ _EXACT_EXCLUDE = {
     # The Copilot package of earlier versions. It holds plotly.js (over a megabyte), is made again on a click, and a
     # saved copy could push a customer's table out of the workspace (the largest item is dropped first).
     "copilot_orchestrator_export",
+    # The graph of the last Copilot run, as JSON. On a large table it has a point for every row (over a megabyte). A new run makes
+    # it again, and the run it belongs to cannot be saved (it holds plotly figures), so a restored copy is never used.
+    "copilot_orchestrator_figure_json",
 }
 
 _PREFIX_EXCLUDE = (
@@ -143,6 +146,9 @@ _PREFIX_EXCLUDE = (
     # chart page with plotly.js is several megabytes.
     "liveviz_html_bytes_",
     "liveviz_csv_bytes_",
+    # The ZIP that a workbench tool made for its download button (tool T087). It is made again by running the tool, and with a
+    # large result table it is over a megabyte. The page says so when the result is there and the file is not.
+    "shoir_tool_bundle_bytes_",
     # Home/data-hub controls are transient Streamlit widgets, not durable values.
     "shoir_home_",
     "shoir_data_hub_",

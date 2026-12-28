@@ -2618,6 +2618,8 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                     key="tool087_download",
                                     use_container_width=True,
                                 )
+                            else:
+                                st.caption("The ZIP file is not kept between visits. Run the tool again to make it and download it.")
                             inventory = result.get("artifact_inventory")
                             if isinstance(inventory, pd.DataFrame):
                                 st.dataframe(inventory, use_container_width=True, hide_index=True)

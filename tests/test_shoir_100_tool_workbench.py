@@ -675,6 +675,39 @@ def test_workbench_builds_downloadable_reproducibility_pack():
     assert any(button.key == "tool087_download" for button in at.get("download_button"))
 
 
+def test_a_reproducibility_pack_that_was_not_kept_says_so_instead_of_leaving_out_the_button():
+    """The pack's bytes are not saved with the workspace, so after signing in again the result is there and the ZIP is not."""
+    from streamlit.testing.v1 import AppTest
+
+    page = ROOT / "pages" / "Industrial_Engineering_Workbench.py"
+    at = AppTest.from_file(page, default_timeout=90)
+    at.session_state["current_user"] = "reproducibility-pack-restore-checker"
+    at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
+    at.session_state["user_tier"] = "Enterprise Tier ($199) + Research Pack ($30 add-on)"
+    at.run(timeout=90)
+    at.selectbox(key="shoir_100_tool_inspector").select("T021 · Time Study and Standard Time")
+    at.run(timeout=90)
+    at.button(key="tool021_run").click()
+    at.run(timeout=90)
+    at.selectbox(key="shoir_100_tool_inspector").select("T087 · Reproducibility Pack Generator")
+    at.run(timeout=90)
+    at.selectbox(key="tool087_source_id").set_value("T021")
+    at.button(key="tool087_run").click()
+    at.run(timeout=90)
+    at.run(timeout=90)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+    assert at.session_state.get("shoir_tool_result_T087") is not None
+    assert any(button.key == "tool087_download" for button in at.get("download_button"))  # the control: the button is there
+
+    del at.session_state["shoir_tool_bundle_bytes_T087"]  # what a restore leaves: the result without the file
+    at.run(timeout=90)
+    assert not at.exception, "\n".join(str(error.value) for error in at.exception)
+    assert at.session_state.get("shoir_tool_result_T087") is not None
+    assert not any(button.key == "tool087_download" for button in at.get("download_button"))
+    assert any("run the tool again" in caption.value.lower() for caption in at.caption)
+
+
 def test_workbench_runs_facility_location_flow():
     """Exercise T069's form, execution-time tier gate and structured result output."""
     from streamlit.testing.v1 import AppTest

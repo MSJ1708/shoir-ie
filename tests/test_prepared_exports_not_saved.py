@@ -92,6 +92,66 @@ def test_a_finished_copilot_run_leaves_the_customers_table_in_the_saved_workspac
     assert not [key for key, value in restored.items() if isinstance(value, (bytes, bytearray)) and len(value) > 100_000]
 
 
+@pytest.fixture(scope="module")
+def large_source_table() -> pd.DataFrame:
+    """The customer's table when it is also what the Copilot is asked about: 42,000 rows, an id, a date, a line and 16 measures."""
+    rng = np.random.default_rng(20261228)
+    rows = 42_000
+    data = {
+        "id": np.arange(rows),
+        "date": pd.date_range("2025-01-01", periods=rows, freq="min").astype(str),
+        "line": rng.choice(list("ABCDEFGH"), rows),
+    }
+    for i in range(16):
+        data[f"m{i:02d}"] = np.round(rng.uniform(0, 1000, rows), 3)
+    return pd.DataFrame(data)
+
+
+def test_a_copilot_run_on_a_large_table_leaves_that_table_in_the_saved_workspace(db, large_source_table):
+    """The graph of a run on a large table has one point for each row (over a megabyte as JSON). It is made again by a new run, and
+    the saved run cannot be opened again (it holds plotly figures), so it must not take room that the customer's table needs."""
+    from shoir_copilot_orchestrator import remember_run, run_orchestration
+
+    alone, status, stored = save_and_sign_in_again(db, {TABLE: large_source_table})
+    assert TABLE in alone and status["state"] == "saved" and not status["left_out"]  # the control: it fits by itself
+
+    run = run_orchestration("Compare the lines", "Planning", large_source_table, context={})
+    session: dict = {TABLE: large_source_table}
+    remember_run(session, run)
+    graph = session["copilot_orchestrator_figure_json"]
+    assert stored + len(graph) > wp.MAX_SNAPSHOT_BYTES > stored  # the graph is what tips it over
+
+    # The same graph under a name that the workspace does keep pushes the table out: this is what the page did.
+    kept, status, _ = save_and_sign_in_again(db, {TABLE: large_source_table, "kept_graph_for_the_control": graph})
+    assert TABLE not in kept and TABLE in " ".join(status["left_out"])
+
+    restored, status, _ = save_and_sign_in_again(db, session)
+    assert TABLE in restored and restored[TABLE].shape == large_source_table.shape
+    assert not [name for name in status["left_out"] if TABLE in name]
+    assert "copilot_orchestrator_figure_json" not in restored
+
+
+def test_a_reproducibility_pack_made_for_a_large_result_is_not_saved_with_the_workspace(db, table):
+    """Tool T087 keeps its ZIP in the session. With a large result table in it, the pack is over a megabyte."""
+    from shoir_target_engines import build_reproducibility_pack
+
+    rng = np.random.default_rng(20261228)
+    result = {"status": "OK", "detail_table": pd.DataFrame({name: rng.uniform(0, 1000, 42_000) for name in "abcd"})}
+    pack = build_reproducibility_pack(
+        "T021", "Time Study and Standard Time", result, inputs={"cycles": 10}, metadata={}, include_input_snapshot=True, include_result_tables=True
+    )["bundle_bytes"]
+    assert len(pack) > 1_000_000
+
+    # The same bytes under a name that the workspace does keep push the table out: the control.
+    kept, status, _ = save_and_sign_in_again(db, {TABLE: table, "kept_pack_for_the_control": pack})
+    assert TABLE not in kept and TABLE in " ".join(status["left_out"])
+
+    restored, status, _ = save_and_sign_in_again(db, {TABLE: table, "shoir_tool_bundle_bytes_T087": pack})
+    assert TABLE in restored and restored[TABLE].shape == table.shape
+    assert not [name for name in status["left_out"] if TABLE in name]
+    assert "shoir_tool_bundle_bytes_T087" not in restored
+
+
 def test_a_package_that_an_older_version_saved_is_dropped_and_not_saved_again(db, table):
     from shoir_copilot_orchestrator import export_package_for_run, remember_run
 
