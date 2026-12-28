@@ -27,7 +27,7 @@ happens next and what happens if you wait.
 | D-14 | Toolset, pull request and review effort | Process | Keeps the process rules honest |
 | D-15 | Other owner decisions already listed | Mixed | One line each, with a recommendation |
 | D-16 | Documents about undeployed security fixes sit in a public repository | High | Anyone can read what is not yet fixed |
-| D-17 | R2-38: browser roles can call the pgcrypto functions | Low | Found on a local replay; the hosted project is unchecked |
+| D-17 | R2-38: browser roles can run the pgcrypto functions | Low | Found on a local replay; the hosted project is unchecked |
 
 ---
 
@@ -335,18 +335,24 @@ weakness, and B in the meantime. The penetration package does not need to be in 
 a file once you choose one, and I will not push it before you answer.
 
 
-## D-17. R2-38: browser roles can call the pgcrypto functions (Low, BLOCKED — USER)
+## D-17. R2-38: browser roles can run the pgcrypto functions (Low, BLOCKED — USER)
 
 On a local replay of the 18 tracked migrations, `CREATE EXTENSION pgcrypto` (migration `20260925093546`) puts the extension in schema `public`, and
-all 36 of its functions can be run by the browser roles `anon` and `authenticated`. They read no customer table. Some cost server time on
-purpose. In the same replay no Shoir-IE table row and none of its own functions can be reached by those roles
-(`tests/test_rls_adversarial_postgres.py`). **I have not looked at the hosted project**, so I do not know whether it has the same layout.
+all 36 of its functions can be run in SQL by the browser roles `anon` and `authenticated` (tested). They read no customer table. Some cost server
+time on purpose. **Whether a browser role can reach them through the Data API was not tested**: 29 of the 36 take two or more unnamed parameters, and
+I believe a call by name needs parameter names, so that route may reach few of them (not verified). In the same replay no Shoir-IE table row and none
+of its own functions can be reached by those roles (`tests/test_rls_adversarial_postgres.py`). **I have not looked at the hosted project**, so I do
+not know whether it has the same layout.
 
-**Options.** A. Someone with access runs `select extnamespace::regnamespace from pg_extension where extname='pgcrypto'` on the hosted project
-and tells me the answer; nothing changes. B. Approve `docs/enterprise/proposed_migrations/REVIEW_ONLY_revoke_public_function_execute.sql`
-(removes EXECUTE from `PUBLIC`, `anon` and `authenticated`, keeps it for `service_role`; rollback is one line, in the file). It was applied
-only to the local replay, inside a transaction that was rolled back. C. Leave it. **Recommendation: A first**; if pgcrypto is in `public`, B.
-I applied nothing to any database and will not.
+**Options.** A. Someone with access runs `select extnamespace::regnamespace from pg_extension where extname='pgcrypto'` on the hosted project and
+tells me the answer; nothing changes. B. Approve `docs/enterprise/proposed_migrations/REVIEW_ONLY_revoke_public_function_execute.sql`: it removes
+EXECUTE on the functions of the pgcrypto extension, and on no other function, from `PUBLIC`, `anon` and `authenticated`, and gives it to
+`service_role`. Its rollback is the other file, `REVIEW_ONLY_revoke_public_function_execute_ROLLBACK.sql`, which gives EXECUTE back to `PUBLIC` for
+those functions only. (The first version of this file offered `GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO PUBLIC` as a one-line rollback.
+That line also opens the five Shoir-IE functions, which are closed on purpose; the independent review of `e2e0b922` found it.) Both files were
+applied only to the local replay, inside a transaction that was rolled back. **B does not cover a function made later**: a new function in `public`
+can be run by `PUBLIC` until its own migration revokes that, and a schema default privilege cannot change it (tested). C. Leave it.
+**Recommendation: A first**; if pgcrypto is in `public`, B. I applied nothing to any database and will not.
 
 ---
 

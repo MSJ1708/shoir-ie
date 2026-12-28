@@ -270,9 +270,45 @@ def test_an_input_outside_the_published_limits_gives_a_message_and_no_number(cha
         niosh_case(**changes)
 
 
-def test_the_coupling_and_the_frequency_column_change_at_30_inches_not_at_75_cm():
+def test_the_coupling_multiplier_changes_at_30_inches_not_at_75_cm():
     below = niosh_case(vertical_origin_cm=76.19, vertical_destination_cm=76.19, coupling_quality_origin="Fair", coupling_quality_destination="Good")
     at = niosh_case(vertical_origin_cm=76.2, vertical_destination_cm=76.2, coupling_quality_origin="Fair", coupling_quality_destination="Good")
     assert below["endpoint_results"]["origin"]["coupling_multiplier"] == 0.95
     assert at["endpoint_results"]["origin"]["coupling_multiplier"] == 1.0
-    # 7 lifts a minute for 2 hours: 0.42 on both sides of 30 inches in the table, so only the coupling differs here.
+
+
+# The next three tests check which column and which rows of the frequency table the product reads. The cells themselves are
+# the product's table (shoir_ergonomics._FREQUENCY_ROWS), not an independent copy: a qualified reviewer still has to compare
+# that table with NIOSH 94-110 Table 5 (open item). Cells used: at 13 lifts a minute for up to 1 hour the table has 0.00 below
+# 30 inches and 0.34 from 30 inches; at 11 lifts a minute for 1 to 2 hours it has 0.00 and 0.23.
+@pytest.mark.parametrize("vertical_cm", [75.0, 75.5, 76.19])
+@pytest.mark.parametrize("rate, hours", [(13.0, 1.0), (11.0, 1.5)])
+def test_below_30_inches_the_frequency_column_for_low_lifts_is_read_and_a_zero_cell_gives_a_message(vertical_cm, rate, hours):
+    with pytest.raises(ValueError, match="multiplier is zero"):
+        niosh_case(frequency_lifts_per_minute=rate, duration_hours=hours, vertical_origin_cm=vertical_cm, vertical_destination_cm=vertical_cm)
+
+
+@pytest.mark.parametrize("vertical_cm", [76.2, 76.21, 100.0])
+@pytest.mark.parametrize("rate, hours, cell", [(13.0, 1.0, 0.34), (11.0, 1.5, 0.23)])
+def test_from_30_inches_the_other_frequency_column_is_read(vertical_cm, rate, hours, cell):
+    result = niosh_case(frequency_lifts_per_minute=rate, duration_hours=hours, vertical_origin_cm=vertical_cm, vertical_destination_cm=vertical_cm)
+    assert result["frequency_multiplier"] == cell
+
+
+@pytest.mark.parametrize("hours, cell", [(0.5, 0.52), (1.0, 0.52), (1.01, 0.30), (2.0, 0.30), (2.01, 0.15), (8.0, 0.15)])
+def test_the_duration_column_changes_after_1_and_after_2_hours(hours, cell):
+    """9 lifts a minute at 100 cm (30 inches or more): the table has 0.52, 0.30 and 0.15 for the three durations."""
+    assert niosh_case(frequency_lifts_per_minute=9.0, duration_hours=hours, vertical_origin_cm=100.0, vertical_destination_cm=100.0)["frequency_multiplier"] == cell
+
+
+@pytest.mark.parametrize(
+    "rate, hours, expected",
+    [
+        (10.5, 1.0, 0.43),    # between 10 (0.45) and 11 (0.41): halfway, (0.45 + 0.41) / 2
+        (2.5, 8.0, 0.60),     # between 2 (0.65) and 3 (0.55): halfway
+        (1.25, 1.0, 0.9325),  # between 1 (0.94) and 2 (0.91): 0.94 + 0.25 x (0.91 - 0.94)
+    ],
+)
+def test_between_two_table_rows_the_frequency_multiplier_is_read_along_a_straight_line(rate, hours, expected):
+    result = niosh_case(frequency_lifts_per_minute=rate, duration_hours=hours, vertical_origin_cm=100.0, vertical_destination_cm=100.0)
+    assert result["frequency_multiplier"] == pytest.approx(expected, abs=1e-12)

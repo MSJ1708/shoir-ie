@@ -12,6 +12,7 @@ import sqlite3
 import pytest
 
 import workspace_persistence as wp
+from test_customer_records import edge, sign_in  # noqa: F401
 
 A, B = "synthetic-tenant-a", "synthetic-tenant-b"
 SECRET_A, SECRET_B = "SECRET-OF-TENANT-A", "SECRET-OF-TENANT-B"
@@ -101,10 +102,61 @@ def test_a_guest_or_a_blank_name_saves_nothing_and_restores_nothing(db, name):
     assert [r[0] for r in rows(db)] == [A]
 
 
-def test_the_sign_in_of_the_first_account_is_never_handed_to_the_second(db):
-    save(A, db, tenant_note=SECRET_A, remote_session_token="token-of-a", tier="Enterprise Plus", role="admin")
+# The keys the app sets when someone signs in (app.py, after the sign-in call). Their names are the app's, not the test's.
+SIGN_IN_OF_A = {
+    "remote_session_token": "token-of-a-0123456789abcdef",
+    "current_user": A,
+    "user_role": "admin",
+    "user_tier": "Enterprise Plus Tier ($399)",
+    "user_email": "tenant-a@example.invalid",
+    "subscription_expires_at": "2099-01-01T00:00:00+00:00",
+    "base_plan_missing": False,
+}
+
+
+def test_the_sign_in_of_the_first_account_is_not_stored_with_its_workspace(db):
+    save(A, db, tenant_note=SECRET_A, **SIGN_IN_OF_A)
     stored = dict(rows(db))[A]
-    assert "token-of-a" not in stored
-    fresh = {"tier": "Starter"}
-    wp.restore_user_workspace(B, fresh, db)
-    assert fresh == {"tier": "Starter"}
+    assert SECRET_A in stored  # the control: the workspace itself was stored
+    for key in SIGN_IN_OF_A:
+        assert f'"{key}"' not in stored, key
+    for value in ("token-of-a-0123456789abcdef", "Enterprise Plus", "tenant-a@example.invalid", "2099-01-01", '"admin"'):
+        assert value not in stored, value
+
+
+def test_opening_the_first_accounts_workspace_leaves_the_sign_in_of_the_session_as_it_was(db):
+    save(A, db, tenant_note=SECRET_A, **SIGN_IN_OF_A)
+    session = {
+        "remote_session_token": "token-of-b", "current_user": B, "user_role": "user",
+        "user_tier": "Starter Tier ($29)", "subscription_expires_at": "2026-01-01T00:00:00+00:00",
+    }
+    before = dict(session)
+    assert wp.restore_user_workspace(A, session, db).status == "loaded"
+    assert session["tenant_note"] == SECRET_A
+    assert {key: session[key] for key in before} == before
+    # A second account that has saved nothing gets nothing at all.
+    other = dict(before)
+    assert wp.restore_user_workspace(B, other, db).status == "empty"
+    assert other == before
+
+
+def test_a_workspace_saved_by_an_older_version_does_not_bring_back_a_stale_plan_flag(db, monkeypatch):
+    """base_plan_missing was stored with the workspace until this change; opening such a workspace must not overwrite the flag
+    that sign-in set from the plan the account has now."""
+    import workspace_snapshot as snapshot
+
+    monkeypatch.setattr(snapshot, "IDENTITY_KEYS", snapshot.IDENTITY_KEYS - {"base_plan_missing"})
+    save(A, db, tenant_note=SECRET_A, base_plan_missing=True)  # the older version stored it
+    assert '"base_plan_missing":true' in dict(rows(db))[A]
+    monkeypatch.undo()
+    session = {"base_plan_missing": False}  # signed in now with a base plan
+    assert wp.restore_user_workspace(A, session, db).status == "loaded"
+    assert session["base_plan_missing"] is False and session["tenant_note"] == SECRET_A
+
+
+def test_the_sign_in_keys_used_above_are_the_ones_the_app_sets(edge):  # noqa: F811
+    """Without this the list above could be keys that the app never uses, and the tests would prove nothing."""
+    session = sign_in("tenant-a").session_state.to_dict()
+    missing = sorted(set(SIGN_IN_OF_A) - set(session))
+    assert not missing, missing
+    assert session["current_user"] == "tenant-a" and session["authenticated"] is True

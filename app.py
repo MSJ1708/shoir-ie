@@ -73,7 +73,7 @@ from shoir_tier_capabilities import (
     MODULE_EXPLORER_TIERS, PLAN_LABELS, PLAN_PRICES, RESEARCH_PACK, RESEARCH_PACK_PRICE, normalize_tier, plan_at_sign_in, plan_label, plan_parts,
     tier_allows, unique_modules,
 )
-from shoir_copilot_orchestrator import build_workflow_plan, recommend_module, run_orchestration, stage_copilot_decision, resolve_chat_tool_route
+from shoir_copilot_orchestrator import build_workflow_plan, export_package_for_run, recommend_module, remember_run, run_orchestration, stage_copilot_decision, resolve_chat_tool_route
 from shoir_digital_thread import render_global_project_digital_thread
 from shoir_enterprise_services import render_enterprise_bridge
 # Load the persistence module first, then validate its complete public contract.
@@ -8404,14 +8404,7 @@ else:
                             },
                         )
                     run_id = run["run_id"]
-                    st.session_state["copilot_orchestrator_run"] = {
-                        key: value
-                        for key, value in run.items()
-                        if key not in {"export", "figure"}
-                    }
-                    if run.get("figure") is not None:
-                        st.session_state["copilot_orchestrator_figure_json"] = run["figure"].to_json()
-                    st.session_state["copilot_orchestrator_export"] = run["export"]
+                    remember_run(st.session_state, run)
 
                     evidence = {
                         "intent": run["intent"],
@@ -8535,11 +8528,13 @@ else:
             if st.session_state.get("copilot_staged_decision_id"):
                 st.info("Proposed decision: " + str(st.session_state["copilot_staged_decision_id"]) + " · approval/implementation remains governed by the Decision Center.")
 
-            export_bytes = st.session_state.get("copilot_orchestrator_export")
-            if isinstance(export_bytes, (bytes, bytearray)):
+            # Made when the button is clicked. The package holds plotly.js; kept in the session it would be saved with
+            # the workspace and could push a customer's table out of it. The closure holds this run only.
+            package_run, package_figure = dict(saved_run), st.session_state.get("copilot_orchestrator_figure_json")
+            if isinstance(package_run.get("result"), pd.DataFrame):
                 st.download_button(
                     "📦 Download Copilot Engineering Evidence Package",
-                    data=export_bytes,
+                    data=lambda: export_package_for_run(package_run, package_figure),
                     file_name=f"shoir_ie_copilot_{saved_run.get('run_id','workflow').lower()}.zip",
                     mime="application/zip",
                     type="primary",

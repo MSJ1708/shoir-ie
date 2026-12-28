@@ -178,3 +178,173 @@ def test_the_export_bar_makes_no_picture_until_a_button_is_clicked(monkeypatch):
     assert calls == {"pdf": 0, "pptx": 0, "png": 0}
     buttons = [str(getattr(el.proto, "label", "")) for el in app.get("download_button")]
     assert any("Download PDF" in label for label in buttons) and any("Download PowerPoint" in label for label in buttons)
+
+
+# ---- What each export button hands over when it is clicked -------------------------------------------------------------
+# The page gives a download button a function; the browser runs it on a click. These tests record what the page gave each
+# button and call it, so a button that makes the wrong file, or the right file the wrong way, fails here.
+
+from test_customer_records import edge, open_module, sign_in  # noqa: E402,F401
+
+
+@pytest.fixture
+def buttons(monkeypatch):
+    """Every download button a page draws, with the label and the ``data`` it was given (not yet called)."""
+    import streamlit as st
+
+    seen: list[dict] = []
+    real = st.download_button
+
+    def record(label, data=None, *args, **kwargs):
+        seen.append({"label": str(label), "data": data, "kwargs": kwargs})
+        return real(label, data, *args, **kwargs)
+
+    monkeypatch.setattr(st, "download_button", record)
+    return seen
+
+
+def _the(buttons: list[dict], text: str) -> dict:
+    found = [b for b in buttons if text in b["label"]]
+    assert found, f"no button with {text!r}; the page drew {[b['label'] for b in buttons]}"
+    return found[-1]
+
+
+def _export_page():
+    import pandas as pd
+    import plotly.graph_objects as go
+
+    import industrial_platform as p
+
+    p.render_export_bar("Planning", [("Plan", pd.DataFrame({"a": [1, 2]}))], [("Chart", go.Figure(go.Bar(x=[1, 2], y=[3, 4]), layout={"title": "Plan"}))], "Enterprise", "synthetic-user")
+
+
+def test_the_pdf_button_hands_over_a_pdf_with_the_chart_and_the_powerpoint_button_a_deck(buttons, drawn):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_function(_export_page, default_timeout=60).run()
+    assert not app.exception and drawn == []  # drawing the page makes no picture
+    pdf = _the(buttons, "Download PDF")["data"]()
+    assert pdf[:5] == b"%PDF-" and [o.get("mathjax") for o in drawn] == [False]  # the chart is in the PDF
+    deck = _the(buttons, "Download PowerPoint")["data"]()
+    assert deck[:2] == b"PK" and b"ppt/slides/" in deck  # a zip of slides, not a PDF
+    assert [o.get("mathjax") for o in drawn] == [False, False]  # one more picture, for the slide
+
+
+def _studio(rows: int):
+    from streamlit.testing.v1 import AppTest
+
+    from test_prepared_exports_not_saved import _studio_page
+
+    app = AppTest.from_function(_studio_page, args=(rows,), default_timeout=180).run()
+    assert not app.exception
+    return app
+
+
+def test_the_live_chart_button_makes_an_offline_page_when_it_is_clicked(buttons, monkeypatch):
+    import shoir_live_visuals as visuals
+
+    made = []
+    real = visuals.chart_html
+    monkeypatch.setattr(visuals, "chart_html", lambda fig: made.append(1) or real(fig))
+    app = _studio(2_000)
+    assert made == []  # a page with plotly.js is not made while the page is drawn
+    page = _the(buttons, "Download interactive chart (HTML)")["data"]()
+    assert made == [1]
+    html = bytes(page).decode("utf-8")
+    assert _outside_scripts(html) == [] and len(html) > 1_000_000
+    assert not app.exception
+
+
+def test_the_chart_page_prepared_for_a_big_table_loads_nothing_from_outside(buttons):
+    app = _studio(50_500)
+    next(b for b in app.button if "Prepare interactive chart (HTML)" in str(b.label)).click()
+    app.run()
+    assert not app.exception
+    page = _the(buttons, "Download interactive chart (HTML)")["data"]
+    html = bytes(page).decode("utf-8")  # already made by the Prepare button, so it is bytes and not a function
+    assert _outside_scripts(html) == [] and len(html) > 1_000_000
+
+
+def _enterprise_page():
+    import pandas as pd
+    import streamlit as st
+
+    import shoir_enterprise_layer as layer
+
+    st.session_state["model_registry_df"] = pd.DataFrame(
+        {"Model": ["A", "B", "C", "D"], "Accuracy": [0.81, 0.86, 0.79, 0.9], "Latency_ms": [120.0, 95.0, 140.0, 88.0]}
+    )
+    layer._render_enterprise_visual_evidence("Engineering Model Registry", "synthetic-user")
+
+
+def test_the_enterprise_figure_button_draws_its_picture_when_it_is_clicked(buttons, drawn, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    import shoir_enterprise_layer as layer
+
+    monkeypatch.setattr(layer, "record_artifact", lambda *a, **k: None)  # the page records provenance; not what is tested
+    app = AppTest.from_function(_enterprise_page, default_timeout=90).run()
+    assert not app.exception
+    assert drawn == []  # drawing the page makes no picture
+    png = _the(buttons, "Download exact figure")["data"]()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and [o.get("mathjax") for o in drawn] == [False]
+
+
+def _results_page():
+    import pandas as pd
+    import streamlit as st
+
+    from shoir_module_parity import _store_copy, parity_keys, render_universal_module_parity
+
+    module = "Industrial Sustainability & LCA"
+    if "seeded_for_the_test" not in st.session_state:
+        _store_copy(parity_keys(module), pd.DataFrame({"Demand": [1.0, 2.0, 3.0, 4.0], "Line": list("ABCD")}), "mine.csv")
+        st.session_state["seeded_for_the_test"] = True
+    render_universal_module_parity(module, phase="results")
+
+
+def test_the_evidence_bundle_of_a_module_is_made_when_its_button_is_clicked(buttons, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    import shoir_module_parity as parity
+
+    made = []
+    real = parity._build_export_zip
+    monkeypatch.setattr(parity, "_build_export_zip", lambda *a, **k: made.append(1) or real(*a, **k))
+    app = AppTest.from_function(_results_page, default_timeout=90).run()
+    app.run()  # a second drawing of the page, as after any click
+    assert not app.exception
+    assert made == []  # the bundle holds a chart page with plotly.js; it is not made at each drawing
+    bundle = _the(buttons, "Download evidence bundle")["data"]()
+    assert made == [1]
+    with zipfile.ZipFile(io.BytesIO(bundle)) as z:
+        pages = [n for n in z.namelist() if n.endswith("_live_chart.html")]
+        assert len(pages) == 1 and _outside_scripts(z.read(pages[0]).decode("utf-8")) == []
+
+
+def test_the_copilot_package_is_made_when_its_button_is_clicked_and_holds_the_run_on_the_page(edge, buttons, monkeypatch):  # noqa: F811
+    import shoir_copilot_orchestrator as orchestrator
+
+    made = []
+    real = orchestrator.build_export_bundle
+    monkeypatch.setattr(orchestrator, "build_export_bundle", lambda *a, **k: made.append(1) or real(*a, **k))
+    app = open_module(sign_in("tenant-a"), "AI Copilot")
+    app.session_state["model_registry_df"] = pd.DataFrame(
+        {"Model": list("ABCDEFGH"), "Accuracy": [0.81, 0.86, 0.79, 0.9, 0.84, 0.88, 0.8, 0.92], "Latency_ms": [120.0, 95.0, 140.0, 88.0, 101.0, 90.0, 133.0, 80.0]}
+    )
+    app.selectbox(key="copilot_orchestrator_target").select("Engineering Model Registry").run()
+    app.text_area(key="copilot_orchestrator_goal").input("Show the correlation between accuracy and latency").run()
+    app.checkbox(key="copilot_orchestrator_approval").check().run()
+    app.button(key="copilot_orchestrator_run_button").click().run()
+    app.run()  # a second drawing of the page
+    assert not app.exception
+    assert made == []  # the package is not made when the workflow finishes or when the page is drawn again
+    assert "copilot_orchestrator_export" not in app.session_state
+    run = app.session_state["copilot_orchestrator_run"]
+    package = _the(buttons, "Copilot Engineering Evidence Package")["data"]()
+    assert made == [1]
+    with zipfile.ZipFile(io.BytesIO(package)) as z:
+        assert z.read("run_id.txt").decode() == run["run_id"]
+        assert pd.read_csv(io.BytesIO(z.read("results.csv"))).shape == run["result"].shape
+        assert "chart.html" in z.namelist()  # this request has a chart, so the page's graph is in the package
+        assert _outside_scripts(z.read("chart.html").decode("utf-8")) == []

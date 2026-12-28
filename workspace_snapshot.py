@@ -45,6 +45,9 @@ IDENTITY_KEYS = frozenset({
     "authenticated", "current_user", "user_role", "user_tier", "user_email", "role", "current_role",
     "admin", "is_admin", "is_workspace_admin", "mfa_verified", "auth_mfa_verified", "mfa_challenge_verified",
     "remote_session_token", "subscription_expires_at", "subscription_expired_notice",
+    # Set at sign-in from the account's plan (the account has the Research Pack and no base plan) and read when a plan is
+    # chosen for renewal. A stored copy would overwrite the value of the plan the account has now.
+    "base_plan_missing",
 })
 _IDENTITY_PREFIXES = ("renewal_", "expired_renewal_", "signin_", "reg_", "payment_", "signup_", "trial_")
 _APPROVAL_SUFFIXES = ("_approved", "_approval")

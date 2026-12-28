@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import plotly.io as pio
 from shoir_table_checks import duplicated_rows
 
 from shoir_live_visuals import build_visualization_suite, figure_fingerprint
@@ -516,6 +517,39 @@ def build_export_bundle(
 
 
 
+def export_package_for_run(saved_run: Mapping[str, Any], figure_json: str | None = None) -> bytes:
+    """Make the evidence package of a finished run, from what the page keeps of it: the run and its graph as JSON.
+
+    Called when the download button is clicked. Raises a ValueError that says what to do when the run has no result table.
+    """
+    result = saved_run.get("result")
+    if not isinstance(result, pd.DataFrame):
+        raise ValueError("This run no longer holds its result table. Run the workflow again to make the package.")
+    figure = pio.from_json(figure_json) if isinstance(figure_json, str) and figure_json else None
+    return build_export_bundle(
+        str(saved_run.get("prompt", "")),
+        str(saved_run.get("module", "")),
+        str(saved_run.get("run_id", "")),
+        saved_run.get("inspection", {}) or {},
+        saved_run.get("method", {}) or {},
+        result,
+        str(saved_run.get("explanation", "")),
+        figure,
+        str(saved_run.get("knowledge_context", "") or ""),
+        evidence_manifest=saved_run.get("evidence_manifest"),
+    )
+
+
+def remember_run(session_state: Any, run: Mapping[str, Any]) -> None:
+    """Keep what the page shows of a finished run. The package is not kept: it is made on a click and is large."""
+    session_state["copilot_orchestrator_run"] = {key: value for key, value in run.items() if key != "figure"}
+    if run.get("figure") is not None:
+        session_state["copilot_orchestrator_figure_json"] = run["figure"].to_json()
+    else:
+        session_state.pop("copilot_orchestrator_figure_json", None)  # A graph of the run before is not this run's graph.
+    session_state.pop("copilot_orchestrator_export", None)  # Older versions kept the package here.
+
+
 def build_workflow_plan(prompt: str, module: str | None, df: pd.DataFrame, knowledge_documents: int = 0) -> dict[str, Any]:
     """Create the visible, reviewable execution plan before any analysis runs."""
     module = module or "AI Copilot"
@@ -740,7 +774,8 @@ def run_orchestration(prompt: str, module: str | None, df: pd.DataFrame, context
     except Exception:
         pass
 
-    export = build_export_bundle(prompt, module, run_id, inspection, method, result, explanation, figure, knowledge_text, evidence_manifest=evidence_manifest)
+    # The evidence package is not made here: it carries plotly.js (over a megabyte) and the run is kept in the session, which
+    # is saved. The page makes the package when its button is clicked (export_package_for_run).
     return {
         "run_id": run_id,
         "intent": intent_info,
@@ -755,7 +790,6 @@ def run_orchestration(prompt: str, module: str | None, df: pd.DataFrame, context
         "figure_hashes": evidence_manifest["figure_hashes"],
         "evidence_manifest": evidence_manifest,
         "explanation": explanation,
-        "export": export,
         "module": module,
         "prompt": prompt,
         "knowledge_context": knowledge_text[:12000],

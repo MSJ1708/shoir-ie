@@ -26,6 +26,7 @@ DATABASE = "shoir_rls_adversarial_test"
 ROLES = ("anon", "authenticated")
 PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
 PROPOSED = Path(__file__).resolve().parents[1] / "docs" / "enterprise" / "proposed_migrations" / "REVIEW_ONLY_revoke_public_function_execute.sql"
+ROLLBACK = PROPOSED.with_name("REVIEW_ONLY_revoke_public_function_execute_ROLLBACK.sql")
 # The tables that hold a customer's rows, with the rows put there by the seed (two synthetic customers each).
 SEEDED = {
     "shoir_accounts": 2,
@@ -281,3 +282,137 @@ def test_the_pgcrypto_functions_are_open_to_browser_roles_now_and_closed_by_the_
         result = cur.fetchone()[0]
         result = json.loads(result) if isinstance(result, str) else result
         assert result["ok"] is True
+
+
+def _can_run(cur, role, function):
+    cur.execute("SELECT has_function_privilege(%s, %s::regprocedure, 'EXECUTE')", (role, function))
+    return cur.fetchone()[0]
+
+
+def test_the_proposal_changes_only_the_pgcrypto_functions(db):
+    """A function that is not part of the extension keeps what it had: the file does not close every function in public."""
+    with rolled_back(db) as cur:
+        cur.execute("CREATE FUNCTION public.synthetic_other_function() RETURNS integer LANGUAGE sql AS 'SELECT 1'")
+        before = {(role, fn): _can_run(cur, role, fn) for role in (*ROLES, "service_role") for fn in (*sorted(OUR_FUNCTIONS), "public.synthetic_other_function()")}
+        assert before[("anon", "public.synthetic_other_function()")] is True  # the default right of PUBLIC
+        cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        after = {key: _can_run(cur, *key) for key in before}
+        assert after == before
+
+
+def test_a_function_made_after_the_proposal_can_still_be_run_by_a_browser_role_even_with_a_schema_default_privilege(db):
+    """Why the file says it does not cover later functions: ALTER DEFAULT PRIVILEGES ... IN SCHEMA cannot remove the built-in right."""
+    with rolled_back(db) as cur:
+        cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        cur.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon, authenticated")
+        cur.execute("CREATE FUNCTION public.synthetic_later_function() RETURNS integer LANGUAGE sql AS 'SELECT 1'")
+        assert _can_run(cur, "anon", "public.synthetic_later_function()") is True
+        assert _can_run(cur, "authenticated", "public.synthetic_later_function()") is True
+        # The way to close it is in the migration that makes the function, as the Shoir-IE functions do.
+        cur.execute("REVOKE EXECUTE ON FUNCTION public.synthetic_later_function() FROM PUBLIC, anon, authenticated")
+        assert _can_run(cur, "anon", "public.synthetic_later_function()") is False
+
+
+def test_the_rollback_gives_the_pgcrypto_functions_back_and_leaves_the_shoir_functions_closed(db):
+    with rolled_back(db) as cur:
+        cur.execute(
+            "SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'"
+            " AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid=p.oid AND d.deptype='e')"
+        )
+        extension_functions = [row[0] for row in cur.fetchall()]
+
+        def open_to(role):
+            cur.execute("SELECT count(*) FROM unnest(%s::oid[]) AS f(oid) WHERE has_function_privilege(%s, f.oid, 'EXECUTE')", (extension_functions, role))
+            return cur.fetchone()[0]
+
+        cur.execute(PROPOSED.read_text(encoding="utf-8"))
+        assert open_to("anon") == 0
+        cur.execute(ROLLBACK.read_text(encoding="utf-8"))
+        assert open_to("anon") == len(extension_functions) and open_to("authenticated") == len(extension_functions)
+        for signature in sorted(OUR_FUNCTIONS):
+            for role in ROLES:
+                assert _can_run(cur, role, signature) is False, (role, signature)
+        # The line that the first version of the file gave as its rollback does open them. This is why it was replaced.
+        cur.execute("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO PUBLIC")
+        assert _can_run(cur, "anon", "shoir_cleanup_sessions()") is True
+
+
+def _held_by(cur, role):
+    """Every privilege a role holds on a table, view, materialized view or foreign table of public, on any column of one, or on a sequence."""
+    # format('%I.%I') always writes the schema, which ::regclass::text leaves off for names on the search path.
+    cur.execute(
+        "SELECT format('%I.%I', n.nspname, c.relname), c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace"
+        " WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f','S') ORDER BY 1"
+    )
+    held = []
+    for name, kind in cur.fetchall():
+        if kind == "S":
+            for privilege in ("USAGE", "SELECT", "UPDATE"):
+                cur.execute("SELECT has_sequence_privilege(%s, %s, %s)", (role, name, privilege))
+                if cur.fetchone()[0]:
+                    held.append((name, privilege))
+            continue
+        for privilege in PRIVILEGES:
+            cur.execute("SELECT has_table_privilege(%s, %s, %s)", (role, name, privilege))
+            if cur.fetchone()[0]:
+                held.append((name, privilege))
+        for privilege in ("SELECT", "INSERT", "UPDATE", "REFERENCES"):
+            cur.execute("SELECT has_any_column_privilege(%s, %s, %s)", (role, name, privilege))
+            if cur.fetchone()[0]:
+                held.append((name, f"column {privilege}"))
+    return held
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_browser_role_holds_nothing_on_any_view_column_or_sequence_of_public_either(db, role):
+    with rolled_back(db) as cur:
+        assert _held_by(cur, role) == []
+
+
+def test_the_check_above_sees_a_view_a_column_grant_and_a_sequence_grant(db):
+    """Control. A view runs with its owner's rights, so a view over an account table that a browser role may read would show
+    every account whatever the row policies say. The earlier tests looked at base tables and table-level grants only."""
+    with rolled_back(db) as cur:
+        cur.execute("CREATE VIEW public.synthetic_leak AS SELECT username FROM public.shoir_accounts")
+        cur.execute("GRANT SELECT ON public.synthetic_leak TO anon")
+        cur.execute("GRANT SELECT (password_hash) ON public.shoir_accounts TO authenticated")
+        cur.execute("SELECT format('%I.%I', n.nspname, c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='S' ORDER BY 1 LIMIT 1")
+        sequence = cur.fetchone()[0]
+        assert sequence.startswith("public.")
+        cur.execute(f"GRANT USAGE ON SEQUENCE {sequence} TO anon")
+        held_by_anon, held_by_authenticated = _held_by(cur, "anon"), _held_by(cur, "authenticated")
+        assert ("public.synthetic_leak", "SELECT") in held_by_anon
+        assert (sequence, "USAGE") in held_by_anon
+        assert ("public.shoir_accounts", "column SELECT") in held_by_authenticated
+        # The column grant is the only thing given to this role on that table, so no table-level privilege is reported with it.
+        assert [held for held in held_by_authenticated if held[0] == "public.shoir_accounts"] == [("public.shoir_accounts", "column SELECT")]
+        # And the view does hand the accounts to the browser role, which is why it has to be looked for.
+        cur.execute("SET LOCAL ROLE anon")
+        cur.execute("SELECT count(*) FROM public.synthetic_leak")
+        assert cur.fetchone()[0] == SEEDED["shoir_accounts"]
+
+
+def _policies_open_to_browser_roles(cur):
+    cur.execute("SELECT tablename, policyname, roles, qual, with_check FROM pg_policies WHERE schemaname='public' ORDER BY 1, 2")
+    rows = cur.fetchall()
+    return rows, [
+        (table, policy) for table, policy, roles, qual, with_check in rows
+        if {"public", "anon", "authenticated"} & set(roles) and (qual != "false" or with_check not in (None, "false"))
+    ]
+
+
+def test_every_row_policy_that_reaches_a_browser_role_on_any_table_of_public_refuses_everything(db):
+    """The attack tests above seed four tables; this looks at the policies of all of them."""
+    with rolled_back(db) as cur:
+        policies, open_ones = _policies_open_to_browser_roles(cur)
+        assert len(policies) >= 11 and {table for table, *_ in policies} <= set(_public_tables(db))
+        assert open_ones == []
+
+
+def test_the_check_above_sees_an_open_policy_on_a_table_that_is_not_seeded(db):
+    with rolled_back(db) as cur:
+        cur.execute("CREATE POLICY synthetic_open ON public.shoir_subscription_requests FOR ALL TO anon USING (true)")
+        _, open_ones = _policies_open_to_browser_roles(cur)
+        assert open_ones == [("shoir_subscription_requests", "synthetic_open")]
+        cur.execute("CREATE POLICY synthetic_open_to_all ON public.shoir_platform_artifacts FOR SELECT TO public USING (true)")
+        assert ("shoir_platform_artifacts", "synthetic_open_to_all") in _policies_open_to_browser_roles(cur)[1]

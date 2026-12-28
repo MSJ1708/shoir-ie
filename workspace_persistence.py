@@ -115,6 +115,9 @@ _EXACT_EXCLUDE = {
     # The read of a source before the current one, with its address. It is only for the comparison in this session.
     "_connector_sample_before",
     "_connector_sample_latest",
+    # The Copilot package of earlier versions. It holds plotly.js (over a megabyte), is made again on a click, and a
+    # saved copy could push a customer's table out of the workspace (the largest item is dropped first).
+    "copilot_orchestrator_export",
 }
 
 _PREFIX_EXCLUDE = (
@@ -136,6 +139,10 @@ _PREFIX_EXCLUDE = (
     SNAPSHOT_PREFIX,
     # Recomputed from the module's data.
     "module_parity_result_cache_",
+    # Chart files and chart data made by a button of the live visualization studio. They are made again on a click, and a
+    # chart page with plotly.js is several megabytes.
+    "liveviz_html_bytes_",
+    "liveviz_csv_bytes_",
     # Home/data-hub controls are transient Streamlit widgets, not durable values.
     "shoir_home_",
     "shoir_data_hub_",

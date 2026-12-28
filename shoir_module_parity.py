@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from shoir_plain_errors import plain_reason
 from shoir_table_view import show_first
+import functools
 import hashlib
 import html
 import io
@@ -1044,8 +1045,13 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
         with eb:
             st.download_button("📄 Download CSV results", data=safe_csv(result_df, index=False).encode("utf-8"), file_name=release_file_name(f"shoir_ie_{_slug(module)}_results.csv"), mime="text/csv", use_container_width=True, key=f"module_parity_csv_{token}")
         with ec:
-            zip_bytes = _build_export_zip(module, result_df, validation, summary, xlsx_bytes or b"", figure_json if isinstance(figure_json, str) else None)
-            st.download_button("🗂️ Download evidence bundle", data=zip_bytes, file_name=f"shoir_ie_{_slug(module)}_evidence.zip", mime="application/zip", use_container_width=True, key=f"module_parity_zip_{token}")
+            # Made when the button is clicked: the bundle carries the chart page with plotly.js (over a megabyte), and this
+            # page is drawn again at every interaction. The values are bound now, so the click uses what this page shows.
+            make_bundle = functools.partial(
+                _build_export_zip, module, result_df, validation, summary, xlsx_bytes or b"",
+                figure_json if isinstance(figure_json, str) else None,
+            )
+            st.download_button("🗂️ Download evidence bundle", data=make_bundle, file_name=f"shoir_ie_{_slug(module)}_evidence.zip", mime="application/zip", use_container_width=True, key=f"module_parity_zip_{token}")
 
     st.caption("Persistence: the parity dataset, validation snapshot and results summary live in workspace state and are captured by Shoir-IE autosave; the configured durable backend remains authoritative in managed deployments.")
 
