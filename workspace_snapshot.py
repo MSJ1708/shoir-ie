@@ -465,6 +465,12 @@ def _copies(parts: dict[str, str], sizes: dict[str, int]) -> set[str]:
     return copies
 
 
+def _holders(name: str, texts: dict[str, str]) -> set[str]:
+    """Names, other than ``name``, whose stored text holds what ``name`` holds: the same text, or the workbook that holds a sheet."""
+    text, source = texts[name], COPY_OF.get(name)
+    return {other for other, held in texts.items() if other != name and (held == text or (other == source and text in held))}
+
+
 def build_snapshot(
     session_state: MutableMapping[str, Any], excluded, max_bytes: int, ready: dict[str, Any] | None = None,
 ) -> tuple[str, list[str], list[str], list[str]]:
@@ -512,11 +518,21 @@ def build_snapshot(
         too_large.append(key)
         dropped[key] = parts.pop(key)
     # An earlier version or a copy is left out first, but only if that helped: put back what fits after the large item went.
-    for key in sorted((name for name in too_large if name.startswith(EARLIER_PREFIX) or name in copies), key=sizes.__getitem__):
-        if total + sizes[key] <= max_bytes:
-            total += sizes[key]
-            too_large.remove(key)
-            parts[key] = dropped.pop(key)
+    # A copy goes first because another name holds its table. When that name has gone too, the copy is the only place the table
+    # is saved, so it comes back before the copies whose table is still saved, and before the earlier versions; the rest come
+    # back smallest first. Which copy is the only one changes as items come back, so the order is worked out again each time.
+    texts = {**parts, **dropped}
+    holders = {name: _holders(name, texts) for name in copies if name in dropped}
+    waiting = [name for name in too_large if name.startswith(EARLIER_PREFIX) or name in copies]
+    while waiting:
+        waiting.sort(key=lambda name: (name not in holders or not holders[name].isdisjoint(parts), sizes[name]))
+        key = next((name for name in waiting if total + sizes[name] <= max_bytes), None)
+        if key is None:
+            break
+        total += sizes[key]
+        waiting.remove(key)
+        too_large.remove(key)
+        parts[key] = dropped.pop(key)
     body = [f"{_to_json(key)}:{text}" for key, text in {VERSION_KEY: _to_json(SNAPSHOT_VERSION), **parts}.items()]
     return "{" + ",".join(body) + "}", sorted(too_large), sorted(unsupported), sorted(set(secret))
 

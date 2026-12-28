@@ -119,6 +119,33 @@ def test_the_main_shared_name_is_the_one_that_stays_whatever_order_the_session_w
         assert other in text
 
 
+def test_a_sheet_that_nothing_else_holds_comes_back_before_a_copy_of_a_table_that_is_still_saved():
+    """QA verification of 71906e32, finding 1. A sheet is left out first because the workbook holds it. When the workbook has to
+    go as well, the sheet is the only place its table is saved, and it must come back before a copy of a table that another
+    name still holds, even though that copy is the smaller one and used to be put back first.
+
+    Sizes, in bytes of stored text (the stored form adds a few dozen bytes a name): sheet 80,000; workbook = the sheet and
+    100,000 more = 180,000; main shared name 60,000; its copy, unified_data, 60,000; the other table 150,000. All together
+    530,000.
+    """
+    sheet, main_name = "s" * 80_000, SHARED_TABLE_KEYS[0]
+    state = {
+        "industrial_workbook": [sheet, "w" * 100_000], "industrial_workbook_current_df": sheet,
+        main_name: "t" * 60_000, "unified_data": "t" * 60_000, "customer_other_df": "o" * 150_000,
+    }
+    # Limit 300,000. The copies go first, the larger first: the sheet (450,000 left), the copy of the main name (390,000). That is
+    # still over, so the largest value that is held once goes: the workbook (210,000). Room is 90,000. The sheet is 80,000 and is
+    # now held nowhere else: it comes back (290,000). The copy of the main name, 60,000, no longer fits (350,000).
+    text, too_large = build(state, limit=300_000)
+    assert too_large == ["industrial_workbook", "unified_data"], too_large
+    assert '"industrial_workbook_current_df"' in text and sheet in text
+    # Limit 360,000: the same two copies and the workbook go (210,000), the sheet comes back (290,000), and then the copy of
+    # the main name fits too (350,000). Only the workbook is left out. The room that is left is still used.
+    text, too_large = build(state, limit=360_000)
+    assert too_large == ["industrial_workbook"], too_large
+    assert '"unified_data"' in text and '"industrial_workbook_current_df"' in text
+
+
 # --------------------------------------------------------------------------- the app, through the save the product makes
 
 @pytest.fixture
@@ -212,3 +239,37 @@ def test_an_import_after_the_workbook_page_was_opened_keeps_the_shared_dataset_o
     assert restored[SHARED_TABLE_KEYS[0]].shape == imported.shape
     described = data_context(restored)
     assert described["data_state"] != "No shared dataset" and described["table_rows"] == len(imported)
+
+
+def test_a_sheet_the_workbook_page_shows_is_saved_when_the_workbook_has_to_go(db, monkeypatch):
+    """QA verification of 71906e32, finding 1, through the save the product makes. An import is held under five names, the
+    workbook page then shows one sheet of a larger workbook, and there is another table. The workbook does not fit with the
+    rest; the sheet does, and used to be left out as well while copies of the import were saved: the customer lost the sheet.
+    """
+    imported, shown, unseen, other = frame(600, 12, 1), frame(1_400, 12, 2), frame(1_700, 12, 3), frame(1_800, 12, 4)
+    state: dict = {}
+    activate_dataset(state, imported, source="orders.csv", sheet="CSV", file_hash="abc")
+    state["industrial_workbook"] = {"Shown": shown, "Unseen": unseen}
+    state["industrial_workbook_current_df"] = shown.copy()
+    state["customer_other_df"] = other
+
+    def size(value) -> int:
+        return len(snapshot.build_snapshot({"k": value}, snapshot.is_identity_key, 10**9)[0])
+
+    full = len(snapshot.build_snapshot(state, snapshot.is_identity_key, 10**12)[0])
+    limit = int(full * 0.55)
+    # The controls. The import, the sheet and the other table fit together. The import, the workbook and the other table do not,
+    # so the workbook has to go. And the whole workspace is well over the limit.
+    assert size(imported) + size(shown) + size(other) < limit
+    assert size(imported) + size({"Shown": shown, "Unseen": unseen}) + size(other) > limit
+    assert full > limit + 3 * size(imported)
+    monkeypatch.setattr(wp, "MAX_SNAPSHOT_BYTES", limit)
+
+    restored, status = save_and_sign_in_again(db, state)
+    assert status["state"] == "saved"
+    assert "industrial_workbook" in status["left_out"]
+    assert "industrial_workbook_current_df" not in status["left_out"]
+    assert restored["industrial_workbook_current_df"].shape == shown.shape  # the sheet is the only copy of that table
+    assert restored["customer_other_df"].shape == other.shape
+    assert restored[SHARED_TABLE_KEYS[0]].shape == imported.shape
+    assert len(snapshot.build_snapshot(state, snapshot.is_identity_key, limit)[0]) <= limit

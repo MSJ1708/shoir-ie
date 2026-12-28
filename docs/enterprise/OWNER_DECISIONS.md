@@ -313,6 +313,7 @@ These are in `REMAINING_BLOCKERS_AND_RISKS.md`. Recommendation in the last colum
 | Turning on the AI service | Keep off; it needs a paid key and a live evaluation |
 | Alarm limits 7.1 mm/s and 80 °C are starting values | Supply the customer's limits before any customer relies on them |
 | PostgreSQL connectors check the server certificate by default (R2-19) | Confirm; customers with a mismatched certificate write `sslmode=require` |
+| The status name `INDEPENDENTLY_VALIDATED` (V11-15, V11-16) | The register defines it as a check by another agent that did not write the fix, and not as an external audit; the checks were made by internal agents. Keep the name with that definition, or rename it (for example `AGENT_CHECKED`); a rename touches the register, `scripts/build_gap_summary.py`, `scripts/build_completion_matrix.py`, `scripts/build_traceability_map.py` and the summary tables. I changed nothing, and I do not call these rows independently reviewed |
 
 
 ## D-16. Documents about undeployed security fixes sit in a public repository (High)
