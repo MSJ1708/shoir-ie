@@ -10,9 +10,9 @@ Rows: 329 requirements and 275 defects.
 
 | Trace level | Requirements | Defects |
 |---|---:|---:|
-| NAMED_TEST | 106 | 262 |
+| NAMED_TEST | 110 | 262 |
 | NAMED_SCRIPT_ONLY | 0 | 1 |
-| DERIVED_ONLY | 67 | 6 |
+| DERIVED_ONLY | 63 | 6 |
 | NO_TEST_LINK | 51 | 2 |
 | NO_IMPLEMENTATION_POINTER | 59 | 4 |
 | PROCESS_RULE | 46 | 0 |
