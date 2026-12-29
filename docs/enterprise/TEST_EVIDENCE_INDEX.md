@@ -158,3 +158,18 @@ Dated 2026-12-23. Environment: Python 3.13.18, Streamlit 1.69.0, pandas 3.1.2, P
 | Full suite on the tree that answers the review of d96ae3e8 | `ruff check .`, then `env -u SHOIR_TEST_POSTGRES_URL PYTHONPATH=. python -m pytest -q -p no:cacheprovider -W ignore -n 3 --dist worksteal` (one run, all test files, in the background, with the PostgreSQL files beside it on a copy of the tree), `cbc` of the project's virtual environment first on `PATH` | the commit after d96ae3e8 (the records were written after this run; the files that read the documents were run again after it: 973 passed, 0 skipped) | **5,998 passed, 56 skipped, 0 failed (185 test files, 3 workers beside the PostgreSQL files, 770 s)**. PostgreSQL files, each on a freshly made `shoir_test`: **76 passed** (1 + 5 + 20 + 1 + 4 + 41 + 4) |
 
 Notes: the Gage R&R, NIOSH and Longley reference values were typed from memory and not compared with the documents. Two durability tests that load after a failure failed once earlier and passed on rerun (cause unknown). One test (`test_viewing_a_page_again_saves_nothing`) failed under heavy load; the cause was a random order of session values, fixed and covered by `test_the_table_that_a_page_uses_does_not_depend_on_chance`. Not run: a real browser, load tests, live smoke tests, the live service.
+
+## Reasons for skipped tests (FU-15)
+
+Read from `pytest -rs` on the full suite at commit 462b2a53 (`env -u SHOIR_TEST_POSTGRES_URL`, 3 workers): 5,998 passed, 56 skipped, 0 failed, 752 s. Every skip has the same cause: the test needs a disposable PostgreSQL server that the plain run does not have.
+
+| Test file | Skipped | Reason given by the test |
+|---|---|---|
+| `tests/test_rls_adversarial_postgres.py` | 41 | requires the isolated local `shoir_test` PostgreSQL integration workflow |
+| `tests/test_direct_postgres_tables.py` | 5 | needs a disposable PostgreSQL in `SHOIR_TEST_POSTGRES_URL` |
+| `tests/test_restore_drill_postgres.py` | 4 | needs a disposable PostgreSQL in `SHOIR_TEST_POSTGRES_URL`, `pg_dump` and `pg_restore` |
+| `tests/test_sql_connector_postgres.py` | 4 | needs a disposable PostgreSQL in `SHOIR_TEST_POSTGRES_URL` |
+| `tests/test_atomic_subscription_migration_postgres.py` | 1 | requires the isolated subscription-transaction PostgreSQL workflow |
+| `tests/test_full_migration_history_postgres.py` | 1 | requires the isolated local `shoir_test` PostgreSQL integration workflow |
+
+These same files were run on separate disposable PostgreSQL 16.16 servers, each on a freshly made database, together with `tests/test_disposable_postgres_guard.py` (20 tests that do not skip): 76 passed (1 + 5 + 20 + 1 + 4 + 41 + 4). Line coverage of the critical modules was last measured at the commits in the table above; it was not repeated here.

@@ -44,10 +44,10 @@ Total: 329
 
 | Category | Meaning | Rows |
 |---|---|---|
-| A | Claude can implement and verify within the current environment | 108 |
+| A | Claude can implement and verify within the current environment | 106 |
 | B | Implemented; deployment or infrastructure activation is required | 13 |
-| C | Requires a decision or authorization from the owner | 90 |
-| D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 60 |
+| C | Requires a decision or authorization from the owner | 91 |
+| D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 61 |
 | E | Intentionally deferred; awaiting an explicit scope decision | 17 |
 | F | Process rule; needs evidence that the process was followed | 73 |
 
@@ -57,12 +57,12 @@ Matrix rows: 361 (defects 32, requirements 329).
 
 | Status | Rows |
 |---|---|
-| BLOCKED — EXTERNAL | 60 |
-| BLOCKED — USER | 90 |
+| BLOCKED — EXTERNAL | 61 |
+| BLOCKED — USER | 91 |
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
 | IMPLEMENTED | 11 |
 | IMPLEMENTED — AWAITING DEPLOYMENT | 13 |
-| IN PROGRESS | 97 |
+| IN PROGRESS | 95 |
 | PROCESS RULE — EVIDENCE OF FOLLOWING | 73 |
 
 A row in category A has work Claude can still do here. It may also need something from outside to close;
