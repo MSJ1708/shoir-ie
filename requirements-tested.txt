@@ -1,6 +1,7 @@
 # Exact versions that the test suite was run with on Python 3.13 (2026-12-24). Rebuild the tested set with:
 #   pip install -r requirements.txt -c requirements-tested.txt
-# requirements.txt is what the live app installs. It is not pinned: the Python version of the live app must be known first.
+# requirements.txt is what the live app installs. It has an upper bound for each package (D-06 B) but no exact pins: the Python
+# version of the live app must be known first (the Dockerfile names 3.12; CI runs 3.11, 3.12 and 3.13).
 altair==6.4.0
 anyio==4.16.0
 attrs==26.1.0

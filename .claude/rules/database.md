@@ -6,7 +6,6 @@ paths:
   - "workspace_persistence.py"
   - "workspace_snapshot.py"
   - "shoir_records.py"
-  - "database.py"
   - "**/*persistence*.py"
 ---
 

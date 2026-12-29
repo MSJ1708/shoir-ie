@@ -4,7 +4,6 @@ paths:
   - "shoir_rest_connector.py"
   - "durable_account_store.py"
   - "shoir_connector_guard.py"
-  - "enterprise_engine.py"
 ---
 
 # APIs and connectors
