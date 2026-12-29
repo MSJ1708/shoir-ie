@@ -145,7 +145,7 @@ for _durable_store_export in _DURABLE_STORE_REQUIRED_EXPORTS:
         _durable_account_store, _durable_store_export
     )
 
-from durable_account_store import edge_change_password, sign_in_problem, visitor_id
+from durable_account_store import edge_change_password, no_end_date_message, sign_in_problem, subscription_state, visitor_id
 
 # Referral summaries are an optional extension, not a prerequisite for sign-in.
 # Streamlit can briefly retain an older imported persistence module during a
