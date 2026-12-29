@@ -248,8 +248,13 @@ def test_an_earlier_version_of_a_record_can_be_downloaded_and_removed(edge, stat
     assert wp.save_user_workspace("tenant-a", state) and set(kept) < set(edge.state("tenant-a"))
 
     def page():
+        import shoir_table_view
         import workspace_recovery
 
+        # app.py and every page in pages/ install this before they show anything. This page stands in for them. Without it
+        # the table is safe only if an earlier test in the same process happened to install it, so the result changed with
+        # the order of the tests and with which test files were collected.
+        shoir_table_view.install_safe_tables()
         workspace_recovery.render_earlier_versions()
 
     at = AppTest.from_function(page, default_timeout=60)
