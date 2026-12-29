@@ -1,8 +1,11 @@
 # Decisions and inputs only the owner can give
 
 Prepared 2026-12-27 on branch `claude/friendly-ritchie-2x5tdv`. Every fact below was read from the registers, the
-code or the git history on that date. Nothing here has been decided, deployed or applied. Work that does not depend on
-these answers continues meanwhile (see `COMPLETION_MATRIX.md`).
+code or the git history on that date. Nothing here has been deployed. On 2026-12-29 you wrote, in the task message, "row C you
+have my approval make sure it is made nd completed to its best and fullest", and the recommended option of D-04, D-05, D-06, D-07
+and D-08 was then applied in the code (commits `816da9bd` and `4de2b265`, pushed to this branch at your "Push them"). Each of those
+sections says what is applied and what is still yours. Work that does not depend on these answers continues meanwhile (see
+`COMPLETION_MATRIX.md`).
 
 How to answer: reply with the decision number and the option letter, for example "D-04: B". Each brief ends with what
 happens next and what happens if you wait.
@@ -57,7 +60,7 @@ the owner confirms.
 password makes the old hash worthless.
 
 **What follows.** A: you confirm "done", I record it with the date and no value, and move SEC-33 to CLOSED with your
-confirmation as the evidence. B: I will not rewrite history without your explicit instruction.
+confirmation as the evidence. The steps are in section 7 of `LIVE_CHECKS_FOR_THE_OWNER.md`. B: I will not rewrite history without your explicit instruction.
 
 **If postponed.** The exposure continues; nothing else is blocked.
 
@@ -108,7 +111,15 @@ requests, so a $30 request approved by an administrator gets Enterprise. The new
 
 ---
 
-## D-04. ARC-07: the live service is the default (Medium, BLOCKED — USER)
+## D-04. ARC-07: the live service is the default (Medium, C APPLIED 2026-12-29; B STILL YOURS)
+
+**Applied 2026-12-29 (option C).** The operations panel now says whether this copy of the app uses the address written in the code,
+which is the live service, or an address from the environment or the app's settings (`account_service_source()` in
+`durable_account_store.py`, shown by `render_operations_panel` in `shoir_operations.py`). It shows no key and no address. Tests in
+`tests/test_sign_in_and_password.py`: `test_the_admin_panel_says_when_the_app_uses_the_address_built_into_the_code` and
+`test_a_copy_with_its_own_settings_is_not_reported_as_the_built_in_default`. **Still yours:** option B, refusing to start against the
+live service unless told to. It waits until you have read that line on the live app and know that the live app has its own setting;
+until then a copy started without settings still signs in and saves against live accounts.
 
 **Decision needed.** Whether the app should refuse to start talking to the live project unless it is told to.
 
@@ -133,7 +144,17 @@ test copy started without settings signs in and saves against live accounts. Tes
 
 ---
 
-## D-05. QA-N7: accounts with no end date (Medium, BLOCKED — USER)
+## D-05. QA-N7: accounts with no end date (Medium, B APPLIED 2026-12-29; RUN THE COUNT BEFORE YOU DEPLOY)
+
+**Applied 2026-12-29 (option B).** One rule, `subscription_state()` in `durable_account_store.py`, decides for the main screen (`app.py`,
+at sign-in and on every page view) and for every page (`shoir_page_access.require_sign_in`): no end date means no access, with the
+message "The end date of your subscription is not known, so access is closed. Please contact support." The owner account (`sho`) needs
+none. The local copy of the date may end a session early and never extends one. Tests in `tests/test_sign_in_and_password.py`:
+`test_one_rule_decides_what_an_end_date_allows`, `test_an_account_with_no_end_date_is_not_signed_in_and_its_session_is_ended`,
+`test_the_owner_account_needs_no_end_date`, `test_a_signed_in_session_that_loses_its_end_date_is_sent_back_with_the_reason` and
+`test_a_page_says_the_same_thing_as_the_main_screen`. **Before you deploy this version,** run the read-only count of live accounts that
+have no end date (`LIVE_CHECKS_FOR_THE_OWNER.md`, section 4). My recommendation was to count first; I have not run it, and each account
+it finds would be locked until you set a date.
 
 **Decision needed.** What an account without a subscription end date may do.
 
@@ -158,7 +179,14 @@ has no such rule that I can see.
 
 ---
 
-## D-06. ARC-09: pin the installed packages (Medium, BLOCKED — USER)
+## D-06. ARC-09: pin the installed packages (Medium, B APPLIED 2026-12-29; C NEEDS THE LIVE PYTHON VERSION)
+
+**Applied 2026-12-29 (option B).** `requirements.txt` gives each package an upper bound at the next major version, taken from
+`requirements-tested.txt`, and holds Streamlit to the tested minor (`streamlit<1.70`). `pyarrow<27` is declared as well, because the app
+and a test import it directly and Streamlit already requires it, so nothing new is installed. Run: the full suite on Python 3.13
+(6091 passed, 56 skipped, 0 failed). **Not run:** Python 3.11 and 3.12. This changes how the live app builds. It is on the branch
+`claude/friendly-ritchie-2x5tdv` (pushed at your "Push them" on 2026-12-29); nothing was deployed. **Still yours:** option C, exact pins,
+which needs the Python version of the live app.
 
 **Decision needed.** Whether `requirements.txt` may be tightened, and the Python version of the live app.
 
@@ -181,7 +209,10 @@ run. This changes how the live app builds, so I will not push it to anything you
 
 ---
 
-## D-07. R2-25: "Keep what is on this screen" (Medium, BLOCKED — USER)
+## D-07. R2-25: "Keep what is on this screen" (Medium, C APPLIED 2026-12-29)
+
+**Applied 2026-12-29 (option C).** The button now reads "Save this screen; keep stored records in use" (`workspace_recovery.py`). Its
+help text and behaviour are unchanged. The two screen tests in `tests/test_data_import.py` that click it find it by that label.
 
 **Decision needed.** Whether the button should make the screen's records the version in use.
 
@@ -202,7 +233,11 @@ lost. The help text now says so.
 
 ---
 
-## D-08. MOD-20: remove four unused files (Low, BLOCKED — USER)
+## D-08. MOD-20: remove four unused files (Low, A APPLIED 2026-12-29)
+
+**Applied 2026-12-29 (option A).** The four files are removed. `platform-tests.yml` now compiles `app.py`, `industrial_platform.py` and
+`shoir_upgrade.py` only, and `.claude/rules/api.md` and `database.md` no longer list them. Nothing imported them, and the full suite
+passes without them (6091 passed, 56 skipped, 0 failed). Git history keeps them; the last commit that holds them is `2aa7fe89`.
 
 **Evidence.** A search of every tracked Python file found four top-level modules that nothing imports, in or outside
 the tests, and no dynamic loading of them: `aegis_opt.py` (37 lines), `aegis_sim.py` (57), `database.py` (45),
@@ -227,6 +262,13 @@ None has an owner decision recorded. Each is "accept" or "fix".
 | R2-33 | A hand-made table of 19,000 columns takes up to 12 s to open | A tighter column limit; needs the largest real workspace | Accept; set the limit when a real workspace is known |
 
 R2-35 (payback with flows 1e9 times the investment) is not here: it is cheap to make fail closed, so I will do that.
+
+**Applied 2026-12-29.** R2-35: a payback is a number only when rounding cannot change it; otherwise it is not calculated and the
+screen says why (`tests/test_payback_precision_limit.py`). R2-29: the column is nullable. It lives in each account's own record file,
+not in the Supabase project, so no Supabase migration is involved. The first time the app prepares an account's record file after this
+version is deployed, that one table is rebuilt inside a savepoint, the row counts are compared, and the rebuild is rolled back on any
+difference (`make_bridge_roi_nullable` in `shoir_value_evidence.py`, tested in `tests/test_value_receipt_claims.py`). That is a change
+to customer files that happens at the first open, so deploying it is your decision. **Not changed:** QA-N9, R2-05 and R2-33 stay open.
 
 ---
 
@@ -257,7 +299,7 @@ customer system and the one workflow to start from.
 | SEC-14, SEC-01 | Old rows still hold values; clearing them changes live data | The query, for your review |
 | V7-101, FU-8 | Live row-level security and storage policies not inspected | A read-only inspection script |
 
-**Recommendation.** Approve a staging project for the same checks, then decide about production.
+**Recommendation.** Approve a staging project for the same checks, then decide about production. **Prepared 2026-12-29:** every read-only statement and dashboard check is in `LIVE_CHECKS_FOR_THE_OWNER.md`; none has been run.
 
 ---
 
@@ -266,7 +308,7 @@ customer system and the one workflow to start from.
 The app exports all data of an account. It has no deletion. Counsel and you must decide retention, what is deleted,
 what is kept for audit, and the reply time. **Options.** A. Support deletes by hand on request. B. A self-service
 button. C. Neither yet. **Recommendation: A until counsel advises**, with a written procedure. I will not build B
-before then, because a deletion path that is wrong cannot be undone.
+before then, because a deletion path that is wrong cannot be undone. **Done 2026-12-29 (owner approved the recommendations):** the written procedure is `DATA_REQUESTS_PROCEDURE.md`. Its retention periods, reply time and backup facts are marked OWNER TO SET.
 
 ---
 
@@ -320,22 +362,26 @@ These are in `REMAINING_BLOCKERS_AND_RISKS.md`. Recommendation in the last colum
 
 ## D-16. Documents about undeployed security fixes sit in a public repository (High)
 
-`SESSION_HANDOFF.md` and D-01 call this repository public; I did not look at the repository setting on GitHub. Three kinds of file
+The repository is public: `gh api repos/MSJ1708/shoir-ie` on 2026-12-29 returned `private: false`. Three kinds of file
 in it describe weaknesses that are not fixed on the live service: `EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md` (the exact change for
 eight fixes that are **not deployed**, SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41 and R2-16),
 `PENETRATION_TEST_PACKAGE.md` (the attack surface and the cases to try, sections 5 and 6, which names the same eight as
 undeployed) and the rows of the two registers. Nothing here is a secret. Together they tell a reader what to try and which
 of it is still open.
 
-**What is already out.** The dossier and this file were pushed to the branch `claude/friendly-ritchie-2x5tdv` in commit
-`1cb32039` (I checked the remote branch on 2026-12-27). The penetration package and every commit after `1cb32039` are local; I
-push nothing more without your word.
+**What is already out.** The dossier has been on the branch `claude/friendly-ritchie-2x5tdv` on GitHub since the push of commit
+`1cb32039` (2026-12-27 15:40 UTC). The penetration package went out with your "Push branch" on 2026-12-28 (15:39 UTC, commit
+`f2b21554`; `SESSION_HANDOFF.md` records it). Three more pushes followed on 2026-12-29: 08:40 and 08:58 UTC, and 16:50 UTC at your
+"Push them", which moved the branch from `2aa7fe89` to `4de2b265` (`git ls-remote` showed that head afterwards). Later pushes appear in
+the reflog; `git ls-remote` gives the head now. The first version of this paragraph said that the package and every later commit were
+local and that I would push nothing more without your word. That was out of date from 2026-12-28, and I did not correct it then. These
+dates come from git's own record of the branch (the reflog and `git merge-base --is-ancestor`); I changed no repository setting.
 
 **Options.** A. Deploy the eight fixes first (D-02); the files then describe weaknesses that are closed. B. Make the repository
 private until they are deployed (the dossier is already on the branch, and git history keeps it, so only a private repository
 hides it). C. Keep it as it is and accept that the open items can be read. **Recommendation: A**, because it also closes the
 weakness, and B in the meantime. The penetration package does not need to be in the repository: it can be sent to a tester as
-a file once you choose one, and I will not push it before you answer.
+a file once you choose one. It is in the branch's history already, so taking it out of the newest commit would not hide it; only B would.
 
 
 ## D-17. R2-38: browser roles can run the pgcrypto functions (Low, BLOCKED — USER)

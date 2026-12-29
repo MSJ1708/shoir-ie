@@ -68,18 +68,26 @@ Recovery targets (time to recover, data that may be lost) are proposals in the r
 
 ## Ten defects reported in the past (21)
 
-| Reported | State on this branch | Proof |
-|---|---|---|
-| 1. Work lost after signing out | Fixed | `test_customer_records.py`, `test_workspace_snapshot.py` |
-| 2. SQL shows another customer's rows | Fixed: only the customer's own tables are given to a query | `test_connector_tenant_isolation.py` |
-| 3. Visitors see private content | Fixed: a visitor has an own, temporary file | `test_customer_records.py` |
-| 4. Customers overwrite shared records | Fixed: one file for each account | `test_customer_records.py`, `test_industrial_experience.py` |
-| 5. Gage R&R far too low | Fixed: the operator was left out. The method is computed a second way | `test_engineering_calculation_corrections.py`, `test_operating_methods_second_calculation.py` |
-| 6. Lifting limit too high | Fixed: both ends of the lift and the long-shift table count. A safety specialist must still read it | `test_engineering_calculation_corrections.py` |
-| 7. Slotting match always 94.2 % | Fixed: counted from the table | `test_engineering_calculation_corrections.py` |
-| 8. Forecast sees the future or other series | Fixed | `test_shoir_target_engines.py`, `test_series_are_not_pooled.py` |
-| 9. Excel outliers mix machines | Fixed | `test_excel_outliers_are_per_series.py` |
-| 10. Missing hourly rate becomes a cost | Fixed: no cost is given | `test_value_receipt_claims.py` |
+Re-run on 2026-12-29 at 15:30 UTC, on commit `2aa7fe89` plus the uncommitted changes of that day (the tree of the next commit), with
+`PYTHONPATH=. python -m pytest -q -p no:cacheprovider -n 4 --dist worksteal` on the twelve files named below: **1,322 passed, 0 failed,
+0 skipped, 109 s** (the numbers are from the run's own JUnit file). That shows the named files pass on this tree. A file also holds cases
+that belong to other rows, so each count is for the file, not for the one defect. I did not run any of them on the code from before its
+fix today. The gap register says the first five were reproduced before the fix (HIST-01 to HIST-05); for lifting (HIST-06) the exact 71 %
+case was never supplied, and for slotting (HIST-07) the fixed 94.2 % was found in the code; cases 8 to 10 have no entry in the register.
+The follow-up prompt lists these ten. The register's own HIST-08 (the historical test counts) has no automated test and is not in this table.
+
+| Reported | State on this branch | Proof | Passed on 2026-12-29 (in the order of the files) |
+|---|---|---|---|
+| 1. Work lost after signing out | Fixed | `test_customer_records.py`, `test_workspace_snapshot.py`, `test_workspace_durability.py` (HIST-01) | 63, 90 and 26 |
+| 2. SQL shows another customer's rows | Fixed: only the customer's own tables are given to a query | `test_connector_tenant_isolation.py` | 118 |
+| 3. Visitors see private content | Fixed: a visitor has an own, temporary file | `test_customer_records.py` | 63 |
+| 4. Customers overwrite shared records | Fixed: one file for each account | `test_customer_records.py`, `test_industrial_experience.py` | 63 and 19 |
+| 5. Gage R&R far too low | Fixed: the operator was left out. The method is computed a second way | `test_engineering_calculation_corrections.py`, `test_operating_methods_second_calculation.py`, `test_validation_corrections.py` (HIST-05) | 34, 311 and 55 |
+| 6. Lifting limit too high | Fixed: both ends of the lift and the long-shift table count. A safety specialist must still read it | `test_engineering_calculation_corrections.py`, `test_validation_corrections.py` (HIST-06) | 34 and 55 |
+| 7. Slotting match always 94.2 % | Fixed: counted from the table | `test_engineering_calculation_corrections.py`, `test_validation_corrections.py` (HIST-07) | 34 and 55 |
+| 8. Forecast sees the future or other series | Fixed | `test_shoir_target_engines.py`, `test_series_are_not_pooled.py` | 116 and 365 |
+| 9. Excel outliers mix machines | Fixed | `test_excel_outliers_are_per_series.py` | 68 |
+| 10. Missing hourly rate becomes a cost | Fixed: no cost is given | `test_value_receipt_claims.py` | 57 |
 
 ## Where the documents asked for in 34 are
 
