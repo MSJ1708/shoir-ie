@@ -377,3 +377,7 @@ The random comparison, in numbers: a random comparison of 71906e32 and the fixed
 **What this needs to deploy:** the app only (a Streamlit redeploy). No Edge Function change and no migration.
 
 **Not done, owner only:** push, merge, deploy, applying any migration, D-17 checks on the hosted project, and any external review. No review has seen these changes, and nothing here is called independently reviewed.
+
+## 2026-12-29: the `www.google.com` connection seen during the full suite (R2-37)
+
+Cause found, not fixed. The tests in `tests/test_chart_export_offline.py` that draw a real picture start `/usr/bin/google-chrome` through kaleido, and the session proxy refuses two connections to `www.google.com`. A bare headless Chrome or Chromium driven by Playwright makes none. kaleido (through choreographer) starts the browser without `--disable-background-networking` and has no option to add a flag, so this is the browser's own background traffic. The chart page itself names no outside host (the tests check that). Recorded in the residual risk of R2-37. A fix needs a change to how the browser is started; the owner decides (D-15).
