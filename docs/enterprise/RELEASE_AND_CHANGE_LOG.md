@@ -355,3 +355,25 @@ The check of 71906e32 was made by an internal QA agent (not an external or indep
 **What this needs to deploy:** the app only (a Streamlit redeploy). No Edge Function change and no migration. The two review-only SQL files are **not** in `supabase/migrations`.
 
 **Not done, owner only:** push, merge, deploy, applying any migration, checking where pgcrypto is installed and which role owns its functions on the hosted project (D-17), and any external review. No review has seen these changes, and nothing here is called independently reviewed.
+
+
+### Answer to the review of d96ae3e8 (2026-12-29, the commit after d96ae3e8)
+
+The review of d96ae3e8 was made by an internal agent (not an external or independent audit), started at high effort. Verdict: **APPROVED WITH NOTES (provisional)**: no must-fix, one should-fix, six notes. It could run no code (its rules allowed only `git diff` and `git status`, and the harness cut its last searches), so every count in this log is mine, and the randomized comparison, the neighbouring tests and the page check that it asked for were done here. R2-20 stays open. It has not seen the changes below.
+
+| Finding | Change | Verification |
+|---|---|---|
+| S1 (should-fix): the rescued sheet is replaced by the demo sheet when the workbook page is opened, and the records did not say so | No change to the page. Recorded as limit 3 in R2-37 and as a row in D-15 (owner decision) | Observed here, not only read: a session that holds only `industrial_workbook_current_df` (3 x 2), page drawn with AppTest from a scratch folder: afterwards the sheet is the 4 x 4 demo sheet |
+| N1: two earlier versions with the same large text counted as holders of each other, so one of them could come back before a sheet that nothing else holds | `build_snapshot`: earlier versions are left out of the holders | New test `test_an_earlier_version_that_looks_like_another_never_comes_back_before_a_sheet_that_nothing_else_holds` fails on d96ae3e8 (1 failed, 13 deselected; my first version of it, with a limit of 200,000, passed there and was changed) and passes here (the file: 14 passed) |
+| N2, N3 (notes): the new order can leave out an earlier version that the old order kept, and can save fewer bytes in total | No change; intended. Recorded as limit 4 in R2-37 | The random comparison: a table lost that 71906e32 kept in 38 of 1,500 workspaces, all earlier versions; the sheet is never lost where 71906e32 kept it |
+| N4 (note): a case where working out the order again differs from working it out once | Went away with N1 | I could not build another; no test covers the difference (said so in R2-37) |
+| N5 (note): the size allowance is 64, an empty snapshot is 66 | No change; recorded as limit 5 in R2-37 | Seen in the random run: 4 empty workspaces with a limit under 66 bytes, in 71906e32 as well |
+| N6 (notes): the records said "five names" for four; the older register rows say "independent review" | Wording corrected in R2-37. The older rows are part of the D-15 question about `INDEPENDENTLY_VALIDATED` (row extended) | Read |
+
+The random comparison, in numbers: a random comparison of 71906e32 and the fixed tree over 1,500 workspaces (a script outside the repository, fixed seed): the same result in 1443; the sheet kept where 71906e32 lost it in 57 and never the other way round; a table lost that 71906e32 kept in 38, all of them earlier versions; every name either kept or listed as left out, in all 1,500; the saved text more than 2 bytes over the limit in 4 (empty workspaces with a limit under 66 bytes), as in 71906e32.
+
+**Checks run:** `ruff check .` clean; full suite **5,998 passed, 56 skipped, 0 failed (185 test files, 3 workers beside the PostgreSQL files, 770 s)**; PostgreSQL files, each on a freshly made database on PostgreSQL 16.16: **76 passed** (1 + 5 + 20 + 1 + 4 + 41 + 4); the test files that read the documents, run after the records were written: 973 passed, 0 skipped; map and matrix `--check`, 0 problems.
+
+**What this needs to deploy:** the app only (a Streamlit redeploy). No Edge Function change and no migration.
+
+**Not done, owner only:** push, merge, deploy, applying any migration, D-17 checks on the hosted project, and any external review. No review has seen these changes, and nothing here is called independently reviewed.

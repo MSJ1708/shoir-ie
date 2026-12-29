@@ -522,7 +522,8 @@ def build_snapshot(
     # is saved, so it comes back before the copies whose table is still saved, and before the earlier versions; the rest come
     # back smallest first. Which copy is the only one changes as items come back, so the order is worked out again each time.
     texts = {**parts, **dropped}
-    holders = {name: _holders(name, texts) for name in copies if name in dropped}
+    # An earlier version of a record is never the only place a table is saved: two of them with the same text must not take the room of a sheet that is.
+    holders = {name: _holders(name, texts) for name in copies if name in dropped and not name.startswith(EARLIER_PREFIX)}
     waiting = [name for name in too_large if name.startswith(EARLIER_PREFIX) or name in copies]
     while waiting:
         waiting.sort(key=lambda name: (name not in holders or not holders[name].isdisjoint(parts), sizes[name]))

@@ -146,6 +146,26 @@ def test_a_sheet_that_nothing_else_holds_comes_back_before_a_copy_of_a_table_tha
     assert '"unified_data"' in text and '"industrial_workbook_current_df"' in text
 
 
+def test_an_earlier_version_that_looks_like_another_never_comes_back_before_a_sheet_that_nothing_else_holds():
+    """Review of d96ae3e8, note 1. Two earlier versions with the same large text count as copies of each other. When both are
+    out, neither is the only place a customer's table is saved, so neither may take the room of the sheet that is.
+
+    Sizes, in bytes of stored text: workbook = the sheet (130,000) and 100,000 more = 230,000; the two earlier versions 60,000
+    each (the stored form adds a few dozen bytes). Limit 140,000: everything goes, and there is room for the sheet (130,000) or for
+    one earlier version (60,000) and not for the sheet after it (190,000). The sheet is the only place its table is saved, so it
+    is the one that comes back.
+    """
+    sheet = "s" * 130_000
+    earlier = {
+        f"{snapshot.EARLIER_PREFIX}table#aaa": {"__type__": "kept", "value": "e" * 60_000},
+        f"{snapshot.EARLIER_PREFIX}table#bbb": {"__type__": "kept", "value": "e" * 60_000},
+    }
+    state = {"industrial_workbook": [sheet, "w" * 100_000], "industrial_workbook_current_df": sheet}
+    text, too_large, *_ = snapshot.build_snapshot(state, snapshot.is_identity_key, 140_000, earlier)
+    assert '"industrial_workbook_current_df"' in text and sheet in text
+    assert sorted(too_large) == sorted(["industrial_workbook", *earlier]), too_large
+
+
 # --------------------------------------------------------------------------- the app, through the save the product makes
 
 @pytest.fixture
