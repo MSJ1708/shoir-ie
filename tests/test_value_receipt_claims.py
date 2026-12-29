@@ -409,3 +409,113 @@ def test_the_roi_calculation_refuses_a_non_finite_input(bad):
         calculate_roi_evidence(120.0, 30.0, 100.0, bad)
     with pytest.raises(ValueError):
         calculate_roi_evidence(120.0, 30.0, bad, 50.0)
+
+
+_OLD_BRIDGES = """CREATE TABLE shoir_value_financial_bridges (
+    bridge_id TEXT PRIMARY KEY, owner TEXT NOT NULL, module TEXT NOT NULL, baseline_cost REAL NOT NULL,
+    post_cost REAL NOT NULL, implementation_cost REAL NOT NULL, verified_economic_benefit REAL NOT NULL,
+    frequency_per_year REAL NOT NULL, annualized_operational_benefit REAL NOT NULL, annual_net_benefit REAL NOT NULL,
+    roi_percent REAL NOT NULL, payback_months REAL, currency TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL)"""
+
+
+def test_an_undefined_roi_is_stored_as_null_and_an_old_file_is_upgraded_without_losing_a_row(tmp_path, monkeypatch):
+    """R2-29 (owner decision D-09). A file made by an earlier release has roi_percent NOT NULL. Opening it rebuilds the
+    table with the rows as they were; a bridge with no implementation cost is then stored with NULL, not 0.0.
+
+    Working: baseline 500, after 300, implementation cost 0, 4 periods a year: benefit per period 200; annualised
+    200 x 4 = 800; net 800 - 0 = 800; ROI undefined (division by a zero cost); payback undefined.
+    """
+    import shoir_records as records
+    import shoir_value_evidence as ve
+
+    monkeypatch.chdir(tmp_path)
+    with records.acting_for("tenant-a"):
+        records.create_record_tables()
+        conn = records.connect_records(ve.DB_PATH)
+        conn.execute("DROP TABLE shoir_value_financial_bridges")  # The file of an earlier release has the old table.
+        conn.execute(_OLD_BRIDGES)
+        conn.execute("INSERT INTO shoir_value_financial_bridges VALUES ('OLD-1','tenant-a','Inventory',500,300,0,200,4,800,800,0.0,NULL,'SAR','Ledger','2026-01-01T00:00:00')")
+        conn.execute("INSERT INTO shoir_value_financial_bridges VALUES ('OLD-2','tenant-a','Inventory',1500,400,100,1000,12,13200,13100,13100.0,0.09,'SAR','Ledger','2026-01-02T00:00:00')")
+        conn.commit()
+        conn.close()
+        ve.ensure_value_evidence_db()
+        ve.ensure_value_evidence_db()  # Running it again changes nothing.
+        bridge = ve.calculate_financial_bridge(500, 300, 0, 4)
+        assert bridge["roi_percent"] is None
+        ve.save_financial_bridge("NEW-1", "tenant-a", "Inventory", 500, 300, 0, 4, bridge, "Ledger")
+        conn = records.connect_records(ve.DB_PATH)
+        try:
+            notnull = {r[1]: r[3] for r in conn.execute("PRAGMA table_info(shoir_value_financial_bridges)")}
+            rows = {r[0]: r[1:] for r in conn.execute("SELECT bridge_id, implementation_cost, roi_percent FROM shoir_value_financial_bridges")}
+            leftovers = conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%before_roi%'").fetchall()
+        finally:
+            conn.close()
+    assert notnull["roi_percent"] == 0, "the column must now accept NULL"
+    assert rows == {"OLD-1": (0.0, 0.0), "OLD-2": (100.0, 13100.0), "NEW-1": (0.0, None)}
+    assert not leftovers
+    assert ve.financial_bridge_roi(*rows["OLD-1"]) is None and ve.financial_bridge_roi(*rows["NEW-1"]) is None
+    assert ve.financial_bridge_roi(*rows["OLD-2"]) == 13100.0
+
+
+def test_a_failed_upgrade_leaves_the_old_table_and_its_rows(tmp_path, monkeypatch):
+    import sqlite3
+
+    import shoir_value_evidence as ve
+
+    conn = sqlite3.connect(tmp_path / "x.db")
+    conn.execute(_OLD_BRIDGES)
+    conn.execute("INSERT INTO shoir_value_financial_bridges VALUES ('OLD-1','a','m',1,1,1,1,1,1,1,0.0,NULL,'SAR','s','t')")
+    conn.commit()
+    monkeypatch.setattr(ve, "_SCHEMA", "CREATE TABLE IF NOT EXISTS other (x TEXT)")  # The new table cannot be made.
+    with pytest.raises(StopIteration):
+        ve.make_bridge_roi_nullable(conn)
+    assert conn.execute("SELECT COUNT(*) FROM shoir_value_financial_bridges").fetchone()[0] == 1
+    assert {r[1]: r[3] for r in conn.execute("PRAGMA table_info(shoir_value_financial_bridges)")}["roi_percent"] == 1
+
+
+def _in_reading_order(node):
+    """Every element of the page in the order a person reads it, with columns and tabs opened."""
+    for child in node.children.values():
+        yield child
+        if hasattr(child, "children"):
+            yield from _in_reading_order(child)
+
+
+def test_the_starting_study_times_are_called_planning_references_next_to_the_hours():
+    """V7-030, principle 16. The engine opens with study times built into the app, so a first visit showed "Hours saved / study
+    2.83 h" with nothing beside it to say the times were not measured. The sentence that says so stood about 90 lines lower.
+
+    Working for Venture Studio (built in: 180 min before, 10 min after): (180 - 10) / 60 = 2.83 h a study. With a baseline the
+    customer recorded as 60 min against 10 min: (60 - 10) / 60 = 0.83 h, and then the page makes no such statement.
+    """
+    def script(source):
+        import shoir_value_evidence as ve
+
+        ve.ensure_value_evidence_db = lambda: None
+        ve._saved_baseline = lambda owner, module: (
+            {"task": "t", "baseline_minutes": 60.0, "shoir_minutes": 10.0, "studies_per_year": 1, "hourly_rate": 0, "source": source}
+            if source else None)
+        ve.render_value_evidence_engine("someone", "Venture Studio")
+
+    def first(elements, kind, field, text):
+        found = next((i for i, e in enumerate(elements) if e.type == kind and text in str(getattr(e, field))), None)
+        assert found is not None, f"the page has no {kind} with {text!r} in its {field}"
+        return found
+
+    first_visit = AppTest.from_function(script, kwargs={"source": None}, default_timeout=30)
+    for _ in range(2):  # the second run is the rerun of the same page
+        first_visit.run()
+        assert not first_visit.exception, [e.value for e in first_visit.exception]
+        elements = list(_in_reading_order(first_visit.main))
+        hours = first(elements, "metric", "label", "Hours saved / study")
+        note = first(elements, "caption", "value", "planning references built into the app")
+        next_section = first(elements, "markdown", "value", "2 · Financial value")
+        assert hours < note < next_section, "the note must stand between the hours and the next section"
+        assert "not measurements of Shoir-IE or of your work" in elements[note].value
+        assert {m.label: m.value for m in first_visit.metric}["Hours saved / study"] == "2.83 h"
+
+    own = AppTest.from_function(script, kwargs={"source": "Plant time study, March 2026"}, default_timeout=30).run()
+    assert not own.exception, [e.value for e in own.exception]
+    tiles = {m.label: m.value for m in own.metric}
+    assert tiles["Evidence status"] == "Own baseline recorded" and tiles["Hours saved / study"] == "0.83 h"
+    assert not any("planning references built into the app" in c.value for c in own.caption)

@@ -838,7 +838,7 @@ def render_inspector(module: str, username: str, tier: str) -> None:
         st.markdown(f"**Readiness:** `{metrics['data_readiness']:.1f}%`")
         st.markdown(f"**Rows × columns:** `{len(df):,} × {len(df.columns):,}`")
         st.markdown(f"**Assumptions:** `{metrics['assumptions']}`")
-        st.markdown(f"**Set-up checks passed:** `{metrics['platform_health']:.0f}%`")
+        st.markdown(f"**Set-up checks passed:** `{metrics['platform_health']:.0f}%` (tables exist and four built-in functions work; engineering results are not tested)")
         st.markdown(f"**Run ID:** `{st.session_state.get('shoir_latest_run_id') or st.session_state.get('last_run_id') or 'not assigned'}`")
         st.markdown(f"**Version:** `{st.session_state.get('shoir_data_version', 'session/latest')}`")
         if metrics["warnings"]:
@@ -1656,7 +1656,7 @@ def render_trust_center(username: str, tier: str) -> None:
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Data readiness", f"{metrics['data_readiness']:.0f}%")
     c2.metric("Current data state", provenance)
-    c3.metric("Set-up checks passed", f"{metrics['platform_health']:.0f}%")
+    c3.metric("Set-up checks passed", f"{metrics['platform_health']:.0f}%", help="Tables exist and four built-in functions return the expected value. This does not test engineering results.")
     c4.metric("Capabilities marked Implemented", f"{metrics['implemented_capabilities']}/{metrics['capabilities']}", help="The product team's own description, not a test result.")
 
     tabs = st.tabs(["Overview", "Knowledge Library", "Evidence & Lineage", "Capability Coverage"])

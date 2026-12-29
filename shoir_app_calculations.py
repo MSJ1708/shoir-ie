@@ -26,9 +26,11 @@ from shoir_target_engines import (
     _finite_number,
     _solver_outcome,
     IRR_SEARCH_PCT,
+    PAYBACK_PRECISION_NOTE,
     analyze_engineering_economics,
     calculate_carbon_emissions,
     optimize_supply_chain_network,
+    payback_is_within_rounding,
     plan_inventory_policy,
     score_supplier_performance,
 )
@@ -284,18 +286,28 @@ def yearly_cash_flows(rows: Sequence[Mapping[str, Any]]) -> list[float]:
     return [flows.get(year, 0.0) for year in range(max(flows) + 1)]
 
 
-def discounted_payback(cash_flows: Sequence[float], rate_pct: float) -> float | None:
-    """Years until the discounted cash flows have repaid the investment and stay repaid."""
+def discounted_payback_result(cash_flows: Sequence[float], rate_pct: float) -> tuple[float | None, str]:
+    """Years until the discounted cash flows have repaid the investment and stay repaid, and why there is none.
+
+    The status is CALCULATED, NOT_PAID_BACK, or PRECISION_LIMIT when the figures are too large, or differ in size so much
+    that rounding could hide a shortfall (R2-35): a number would then be a guess, so none is given.
+    """
     flows = [_finite_number(value, "Cash flow") for value in cash_flows]
     rate = _finite_number(rate_pct, "Discount rate") / 100.0
     if rate <= -1:
         raise ValueError("Discount rate must be greater than -100 percent.")
     if not flows or flows[0] >= 0:
         raise ValueError("Payback needs an investment: the year 0 cash flow must be negative.")
-    values = [flow / (1.0 + rate) ** year for year, flow in enumerate(flows)]
-    # A balance of exactly zero can be left a hair away from it by rounding. The slack is a few unit roundings of the
-    # sum of the sizes: 16 here, because each discounted value also carries the error of a power and a division.
-    slack = 16 * 2.0 ** -52 * math.fsum(abs(value) for value in values)
+    try:
+        values = [flow / (1.0 + rate) ** year for year, flow in enumerate(flows)]
+        # A balance of exactly zero can be left a hair away from it by rounding. The slack is a few unit roundings of the
+        # sum of the sizes: 16 here, because each discounted value also carries the error of a power and a division.
+        slack = 16 * 2.0 ** -52 * math.fsum(abs(value) for value in values)
+        balances = [math.fsum(values[:year + 1]) for year in range(len(values))]
+    except (OverflowError, ZeroDivisionError):
+        return None, "PRECISION_LIMIT"
+    if not math.isfinite(slack) or payback_is_within_rounding(balances, slack, values[0]):
+        return None, "PRECISION_LIMIT"
     total, payback = 0.0, None
     for year, discounted in enumerate(values):
         if total < -slack and total + discounted >= -slack:
@@ -303,7 +315,12 @@ def discounted_payback(cash_flows: Sequence[float], rate_pct: float) -> float | 
         total += discounted
         if total < -slack:
             payback = None
-    return payback
+    return payback, "CALCULATED" if payback is not None else "NOT_PAID_BACK"
+
+
+def discounted_payback(cash_flows: Sequence[float], rate_pct: float) -> float | None:
+    """Years until the discounted cash flows have repaid the investment and stay repaid; None when there is none."""
+    return discounted_payback_result(cash_flows, rate_pct)[0]
 
 
 def modified_irr(cash_flows: Sequence[float], finance_rate_pct: float, reinvest_rate_pct: float) -> float | None:
@@ -340,8 +357,10 @@ def investment_measures(rows: Sequence[Mapping[str, Any]], rate_pct: float) -> d
     if flows[0] >= 0:
         payback_note = "Payback needs an investment: the year 0 cash flow must be negative."
     else:
-        payback = discounted_payback(flows, rate_pct)
-        if payback is None:
+        payback, payback_status = discounted_payback_result(flows, rate_pct)
+        if payback_status == "PRECISION_LIMIT":
+            payback_note = PAYBACK_PRECISION_NOTE
+        elif payback is None:
             payback_note = "At this discount rate the investment is not paid back within the years entered."
     return {
         "npv": result["npv"], "irr_pct": irr, "irr_note": irr_note,

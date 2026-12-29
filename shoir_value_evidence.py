@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS shoir_value_financial_bridges (
     frequency_per_year REAL NOT NULL,
     annualized_operational_benefit REAL NOT NULL,
     annual_net_benefit REAL NOT NULL,
-    roi_percent REAL NOT NULL,
+    roi_percent REAL,
     payback_months REAL,
     currency TEXT NOT NULL,
     source TEXT NOT NULL,
@@ -158,12 +158,48 @@ def entered_hourly_rate(value: Any) -> float | None:
     return rate if 0 < rate <= MAX_HOURLY_RATE else None
 
 
+def _roi_column_is_nullable(conn: Any) -> bool:
+    columns = {row[1]: row[3] for row in conn.execute("PRAGMA table_info(shoir_value_financial_bridges)")}
+    return "roi_percent" in columns and not columns["roi_percent"]
+
+
+def make_bridge_roi_nullable(conn: Any) -> bool:
+    """R2-29. Earlier releases made roi_percent NOT NULL, so an undefined ROI had to be stored as 0.0.
+
+    SQLite cannot drop NOT NULL from a column, so the table is rebuilt in one transaction: the rows are copied as they
+    are (an old 0.0 stays 0.0; ``financial_bridge_roi`` still reads it as undefined when there was no implementation
+    cost) and the old table is dropped only after the copy. Returns True when it rebuilt the table.
+    """
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(shoir_value_financial_bridges)")]
+    if not columns or _roi_column_is_nullable(conn):
+        return False
+    names = ", ".join(columns)
+    conn.execute("SAVEPOINT roi_nullable")
+    try:
+        conn.execute("ALTER TABLE shoir_value_financial_bridges RENAME TO shoir_value_financial_bridges_before_roi")
+        create = next(s for s in _SCHEMA.split(";") if "CREATE TABLE IF NOT EXISTS shoir_value_financial_bridges" in s)
+        conn.execute(create)
+        conn.execute(f"INSERT INTO shoir_value_financial_bridges ({names}) SELECT {names} FROM shoir_value_financial_bridges_before_roi")
+        copied = conn.execute("SELECT COUNT(*) FROM shoir_value_financial_bridges").fetchone()[0]
+        before = conn.execute("SELECT COUNT(*) FROM shoir_value_financial_bridges_before_roi").fetchone()[0]
+        if copied != before:
+            raise RuntimeError("The financial bridges were not all copied.")
+        conn.execute("DROP TABLE shoir_value_financial_bridges_before_roi")
+        conn.execute("RELEASE roi_nullable")
+    except Exception:
+        conn.execute("ROLLBACK TO roi_nullable")
+        conn.execute("RELEASE roi_nullable")
+        raise
+    return True
+
+
 def ensure_value_evidence_db() -> None:
     try:
         with connect_records(DB_PATH, timeout=30) as conn:
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+            make_bridge_roi_nullable(conn)
             conn.commit()
     except Exception:
         pass
@@ -242,9 +278,11 @@ def calculate_financial_bridge(baseline_cost: float, post_cost: float, implement
 def financial_bridge_roi(implementation_cost: Any, stored_roi: Any) -> float | None:
     """The ROI of a stored bridge, or None when it is not defined.
 
-    The table keeps 0.0 for an undefined ROI because its column cannot hold NULL. A bridge with no implementation
-    cost has no ROI, so a reader must use this and never show the stored 0.0.
+    A bridge saved before R2-29 keeps 0.0 for an undefined ROI because its column could not hold NULL; a newer one keeps
+    NULL. A bridge with no implementation cost has no ROI, so a reader must use this and never show a stored 0.0.
     """
+    if stored_roi is None:
+        return None
     return None if _safe_float(implementation_cost, 0.0) <= 0 else _safe_float(stored_roi, 0.0)
 
 
@@ -252,8 +290,10 @@ def save_financial_bridge(
     bridge_id: str, owner: str, module: str, baseline_cost: float, post_cost: float, implementation: float,
     frequency: float, bridge: dict[str, float | None], source: str,
 ) -> None:
-    """Store one financial bridge in the account's own file. Only the source is kept, not an evidence state. An undefined ROI is stored as 0.0: read it with financial_bridge_roi."""
+    """Store one financial bridge in the account's own file. Only the source is kept, not an evidence state. An undefined ROI is stored as NULL (as 0.0 only in a file whose table could not be upgraded): read it with financial_bridge_roi."""
     with connect_records(DB_PATH, timeout=30) as conn:
+        roi = bridge["roi_percent"]
+        stored_roi = None if roi is None and _roi_column_is_nullable(conn) else float(roi or 0.0)
         conn.execute(
             """INSERT INTO shoir_value_financial_bridges
                (bridge_id,owner,module,baseline_cost,post_cost,implementation_cost,verified_economic_benefit,
@@ -264,7 +304,7 @@ def save_financial_bridge(
                 bridge_id, owner, module, float(baseline_cost), float(post_cost), float(implementation),
                 float(bridge["verified_period_benefit"]), float(frequency),
                 float(bridge["annualized_operational_benefit"]), float(bridge["annual_net_benefit"]),
-                float(bridge["roi_percent"] or 0.0),
+                stored_roi,
                 float(bridge["payback_months"]) if bridge["payback_months"] is not None else None,
                 "SAR", source.strip()[:300] or "Reference planning estimate", _now(),
             ),
@@ -527,11 +567,19 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     freq = c.number_input("Studies per year", min_value=1.0, value=float(current.get("studies_per_year", 1.0)), step=1.0, key="ve_full_freq")
     hourly = d.number_input("Loaded engineering value / hour (SAR)", min_value=0.0, value=float(entered_hourly_rate(current.get("hourly_rate")) or 0.0), max_value=MAX_HOURLY_RATE, step=10.0, key="ve_full_hourly")
     tv = calculate_time_value(baseline, shoir, freq, hourly)
+    own_baseline = bool(saved) and _own_source(saved.get("source"))
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Hours saved / study", f"{tv['hours_saved']:,.2f} h")
     c2.metric("Annual capacity released", f"{tv['annual_capacity_hours']:,.1f} h")
     c3.metric("Annual time value", f"SAR {tv['annual_time_value']:,.0f}" if entered_hourly_rate(hourly) is not None else "No hourly value entered")
-    c4.metric("Evidence status", "Own baseline recorded" if saved and _own_source(saved.get("source")) else "Reference estimate")
+    c4.metric("Evidence status", "Own baseline recorded" if own_baseline else "Reference estimate")
+    if not own_baseline:
+        # Next to the figures, not only at the foot of the page: a first visit starts from the app's own planning times (V7-030).
+        st.caption(
+            "The two study times above start from planning references built into the app. They are not measurements of Shoir-IE or of your work, "
+            "so the hours saved shown here are not a result. Replace both with times you measured, then record where they come from under "
+            "Save this value snapshot."
+        )
 
     st.markdown("#### 2 · Financial value")
     st.code("Economic Benefit = Baseline Cost − Post-Deployment Cost − Implementation Cost", language="text")

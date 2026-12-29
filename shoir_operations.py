@@ -127,6 +127,15 @@ def render_operations_panel() -> None:
     from shoir_table_view import show_first
 
     figures = summary()
+    from durable_account_store import account_service_source
+
+    service = account_service_source()
+    if service["uses_built_in_default"]:
+        st.warning("This copy of the app has no account-service setting, so it uses the address built into the code: the live service. "
+                   "A copy that is not the live app signs in and saves against live accounts. Set the environment and the service "
+                   "address in the app's settings (see DURABLE_ACCOUNTS_SETUP.md).")
+    else:
+        st.caption(f"Account service: {service['environment']} environment, address from {service['source']}.")
     with st.expander("Server health since the last restart"):
         st.caption(f"This server process started {figures['started']:%Y-%m-%d %H:%M} UTC, release {figures['release']}. The figures are lost at a restart "
                    "and do not show time when the app was down. They hold no customer data.")

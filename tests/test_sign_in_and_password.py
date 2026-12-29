@@ -205,6 +205,95 @@ def test_an_approval_keeps_the_customer_email(edge, monkeypatch, tmp_path):
     assert "is active, but the email was not sent" in " ".join(item.value for item in at.warning)
 
 
+# --- the payment receipt that an administrator reads (REQ-043) -------------------------
+
+BUCKET = "storage://subscription-payment-proofs/"
+SIGNED = "https://storage.example.test/signed/receipt?token=synthetic"
+
+
+def admin_reading(edge, monkeypatch, proof_path, signed):
+    """An administrator with one pending request that names ``proof_path``. ``signed`` is what the service answers to a link request."""
+    request = {
+        "id": 8, "username": "new-customer", "email": "new@example.test", "tier": "Starter Tier ($29)", "status": "Pending",
+        "request_type": "New", "payment_method": "STC Pay (QR)", "transaction_id": "REF-8", "screenshot_path": proof_path,
+        "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }
+    asked: list[dict] = []
+
+    def service(action, payload=None):
+        if action == "login":
+            return {**edge(action, payload), "role": "Enterprise Admin"}
+        if action == "admin_list_requests_session":
+            return {"ok": True, "requests": [request]}
+        if action == "admin_payment_proof_url_session":
+            asked.append(dict(payload))
+            if isinstance(signed, Exception):
+                raise signed
+            return signed
+        return edge(action, payload)
+
+    monkeypatch.setattr(store, "_edge_call", service)
+    at = sign_in(open_app(), "sho")
+    at.session_state["_shoir_requested_module"] = "Admin Panel"
+    at.session_state["shoir_shell_section"] = "ADMIN"
+    at.run()
+    assert not at.exception
+    return at, asked
+
+
+def receipt_images(at):
+    return [(image.proto.imgs[0].url, image.proto.imgs[0].caption) for image in at.get("image")
+            if image.proto.imgs[0].caption in {"Private payment proof", "Uploaded Payment Proof"}]
+
+
+def warnings(at):
+    return " ".join(item.value for item in at.warning)
+
+
+def test_the_administrator_sees_a_receipt_from_the_private_store_through_a_link_for_this_session(edge, monkeypatch):
+    path = BUCKET + "new-customer/receipt.png"
+    at, asked = admin_reading(edge, monkeypatch, path, {"ok": True, "signed_url": SIGNED})
+    assert receipt_images(at) == [(SIGNED, "Private payment proof")]
+    # The service is asked for the stored path and nothing else, with the administrator's own session.
+    assert len(asked) == 1 and asked[0]["screenshot_path"] == path
+    assert asked[0]["username"] == "sho" and asked[0]["token"] in edge.sessions
+
+
+def test_a_pdf_receipt_opens_through_the_link_that_expires(edge, monkeypatch):
+    at, asked = admin_reading(edge, monkeypatch, BUCKET + "new-customer/receipt.pdf", {"ok": True, "signed_url": SIGNED})
+    links = [(link.proto.label, link.proto.url) for link in at.get("link_button") if "receipt" in link.proto.label]
+    assert links == [("Open private payment receipt (expires in 5 minutes)", SIGNED)]
+    assert not receipt_images(at) and len(asked) == 1
+
+
+def test_when_the_service_gives_no_link_the_administrator_is_told_and_keeps_the_reference(edge, monkeypatch):
+    at, _ = admin_reading(edge, monkeypatch, BUCKET + "new-customer/receipt.png", {"ok": True})
+    assert "Private payment receipt could not be previewed. Use the durable transaction reference above." in warnings(at)
+    assert [code.value for code in at.code] == ["REF-8"] and not receipt_images(at)
+
+
+def test_when_the_service_cannot_be_reached_for_the_receipt_the_administrator_is_told(edge, monkeypatch):
+    at, _ = admin_reading(edge, monkeypatch, BUCKET + "new-customer/receipt.png", ConnectionError("Read timed out"))
+    assert "Private payment receipt could not be loaded for review." in warnings(at) and not receipt_images(at)
+
+
+def test_a_request_that_names_a_file_outside_the_receipts_folder_opens_no_file(edge, monkeypatch, tmp_path):
+    outside = tmp_path / "not-a-receipt.pdf"
+    outside.write_bytes(b"%PDF-1.4 something else that the server holds")
+    for named in (str(outside), "../not-a-receipt.pdf", "payment_proofs/../not-a-receipt.pdf"):
+        at, asked = admin_reading(edge, monkeypatch, named, {"ok": True})
+        assert not [b for b in at.get("download_button") if b.proto.label == "Download payment receipt"], named
+        assert not receipt_images(at) and not asked, named
+
+
+def test_a_receipt_in_the_receipts_folder_is_still_offered(edge, monkeypatch, tmp_path):
+    (tmp_path / "payment_proofs").mkdir()
+    (tmp_path / "payment_proofs" / "new-customer_receipt.pdf").write_bytes(b"%PDF-1.4 receipt")
+    at, asked = admin_reading(edge, monkeypatch, "payment_proofs/new-customer_receipt.pdf", {"ok": True})
+    assert [b.proto.label for b in at.get("download_button") if b.proto.label == "Download payment receipt"] == ["Download payment receipt"]
+    assert not asked
+
+
 def test_an_expired_administrator_session_leaves_no_message_for_the_next_sign_in(edge, monkeypatch):
     """The administrator is sent back to sign-in; what was said to them must not appear on the screen of the next person."""
     import shoir_notices
@@ -301,3 +390,75 @@ def test_a_registration_sends_the_receipt_to_the_service_and_leaves_no_copy(edge
     for path in [item for item in tmp_path.rglob("*") if item.is_file()]:
         content = path.read_bytes()
         assert b"made-up receipt" not in content and b"synthetic-pass-1" not in content, path.name
+
+
+# --- an account with no end date (QA-N7, owner decision D-05) -------------------------
+
+@pytest.mark.parametrize("ends, user, expected", [
+    (None, "tenant-a", "no_end_date"), ("", "tenant-a", "no_end_date"), (None, "sho", "ok"), (None, " SHO ", "ok"),
+    ("2099-01-01T00:00:00Z", "tenant-a", "ok"), ("2001-01-01T00:00:00Z", "tenant-a", "ended"),
+    ("next month", "tenant-a", "ended"),
+])
+def test_one_rule_decides_what_an_end_date_allows(ends, user, expected):
+    assert store.subscription_state(ends, user) == expected
+
+
+def test_an_account_with_no_end_date_is_not_signed_in_and_its_session_is_ended(edge):
+    edge.account("nodate")["expires_at"] = None
+    at = sign_in(open_app(), "nodate")
+    assert not at.session_state["authenticated"] if "authenticated" in at.session_state else True
+    assert store.no_end_date_message() in errors(at)
+    assert [action for action, _ in edge.calls if action == "logout"], "the session the service opened was left running"
+    assert not edge.sessions, "the token must not stay valid"
+
+
+def test_the_owner_account_needs_no_end_date(edge):
+    edge.account("sho")["expires_at"] = None
+    at = sign_in(open_app(), "sho")
+    assert at.session_state["authenticated"] is True and at.session_state["current_user"] == "sho"
+
+
+def test_a_signed_in_session_that_loses_its_end_date_is_sent_back_with_the_reason(edge, tmp_path):
+    at = sign_in(open_app(), "tenant-a")
+    assert at.session_state["authenticated"] is True
+    with sqlite3.connect(tmp_path / "enterprise_full_workspace.db") as conn:
+        conn.execute("UPDATE users SET subscription_expires_at = NULL WHERE LOWER(username) = 'tenant-a'")
+    at.session_state["subscription_expires_at"] = None
+    at.run()
+    assert not at.exception
+    assert not at.session_state["current_user"] if "current_user" in at.session_state else True
+    assert store.no_end_date_message() in " ".join(item.value for item in at.warning)
+
+
+def test_a_page_says_the_same_thing_as_the_main_screen():
+    import shoir_page_access as access
+
+    assert access.no_end_date_message is store.no_end_date_message
+
+
+# --- which service this copy talks to (ARC-07, owner decision D-04 C) -------------------
+
+def test_the_admin_panel_says_when_the_app_uses_the_address_built_into_the_code(edge, monkeypatch):
+    def service(action, payload=None):
+        answer = edge(action, payload)
+        return {**answer, "role": "Enterprise Admin"} if action == "login" else answer
+
+    monkeypatch.setattr(store, "_edge_call", service)
+    monkeypatch.setattr(store, "_CONFIGURED_EDGE_URL", "")
+    monkeypatch.setattr(store, "_CONFIGURED_EDGE_KEY", "")
+    assert store.account_service_source() == {"environment": "production", "uses_built_in_default": True, "source": "built-in default"}
+    at = sign_in(open_app(), "sho")
+    at.session_state["_shoir_requested_module"] = "Admin Panel"
+    at.session_state["shoir_shell_section"] = "ADMIN"
+    at.run()
+    assert any("uses the address built into the code: the live service" in item.value for item in at.warning)
+
+
+def test_a_copy_with_its_own_settings_is_not_reported_as_the_built_in_default(monkeypatch):
+    monkeypatch.setattr(store, "_CONFIGURED_EDGE_URL", "https://example.supabase.co/functions/v1/shoir-persistence")
+    monkeypatch.setattr(store, "_CONFIGURED_EDGE_KEY", "sb_publishable_synthetic")
+    assert store.account_service_source()["uses_built_in_default"] is False
+    assert store.account_service_source()["source"] == "settings"
+    monkeypatch.setattr(store, "APP_ENVIRONMENT", "staging")
+    monkeypatch.setattr(store, "_CONFIGURED_EDGE_URL", "")
+    assert store.account_service_source()["uses_built_in_default"] is False, "staging has no built-in fallback"

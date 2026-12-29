@@ -580,6 +580,29 @@ def test_invented_results_are_gone(app, module, tier, gone, shown):
     run_again(at)
 
 
+def test_prediction_check_starts_from_worked_out_values_and_says_the_measurements_are_samples(app):
+    at = app("🔄 Autonomous Epistemic Cross-Disciplinary Falsification Matrix (AE-FRESM)", tier=RESEARCH)
+    assert not at.exception
+    # Smoothing: S = a*X + (1 - a)*S_before with uncorrelated X of variance 1 is the sum of a*(1 - a)^k * X_k, so
+    # Var(S) = a^2 * sum((1 - a)^(2k)) = 0.09 * (1 + 0.49 + 0.49^2 + ...) = 0.09 / 0.51 = 17.647 %. Summed term by term here.
+    alpha = 0.3
+    kept_variance = 100 * sum(alpha**2 * (1 - alpha) ** (2 * k) for k in range(400))
+    # M/M/1 at load 0.8, in units of one service time (mean 1, second moment 2): Pollaczek-Khinchine gives the wait
+    # in the queue as arrival rate * second moment / (2 * (1 - load)) = 0.8 * 2 / (2 * 0.2) = 4.
+    load = 0.8
+    wait_in_queue = load * 2 / (2 * (1 - load))
+    table = next(d.value for d in at.dataframe if "Result" in d.value.columns)
+    assert table["Predicted value"].tolist() == pytest.approx([kept_variance, wait_in_queue], abs=0.05)
+    assert "18" not in table["Prediction"].iloc[0], "the claim must not state a typed, rounded percentage"
+    # The sample outcome still shows one prediction that holds and one that is contradicted: |19.1 - 17.6| / 17.6 = 8.5 % <= 10 %,
+    # |5.2 - 4| / 4 = 30 % > 10 %.
+    assert table["Result"].tolist() == ["Not contradicted", "Contradicted"]
+    shown = metrics(at)
+    assert (shown["Predictions Checked"], shown["Contradicted"]) == ("2", "1")
+    assert "The measured values are sample numbers, not measurements" in everything(at)
+    run_again(at)
+
+
 def test_agv_simulation_steps_and_survives_a_visit_to_the_digital_twin(app):
     at = app("AGV Fleet Dispatcher")
     # AMR-01 drives from (1, 2) toward (10, 10): one cell each way, sqrt(2) m, on top of 142.5 m.

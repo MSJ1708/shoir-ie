@@ -181,6 +181,30 @@ def test_all_capabilities_have_audit_coverage_and_unique_ids():
     assert set(audit["coverage_counts"]) == {"Implemented", "Foundation", "Integration-ready", "Not available"}
 
 
+def test_a_capability_is_in_one_coverage_class_only():
+    """V11A-13.8, no fake integrations: a capability that needs an outside system, or is not in the app, is never shown as Implemented.
+
+    capability_coverage() answers from three sets of ids and takes the first set that holds the id (Implemented, then
+    Integration-ready, then Not available). An id typed into two sets would show as Implemented, or as Integration-ready,
+    whatever the capability's own state says. The state is typed on each capability and the sets are typed apart from it,
+    so the two are compared one capability at a time.
+    """
+    from shoir_160 import _IMPLEMENTED_IDS, _INTEGRATION_IDS, _NOT_AVAILABLE_IDS, capability_coverage
+
+    assert _IMPLEMENTED_IDS & _INTEGRATION_IDS == set()
+    assert _IMPLEMENTED_IDS & _NOT_AVAILABLE_IDS == set()
+    assert _INTEGRATION_IDS & _NOT_AVAILABLE_IDS == set()
+    known_ids = {feature["id"] for feature in FEATURES_160}
+    assert (_IMPLEMENTED_IDS | _INTEGRATION_IDS | _NOT_AVAILABLE_IDS) - known_ids == set(), "an id that no capability has"
+    for feature in FEATURES_160:
+        coverage = capability_coverage(feature["id"])[0]
+        if feature["state"] in ("Integration-ready", "Not available"):
+            assert coverage == feature["state"], feature["name"]  # never shown as Implemented or as a basic form
+        else:
+            assert feature["state"] == "Operational", feature["name"]
+            assert coverage in ("Implemented", "Foundation"), feature["name"]
+
+
 def test_ai_knows_all_160_and_has_tool_registry():
     ctx = ai_capability_context(str(Path(tempfile.gettempdir()) / "shoir_ai_context_test.db"))
     assert ctx["capability_count"] == 160

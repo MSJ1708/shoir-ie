@@ -182,7 +182,7 @@ def test_two_devices_do_not_overwrite_each_other_silently(edge):
 
     edit(second, "second device again")
     assert edge.state("tenant-a")["my_note"] == "agreed"
-    next(item for item in second.button if item.label == "Keep what is on this screen").click().run()
+    next(item for item in second.button if item.label == "Save this screen; keep stored records in use").click().run()
     assert edge.state("tenant-a")["my_note"] == "second device again"
 
 
@@ -257,7 +257,12 @@ def test_an_earlier_version_of_a_record_can_be_downloaded_and_removed(edge, stat
     at.run()
     assert not at.exception and not at.dataframe, "a version is opened only when asked for"
     at.button(key="_workspace_open_earlier_0").click().run()
-    assert not at.exception and at.dataframe[0].value["reason"].tolist() == ["=cmd", "stop"]
+    # On screen a text that a spreadsheet would run starts with "'" (REQ-040: Streamlit's own download and copy take what the
+    # table holds). Worked by hand: "=cmd" starts with "=", so it becomes "'=cmd"; "stop" starts with a letter and stays.
+    assert not at.exception and at.dataframe[0].value["reason"].tolist() == ["'=cmd", "stop"]
+    # The saved version keeps the person's own text: the apostrophe belongs to the screen and the download, not to the record.
+    (key,) = wp.earlier_version_names(state)
+    assert wp.open_earlier_version(state, key)[1]["reason"].tolist() == ["=cmd", "stop"]
     assert not at.get("download_button"), "the whole table is read again only for a download"
     at.button(key="_workspace_prepare_csv").click().run()
     assert not at.exception and len(at.get("download_button")) == 1

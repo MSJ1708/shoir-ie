@@ -228,10 +228,10 @@ def test_replacing_the_newer_version_keeps_its_data_file_usable(edge):  # noqa: 
     older.session_state["target"] = 2
     older.run()
     edge.fail.add("workspace_load")
-    next(item for item in older.button if item.label == "Keep what is on this screen").click().run()
+    next(item for item in older.button if item.label == "Save this screen; keep stored records in use").click().run()
     assert not older.exception and any("nothing was replaced" in item.value for item in older.error)
     edge.fail.clear()
-    next(item for item in older.button if item.label == "Keep what is on this screen").click().run()
+    next(item for item in older.button if item.label == "Save this screen; keep stored records in use").click().run()
     assert not older.exception and older.session_state[SEAL_KEY] == key
     later = sign_in(open_app())
     assert later.session_state["target"] == 2 and back.open_export(content, {SEAL_KEY: later.session_state[SEAL_KEY]})[0]["target"] == 1

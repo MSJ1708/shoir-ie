@@ -13,7 +13,7 @@ import pytest
 import workspace_persistence as store
 from application_text import application_text
 from shoir_data_export import _READY, build_export, check_export
-from shoir_records import acting_for, connect_records
+from shoir_records import acting_for, connect_records, connect_shared
 from test_sign_in_and_password import edge, open_app, sign_in  # noqa: F401  (edge is a fixture)
 from workspace_snapshot import read_snapshot
 
@@ -66,6 +66,36 @@ def test_another_customer_is_never_in_it(folder):
     for nobody in ("", "Guest Visitor"):
         with pytest.raises(ValueError):
             build_export(nobody, session(nobody))
+
+
+def test_the_logs_and_approvals_of_the_account_come_out_and_the_shared_account_file_does_not(folder):
+    """CUSTOMER_TRUST_AND_LIFECYCLE.md: every table of the account's own file is exported, a module's own log and approval
+    tables among them. The shared file holds the activity log, receipts and requests of every account: the customer gets
+    those from the administrator (DATA_REQUESTS_PROCEDURE.md), so nothing of it is read into the export. A counter that
+    the app rebuilds from its own code (``NOT_KEPT``) is not customer data and stays out."""
+    with acting_for("tenant-a"), connect_records() as conn:
+        conn.execute("CREATE TABLE change_approvals (item TEXT, approver TEXT)")
+        conn.execute("INSERT INTO change_approvals VALUES ('Die 7 change', 'Planner P')")
+        conn.execute("CREATE TABLE run_log (event TEXT)")
+        conn.execute("INSERT INTO run_log VALUES ('Line 3 stopped 06:12')")
+        conn.execute("CREATE TABLE platform_usage_events (event TEXT)")
+        conn.execute("INSERT INTO platform_usage_events VALUES ('rebuilt-counter-marker')")
+    shared = connect_shared()
+    with shared:
+        shared.execute("CREATE TABLE audit_trail (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, user TEXT, action TEXT)")
+        shared.execute("INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-05 08:00:00', 'tenant-a', 'shared-log-marker')")
+    shared.close()
+
+    content, manifest = build_export("tenant-a", session())
+    archive, _ = opened(content)
+
+    from_records = {entry["path"] for entry in manifest["files"] if "rows" in entry and entry["path"].startswith("records/")}
+    assert from_records == {"records/change_approvals.csv", "records/run_log.csv"}
+    assert archive.read("records/change_approvals.csv").decode().splitlines() == ["item,approver", "Die 7 change,Planner P"]
+    assert archive.read("records/run_log.csv").decode().splitlines() == ["event", "Line 3 stopped 06:12"]
+    for marker in (b"shared-log-marker", b"rebuilt-counter-marker"):
+        assert not any(marker in archive.read(name) for name in archive.namelist()), marker
+    assert check_export(content) == []
 
 
 def test_secrets_stay_out_and_are_named(folder):

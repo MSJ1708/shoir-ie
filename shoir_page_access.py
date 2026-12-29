@@ -10,8 +10,12 @@ import streamlit as st
 
 import shoir_notices
 import shoir_safe_archive  # noqa: F401  (Excel files are then read with limits)
-from durable_account_store import account_is_expired
+from durable_account_store import no_end_date_message, subscription_state
+from shoir_table_view import install_safe_tables
 from shoir_tier_capabilities import tier_allows
+
+# A page can be the first script that a visitor opens, so it makes its tables safe to download and copy by itself (REQ-040).
+install_safe_tables()
 
 
 def require_sign_in() -> str:
@@ -20,10 +24,10 @@ def require_sign_in() -> str:
     user = str(state.get("current_user") or "").strip()
     if state.get("authenticated") is not True or not user:
         _stop("Sign in to open this page.")
-    ends = state.get("subscription_expires_at")
-    if user.lower() != "sho" and not ends:
-        _stop("The end date of your subscription is not known. Sign in again. If you see this message once more, contact support.")
-    if user.lower() != "sho" and account_is_expired(ends):
+    access = subscription_state(state.get("subscription_expires_at"), user)
+    if access == "no_end_date":
+        _stop(no_end_date_message())
+    if access == "ended":
         _stop("Your subscription has ended. Sign in again to renew it.")
     shoir_notices.show()
     return user

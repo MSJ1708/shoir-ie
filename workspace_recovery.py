@@ -205,7 +205,7 @@ class StatusRibbon:
             if st.session_state.get(_NOT_REPLACED):
                 st.error("Your saved workspace could not be reached, so nothing was replaced. Try again.")
             keep, reload = st.columns(2)
-            keep.button("Keep what is on this screen", key=f"_workspace_keep_{draw}", on_click=_overwrite,
+            keep.button("Save this screen; keep stored records in use", key=f"_workspace_keep_{draw}", on_click=_overwrite,
                         help="Saves this screen over the newer version. Records that this server no longer held are taken from the saved version, and yours are kept under Earlier versions of records.")
             reload.button("Open the newer version", key=f"_workspace_reload_{draw}", on_click=reload_saved_workspace,
                           help="Discards the changes on this screen.")

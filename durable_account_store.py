@@ -139,13 +139,25 @@ APP_ENVIRONMENT = (
     or _streamlit_secret("shoir", "environment")
     or "production"
 ).casefold()
+_CONFIGURED_EDGE_URL = os.getenv("SHOIR_SUPABASE_EDGE_URL", "").strip() or _streamlit_secret("supabase", "edge_url")
+_CONFIGURED_EDGE_KEY = os.getenv("SHOIR_SUPABASE_PUBLISHABLE_KEY", "").strip() or _streamlit_secret("supabase", "publishable_key")
 SUPABASE_EDGE_URL, SUPABASE_PUBLISHABLE_KEY = _resolve_supabase_edge_config(
-    APP_ENVIRONMENT,
-    os.getenv("SHOIR_SUPABASE_EDGE_URL", "").strip()
-    or _streamlit_secret("supabase", "edge_url"),
-    os.getenv("SHOIR_SUPABASE_PUBLISHABLE_KEY", "").strip()
-    or _streamlit_secret("supabase", "publishable_key"),
+    APP_ENVIRONMENT, _CONFIGURED_EDGE_URL, _CONFIGURED_EDGE_KEY,
 )
+
+
+def account_service_source() -> dict[str, Any]:
+    """Where this copy of the app got the address of the account service (D-04, ARC-07). Holds no key and no address.
+
+    ``uses_built_in_default`` is True when nothing was set and the address written in the code is used: that is the
+    live service. A copy started that way signs in and saves against live accounts.
+    """
+    explicit = bool(_CONFIGURED_EDGE_URL and _CONFIGURED_EDGE_KEY)
+    return {
+        "environment": APP_ENVIRONMENT,
+        "uses_built_in_default": not explicit and APP_ENVIRONMENT == "production",
+        "source": "settings" if explicit else "built-in default",
+    }
 
 
 def _configured_direct_database_url() -> str:
@@ -1271,6 +1283,26 @@ def account_is_expired(expires_at: Any, now: Optional[dt.datetime] = None) -> bo
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=dt.timezone.utc)
     return expires_at <= now
+
+
+OWNER_ACCOUNT = "sho"
+
+
+def subscription_state(expires_at: Any, username: str = "", now: Optional[dt.datetime] = None) -> str:
+    """One rule for every screen (QA-N7, owner decision D-05): "ok", "no_end_date" or "ended".
+
+    The owner's own account has no subscription. Any other account without an end date is closed, not open: a date
+    that was lost or never set must not give access for ever.
+    """
+    if str(username or "").strip().lower() == OWNER_ACCOUNT:
+        return "ok"
+    if not expires_at:
+        return "no_end_date"
+    return "ended" if account_is_expired(expires_at, now) else "ok"
+
+
+def no_end_date_message() -> str:
+    return "The end date of your subscription is not known, so access is closed. Please contact support."
 
 
 def renewed_expiry(existing_expiry: Any, days: int = 30, now: Optional[dt.datetime] = None) -> dt.datetime:

@@ -29,8 +29,10 @@ def test_the_page_keeps_its_layout_after_the_first_interaction(monkeypatch):
     monkeypatch.setattr(durable_account_store, "_edge_call", lambda action, payload=None: {"ok": True, "state_json": None, "updated_at": None})
     at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"), default_timeout=120)
     name = "ShadowShift — Micro-Loss & Recovery Intelligence"
+    # A real sign-in carries the end date that the account service gave (owner decision D-05); a session without one is refused.
     for key, value in {"authenticated": True, "current_user": "synthetic-user", "user_tier": "Enterprise Plus Tier", "user_role": "User",
-                       "remote_session_token": "synthetic-token", "_shoir_requested_module": name, "shoir_shell_section": "OPERATIONS"}.items():
+                       "remote_session_token": "synthetic-token", "subscription_expires_at": "2099-01-01T00:00:00+00:00",
+                       "_shoir_requested_module": name, "shoir_shell_section": "OPERATIONS"}.items():
         at.session_state[key] = value
 
     def panels():

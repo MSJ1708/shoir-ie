@@ -1,9 +1,13 @@
 from shoir_plain_errors import plain_reason
-from shoir_table_view import show_first
+from shoir_table_view import install_safe_tables, show_first
 import streamlit as st
 import shoir_notices
 from shoir_first_steps import render_first_steps
 from shoir_table_editor import keeping_editor
+
+# Streamlit's own download and copy of a table take what the table holds, so text that a spreadsheet would run as a formula
+# is made inert before any table is shown (REQ-040). It changes the tables of this process once and keeps no state.
+install_safe_tables()
 
 # Session keys owned by widgets must be cleared only before those widgets are
 # instantiated in a rerun. Logout handlers mark the reset and rerun to this point.
@@ -11,10 +15,15 @@ if st.session_state.pop("_shoir_clear_session_before_render", False):
     _preserve_expired_notice = bool(
         st.session_state.pop("_shoir_preserve_expired_notice_on_reset", False)
     )
+    _preserve_no_end_date_notice = bool(
+        st.session_state.pop("_shoir_no_end_date_notice_on_reset", False)
+    )
     for _reset_key in list(st.session_state.keys()):
         del st.session_state[_reset_key]
     if _preserve_expired_notice:
         st.session_state["subscription_expired_notice"] = True
+    if _preserve_no_end_date_notice:
+        st.session_state["subscription_no_end_date_notice"] = True
 
 import pulp
 import math
@@ -95,6 +104,8 @@ _DURABLE_STORE_REQUIRED_EXPORTS = (
     "insert_remote_request",
     "remote_account",
     "account_is_expired",
+    "subscription_state",
+    "no_end_date_message",
     "renewed_expiry",
 )
 _DURABLE_STORE_IMPORT_ERROR_TYPE = None
@@ -227,6 +238,15 @@ def _encode_renewal_proof(uploaded_file):
     if not content.startswith(starts[content_type]):
         raise ValueError("This file is not a real PNG, JPG or PDF. Choose the receipt again.")
     return base64.b64encode(content).decode("ascii"), content_type
+
+
+def _local_receipt_file(path: str) -> bool:
+    """Whether ``path`` is a file inside ``payment_proofs/``, the one folder in which this app saves a receipt.
+
+    The path comes from a stored request, so the administrator's screen must not open any other file with it.
+    """
+    folder, target = os.path.realpath("payment_proofs"), os.path.realpath(path)
+    return os.path.isfile(target) and os.path.commonpath([folder, target]) == folder
 
 
 # Central result-action timer: every result-generating button starts a run clock.
@@ -1470,10 +1490,17 @@ if st.session_state.get("authenticated"):
             (active_user.lower(),),
         ).fetchone()
         conn.close()
-        if row and row[0] and active_user.lower() != "sho" and account_is_expired(row[0]):
+        # D-05: the date the account service gave at sign-in is the one that counts. The local copy fills a missing date
+        # with creation plus 30 days, so it must not stand in for a date the service did not give. It may still end
+        # a session early; it never extends one.
+        _access = subscription_state(st.session_state.get("subscription_expires_at"), active_user)
+        if _access == "ok" and row and row[0]:
+            _access = subscription_state(row[0], active_user)
+        if _access != "ok":
             save_user_workspace(active_user, st.session_state)
             # Leave nothing of this account behind for whoever signs in next.
-            st.session_state["_shoir_preserve_expired_notice_on_reset"] = True
+            st.session_state["_shoir_preserve_expired_notice_on_reset"] = _access == "ended"
+            st.session_state["_shoir_no_end_date_notice_on_reset"] = _access == "no_end_date"
             st.session_state["_shoir_clear_session_before_render"] = True
             st.rerun()
     except Exception:
@@ -1557,6 +1584,8 @@ if not st.session_state.get("current_user"):
     if getattr(_durable_account_store, "APP_ENVIRONMENT", "production") == "staging":
         st.warning(f"STAGING TEST ENVIRONMENT · SHOIR-IE SHELL VERSION: {SHELL_VERSION} — use disposable test accounts and synthetic data only.", icon="🧪")
     st.title("🔐 Welcome to Shoir-IE Workspace")
+    if st.session_state.pop("subscription_no_end_date_notice", False):
+        st.warning(no_end_date_message())
     if st.session_state.pop("subscription_expired_notice", False):
         st.warning(
             "Your 30-day subscription has expired. Sign in using the same account to open its renewal page. "
@@ -1662,6 +1691,13 @@ if not st.session_state.get("current_user"):
                     st.rerun()
                 else:
                     st.error("Your subscription has expired, but a renewal-only session could not be created. Please contact support.")
+            elif token and subscription_state(expiry, username) == "no_end_date":
+                # D-05: no end date means no access. End the session the service just opened.
+                try:
+                    edge_logout(username, token)
+                except Exception:
+                    pass
+                st.error(no_end_date_message())
             elif token:
                 st.session_state.pop("renewal_mode", None)
                 st.session_state.pop("renewal_session_token", None)
@@ -2962,10 +2998,14 @@ elif selected_module in ["Autonomous Epistemic Cross-Disciplinary Falsification 
     if "aegis_global_log" not in st.session_state:
         st.session_state["aegis_global_log"] = []
 
+    # The two predicted values are textbook results, worked out here so that they cannot drift from their formulas.
+    # The measured values are made-up sample numbers.
+    fresm_alpha, fresm_load = 0.3, 0.8
     st.markdown("**Predictions and measurements** (starts with sample data)")
+    st.caption("Predicted values: smoothing with weight alpha leaves alpha / (2 - alpha) of the variance of uncorrelated demand, and an M/M/1 queue at load rho waits rho / (1 - rho) service times in the queue. The measured values are sample numbers, not measurements.")
     fresm_table = _editable_table(pd.DataFrame([
-        ["Smoothing with alpha 0.3 cuts order variance to 18% of demand variance", 18.0, 19.1, 10.0],
-        ["Waiting time at 80% load is 4 times the service time", 4.0, 5.2, 10.0],
+        [f"Smoothing uncorrelated demand with alpha {fresm_alpha} leaves this % of its variance", round(100 * fresm_alpha / (2 - fresm_alpha), 1), 19.1, 10.0],
+        [f"At {fresm_load:.0%} load, the average wait in an M/M/1 queue is this many service times", round(fresm_load / (1 - fresm_load), 2), 5.2, 10.0],
     ], columns=["Prediction", "Predicted value", "Measured value", "Tolerance (+/- %)"]), "fresm_predictions")
     fresm_notes = st.text_area("Notes on method and data source", key="fresm_notes")
     try:
@@ -6615,14 +6655,16 @@ if selected_module == "Lean Manufacturing & Shop Floor Operations":
             "5S Pillar": ["Sort (Seiri)", "Set in Order (Seiton)", "Shine (Seiso)", "Standardize (Seiketsu)", "Sustain (Shitsuke)"],
             "Target Score": [5.0, 5.0, 5.0, 5.0, 5.0],
             "Actual Audit Score": [4.5, 4.2, 4.8, 3.9, 4.1],
-            "Compliance Status": ["Compliant", "Needs Action", "Excellent", "Review Required", "Compliant"]
         })
-        
+        # Worked out from the two scores. The status words that stood here were typed and did not follow the scores
+        # (4.2 was "Needs Action" while 4.1 was "Compliant").
+        audit_data["Gap to Target"] = (audit_data["Target Score"] - audit_data["Actual Audit Score"]).round(2)
+
         st.dataframe(audit_data, use_container_width=True, hide_index=True)
         
         fig_5s = px.bar(
             audit_data, x="5S Pillar", y=["Target Score", "Actual Audit Score"],
-            barmode="group", title="5S Pillar Audit Compliance Scores (Max 5.0)"
+            barmode="group", title="5S Pillar Audit Scores (Max 5.0)"
         )
         fig_5s.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=320)
         st.plotly_chart(fig_5s, use_container_width=True)
@@ -7887,8 +7929,8 @@ if selected_module in ["Green IE & Sustainability", "Sustainability & Circular E
         <div style="display: flex; align-items: center; justify-content: space-between;">
             <div>
                 <span style="background: rgba(52, 211, 153, 0.25); color: #34d399; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;">Tier 4: Green Industrial Engineering & ESG</span>
-                <h1 style="margin:8px 0 4px 0; color: #ffffff; font-size: 26px; font-weight: 800; letter-spacing: -0.025em;">🌱 Sustainability, Carbon Auditing & Circular Economy Suite (V3.9)</h1>
-                <p style="margin:0; color: #a7f3d0; font-size: 13px;">Scope 1-3 Carbon Footprint &bull; ISO 50001 Energy Profiling &bull; Life Cycle Assessment (LCA) &bull; Full CRUD Customization</p>
+                <h1 style="margin:8px 0 4px 0; color: #ffffff; font-size: 26px; font-weight: 800; letter-spacing: -0.025em;">🌱 Sustainability: Carbon, Energy & Materials Register (V3.9)</h1>
+                <p style="margin:0; color: #a7f3d0; font-size: 13px;">Emissions by scope &bull; Energy use per machine &bull; Material circularity &bull; Add and remove your own rows</p>
             </div>
             <div style="background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(52, 211, 153, 0.4); padding: 8px 16px; border-radius: 30px; color: #6ee7b7; font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 6px;">
                 <span style="width: 8px; height: 8px; background: #34d399; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #34d399;"></span> Starts with sample data
@@ -7898,17 +7940,22 @@ if selected_module in ["Green IE & Sustainability", "Sustainability & Circular E
     """, unsafe_allow_html=True)
 
     # 3. Multi-Tab Navigation Architecture
+    st.caption(
+        "This page keeps the values you type in and charts them. It does not work out emissions from activity data or emission factors, "
+        "it does not assess ISO 50001, and it is not a life cycle assessment as ISO 14040 and ISO 14044 define one. "
+        "The status words are your own labels."
+    )
     tab_carbon, tab_energy, tab_lca = st.tabs([
         "🌍 Carbon Footprint (Scope 1-3)", 
-        "⚡ Energy & ISO 50001 Tracker", 
-        "♻️ Life Cycle Assessment (LCA)"
+        "⚡ Energy Use", 
+        "♻️ Material Circularity"
     ])
 
     # ----------------------------------------------------
     # TAB 1: CARBON FOOTPRINT CALCULATOR (SCOPE 1, 2, 3)
     # ----------------------------------------------------
     with tab_carbon:
-        st.markdown("#### 🌍 Greenhouse Gas (GHG) Emissions & Carbon Footprint Auditing")
+        st.markdown("#### 🌍 Greenhouse Gas (GHG) Emissions by Scope")
         col_c1, col_c2 = st.columns([1, 2])
 
         with col_c1:
@@ -7952,7 +7999,7 @@ if selected_module in ["Green IE & Sustainability", "Sustainability & Circular E
     # TAB 2: ENERGY MANAGEMENT & ISO 50001 TRACKER
     # ----------------------------------------------------
     with tab_energy:
-        st.markdown("#### ⚡ Energy Management, kWh Profiling & ISO 50001 Compliance")
+        st.markdown("#### ⚡ Energy Use per Machine")
         col_e1, col_e2 = st.columns([1, 2])
 
         with col_e1:
@@ -7960,7 +8007,7 @@ if selected_module in ["Green IE & Sustainability", "Sustainability & Circular E
             with st.form("add_energy_form"):
                 mach_name = st.text_input("Machine / Asset Unit", value="Hydraulic Extruder B")
                 kwh_rate = st.number_input("Power Consumption (kWh / hr)", 1.0, 500.0, 64.5, 1.0)
-                iso_status = st.selectbox("ISO 50001 Status", ["Compliant", "Review Required", "Non-Compliant"])
+                iso_status = st.selectbox("Your Review Status", ["Compliant", "Review Required", "Non-Compliant"], help="Your own label for tracking. The page does not check any standard.")
                 load_factor = st.slider("Daily Load Factor", 0.1, 1.0, 0.85, 0.05)
 
                 if st.form_submit_button("📥 Register Energy Profile", use_container_width=True):
@@ -7984,11 +8031,11 @@ if selected_module in ["Green IE & Sustainability", "Sustainability & Circular E
             df_eng = pd.DataFrame(st.session_state.energy_units)
             if not df_eng.empty:
                 df_eng["Daily kWh (24h)"] = df_eng["kwh_per_hr"] * 24 * df_eng["daily_load_factor"]
-                st.dataframe(df_eng.rename(columns={"unit_id": "ID", "machine": "Machine Unit", "kwh_per_hr": "kWh/hr", "iso_50001_compliant": "ISO 50001", "daily_load_factor": "Load Factor"}), use_container_width=True, hide_index=True)
+                st.dataframe(df_eng.rename(columns={"unit_id": "ID", "machine": "Machine Unit", "kwh_per_hr": "kWh/hr", "iso_50001_compliant": "Review Status", "daily_load_factor": "Load Factor"}), use_container_width=True, hide_index=True)
                 
                 fig_eng = px.bar(df_eng, x="machine", y="Daily kWh (24h)", color="iso_50001_compliant",
                                  color_discrete_map={"Compliant": "#34d399", "Review Required": "#f59e0b", "Non-Compliant": "#f43f5e"},
-                                 title="Projected Daily Power Consumption (kWh) & ISO Compliance")
+                                 title="Daily Energy Use (kWh) = kWh per hour x 24 x load factor, by your review status")
                 fig_eng.update_layout(plot_bgcolor="#0b0f19", paper_bgcolor="#0b0f19", font=dict(color="#f3f4f6"), height=290)
                 st.plotly_chart(fig_eng, use_container_width=True)
 
@@ -7996,32 +8043,32 @@ if selected_module in ["Green IE & Sustainability", "Sustainability & Circular E
     # TAB 3: LIFE CYCLE ASSESSMENT (LCA) TOOL
     # ----------------------------------------------------
     with tab_lca:
-        st.markdown("#### ♻️ Life Cycle Assessment (LCA) & Circular Economy Modeling")
+        st.markdown("#### ♻️ Material Circularity Register")
         col_l1, col_l2 = st.columns([1, 2])
 
         with col_l1:
-            st.markdown("##### ➕ Add Material / Component LCA")
+            st.markdown("##### ➕ Add Material / Component")
             with st.form("add_lca_form"):
                 comp_name = st.text_input("Material / Component Name", value="Recycled Polymer Blend")
                 circ_score = st.slider("Material Circularity Score (%)", 0.0, 100.0, 78.0, 1.0)
                 rec_rate = st.slider("Recycling Rate (%)", 0.0, 100.0, 88.0, 1.0)
                 eol_impact = st.selectbox("End-of-Life Environmental Impact", ["Negligible", "Low", "Moderate", "High"])
 
-                if st.form_submit_button("📥 Register LCA Component", use_container_width=True):
+                if st.form_submit_button("📥 Register Component", use_container_width=True):
                     new_lid = f"LCA-{str(uuid.uuid4())[:4].upper()}"
                     st.session_state.lca_materials.append({
                         "mat_id": new_lid, "component": comp_name, "circularity_score": float(circ_score),
                         "recycling_rate": float(rec_rate), "eol_impact": eol_impact
                     })
-                    st.session_state.event_logs.insert(0, {"timestamp": datetime.datetime.now().strftime("%H:%M:%S"), "category": "LCA Tool", "message": f"Added LCA profile for {comp_name} ({new_lid})."})
+                    st.session_state.event_logs.insert(0, {"timestamp": datetime.datetime.now().strftime("%H:%M:%S"), "category": "Materials", "message": f"Added material record for {comp_name} ({new_lid})."})
                     st.rerun()
 
             if st.session_state.lca_materials:
                 with st.form("del_lca_form"):
                     lca_to_del = st.selectbox("🗑️ Remove Component by ID", [l["mat_id"] for l in st.session_state.lca_materials])
-                    if st.form_submit_button("Delete LCA Record", use_container_width=True):
+                    if st.form_submit_button("Delete Component", use_container_width=True):
                         st.session_state.lca_materials = [l for l in st.session_state.lca_materials if l["mat_id"] != lca_to_del]
-                        st.session_state.event_logs.insert(0, {"timestamp": datetime.datetime.now().strftime("%H:%M:%S"), "category": "LCA Tool", "message": f"Removed LCA record {lca_to_del}."})
+                        st.session_state.event_logs.insert(0, {"timestamp": datetime.datetime.now().strftime("%H:%M:%S"), "category": "Materials", "message": f"Removed material record {lca_to_del}."})
                         st.rerun()
 
         with col_l2:
@@ -10434,7 +10481,7 @@ if mod == "Admin Panel":
                             except Exception as _proof_exc:
                                 st.warning("Private payment receipt could not be loaded for review.")
                                 st.caption(f"Receipt access diagnostic: {type(_proof_exc).__name__}: {_proof_exc}")
-                        elif _proof_location and os.path.isfile(_proof_location):
+                        elif _proof_location and _local_receipt_file(_proof_location):
                             if os.path.splitext(_proof_location)[1].lower() == ".pdf":
                                 try:
                                     with open(_proof_location, "rb") as _local_proof_file:

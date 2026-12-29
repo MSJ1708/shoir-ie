@@ -46,6 +46,8 @@ NOT_WRITTEN_OUT = [
     'shoir_live_visuals.py pattern',
     'shoir_numbers.py pattern',
     "shoir_records.py f'\\\\[{_CELL}(?:, {_CELL}){{{len(columns) - 1}}}\\\\]'",
+    # One alternative and one character class, no repeat: 0.9 ms for 15,000 characters of ";", tab and "=" tried by hand (limit 250 ms).
+    "shoir_safe_export.py '(?:^|[;\\t])[' + re.escape(''.join(_FORMULA_STARTS)) + ']'",
     "shoir_shadowshift.py '(?<!\\\\d)' + _AFTER_A_YEAR + '(?=(\\\\d{1,2})[-/., ]+(\\\\d{1,2}",
 ]
 

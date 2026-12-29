@@ -1237,6 +1237,23 @@ def calculate_carbon_emissions(
 # the top cannot be told from float overflow at 100 periods, so it is reported as outside the range.
 IRR_SEARCH_PCT = (-99.0, 100_000.0)
 
+# R2-35. Payback compares a running balance with a slack that stands for rounding in the sums. When the flows are so
+# much larger than the investment that this slack is more than a billionth of it, a balance close to the slack cannot be
+# told from a real shortfall, so no payback is given. Balances far from the slack are still decided as before.
+PAYBACK_PRECISION_FRACTION = 1e-9
+PAYBACK_PRECISION_NOTE = (
+    "Payback is not calculated: the cash flows differ in size so much that rounding in the sums could hide a "
+    "shortfall. Reduce the range of the figures or use NPV."
+)
+
+
+def payback_is_within_rounding(balances: Sequence[float], slack: float, investment: float) -> bool:
+    """True when a balance sits where rounding could change whether the investment counts as paid back."""
+    if slack <= PAYBACK_PRECISION_FRACTION * abs(investment):
+        return False
+    return any(-2.0 * slack <= balance <= 0.0 for balance in balances)
+
+
 
 def analyze_engineering_economics(
     cash_flows: Sequence[float], discount_rate_pct: float, *,
@@ -1273,14 +1290,21 @@ def analyze_engineering_economics(
     # the whole sum is off by less than 2**-53 x the sum of the sizes. Four unit roundings of that sum is the slack.
     exact = [math.fsum(flows[:i + 1]) for i in range(len(flows))]
     slack = 4 * 2.0 ** -52 * math.fsum(abs(f) for f in flows)
-    if flows[0] < 0 and exact[-1] >= -slack:
-        # The balance must stay repaid: the last time it crosses from below zero, not the first. If it ends below
-        # zero the investment is not paid back within the periods entered.
-        for i in range(len(flows) - 1, 0, -1):
-            prior, current = exact[i-1], exact[i]
-            if prior < -slack and current >= -slack:
-                payback = float((i - 1) + min(1.0, -prior / flows[i]))
-                break
+    if flows[0] >= 0:
+        payback_status = "NO_INVESTMENT"
+    elif payback_is_within_rounding(exact, slack, flows[0]):
+        payback_status = "PRECISION_LIMIT"
+    else:
+        payback_status = "NOT_PAID_BACK"
+        if exact[-1] >= -slack:
+            # The balance must stay repaid: the last time it crosses from below zero, not the first. If it ends below
+            # zero the investment is not paid back within the periods entered.
+            for i in range(len(flows) - 1, 0, -1):
+                prior, current = exact[i-1], exact[i]
+                if prior < -slack and current >= -slack:
+                    payback = float((i - 1) + min(1.0, -prior / flows[i]))
+                    payback_status = "CALCULATED"
+                    break
     signs = [1 if f > 0 else -1 for f in flows if f != 0]
     sign_changes = sum(a != b for a, b in zip(signs, signs[1:]))
     irr_rate, irr_status = None, "NOT_CALCULATED_NONCONVENTIONAL_CASH_FLOWS"
@@ -1327,7 +1351,8 @@ def analyze_engineering_economics(
         "currency": curr, "period_unit": period, "cash_flows": flows,
         "discount_rate_pct": discount, "npv": npv,
         "irr_pct": irr_rate * 100.0 if irr_rate is not None else None,
-        "irr_status": irr_status, "simple_payback_periods": payback,
+        "irr_status": irr_status, "simple_payback_periods": payback, "payback_status": payback_status,
+        "payback_note": PAYBACK_PRECISION_NOTE if payback_status == "PRECISION_LIMIT" else "",
         "sign_changes_in_nonzero_cash_flows": sign_changes, "cash_flow_schedule": frame,
         "formula": "NPV=sum(CF_t/(1+r)^t) including CF_0 at t=0; IRR solves NPV(r)=0; simple payback is undiscounted.",
         "assumptions": "Cash flows are evenly spaced end-of-period amounts after CF_0; currency is consistent; no tax, inflation or financing treatment is inferred.",

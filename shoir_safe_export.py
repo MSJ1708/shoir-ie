@@ -58,18 +58,64 @@ def safe_csv(frame: pd.DataFrame, **options: Any) -> str:
     Text that is a plain number, such as "-5", is left alone, and so are numeric columns.
     Do not use it for a hash or for data that the app reads back: it changes the text.
     """
-    out = frame.copy(deep=False)
+    return inert_table(frame).to_csv(**options)
+
+
+def inert_table(frame: pd.DataFrame, *, column_labels: bool = True) -> pd.DataFrame:
+    """``frame`` with a leading apostrophe on every text cell and label that a spreadsheet would run.
+
+    This is the rule behind ``safe_csv``, for a table that is shown on screen: Streamlit's own download and copy of a
+    table take whatever the table holds. Plain numbers, numeric columns and text that no spreadsheet would run are left
+    alone, and ``frame`` itself comes back when there is nothing to change. Do not use it for data that the app reads
+    back: it changes the text. ``column_labels=False`` keeps the column headings, for a chart that names columns.
+    """
+    out = frame
     for position, dtype in enumerate(frame.dtypes):
-        if _holds_text(dtype):
-            column = frame.iloc[:, position]
-            out.isetitem(position, pd.Series([_inert(v) for v in column], index=frame.index, dtype=object))
-    out.columns = _inert_labels(frame.columns)
-    out.index = _inert_labels(frame.index)
-    return out.to_csv(**options)
+        if _holds_text(dtype) and _needs_care(frame.iloc[:, position]):
+            if out is frame:
+                out = frame.copy(deep=False)
+            out.isetitem(position, pd.Series([_inert(v) for v in frame.iloc[:, position]], index=frame.index, dtype=object))
+    for axis in (("columns",) if column_labels else ()) + ("index",):
+        labels = getattr(frame, axis)
+        if _labels_need_care(labels):
+            if out is frame:
+                out = frame.copy(deep=False)
+            setattr(out, axis, _inert_labels(labels))
+    return out
 
 
 def _holds_text(dtype: Any) -> bool:
+    if isinstance(dtype, pd.ArrowDtype):
+        return _arrow_text(dtype.pyarrow_dtype)
     return dtype == object or isinstance(dtype, (pd.StringDtype, pd.CategoricalDtype))
+
+
+def _arrow_text(kind: Any) -> bool:
+    """Whether an Arrow type holds text. A column read as ``string[pyarrow]`` is text like any other."""
+    import pyarrow  # Streamlit needs it; it is only looked at when a column is Arrow-backed.
+
+    types = pyarrow.types
+    if types.is_dictionary(kind):
+        return _arrow_text(kind.value_type)
+    is_view = getattr(types, "is_string_view", lambda _kind: False)
+    return bool(types.is_string(kind) or types.is_large_string(kind) or is_view(kind))
+
+
+# The same starts that ``_runs`` looks for, at the start of a text or after a ";" or a tab. It is only a quick way to pass
+# over the cells that have nothing to change: ``_inert`` decides, so a table comes back as it is unless a cell really changes.
+_MAY_RUN = re.compile("(?:^|[;\t])[" + re.escape("".join(_FORMULA_STARTS)) + "]")
+
+
+def _needs_care(values: Any) -> bool:
+    return any(isinstance(value, str) and _MAY_RUN.search(value) and _inert(value) != value for value in values)
+
+
+def _labels_need_care(labels: pd.Index) -> bool:
+    if _needs_care(labels.names):
+        return True
+    if isinstance(labels, pd.MultiIndex):
+        return any(_holds_text(labels.levels[i].dtype) and _needs_care(labels.get_level_values(i)) for i in range(labels.nlevels))
+    return _holds_text(labels.dtype) and _needs_care(labels)
 
 
 def _runs(text: str) -> bool:

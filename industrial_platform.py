@@ -580,6 +580,8 @@ def capital_metrics(initial_investment: float, cash_flows: Sequence[float], disc
         f"IRR is not calculated: the cash flows change sign {changes} times, so more than one rate can fit. Use NPV." if changes>1 else
         (f"IRR is not calculated: it lies outside {IRR_SEARCH_PCT[0]:,.0f}% to {IRR_SEARCH_PCT[1]:,.0f}%."
          if result["irr_status"]=="IRR_OUTSIDE_SUPPORTED_SEARCH_RANGE" else "IRR is not defined for these cash flows."))
+    if result.get("payback_note"):
+        note=f"{note} {result['payback_note']}".strip()
     return {"NPV":result["npv"],"IRR":None if irr is None else irr/100,"Payback Period":result["simple_payback_periods"],"Note":note}
 
 def capital_table_metrics(initial_investment: float, table: pd.DataFrame, discount_rate: float, salvage_value: float=0.0) -> dict:

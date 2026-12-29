@@ -92,8 +92,11 @@ def app(monkeypatch, downloads):
     # The menu section has to list the module, or the second run falls back to another page.
     def open_module(name: str, tier: str = "Enterprise Plus Tier", section: str | None = None, **state) -> AppTest:
         at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=120)
+        # A real sign-in always carries the end date that the account service gave (owner decision D-05): a session
+        # without one is refused, so a session built by hand has to carry one too.
         for key, value in {"authenticated": True, "current_user": "synthetic-user", "user_tier": tier, "user_role": "User",
-                           "remote_session_token": "synthetic-token", "_shoir_requested_module": name,
+                           "remote_session_token": "synthetic-token", "subscription_expires_at": "2099-01-01T00:00:00+00:00",
+                           "_shoir_requested_module": name,
                            "shoir_shell_section": section or _module_target_section(name), **state}.items():
             at.session_state[key] = value
         at.run()

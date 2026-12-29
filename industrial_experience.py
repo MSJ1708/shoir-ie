@@ -2007,7 +2007,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
         "<div class='sx-hero'><div class='sx-kicker'>Research Workspace</div>"
         "<div class='sx-title'>🔬 Shoir-IE Research Workspace</div>"
         "<div class='sx-sub'>One place to recover, inspect and manage saved research studies, protocols, run history, decision records and evidence.</div>"
-        f"<div class='sx-badges'><span>● {len(studies)} saved studies</span><span>✓ Research records are persistent</span><span>◈ No placeholder action strip</span></div></div>",
+        f"<div class='sx-badges'><span>● {len(studies)} saved studies</span></div></div>",
         unsafe_allow_html=True,
     )
     st.markdown(

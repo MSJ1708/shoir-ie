@@ -1282,10 +1282,15 @@ def _render_demo(owner:str)->None:
             st.session_state["venture_demo_scenario_recorded"]=True
     with tabs[6]:
         r=data["roi"]; c=st.columns(4)
-        c[0].metric("Hours saved / study",f"{r['Hours saved / study']:.1f}")
-        c[1].metric("Capacity released",f"{r['Capacity released / year']:.0f} h/year")
+        c[0].metric("Hours saved / study (demo)",f"{r['Hours saved / study']:.1f} h")
+        c[1].metric("Capacity released (demo)",f"{r['Capacity released / year']:.0f} h/year")
         c[2].metric("Illustrative value",f"USD {r['Illustrative capacity value / year']:,.0f}/yr")
         c[3].metric("Mode","DEMO")
+        st.caption(
+            f"Demonstration values, not measurements: {r['Baseline hours / study']:.0f} h per study before, {r['Shoir-IE hours / study']:.0f} h after, "
+            f"{r['Studies / year']:.0f} studies a year at USD {r['Loaded labor cost / hour']:.0f} an hour. They were typed into the demo and are not "
+            "Shoir-IE results. Your own figures belong in the Value Evidence Engine tab."
+        )
         if st.download_button("📄 Export deterministic executive demo report",_demo_report(data),file_name="shoir_ie_executive_demo_report.md",mime="text/markdown",type="primary",use_container_width=True,key="venture_demo_report"):
             track_event(owner,"report_exported","End-to-End Demo Mode")
 
