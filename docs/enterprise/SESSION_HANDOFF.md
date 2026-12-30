@@ -1,6 +1,11 @@
 # Session handoff
 
-## Checkpoint 2026-12-30 (after fae7cf1d; screens, studies, user guide, staging candidate). Read this first
+## Checkpoint 2026-12-30 (after 0c8badb4; review fixes on the study screens). Read this first
+
+- **Done since `0da3c42a`.** The seven findings of an internal agent review of the study screens are answered in `0c8badb4` (V11-103 to V11-108; table in `RELEASE_AND_CHANGE_LOG.md`). Four stale register rows corrected (REQ-008, REQ-045, V11.4-2.1, V7-125).
+- **Not done.** Local only: the remote branch is at `fae7cf1d`. Nothing is merged, deployed or applied. The owner must choose which line of the account function to keep (dossier section 12) and decide the review-only SQL.
+
+## Checkpoint 2026-12-30 (after fae7cf1d; screens, studies, user guide, staging candidate)
 
 - **Done since `0fc9f44c`.** Screen fixes (page titles in links, developer controls hidden, header plan and dataset labels, plain upload limit), `shoir_studies.py`, `docs/USER_GUIDE.md`, a design-partner kit, and a review-only patch for the function staging runs (dossier section 12, R2-39 to R2-42).
 - **Numbers.** Full suite 6,274 passed, 56 skipped, 0 failed; PostgreSQL 56 passed; Deno 69 passed on the patched staging function; `ruff check .` clean.

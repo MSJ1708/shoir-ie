@@ -27,7 +27,7 @@ from shoir_table_checks import duplicated_rows
 from shoir_table_view import show_first
 from shoir_records import connect_records
 
-from shoir_lineage import activate_upload
+from shoir_lineage import take_upload
 from industrial_experience import (
     autosave_project,
     create_decision,
@@ -568,12 +568,12 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
 
     with tabs[1]:
         st.markdown("#### Data Readiness Gate")
-        source = st.file_uploader("📥 Upload Excel or CSV", type=["xlsx", "csv"], key="ui_data_upload")
+        source = st.file_uploader("📥 Upload Excel or CSV", type=["xlsx", "csv"], key="ui_data_upload",
+                                  on_change=take_upload, args=(st.session_state, "ui_data_upload", "study_workspace"))
         if source is not None:
             try:
-                raw = source.getvalue()
-                data = pd.read_excel(io.BytesIO(raw)) if source.name.lower().endswith("xlsx") else pd.read_csv(io.BytesIO(raw))
-                activate_upload(st.session_state, data, source, source_key="study_workspace")
+                raw = source.getvalue()  # Read again only to say what is wrong: take_upload has recorded a good file.
+                pd.read_excel(io.BytesIO(raw)) if source.name.lower().endswith("xlsx") else pd.read_csv(io.BytesIO(raw))
                 st.success("Dataset loaded and ready for validation.")
             except Exception as exc:
                 st.error("The dataset could not be read safely. Check that the file is a valid Excel/CSV workbook.")

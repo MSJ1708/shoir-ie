@@ -447,6 +447,11 @@ external review.
 | **Customer-visible.** Uploads in the Data Platform and the study workspace are recorded; the header note claims no more than that (V11-105) | `tests/test_application_shell.py` |
 | Test gaps: the study list is now checked for another account inside the owner's file; a guide name must be a whole label of the app; a "Studies" part was added to the user guide | `tests/test_studies.py`, `tests/test_user_guide.py` |
 
+A browser run of `0c8badb4` then showed V11-105 half fixed: the header is drawn before the tool, so it named the upload only
+after the next click. Both uploaders now record the file in the uploader's own callback, after the same content check.
+Chromium, a fake account service, 127.0.0.1 only: sign-in, create a study, open it, save, upload, save scenarios, then a
+390 px wide screen. No page error or exception, no sideways scroll, and the header named the upload at once.
+
 Two edits of the earlier commit in `shoir_excel_studio.py` are in a screen that the application does not call: the live
 Excel screen is `shoir_excel_runtime.py`, which already recorded its imports. They change nothing that a customer sees.
 

@@ -6,6 +6,7 @@ that table. Every run record and export takes ``data_context``, which is written
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Any, MutableMapping
 
 import pandas as pd
+
+from shoir_upload_checks import upload_problem
 
 SHARED_TABLE_KEYS = (
     "universal_active_dataset", "excel_studio_visual_df", "data_platform_latest_df",
@@ -82,6 +85,25 @@ def activate_upload(
     activate_dataset(state, table, source=str(upload.name), sheet=sheet,
                      file_hash=hashlib.sha256(upload.getvalue()).hexdigest(), source_key=source_key)
     state[taken] = mark
+
+
+def take_upload(state: MutableMapping[str, Any], widget_key: str, source_key: str) -> None:
+    """``on_change`` of a data uploader: record the file before the page is drawn, so that the header above the tool names it.
+
+    Only the first sheet is taken. A file that fails the upload check, or cannot be read, is left for the screen to report.
+    """
+    upload = state.get(widget_key)
+    if upload is None or upload_problem(upload.name, upload.getbuffer()):
+        return
+    try:
+        raw = io.BytesIO(upload.getvalue())
+        if upload.name.lower().endswith("csv"):
+            table, sheet = pd.read_csv(raw), ""
+        else:
+            sheet, table = next(iter(pd.read_excel(raw, sheet_name=None).items()))
+    except Exception:
+        return
+    activate_upload(state, table, upload, source_key=source_key, sheet=str(sheet))
 
 
 def data_context(state: MutableMapping[str, Any]) -> dict[str, Any]:

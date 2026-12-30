@@ -164,3 +164,53 @@ def test_the_header_claims_no_more_than_it_knows_about_imports():
     at.session_state["industrial_workbook_current_df"] = pd.DataFrame({"Item": ["A"]})
     strip = _strip(at.run())
     assert "Industrial Workbook sheet (source not recorded)" in strip and "(not imported)" not in strip
+
+
+@pytest.mark.parametrize("screen, key", [("workspace", "ui_data_upload"), ("platform", "data_platform_upload")])
+def test_the_header_names_an_upload_on_the_run_that_follows_it(tmp_path, monkeypatch, screen, key):
+    """The header is drawn before the tool below it, so the file must be recorded before the page is drawn."""
+    monkeypatch.chdir(tmp_path)
+
+    def workspace():
+        from shoir_application_shell import render_application_header
+        from shoir_records import acting_for
+        from shoir_unified_product import render_unified_workspace
+
+        with acting_for("synthetic-user"):
+            render_application_header("synthetic-user", "Enterprise Plus Tier", "Industrial Data Platform")
+            render_unified_workspace("Industrial Data Platform", "Enterprise Plus Tier", "synthetic-user")
+
+    def platform():
+        from industrial_platform import render_module
+        from shoir_application_shell import render_application_header
+        from shoir_records import acting_for
+
+        with acting_for("synthetic-user"):
+            render_application_header("synthetic-user", "Enterprise Plus Tier", "Industrial Data Platform")
+            render_module("Industrial Data Platform", "Enterprise Plus Tier", "synthetic-user")
+
+    at = AppTest.from_function({"workspace": workspace, "platform": platform}[screen], default_timeout=120).run()
+    at.file_uploader(key=key).upload("orders.csv", b"Item,Quantity\nX,3\nY,4\n", "text/csv").run()
+    strip = _strip(at)
+    assert "orders.csv" in strip and ">IMPORTED<" in strip
+
+
+@pytest.mark.parametrize("name, content", [
+    ("orders.csv", b"\x89PNG\r\n\x1a\n\x00\x00"), ("orders.xlsx", b"Item,Quantity\nX,3\n"),
+])
+def test_a_file_that_fails_the_upload_check_is_not_recorded(name, content):
+    from shoir_lineage import take_upload
+
+    class Upload:
+        def __init__(self):
+            self.name, self.file_id = name, "one"
+
+        def getvalue(self):
+            return content
+
+        def getbuffer(self):
+            return memoryview(content)
+
+    state = {"widget": Upload()}
+    take_upload(state, "widget", "study_workspace")
+    assert list(state) == ["widget"]
