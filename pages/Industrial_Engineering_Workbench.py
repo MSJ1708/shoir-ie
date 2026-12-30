@@ -17,6 +17,7 @@ from datetime import datetime
 from uuid import uuid4
 from shoir_page_access import require_sign_in
 from shoir_records import connect_records
+from shoir_visual_system import line_chart
 
 import numpy as np
 import pandas as pd
@@ -3203,7 +3204,7 @@ elif selected == "Quality Engineering & Reliability":
         if "wb_spc" in st.session_state:
             out=st.session_state["wb_spc"]; st.dataframe(out,width="stretch",hide_index=True)
             ycol="Rate" if "Rate" in out else "Value"
-            st.line_chart(out.set_index(out.columns[0])[[c for c in (ycol,"Center","UCL","LCL") if c in out]])
+            line_chart(out.set_index(out.columns[0])[[c for c in (ycol,"Center","UCL","LCL") if c in out]])
             flagged=int(out["OutOfControl"].sum())+int(out["MR OutOfControl"].sum() if "MR OutOfControl" in out else 0)
             if flagged: st.warning(f"{flagged} point(s) fall outside the control limits.")
             st.caption("Control limits show what the process normally does. They are not specification limits."+(" They come from the average moving range / 1.128." if ycol=="Value" else " They follow the units inspected in each sample."))

@@ -1,0 +1,1904 @@
+diff --git a/supabase/functions/shoir-persistence/handler_test.ts b/supabase/functions/shoir-persistence/handler_test.ts
+new file mode 100644
+index 0000000..f945e06
+--- /dev/null
++++ b/supabase/functions/shoir-persistence/handler_test.ts
+@@ -0,0 +1,1219 @@
++// Runs the real request handler in index.ts against an in-memory stand-in for
++// the database service. Nothing here opens a network connection, and the
++// project address is a name that cannot resolve.
++//
++//   deno test --allow-env supabase/functions/shoir-persistence/handler_test.ts
++
++const SERVICE_KEY = "test-service-role-key-0123456789-not-a-real-key";
++const APP_SECRET = "test-application-server-secret-0123456789";
++const PASSWORD = "correct-horse-battery";
++const SALT = "ab".repeat(16);
++const ITERATIONS = 200_000;
++const TOKEN = "cd".repeat(32);
++const THROTTLE = "rpc/shoir_check_login_throttle";
++
++type Seen = {
++  method: string;
++  table: string;
++  query: URLSearchParams;
++  body: Record<string, unknown> | null;
++};
++type Answer = { status?: number; rows?: unknown[] };
++type Rule = (seen: Seen) => Answer | undefined;
++
++let seenRequests: Seen[] = [];
++let rules: Rule[] = [];
++
++function assert(condition: unknown, message: string): asserts condition {
++  if (!condition) throw new Error(message);
++}
++
++function same(actual: unknown, expected: unknown, what: string) {
++  assert(
++    JSON.stringify(actual) === JSON.stringify(expected),
++    `${what}: expected ${JSON.stringify(expected)}, got ${
++      JSON.stringify(actual)
++    }.`,
++  );
++}
++
++function toHex(bytes: ArrayBuffer): string {
++  return Array.from(new Uint8Array(bytes)).map((b) =>
++    b.toString(16).padStart(2, "0")
++  ).join("");
++}
++
++async function derive(password: string, saltHex: string): Promise<string> {
++  const salt = new Uint8Array(saltHex.length / 2);
++  for (let i = 0; i < salt.length; i++) {
++    salt[i] = parseInt(saltHex.slice(i * 2, i * 2 + 2), 16);
++  }
++  const key = await crypto.subtle.importKey(
++    "raw",
++    new TextEncoder().encode(password),
++    "PBKDF2",
++    false,
++    ["deriveBits"],
++  );
++  return toHex(
++    await crypto.subtle.deriveBits(
++      { name: "PBKDF2", hash: "SHA-256", salt, iterations: ITERATIONS },
++      key,
++      256,
++    ),
++  );
++}
++
++async function sha256Hex(text: string): Promise<string> {
++  return toHex(
++    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
++  );
++}
++
++function answerFor(seen: Seen): Answer {
++  for (const rule of rules) {
++    const answer = rule(seen);
++    if (answer) return answer;
++  }
++  if (seen.table === THROTTLE) return { rows: [{ blocked: false }] };
++  return {};
++}
++
++/** The database service as the handler sees it: a REST address answering by rule. */
++async function fakeFetch(
++  input: RequestInfo | URL,
++  init?: RequestInit,
++): Promise<Response> {
++  const request = new Request(input, init);
++  const url = new URL(request.url);
++  const text = await request.text();
++  const seen: Seen = {
++    method: request.method,
++    table: url.pathname.replace("/rest/v1/", ""),
++    query: url.searchParams,
++    body: text ? JSON.parse(text) : null,
++  };
++  seenRequests.push(seen);
++  const answer = answerFor(seen);
++  const json = { "Content-Type": "application/json" };
++  if (answer.status !== undefined && answer.status >= 400) {
++    return new Response(
++      JSON.stringify({ code: "XX000", message: "stand-in failure" }),
++      { status: answer.status, headers: json },
++    );
++  }
++  const rows = answer.rows ?? [];
++  if (seen.table.startsWith("rpc/")) {
++    return new Response(JSON.stringify(rows[0] ?? null), {
++      status: 200,
++      headers: json,
++    });
++  }
++  const asksForRows = request.method === "GET" ||
++    (request.headers.get("prefer") || "").includes("return=representation");
++  if (!asksForRows) {
++    return new Response(null, {
++      status: request.method === "POST" ? 201 : 204,
++    });
++  }
++  const asksForObject = (request.headers.get("accept") || "").includes(
++    "vnd.pgrst.object",
++  );
++  if (asksForObject && rows.length === 0) {
++    return new Response(
++      JSON.stringify({ code: "PGRST116", message: "no rows" }),
++      { status: 406, headers: json },
++    );
++  }
++  return new Response(JSON.stringify(asksForObject ? rows[0] : rows), {
++    status: request.method === "POST" ? 201 : 200,
++    headers: json,
++  });
++}
++
++// The handler reads its settings when it loads and keeps one database client for
++// good, so the stand-in must be in place before it is loaded.
++Deno.env.set("SUPABASE_URL", "http://database.invalid");
++Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", SERVICE_KEY);
++Deno.env.set("SHOIR_APP_SERVER_SECRET", APP_SECRET);
++globalThis.fetch = fakeFetch;
++
++let handler: (request: Request) => Response | Promise<Response> = () => {
++  throw new Error("The handler was not registered.");
++};
++const realServe = Deno.serve;
++Deno.serve = ((registered: typeof handler) => {
++  handler = registered;
++  return {};
++}) as unknown as typeof Deno.serve;
++await import("./index.ts");
++Deno.serve = realServe;
++
++const ACCOUNT_HASH = SALT + "$" + await derive(PASSWORD, SALT);
++
++function inThirtyDays(): string {
++  return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
++}
++
++function account(extra: Record<string, unknown> = {}) {
++  return {
++    username: "Alice",
++    username_lc: "alice",
++    password_hash: ACCOUNT_HASH,
++    role: "Customer",
++    tier: "Starter Tier ($29)",
++    active: true,
++    email: "alice@example.test",
++    subscription_expires_at: inThirtyDays(),
++    ...extra,
++  };
++}
++
++/** Accounts looked up by name, as the handler asks for them. */
++function accountsRule(...stored: Record<string, unknown>[]): Rule {
++  return (seen) => {
++    if (seen.method !== "GET" || seen.table !== "shoir_accounts") return;
++    const wanted = (seen.query.get("username_lc") || "").replace(/^eq\./, "");
++    return { rows: stored.filter((row) => row.username_lc === wanted) };
++  };
++}
++
++/** Any session token belongs to this customer. */
++function sessionRule(
++  usernameLc = "alice",
++  scope = "workspace",
++  expiresAt = inThirtyDays(),
++): Rule {
++  return (seen) => {
++    if (seen.method !== "GET" || seen.table !== "shoir_sessions") return;
++    return {
++      rows: [{ username_lc: usernameLc, expires_at: expiresAt, scope }],
++    };
++  };
++}
++
++function scenario(name: string, setup: Rule[], run: () => Promise<void>) {
++  Deno.test(name, async () => {
++    seenRequests = [];
++    rules = setup;
++    await run();
++  });
++}
++
++async function call(
++  body: Record<string, unknown>,
++  headers: Record<string, string> = {},
++) {
++  const response = await handler(
++    new Request("http://function.test/", {
++      method: "POST",
++      headers: { "content-type": "application/json", ...headers },
++      body: JSON.stringify(body),
++    }),
++  );
++  const text = await response.text();
++  return {
++    status: response.status,
++    headers: response.headers,
++    json: text ? JSON.parse(text) : null,
++  };
++}
++
++function sent(method: string, table: string): Seen[] {
++  return seenRequests.filter((s) => s.method === method && s.table === table);
++}
++
++function attemptLimitsSeen(): unknown[] {
++  return sent("POST", THROTTLE).filter((s) => s.body?.p_mode === "attempt")
++    .map((s) => s.body?.p_max_attempts);
++}
++
++/** The hashed limit keys of one mode, in the order they were sent. */
++function throttleKeys(mode: "attempt" | "clear"): string[] {
++  const keys = sent("POST", THROTTLE).filter((s) => s.body?.p_mode === mode)
++    .map((s) => String(s.body?.p_key_hash));
++  for (const key of keys) {
++    assert(/^[0-9a-f]{64}$/.test(key), "A limit key is not a SHA-256 value.");
++  }
++  return keys;
++}
++
++/** The limit keys that one refused sign-in counts against. */
++async function keysCountedFor(
++  username: string,
++  headers: Record<string, string>,
++): Promise<string[]> {
++  seenRequests = [];
++  await call(signIn("not-the-password", username), headers);
++  return throttleKeys("attempt");
++}
++
++/** For each limit in turn, whether two sign-ins count against the same key. */
++function sharedKeys(first: string[], second: string[]): boolean[] {
++  same(first.length, second.length, "number of limits");
++  return first.map((key, position) => key === second[position]);
++}
++
++async function countKeyDerivations(run: () => Promise<void>): Promise<number> {
++  const subtle = crypto.subtle as unknown as Record<string, unknown>;
++  const original = (crypto.subtle.deriveBits as (...a: unknown[]) => unknown)
++    .bind(crypto.subtle);
++  let count = 0;
++  subtle.deriveBits = (...args: unknown[]) => {
++    count++;
++    return original(...args);
++  };
++  try {
++    await run();
++  } finally {
++    delete subtle.deriveBits;
++  }
++  return count;
++}
++
++const signIn = (password = PASSWORD, username = "alice") => ({
++  action: "login",
++  username,
++  password,
++});
++const fromOneAddress = { "cf-connecting-ip": "203.0.113.9" };
++/** Headers of the application server, which names the visitor it is serving. */
++const namedBy = (visitor: string) => ({
++  ...fromOneAddress,
++  "x-shoir-visitor": visitor,
++  "x-shoir-app-secret": APP_SECRET,
++});
++const FIRST_VISITOR = "ab".repeat(32);
++const SECOND_VISITOR = "ba".repeat(32);
++
++// SEC-36: no web site outside the list bound to the project can call the service.
++// The stand-in project has no listed origins, so every browser origin is refused.
++// security_test.ts checks the lists of the two real projects.
++
++scenario(
++  "SEC-36: a web site that is not listed is refused before anything is read",
++  [accountsRule(account())],
++  async () => {
++    const fromASite = await call(signIn(), {
++      origin: "https://elsewhere.example",
++    });
++    const preflight = await handler(
++      new Request("http://function.test/", {
++        method: "OPTIONS",
++        headers: {
++          origin: "https://elsewhere.example",
++          "access-control-request-method": "POST",
++        },
++      }),
++    );
++    await preflight.text();
++    same(fromASite.status, 403, "sign-in from an unlisted site");
++    same(preflight.status, 403, "preflight from an unlisted site");
++    same(seenRequests.length, 0, "database requests made for an unlisted site");
++    for (const headers of [fromASite.headers, preflight.headers]) {
++      assert(
++        headers.get("access-control-allow-origin") === null,
++        "An unlisted web site is allowed to read the answer.",
++      );
++    }
++    const server = await call(signIn());
++    same(server.status, 200, "the application server, which sends no origin");
++    assert(
++      server.headers.get("access-control-allow-origin") === null,
++      "An answer to the server grants a web site access.",
++    );
++  },
++);
++
++// SEC-35: the same work for a name that does not exist.
++
++scenario(
++  "SEC-35: an unknown name costs the same password work and gets the same answer",
++  [accountsRule(account())],
++  async () => {
++    let unknown: Awaited<ReturnType<typeof call>> | undefined;
++    let wrong: Awaited<ReturnType<typeof call>> | undefined;
++    const unknownWork = await countKeyDerivations(async () => {
++      unknown = await call(signIn("whatever-it-is", "nobody"));
++    });
++    const wrongWork = await countKeyDerivations(async () => {
++      wrong = await call(signIn("whatever-it-is", "alice"));
++    });
++    same(unknownWork, 1, "password work for an unknown name");
++    same(wrongWork, 1, "password work for a wrong password");
++    same(unknown?.status, 401, "status for an unknown name");
++    same(wrong?.status, 401, "status for a wrong password");
++    same(unknown?.json, wrong?.json, "answer for an unknown name");
++    same(
++      unknown?.json,
++      { error: "Invalid username or password." },
++      "answer text",
++    );
++  },
++);
++
++scenario(
++  "SEC-35: a switched-off account is refused with the same answer and no session",
++  [accountsRule(account({ active: false }))],
++  async () => {
++    const result = await call(signIn());
++    same(result.status, 401, "status");
++    same(result.json, { error: "Invalid username or password." }, "answer");
++    same(sent("POST", "shoir_sessions").length, 0, "sessions created");
++  },
++);
++
++// SEC-37: ended sessions are removed at sign-in, for that customer only.
++
++scenario(
++  "SEC-37: signing in removes that customer's ended sessions and no one else's",
++  [accountsRule(account(), account({ username_lc: "bob", username: "Bob" }))],
++  async () => {
++    const result = await call(signIn());
++    same(result.status, 200, "status");
++    assert(
++      typeof result.json?.token === "string" && result.json.token.length === 64,
++      "No session token was returned.",
++    );
++    const removals = sent("DELETE", "shoir_sessions");
++    same(removals.length, 1, "removals");
++    same(removals[0].query.get("username_lc"), "eq.alice", "customer filter");
++    assert(
++      (removals[0].query.get("expires_at") || "").startsWith("lt."),
++      "The removal is not limited to sessions that have ended.",
++    );
++  },
++);
++
++scenario(
++  "SEC-37: a failed clean-up does not stop the sign-in",
++  [
++    (seen) =>
++      seen.method === "DELETE" && seen.table === "shoir_sessions"
++        ? { status: 500 }
++        : undefined,
++    accountsRule(account()),
++  ],
++  async () => {
++    const result = await call(signIn());
++    same(result.status, 200, "status");
++    assert(result.json?.ok === true, "The sign-in was refused.");
++    assert(
++      typeof result.json?.token === "string",
++      "No session token was returned.",
++    );
++  },
++);
++
++scenario(
++  "SEC-37: a refused sign-in removes nothing",
++  [accountsRule(account())],
++  async () => {
++    const result = await call(signIn("not-the-password"));
++    same(result.status, 401, "status");
++    same(sent("DELETE", "shoir_sessions").length, 0, "removals");
++  },
++);
++
++// SEC-15 and R2-16: sign-in limits, and an outage is not a wrong password.
++
++scenario(
++  "SEC-15: a busy protection service is reported as busy and nothing is checked",
++  [
++    (seen) => seen.table === THROTTLE ? { status: 500 } : undefined,
++    accountsRule(account()),
++  ],
++  async () => {
++    const result = await call(signIn());
++    same(result.status, 503, "status");
++    assert(
++      String(result.json?.error).includes("temporarily unavailable"),
++      "The answer does not say the service is busy.",
++    );
++    same(sent("GET", "shoir_accounts").length, 0, "account lookups");
++    same(sent("POST", "shoir_sessions").length, 0, "sessions created");
++  },
++);
++
++scenario(
++  "SEC-15: a reached limit is reported as too many attempts and nothing is checked",
++  [
++    (seen) =>
++      seen.table === THROTTLE ? { rows: [{ blocked: true }] } : undefined,
++    accountsRule(account()),
++  ],
++  async () => {
++    const result = await call(signIn());
++    same(result.status, 429, "status");
++    assert(
++      String(result.json?.error).includes("Too many sign-in attempts"),
++      "The answer does not say there were too many attempts.",
++    );
++    same(sent("GET", "shoir_accounts").length, 0, "account lookups");
++  },
++);
++
++scenario(
++  "R2-16: a caller that does not prove who it is keeps the small address limit",
++  [accountsRule(account())],
++  async () => {
++    await call(signIn("not-the-password"), fromOneAddress);
++    same(attemptLimitsSeen(), [8, 30], "limits without a named visitor");
++  },
++);
++
++scenario(
++  "R2-16: a visitor named with the wrong secret is not accepted",
++  [accountsRule(account())],
++  async () => {
++    await call(signIn("not-the-password"), {
++      ...fromOneAddress,
++      "x-shoir-visitor": "ab".repeat(32),
++      "x-shoir-app-secret": "x".repeat(40),
++    });
++    same(attemptLimitsSeen(), [8, 30], "limits with the wrong secret");
++  },
++);
++
++scenario(
++  "SEC-15: a visitor named by the application server is counted on its own",
++  [accountsRule(account())],
++  async () => {
++    await call(signIn("not-the-password"), {
++      ...fromOneAddress,
++      "x-shoir-visitor": "ab".repeat(32),
++      "x-shoir-app-secret": APP_SECRET,
++    });
++    same(attemptLimitsSeen(), [8, 60, 60, 600], "limits with a named visitor");
++  },
++);
++
++scenario(
++  "SEC-15: two accounts at one address have their own limits",
++  [accountsRule(account(), account({ username_lc: "bob", username: "Bob" }))],
++  async () => {
++    const alice = await keysCountedFor("alice", fromOneAddress);
++    const bob = await keysCountedFor("bob", fromOneAddress);
++    // The limits are: the account, the address.
++    same(sharedKeys(alice, bob), [false, true], "keys shared by two accounts");
++  },
++);
++
++scenario(
++  "SEC-15: named visitors and accounts are counted apart",
++  [accountsRule(account(), account({ username_lc: "bob", username: "Bob" }))],
++  async () => {
++    const alice = await keysCountedFor("alice", namedBy(FIRST_VISITOR));
++    const bob = await keysCountedFor("bob", namedBy(FIRST_VISITOR));
++    const elsewhere = await keysCountedFor("alice", namedBy(SECOND_VISITOR));
++    // The limits are: the account for this visitor, the account in total, the
++    // visitor, the address.
++    same(
++      sharedKeys(alice, bob),
++      [false, false, true, true],
++      "keys shared by two accounts of one visitor",
++    );
++    same(
++      sharedKeys(alice, elsewhere),
++      [false, true, false, true],
++      "keys shared by two visitors of one account",
++    );
++  },
++);
++
++scenario(
++  "SEC-15: a successful sign-in clears the count of that account and no shared one",
++  [accountsRule(account())],
++  async () => {
++    for (const headers of [fromOneAddress, namedBy(FIRST_VISITOR)]) {
++      seenRequests = [];
++      const refused = await call(signIn("not-the-password"), headers);
++      same(refused.status, 401, "refused sign-in status");
++      same(throttleKeys("clear"), [], "keys cleared by a refused sign-in");
++
++      seenRequests = [];
++      const accepted = await call(signIn(), headers);
++      same(accepted.status, 200, "accepted sign-in status");
++      // The first limit is the account's own; the others are shared or totals.
++      const [ownKey] = throttleKeys("attempt");
++      same(throttleKeys("clear"), [ownKey], "keys cleared by a sign-in");
++    }
++  },
++);
++
++// SEC-20: a save names the revision it read.
++
++const saveBody = (extra: Record<string, unknown> = {}) => ({
++  action: "workspace_save",
++  token: TOKEN,
++  username: "alice",
++  state_json: { notes: "synthetic" },
++  ...extra,
++});
++const BASE = "2026-12-01T00:00:00.000Z";
++const NEWER = "2026-12-02T00:00:00.000Z";
++const SAVED_TEXT = '{"notes":"synthetic"}';
++
++/** The new revision must be the time of this save, not the one it replaces. */
++function assertSavedNow(value: unknown) {
++  const age = Date.now() - Date.parse(String(value));
++  assert(
++    age >= 0 && age < 60_000,
++    `The saved revision is not the current time: ${value}.`,
++  );
++}
++
++scenario(
++  "SEC-20: a save of the revision the client read replaces it",
++  [
++    (seen) =>
++      seen.method === "PATCH" && seen.table === "shoir_workspace_states"
++        ? { rows: [{ updated_at: NEWER }] }
++        : undefined,
++    sessionRule(),
++    accountsRule(account()),
++  ],
++  async () => {
++    const result = await call(saveBody({ base_updated_at: BASE }));
++    same(result.status, 200, "status");
++    same(result.json, { ok: true, updated_at: NEWER }, "answer");
++    const updates = sent("PATCH", "shoir_workspace_states");
++    same(updates.length, 1, "updates");
++    same(updates[0].query.get("username_lc"), "eq.alice", "customer filter");
++    same(updates[0].query.get("updated_at"), `eq.${BASE}`, "revision filter");
++    same(updates[0].body?.state_json, SAVED_TEXT, "saved workspace");
++    assertSavedNow(updates[0].body?.updated_at);
++    same(sent("POST", "shoir_workspace_states").length, 0, "upserts");
++  },
++);
++
++scenario(
++  "SEC-20: a save of an older revision is refused and writes nothing else",
++  [sessionRule(), accountsRule(account())],
++  async () => {
++    const result = await call(saveBody({ base_updated_at: BASE }));
++    same(result.status, 409, "status");
++    same(result.json, { error: "WORKSPACE_CONFLICT" }, "answer");
++    same(sent("POST", "shoir_workspace_states").length, 0, "upserts");
++    same(sent("PATCH", "shoir_workspace_states").length, 1, "update attempts");
++  },
++);
++
++scenario(
++  "SEC-20: a client that names no revision keeps the earlier last-save-wins rule",
++  [
++    (seen) =>
++      seen.method === "POST" && seen.table === "shoir_workspace_states"
++        ? { rows: [{ updated_at: NEWER }] }
++        : undefined,
++    sessionRule(),
++    accountsRule(account()),
++  ],
++  async () => {
++    const result = await call(saveBody());
++    same(result.status, 200, "status");
++    same(result.json, { ok: true, updated_at: NEWER }, "answer");
++    const upserts = sent("POST", "shoir_workspace_states");
++    same(upserts.length, 1, "upserts");
++    same(upserts[0].query.get("on_conflict"), "username_lc", "conflict column");
++    same(upserts[0].body?.username_lc, "alice", "saved customer");
++    same(upserts[0].body?.state_json, SAVED_TEXT, "saved workspace");
++    assertSavedNow(upserts[0].body?.updated_at);
++    same(sent("PATCH", "shoir_workspace_states").length, 0, "updates");
++  },
++);
++
++scenario(
++  "SEC-20: a revision that is not a date is refused before anything is written",
++  [sessionRule(), accountsRule(account())],
++  async () => {
++    const result = await call(saveBody({ base_updated_at: "yesterday" }));
++    same(result.status, 400, "status");
++    same(result.json, { error: "base_updated_at must be a date." }, "answer");
++    same(sent("PATCH", "shoir_workspace_states").length, 0, "updates");
++    same(sent("POST", "shoir_workspace_states").length, 0, "upserts");
++  },
++);
++
++scenario(
++  "SEC-20: a session of another customer cannot save to this workspace",
++  [
++    sessionRule("bob"),
++    accountsRule(account(), account({ username_lc: "bob" })),
++  ],
++  async () => {
++    const result = await call(saveBody({ base_updated_at: BASE }));
++    same(result.status, 401, "status");
++    same(result.json, { error: "Unauthorized session." }, "answer");
++    same(sent("PATCH", "shoir_workspace_states").length, 0, "updates");
++    same(sent("POST", "shoir_workspace_states").length, 0, "upserts");
++  },
++);
++
++scenario(
++  "SEC-20: a session past its end time can neither load nor save",
++  [
++    sessionRule("alice", "workspace", "2026-01-01T00:00:00.000Z"),
++    accountsRule(account()),
++  ],
++  async () => {
++    const attempts = [
++      { action: "workspace_load", token: TOKEN, username: "alice" },
++      saveBody(),
++      saveBody({ base_updated_at: BASE }),
++    ];
++    for (const body of attempts) {
++      const result = await call(body);
++      same(result.status, 401, "status");
++      same(result.json, { error: "Unauthorized session." }, "answer");
++    }
++    same(
++      seenRequests.filter((s) => s.table === "shoir_workspace_states").length,
++      0,
++      "workspace requests",
++    );
++  },
++);
++
++scenario(
++  "SEC-20: a session is looked up by the SHA-256 of its token",
++  [sessionRule(), accountsRule(account())],
++  async () => {
++    const result = await call({
++      action: "workspace_load",
++      token: TOKEN,
++      username: "alice",
++    });
++    same(result.status, 200, "status");
++    const lookups = sent("GET", "shoir_sessions");
++    same(lookups.length, 1, "session lookups");
++    same(
++      lookups[0].query.get("token_hash"),
++      `eq.${await sha256Hex(TOKEN)}`,
++      "token filter",
++    );
++  },
++);
++
++// SEC-41: changing a password.
++
++const changeBody = (extra: Record<string, unknown> = {}) => ({
++  action: "change_password",
++  token: TOKEN,
++  username: "alice",
++  password: PASSWORD,
++  new_password: "a-new-long-password",
++  ...extra,
++});
++
++scenario(
++  "SEC-41: a wrong current password changes nothing and ends no session",
++  [sessionRule(), accountsRule(account())],
++  async () => {
++    const result = await call(changeBody({ password: "not-the-password" }));
++    same(result.status, 403, "status");
++    same(
++      result.json,
++      { error: "The current password is not correct." },
++      "answer",
++    );
++    same(sent("PATCH", "shoir_accounts").length, 0, "account updates");
++    same(sent("DELETE", "shoir_sessions").length, 0, "session removals");
++  },
++);
++
++scenario(
++  "SEC-41: a new password is stored as a fresh hash and the other sessions end",
++  [sessionRule(), accountsRule(account())],
++  async () => {
++    const result = await call(changeBody());
++    same(result.status, 200, "status");
++    same(result.json, { ok: true, other_sessions_ended: true }, "answer");
++    const updates = sent("PATCH", "shoir_accounts");
++    same(updates.length, 1, "account updates");
++    same(updates[0].query.get("username_lc"), "eq.alice", "customer filter");
++    const stored = String(updates[0].body?.password_hash);
++    assert(
++      /^[0-9a-f]{32}\$[0-9a-f]{64}$/.test(stored),
++      "Unexpected hash form.",
++    );
++    assert(stored !== ACCOUNT_HASH, "The old hash was stored again.");
++    const [salt, hash] = stored.split("$");
++    same(hash, await derive("a-new-long-password", salt), "stored hash");
++    const removals = sent("DELETE", "shoir_sessions");
++    same(removals.length, 1, "session removals");
++    same(removals[0].query.get("username_lc"), "eq.alice", "customer filter");
++    same(
++      removals[0].query.get("token_hash"),
++      `neq.${await sha256Hex(TOKEN)}`,
++      "the current session is kept",
++    );
++  },
++);
++
++scenario(
++  "SEC-41: a new password that is too short is refused before anything is written",
++  [sessionRule(), accountsRule(account())],
++  async () => {
++    const result = await call(changeBody({ new_password: "short" }));
++    same(result.status, 400, "status");
++    same(
++      result.json,
++      { error: "Password must be between 8 and 128 characters." },
++      "answer",
++    );
++    same(sent("PATCH", "shoir_accounts").length, 0, "account updates");
++    same(sent("DELETE", "shoir_sessions").length, 0, "session removals");
++  },
++);
++
++scenario(
++  "SEC-41: a password change is limited and changes nothing when the limit is reached",
++  [
++    (seen) =>
++      seen.table === THROTTLE ? { rows: [{ blocked: true }] } : undefined,
++    sessionRule(),
++    accountsRule(account()),
++  ],
++  async () => {
++    // The current password is right, so only the limit can refuse this.
++    const result = await call(changeBody());
++    same(result.status, 429, "status");
++    same(
++      result.json,
++      { error: "Too many attempts. Please wait and try again." },
++      "answer",
++    );
++    same(attemptLimitsSeen(), [8], "limits");
++    same(sent("PATCH", "shoir_accounts").length, 0, "account updates");
++    same(sent("DELETE", "shoir_sessions").length, 0, "session removals");
++  },
++);
++
++// SEC-23: registration and renewal are validated and limited.
++
++const REGISTER_NOTICES = {
++  terms_accepted: true,
++  terms_version: "2026-10-21-beta-v1",
++  privacy_policy_version: "2026-10-21-v1",
++  refund_policy_version: "2026-10-23-v2",
++  cookie_policy_version: "2026-10-21-v1",
++};
++const registerBody = (extra: Record<string, unknown> = {}) => ({
++  action: "register_request",
++  username: "newcustomer",
++  password: "a-long-enough-password",
++  email: "new@example.test",
++  tier: "Starter Tier ($29)",
++  payment_method: "STC Pay (QR)",
++  transaction_id: "TX-0001",
++  ...REGISTER_NOTICES,
++  ...extra,
++});
++const renewBody = (extra: Record<string, unknown> = {}) => ({
++  action: "renew_request",
++  token: TOKEN,
++  username: "alice",
++  transaction_id: "TX-0002",
++  tier: "Starter Tier ($29)",
++  payment_method: "STC Pay (QR)",
++  ...extra,
++});
++
++scenario(
++  "SEC-23: the Research Pack alone cannot be registered as a plan",
++  [],
++  async () => {
++    const result = await call(
++      registerBody({ tier: "Research Pack ($30 add-on)" }),
++    );
++    same(result.status, 400, "status");
++    same(result.json, { error: "Select a valid subscription tier." }, "answer");
++    same(
++      sent("POST", "rpc/shoir_create_registration_request").length,
++      0,
++      "requests",
++    );
++  },
++);
++
++scenario(
++  "SEC-23: a base plan with the Research Pack is not offered at registration",
++  [],
++  async () => {
++    const result = await call(
++      registerBody({
++        tier: "Starter Tier ($29) + Research Pack ($30 add-on)",
++      }),
++    );
++    same(result.status, 400, "status");
++    same(result.json, { error: "Select a valid subscription tier." }, "answer");
++    same(
++      sent("POST", "rpc/shoir_create_registration_request").length,
++      0,
++      "requests",
++    );
++  },
++);
++
++scenario(
++  "SEC-23: a registration is limited and stores nothing when the limit is reached",
++  [(seen) =>
++    seen.table === THROTTLE ? { rows: [{ blocked: true }] } : undefined],
++  async () => {
++    const result = await call(registerBody(), fromOneAddress);
++    same(result.status, 429, "status");
++    assert(
++      String(result.json?.error).includes("Too many registration requests"),
++      "The answer does not say there were too many requests.",
++    );
++    same(
++      sent("POST", "rpc/shoir_create_registration_request").length,
++      0,
++      "requests",
++    );
++  },
++);
++
++for (
++  const [label, extra, text] of [
++    [
++      "a plan that is not on sale",
++      { tier: "Platinum Tier ($999)" },
++      "Select a base plan",
++    ],
++    [
++      "the Research Pack on its own",
++      { tier: "Research Pack ($30 add-on)" },
++      "Select a base plan",
++    ],
++    [
++      "a payment method that is not offered",
++      { payment_method: "Cash" },
++      "payment method or payment reference is not valid",
++    ],
++    [
++      "a payment reference that is too long",
++      { transaction_id: "x".repeat(129) },
++      "payment method or payment reference is not valid",
++    ],
++  ] as const
++) {
++  scenario(
++    `SEC-23: a renewal with ${label} is refused and stores nothing`,
++    [sessionRule("alice", "renewal"), accountsRule(account())],
++    async () => {
++      const result = await call(renewBody(extra));
++      same(result.status, 400, "status");
++      assert(
++        String(result.json?.error).includes(text),
++        `Unexpected answer: ${JSON.stringify(result.json)}`,
++      );
++      same(sent("POST", "shoir_subscription_requests").length, 0, "requests");
++    },
++  );
++}
++
++scenario(
++  "SEC-23: a renewal is limited and stores nothing when the limit is reached",
++  [
++    (seen) =>
++      seen.table === THROTTLE ? { rows: [{ blocked: true }] } : undefined,
++    sessionRule("alice", "renewal"),
++    accountsRule(account()),
++  ],
++  async () => {
++    const result = await call(renewBody());
++    same(result.status, 429, "status");
++    assert(
++      String(result.json?.error).includes("Too many renewal requests"),
++      "The answer does not say there were too many requests.",
++    );
++    same(sent("POST", "shoir_subscription_requests").length, 0, "requests");
++  },
++);
++
++scenario(
++  "SEC-23: a base plan with the Research Pack is accepted for renewal",
++  [
++    (seen) =>
++      seen.method === "POST" && seen.table === "shoir_subscription_requests"
++        ? { rows: [{ id: 7 }] }
++        : undefined,
++    sessionRule("alice", "renewal"),
++    accountsRule(account()),
++  ],
++  async () => {
++    const plan = "Mid-Tier Pro ($79) + Research Pack ($30 add-on)";
++    const result = await call(renewBody({ tier: plan }));
++    same(result.status, 200, "status");
++    same(
++      result.json,
++      { ok: true, request_id: 7, proof_uploaded: false },
++      "answer",
++    );
++    const stored = sent("POST", "shoir_subscription_requests");
++    same(stored.length, 1, "requests");
++    same(stored[0].body?.tier, plan, "stored plan");
++    same(stored[0].body?.username_lc, "alice", "stored customer");
++  },
++);
++
++// The organisation, record and dataset actions that only the staging project has had until now.
++
++const ORG = "0a1b2c3d-0000-4000-8000-000000000001";
++const tier = (name: string) => account({ tier: name });
++const asAlice = (action: string, extra: Record<string, unknown> = {}) => ({
++  action,
++  username: "alice",
++  token: TOKEN,
++  ...extra,
++});
++const writes = () => seenRequests.filter((s) => s.method !== "GET");
++
++scenario(
++  "organisations: a plan below Enterprise creates nothing and is told why",
++  [accountsRule(tier("Professional Tier ($129)")), sessionRule()],
++  async () => {
++    const answer = await call(
++      asAlice("org_create_session", { display_name: "Synthetic Works" }),
++    );
++    same(answer.status, 403, "status");
++    same(
++      answer.json.error,
++      "Organization workspaces require an active Enterprise subscription.",
++      "message",
++    );
++    same(
++      sent("POST", "rpc/shoir_org_create").length,
++      0,
++      "organisations created",
++    );
++  },
++);
++
++scenario(
++  "organisations: an Enterprise account creates one under its own name",
++  [
++    accountsRule(tier("Enterprise Tier ($199)")),
++    sessionRule(),
++    (seen) =>
++      seen.table === "rpc/shoir_org_create"
++        ? { rows: [{ organization_id: ORG }] }
++        : undefined,
++  ],
++  async () => {
++    const answer = await call(
++      asAlice("org_create_session", {
++        display_name: "Synthetic Works",
++        p_actor: "bob",
++      }),
++    );
++    same(answer.status, 200, "status");
++    same(sent("POST", "rpc/shoir_org_create")[0].body, {
++      p_actor: "alice",
++      p_display_name: "Synthetic Works",
++    }, "arguments");
++  },
++);
++
++scenario(
++  "organisations: someone who is not a member sees no member list",
++  [
++    accountsRule(tier("Enterprise Tier ($199)")),
++    sessionRule(),
++    (seen) =>
++      seen.table === "shoir_organizations"
++        ? {
++          rows: [{
++            organization_id: ORG,
++            status: "active",
++            owner_username_lc: "bob",
++            kind: "team",
++          }],
++        }
++        : undefined,
++  ],
++  async () => {
++    const answer = await call(
++      asAlice("org_member_list_session", { organization_id: ORG }),
++    );
++    same(answer.status, 403, "status");
++    const reads = sent("GET", "shoir_organization_memberships");
++    assert(
++      reads.every((s) => s.query.get("username_lc") === "eq.alice"),
++      "Another member's row was read.",
++    );
++  },
++);
++
++scenario(
++  "records: the list is limited to the caller's own workspace, whatever the request says",
++  [accountsRule(tier("Professional Tier ($129)")), sessionRule()],
++  async () => {
++    await call(
++      asAlice("platform_record_list", {
++        workspace: "default",
++        workspace_key: "0".repeat(32),
++      }),
++    );
++    const mine = sent("GET", "shoir_platform_records")[0]?.query.get(
++      "workspace_key",
++    );
++    seenRequests = [];
++    rules = [
++      accountsRule(
++        account({
++          username: "Bob",
++          username_lc: "bob",
++          tier: "Professional Tier ($129)",
++        }),
++      ),
++      sessionRule("bob"),
++    ];
++    await call({
++      action: "platform_record_list",
++      username: "bob",
++      token: TOKEN,
++      workspace: "default",
++    });
++    const theirs = sent("GET", "shoir_platform_records")[0]?.query.get(
++      "workspace_key",
++    );
++    assert(
++      /^eq\.[0-9a-f]{32}$/.test(mine || ""),
++      "The list is not filtered by a workspace key.",
++    );
++    assert(theirs && mine !== theirs, "Two accounts share one workspace key.");
++    assert(
++      mine !== "eq." + "0".repeat(32),
++      "The key was taken from the request.",
++    );
++  },
++);
++
++scenario(
++  "records: an organisation id without its workspace id reaches no data",
++  [accountsRule(tier("Enterprise Tier ($199)")), sessionRule()],
++  async () => {
++    const answer = await call(
++      asAlice("platform_record_list", { organization_id: ORG }),
++    );
++    assert(
++      answer.status >= 400,
++      "A half-named organisation workspace was accepted.",
++    );
++    same(sent("GET", "shoir_platform_records").length, 0, "record reads");
++  },
++);
++
++for (
++  const action of [
++    "dataset_upload_create",
++    "dataset_version_register",
++    "dataset_version_finalize",
++    "dataset_download_url",
++  ]
++) {
++  scenario(
++    `datasets: ${action} needs Professional and touches no storage below it`,
++    [accountsRule(tier("Starter Tier ($29)")), sessionRule()],
++    async () => {
++      const answer = await call(
++        asAlice(action, { dataset_id: "DS-0123456789AB" }),
++      );
++      same(answer.status, 403, "status");
++      same(answer.json.error, "FEATURE_REQUIRES_PROFESSIONAL", "message");
++      same(
++        writes().filter((s) => !s.table.startsWith("rpc/shoir_check")).length,
++        0,
++        "writes",
++      );
++      same(sent("GET", "shoir_platform_records").length, 0, "record reads");
++    },
++  );
++}
++
++scenario(
++  "datasets: a download link is refused for a file outside the caller's own folder",
++  [
++    accountsRule(tier("Professional Tier ($129)")),
++    sessionRule(),
++    (seen) =>
++      seen.table === "shoir_platform_records" && seen.method === "GET"
++        ? {
++          rows: [{
++            payload_json: {
++              storage_key: "f".repeat(32) + "/DS-0123456789AB/" +
++                "a".repeat(64) + ".csv",
++            },
++          }],
++        }
++        : undefined,
++  ],
++  async () => {
++    const answer = await call(
++      asAlice("dataset_download_url", { dataset_id: "DS-0123456789AB" }),
++    );
++    same(answer.status, 409, "status");
++    assert(
++      !seenRequests.some((s) =>
++        s.table.includes("storage") || s.table.includes("sign")
++      ),
++      "A link was signed.",
++    );
++  },
++);
++
++function saveRecord(entityKey: string, payload: Record<string, unknown>) {
++  return call(
++    asAlice("platform_record_save", {
++      record_type: "asset",
++      entity_key: entityKey,
++      payload,
++    }),
++  );
++}
++
++scenario(
++  "records: ordinary keys with digits, capitals and punctuation are accepted",
++  [accountsRule(tier("Enterprise Tier ($199)")), sessionRule()],
++  async () => {
++    for (const key of ["pump-7", "Line A", "asset:12", "fixture x"]) {
++      seenRequests = [];
++      const answer = await saveRecord(key, { value: 1 });
++      same(answer.status, 200, `status for ${key}`);
++      const stored = sent("POST", "rpc/shoir_platform_upsert_record");
++      same(stored.length, 1, `records stored for ${key}`);
++      same(stored[0].body?.p_entity_key, key, "stored key");
++    }
++  },
++);
++
++scenario(
++  "records: a key with a control character is refused and nothing is stored",
++  [accountsRule(tier("Enterprise Tier ($199)")), sessionRule()],
++  async () => {
++    for (const key of ["a\u0000b", "a\nb", "a\u001fb", "a\u007fb"]) {
++      const answer = await saveRecord(key, { value: 1 });
++      same(answer.status, 400, "status");
++      same(answer.json.error, "Platform entity key is invalid.", "message");
++    }
++    same(sent("POST", "rpc/shoir_platform_upsert_record").length, 0, "stored");
++  },
++);
++
++scenario(
++  "records: a credential field in a record is refused as bad input, not as a fault",
++  [accountsRule(tier("Enterprise Tier ($199)")), sessionRule()],
++  async () => {
++    const answer = await saveRecord("note-1", { password: "x" });
++    same(answer.status, 400, "status");
++    same(
++      answer.json.error,
++      "Credential or sensitive identifier fields are not accepted in platform records.",
++      "message",
++    );
++    same(sent("POST", "rpc/shoir_platform_upsert_record").length, 0, "stored");
++  },
++);
+diff --git a/supabase/functions/shoir-persistence/index.ts b/supabase/functions/shoir-persistence/index.ts
+index c0343a8..97740ef 100644
+--- a/supabase/functions/shoir-persistence/index.ts
++++ b/supabase/functions/shoir-persistence/index.ts
+@@ -1,14 +1,20 @@
+ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+ import { createClient } from "jsr:@supabase/supabase-js@2";
+ import {
++  type AttemptLimit,
++  attemptLimits,
+   corsHeadersForOrigin,
+   hasCanonicalMasterAdminInvariant,
+   inspectCsvShape,
+   isAllowedApiMethod,
+   isAllowedBrowserOrigin,
++  isPlanOnSale,
++  namedVisitor,
+   normalizeWorkspaceStateJson,
++  parseBaseRevision,
+   platformTierAllows,
+   publicErrorFor,
++  PublicRequestError,
+   readBoundedJsonObject,
+   sessionEntitlementFields,
+   shouldAutoAssignReferralCode,
+@@ -18,6 +24,9 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
+ const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+ const supabase = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
+ const ITERATIONS = 200_000;
++// Set to the same value here and in the application server's secrets. Optional.
++const APP_SERVER_SECRET = Deno.env.get("SHOIR_APP_SERVER_SECRET") || "";
++const UNUSED_PASSWORD_HASH = "00".repeat(16) + "$" + "00".repeat(32);
+ const PAYMENT_PROOF_BUCKET = "subscription-payment-proofs";
+ const MAX_PAYMENT_PROOF_BYTES = 512 * 1024;
+ const TERMS_VERSION = "2026-10-21-beta-v1";
+@@ -211,9 +220,7 @@ async function createSession(
+   const b = new Uint8Array(32);
+   crypto.getRandomValues(b);
+   const token = bytesToHex(b);
+-  const h = bytesToHex(
+-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+-  );
++  const h = await hashToken(token);
+   const { error } = await supabase.from("shoir_sessions").insert({
+     token_hash: h,
+     username_lc: usernameLc,
+@@ -223,14 +230,25 @@ async function createSession(
+   if (error) throw error;
+   return token;
+ }
++async function hashToken(token: string) {
++  return bytesToHex(
++    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
++  );
++}
++/** Housekeeping: a failure must not stop the sign-in that triggered it. */
++async function removeEndedSessions(usernameLc: string) {
++  const { error } = await supabase.from("shoir_sessions").delete()
++    .eq("username_lc", usernameLc).lt("expires_at", new Date().toISOString());
++  if (error) {
++    console.error("Ended sessions were not removed.", error.code || "unknown");
++  }
++}
+ async function getSession(
+   token: string,
+   username?: string,
+   requiredScope: "workspace" | "renewal" | "either" = "workspace",
+ ) {
+-  const h = bytesToHex(
+-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+-  );
++  const h = await hashToken(token);
+   const { data, error } = await supabase.from("shoir_sessions").select(
+     "username_lc,expires_at,scope",
+   ).eq("token_hash", h).maybeSingle();
+@@ -355,27 +373,30 @@ async function checkLoginThrottle(
+   const result = data as { blocked?: boolean } | null;
+   return Boolean(result?.blocked);
+ }
+-async function loginThrottleBuckets(usernameLc: string, req: Request) {
+-  const keys: Array<
+-    { key_hash: string; max_attempts: number; reset_on_success: boolean }
+-  > = [
+-    {
+-      key_hash: await loginThrottleKey("user:" + usernameLc),
+-      max_attempts: 8,
+-      reset_on_success: true,
+-    },
+-  ];
+-  // Trust only the reverse-proxy-populated Cloudflare IP header; never accept a
+-  // client-controlled X-Forwarded-For value as the source of an IP limit.
+-  const clientIp = String(req.headers.get("cf-connecting-ip") || "").trim();
+-  if (clientIp && clientIp.length <= 128) {
+-    keys.push({
+-      key_hash: await loginThrottleKey("ip:" + clientIp),
+-      max_attempts: 30,
+-      reset_on_success: false,
+-    });
++const PROTECTION_UNAVAILABLE = {
++  error:
++    "Authentication protection is temporarily unavailable. Please retry shortly.",
++};
++/** Count one attempt against each limit. Returns a refusal, or null to continue. */
++async function refuseTooManyAttempts(limits: AttemptLimit[], message: string) {
++  let blocked = false;
++  try {
++    for (const limit of limits) {
++      const key = await loginThrottleKey(limit.key);
++      if (await checkLoginThrottle(key, limit.maxAttempts, "attempt")) {
++        blocked = true;
++      }
++    }
++  } catch {
++    return { body: PROTECTION_UNAVAILABLE, status: 503 };
+   }
+-  return keys;
++  return blocked ? { body: { error: message }, status: 429 } : null;
++}
++// Trust only the address set by the reverse proxy; never accept a
++// client-controlled X-Forwarded-For value as the source of a limit.
++function serverAddress(req: Request) {
++  const address = String(req.headers.get("cf-connecting-ip") || "").trim();
++  return address.length <= 128 ? address : "";
+ }
+ 
+ const PLATFORM_RECORD_TYPES = new Set([
+@@ -653,55 +674,41 @@ Deno.serve(async (req) => {
+       const username = String(body.username || "").trim(),
+         password = String(body.password || "");
+       const usernameLc = username.toLowerCase();
+-      let throttleBuckets: Array<
+-        { key_hash: string; max_attempts: number; reset_on_success: boolean }
+-      >;
+-      let blocked = false;
+-      try {
+-        throttleBuckets = await loginThrottleBuckets(usernameLc, req);
+-        for (const bucket of throttleBuckets) {
+-          if (
+-            await checkLoginThrottle(
+-              bucket.key_hash,
+-              bucket.max_attempts,
+-              "attempt",
+-            )
+-          ) blocked = true;
+-        }
+-      } catch {
+-        return sendResponse({
+-          error:
+-            "Authentication protection is temporarily unavailable. Please retry shortly.",
+-        }, 503);
+-      }
+-      if (blocked) {
+-        return sendResponse({
+-          error: "Too many sign-in attempts. Please wait and try again.",
+-        }, 429);
+-      }
++      const limits = attemptLimits(
++        "login",
++        usernameLc,
++        serverAddress(req),
++        await namedVisitor(req.headers, APP_SERVER_SECRET),
++      );
++      const refusal = await refuseTooManyAttempts(
++        limits,
++        "Too many sign-in attempts. Please wait and try again.",
++      );
++      if (refusal) return sendResponse(refusal.body, refusal.status);
+       const row = await getAccount(username);
+-      if (
+-        !row || row.active === false ||
+-        !await verifyPassword(row.password_hash, password)
+-      ) {
++      // The same work is done for a name that does not exist, so that the time
++      // taken does not show which names are in use.
++      const passwordMatches = await verifyPassword(
++        row?.password_hash || UNUSED_PASSWORD_HASH,
++        password,
++      );
++      if (!row || row.active === false || !passwordMatches) {
+         return sendResponse({ error: "Invalid username or password." }, 401);
+       }
+       try {
+-        for (const bucket of throttleBuckets) {
+-          if (bucket.reset_on_success) {
++        for (const limit of limits) {
++          if (limit.resetOnSuccess) {
+             await checkLoginThrottle(
+-              bucket.key_hash,
+-              bucket.max_attempts,
++              await loginThrottleKey(limit.key),
++              limit.maxAttempts,
+               "clear",
+             );
+           }
+         }
+       } catch {
+-        return sendResponse({
+-          error:
+-            "Authentication protection is temporarily unavailable. Please retry shortly.",
+-        }, 503);
++        return sendResponse(PROTECTION_UNAVAILABLE, 503);
+       }
++      await removeEndedSessions(row.username_lc);
+       // Never silently rewrite the reserved administrator on login. Any drift
+       // is an operational incident that must be corrected deliberately.
+       const isProtectedMasterAdmin = row.username_lc === "sho";
+@@ -827,6 +834,16 @@ Deno.serve(async (req) => {
+     if (action === "register_request") {
+       const username = String(body.username || "").trim();
+       const usernameLc = username.toLowerCase();
++      const refusal = await refuseTooManyAttempts(
++        attemptLimits(
++          "register",
++          usernameLc,
++          serverAddress(req),
++          await namedVisitor(req.headers, APP_SERVER_SECRET),
++        ),
++        "Too many registration requests. Please wait and try again.",
++      );
++      if (refusal) return sendResponse(refusal.body, refusal.status);
+       const password = String(body.password || "");
+       const email = String(body.email || "").trim();
+       const tier = String(body.tier || "Starter Tier ($29)").trim();
+@@ -883,15 +900,6 @@ Deno.serve(async (req) => {
+           }, 409);
+         }
+       }
+-      const allowedTiers = new Set([
+-        "Starter Tier ($29)",
+-        "Mid-Tier Pro ($79)",
+-        "Professional Tier ($129)",
+-        "Enterprise Tier ($199)",
+-        "Enterprise Plus Tier ($399)",
+-        "Research Pack ($30 add-on)",
+-      ]);
+-
+       if (!/^[A-Za-z0-9._-]{3,32}$/.test(username)) {
+         return sendResponse({
+           error:
+@@ -917,7 +925,8 @@ Deno.serve(async (req) => {
+       ) {
+         return sendResponse({ error: "Enter a valid email address." }, 400);
+       }
+-      if (!allowedTiers.has(tier)) {
++      // The Research Pack is added to an active account, through a renewal request.
++      if (!isPlanOnSale(tier) || tier.includes("Research Pack")) {
+         return sendResponse(
+           { error: "Select a valid subscription tier." },
+           400,
+@@ -1981,7 +1990,9 @@ Deno.serve(async (req) => {
+       }
+       if (
+         !entityKey || entityKey.length > 240 ||
+-        /[\\x00-\\x1f\\x7f]/.test(entityKey)
++        // Control characters are what this check looks for.
++        // deno-lint-ignore no-control-regex
++        /[\x00-\x1f\x7f]/.test(entityKey)
+       ) {
+         return sendResponse({ error: "Platform entity key is invalid." }, 400);
+       }
+@@ -2041,7 +2052,9 @@ Deno.serve(async (req) => {
+         if (entitlementResponse) return sendResponse(entitlementResponse, 403);
+       }
+       const entityKey = String(body.entity_key || "").trim();
+-      if (entityKey.length > 240 || /[\\x00-\\x1f\\x7f]/.test(entityKey)) {
++      // Control characters are what this check looks for.
++      // deno-lint-ignore no-control-regex
++      if (entityKey.length > 240 || /[\x00-\x1f\x7f]/.test(entityKey)) {
+         return sendResponse({ error: "Platform entity key is invalid." }, 400);
+       }
+       const requestedLimit = Number(body.limit || 100);
+@@ -2103,15 +2116,67 @@ Deno.serve(async (req) => {
+     if (action === "workspace_save") {
+       await getSession(String(body.token), String(body.username));
+       // Validate before upsert so malformed/oversized state never replaces the last valid save.
++      // Validate before upsert so malformed/oversized state never replaces the last valid save.
+       const workspaceState = normalizeWorkspaceStateJson(body.state_json);
+-      const { error } = await supabase.from("shoir_workspace_states").upsert({
+-        username_lc: String(body.username).trim().toLowerCase(),
+-        state_json: workspaceState,
++      const usernameLc = String(body.username).trim().toLowerCase();
++      const updatedAt = new Date().toISOString();
++      // A client that names the revision it read must not replace a newer one.
++      // Clients that predate this field keep the earlier last-write-wins rule.
++      const baseRevision = parseBaseRevision(body.base_updated_at);
++      if (baseRevision) {
++        const { data, error } = await supabase.from("shoir_workspace_states")
++          .update({ state_json: workspaceState, updated_at: updatedAt })
++          .eq("username_lc", usernameLc).eq("updated_at", baseRevision)
++          .select("updated_at");
++        if (error) throw error;
++        if (!data?.length) {
++          throw new PublicRequestError("WORKSPACE_CONFLICT", 409);
++        }
++        return sendResponse({ ok: true, updated_at: data[0].updated_at });
++      }
++      const { data, error } = await supabase.from("shoir_workspace_states")
++        .upsert({
++          username_lc: usernameLc,
++          state_json: workspaceState,
++          updated_at: updatedAt,
++        }, { onConflict: "username_lc" }).select("updated_at").single();
++      if (error) throw error;
++      return sendResponse({ ok: true, updated_at: data.updated_at });
++    }
++    if (action === "change_password") {
++      const token = String(body.token || "");
++      const row = await getSession(token, String(body.username || ""));
++      const newPassword = String(body.new_password || "");
++      if (newPassword.length < 8 || newPassword.length > 128) {
++        return sendResponse({
++          error: "Password must be between 8 and 128 characters.",
++        }, 400);
++      }
++      const refusal = await refuseTooManyAttempts(
++        attemptLimits("password", row.username_lc, "", null),
++        "Too many attempts. Please wait and try again.",
++      );
++      if (refusal) return sendResponse(refusal.body, refusal.status);
++      if (
++        !await verifyPassword(row.password_hash, String(body.password || ""))
++      ) {
++        return sendResponse(
++          { error: "The current password is not correct." },
++          403,
++        );
++      }
++      const { error } = await supabase.from("shoir_accounts").update({
++        password_hash: await hashPassword(newPassword),
+         updated_at: new Date().toISOString(),
+-      }, { onConflict: "username_lc" });
++      }).eq("username_lc", row.username_lc);
+       if (error) throw error;
+-      return sendResponse({ ok: true });
++      // Someone who knew the old password must not stay signed in elsewhere.
++      const { error: sessionError } = await supabase.from("shoir_sessions")
++        .delete().eq("username_lc", row.username_lc)
++        .neq("token_hash", await hashToken(token));
++      return sendResponse({ ok: true, other_sessions_ended: !sessionError });
+     }
++
+     if (action === "renew_request") {
+       const row = await getSession(
+         String(body.token),
+@@ -2131,15 +2196,32 @@ Deno.serve(async (req) => {
+             "A transaction/payment reference is required for renewal review.",
+         }, 400);
+       }
++      const requestedPlan = body.tier || row.tier;
++      if (!isPlanOnSale(requestedPlan)) {
++        return sendResponse({
++          error: "Select a base plan, with or without the Research Pack.",
++        }, 400);
++      }
++      const paymentMethod = String(body.payment_method || "").trim();
++      if (paymentMethod !== "STC Pay (QR)" || transactionId.length > 128) {
++        return sendResponse({
++          error: "The payment method or payment reference is not valid.",
++        }, 400);
++      }
++      const refusal = await refuseTooManyAttempts(
++        attemptLimits("renew", row.username_lc, "", null),
++        "Too many renewal requests. Please wait and try again.",
++      );
++      if (refusal) return sendResponse(refusal.body, refusal.status);
+       const proofPath = await storePaymentProof(body);
+       const pending = await supabase.from("shoir_subscription_requests").insert(
+         {
+           username: row.username,
+           username_lc: row.username_lc,
+           email: row.email,
+-          tier: body.tier || row.tier,
++          tier: requestedPlan,
+           request_type: "Renewal",
+-          payment_method: body.payment_method || "",
++          payment_method: paymentMethod,
+           transaction_id: transactionId,
+           screenshot_path: proofPath,
+           status: "Pending",
+diff --git a/supabase/functions/shoir-persistence/security.ts b/supabase/functions/shoir-persistence/security.ts
+index 931077a..eb070a8 100644
+--- a/supabase/functions/shoir-persistence/security.ts
++++ b/supabase/functions/shoir-persistence/security.ts
+@@ -92,6 +92,99 @@ export async function readBoundedJsonObject(
+   return parsed as Record<string, unknown>;
+ }
+ 
++const BASE_PLANS = [
++  "Starter Tier ($29)",
++  "Mid-Tier Pro ($79)",
++  "Professional Tier ($129)",
++  "Enterprise Tier ($199)",
++  "Enterprise Plus Tier ($399)",
++];
++const RESEARCH_PACK = "Research Pack ($30 add-on)";
++
++/**
++ * True for a plan that can be requested: a base plan, or a base plan with the
++ * Research Pack. The pack on its own is an add-on and not a plan. Keep these
++ * names equal to PLAN_LABELS in shoir_tier_capabilities.py.
++ */
++export function isPlanOnSale(label: unknown): label is string {
++  return BASE_PLANS.some((plan) =>
++    label === plan || label === `${plan} + ${RESEARCH_PACK}`
++  );
++}
++
++export type AttemptLimit = {
++  key: string;
++  maxAttempts: number;
++  resetOnSuccess: boolean;
++};
++
++/**
++ * Limits for ten minutes of attempts at one action.
++ *
++ * Every customer reaches this function through the same application server, so
++ * the caller's address says nothing about the visitor. Its limit only bounds the
++ * total load. When the application server proves who it is, it also names the
++ * visitor. Then a visitor who guesses passwords is stopped without locking the
++ * account for its owner.
++ */
++export function attemptLimits(
++  action: "login" | "register" | "renew" | "password",
++  usernameLc: string,
++  serverAddress: string,
++  visitor: string | null,
++): AttemptLimit[] {
++  const limits: AttemptLimit[] = [];
++  const add = (key: string, maxAttempts: number, resetOnSuccess = false) => {
++    limits.push({ key, maxAttempts, resetOnSuccess });
++  };
++  if (action === "login") {
++    if (visitor) {
++      add(`user:${usernameLc}|visitor:${visitor}`, 8, true);
++      add(`user-total:${usernameLc}`, 60);
++      add(`visitor:${visitor}`, 60);
++    } else {
++      add(`user:${usernameLc}`, 8, true);
++    }
++    // A larger limit only for callers that proved a visitor; one address can stand for a whole office.
++    if (serverAddress) add(`ip:${serverAddress}`, visitor ? 600 : 30);
++  } else if (action === "register") {
++    if (visitor) add(`register-visitor:${visitor}`, 10);
++    add(`register-ip:${serverAddress}`, 60);
++  } else {
++    // The caller already holds a session for this account.
++    add(`${action}:${usernameLc}`, action === "renew" ? 6 : 8);
++  }
++  return limits;
++}
++
++/**
++ * The visitor named by the application server, or null. The name counts only
++ * when the request carries the secret that both sides hold, because anyone can
++ * call this function directly.
++ */
++export async function namedVisitor(
++  headers: Headers,
++  expectedSecret: string,
++): Promise<string | null> {
++  const visitor = headers.get("x-shoir-visitor") || "";
++  if (expectedSecret.length < 32 || !/^[0-9a-f]{64}$/.test(visitor)) {
++    return null;
++  }
++  const digest = async (text: string) =>
++    new Uint8Array(
++      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
++    );
++  const [given, expected] = await Promise.all([
++    digest(headers.get("x-shoir-app-secret") || ""),
++    digest(expectedSecret),
++  ]);
++  let difference = 0;
++  for (let i = 0; i < expected.length; i++) {
++    difference |= given[i] ^ expected[i];
++  }
++  return difference === 0 ? visitor : null;
++}
++
+ /** Validate saved workspace JSON before replacing the prior persisted state. */
+ export function normalizeWorkspaceStateJson(
+   value: unknown,
+@@ -461,6 +554,21 @@ export function isAllowedApiMethod(method: string): boolean {
+   return method.toUpperCase() === "POST";
+ }
+ 
++/**
++ * Return the workspace revision a client says it last read, or null for clients
++ * that predate revision checks.
++ */
++export function parseBaseRevision(value: unknown): string | null {
++  if (value === undefined || value === null) return null;
++  if (
++    typeof value !== "string" || value.length > 64 ||
++    Number.isNaN(Date.parse(value))
++  ) {
++    throw new PublicRequestError("base_updated_at must be a date.", 400);
++  }
++  return value;
++}
++
+ export function publicErrorFor(
+   error: unknown,
+ ): { status: number; message: string } {
+@@ -495,7 +603,31 @@ export function publicErrorFor(
+     return { status: 503, message };
+   }
+ 
++  // Refusals by the organisation, record and dataset actions. Each sentence is
++  // written for the person asking and names no table, row or other account.
++  const refusals = new Set([
++    "Organization workspaces require an active Enterprise subscription.",
++    "The organization owner subscription is inactive or expired.",
++    "Active organization membership is required.",
++    "Organization management permission is required.",
++    "Organization workspace access was denied.",
++  ]);
++  if (refusals.has(message)) return { status: 403, message };
++  if (message === "Active organization was not found.") {
++    return { status: 404, message };
++  }
++
+   const inputErrors = new Set([
++    "Organization identifier is invalid.",
++    "Organization workspace identifier is invalid.",
++    "Both organization_id and organization_workspace_id are required.",
++    "Workspace identifier is invalid.",
++    "Credential or sensitive identifier fields are not accepted in platform records.",
++    "Platform payload contains a non-finite number.",
++    "Platform payload contains too many items.",
++    "Platform payload exceeds the 256 KiB limit.",
++    "Platform payload must be a bounded JSON object.",
++    "Platform payload nesting is too deep.",
+     "Payment proof is empty or exceeds the 512 KiB limit.",
+     "Payment proof is not valid base64 data.",
+     "Payment proof exceeds the 512 KiB limit.",
+diff --git a/supabase/functions/shoir-persistence/security_test.ts b/supabase/functions/shoir-persistence/security_test.ts
+index 8d1f5aa..f375a6d 100644
+--- a/supabase/functions/shoir-persistence/security_test.ts
++++ b/supabase/functions/shoir-persistence/security_test.ts
+@@ -1,13 +1,17 @@
+ import {
++  attemptLimits,
+   corsHeadersForOrigin,
+   hasCanonicalMasterAdminInvariant,
+   inspectCsvShape,
+   isAllowedApiMethod,
+   isAllowedBrowserOrigin,
++  isPlanOnSale,
+   MAX_REQUEST_BODY_BYTES,
+   MAX_WORKSPACE_STATE_BYTES,
++  namedVisitor,
+   normalizePlatformTier,
+   normalizeWorkspaceStateJson,
++  parseBaseRevision,
+   platformTierAllows,
+   publicErrorFor,
+   PublicRequestError,
+@@ -446,3 +450,119 @@ Deno.test("CORS origins are isolated by the exact Supabase project", () => {
+     "Denied origin must not receive Access-Control-Allow-Origin.",
+   );
+ });
++
++Deno.test("workspace revision is optional but must be a date", async () => {
++  assert(parseBaseRevision(undefined) === null, "Older clients send none.");
++  assert(parseBaseRevision(null) === null, "A first save has none.");
++  const revision = "2026-01-02T03:04:05.678901+00:00";
++  assert(parseBaseRevision(revision) === revision, "Kept to the microsecond.");
++  for (const bad of ["", "latest", 5, {}, "2026-01-01" + " ".repeat(80)]) {
++    await expectPublicError(
++      () => parseBaseRevision(bad),
++      400,
++      "must be a date",
++    );
++  }
++});
++
++Deno.test("only plans on sale can be requested", () => {
++  for (
++    const plan of [
++      "Starter Tier ($29)",
++      "Enterprise Plus Tier ($399)",
++      "Mid-Tier Pro ($79) + Research Pack ($30 add-on)",
++    ]
++  ) {
++    assert(isPlanOnSale(plan), `${plan} is on sale.`);
++  }
++  for (
++    const label of [
++      "Research Pack ($30 add-on)",
++      "Enterprise",
++      "Enterprise Tier ($1)",
++      "Enterprise Plus Tier ($399) + Enterprise Plus Tier ($399)",
++      "Starter Tier ($29) + Research Pack ($30 add-on) + Enterprise Tier ($199)",
++      "",
++      null,
++      ["Starter Tier ($29)"],
++    ]
++  ) {
++    assert(!isPlanOnSale(label), `${JSON.stringify(label)} is not a plan.`);
++  }
++});
++
++const VISITOR_A = "a".repeat(64);
++const VISITOR_B = "b".repeat(64);
++
++/** Attempts that pass before the first limit is reached, all from one source. */
++function allowedAttempts(username: string, visitor: string | null) {
++  const limits = attemptLimits("login", username, "203.0.113.1", visitor);
++  return Math.min(...limits.map((limit) => limit.maxAttempts));
++}
++
++Deno.test("one visitor cannot lock an account for its owner", () => {
++  assert(allowedAttempts("owner", VISITOR_A) === 8, "Guesses are limited.");
++  const spent = new Map(
++    attemptLimits("login", "owner", "203.0.113.1", VISITOR_A)
++      .map((limit) => [limit.key, 8]),
++  );
++  for (
++    const limit of attemptLimits("login", "owner", "203.0.113.1", VISITOR_B)
++  ) {
++    assert(
++      (spent.get(limit.key) || 0) < limit.maxAttempts,
++      `The owner is stopped by ${limit.key}.`,
++    );
++  }
++});
++
++Deno.test("customers behind one application server do not use up a shared limit", () => {
++  const shared = attemptLimits("login", "customer", "203.0.113.1", VISITOR_A)
++    .filter((limit) => limit.key.startsWith("ip:"));
++  assert(
++    shared.length === 1 && shared[0].maxAttempts >= 600,
++    "The limit per server is only a bound on load.",
++  );
++  // A caller that proves no visitor can be anyone on the network, so it keeps the small limit.
++  const direct = attemptLimits("login", "customer", "203.0.113.1", null)
++    .filter((limit) => limit.key.startsWith("ip:"));
++  assert(
++    direct.length === 1 && direct[0].maxAttempts === 30,
++    "A direct caller keeps the small limit.",
++  );
++  assert(allowedAttempts("customer", null) === 8, "The account limit stays.");
++});
++
++Deno.test("a visitor is accepted only from the application server", async () => {
++  const secret = "s".repeat(40);
++  const headers = (given: string, visitor = VISITOR_A) =>
++    new Headers({ "x-shoir-app-secret": given, "x-shoir-visitor": visitor });
++  assert(
++    await namedVisitor(headers(secret), secret) === VISITOR_A,
++    "Accepted.",
++  );
++  assert(
++    await namedVisitor(headers("wrong"), secret) === null,
++    "Wrong secret.",
++  );
++  assert(await namedVisitor(new Headers(), secret) === null, "No secret.");
++  assert(await namedVisitor(headers(""), "") === null, "No secret is set.");
++  assert(await namedVisitor(headers("short"), "short") === null, "Too short.");
++  assert(
++    await namedVisitor(headers(secret, "10.0.0.1"), secret) === null,
++    "The name must be a digest, not an address.",
++  );
++});
++
++Deno.test("registration and renewal requests are limited", () => {
++  const direct = attemptLimits("register", "new", "198.51.100.7", null);
++  assert(direct.length === 1 && direct[0].maxAttempts <= 60, "By address.");
++  const named = attemptLimits("register", "new", "203.0.113.1", VISITOR_A);
++  assert(named.some((limit) => limit.maxAttempts <= 10), "By visitor.");
++  const renew = attemptLimits("renew", "customer", "", null);
++  assert(
++    renew.length === 1 && renew[0].key.includes("customer") &&
++      renew[0].maxAttempts <= 10,
++    "By account.",
++  );
++});

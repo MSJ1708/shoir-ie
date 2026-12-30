@@ -766,6 +766,15 @@ def test_queue_page_simulates_and_keeps_the_result(app):
     assert "seed 42" in everything(at) and "MES Synchronized" not in everything(at)
 
 
+def test_the_plant_floor_is_drawn_and_not_shown_as_code(app):
+    at = app("Digital Twin & Discrete-Event Simulation")
+    drawing = next(item.value for item in at.markdown if "<svg" in item.value)
+    # Markdown (CommonMark) shows a line indented by four spaces, and the lines after a blank one, as code.
+    assert not any(line.startswith("    ") for line in drawing.splitlines()) and "\n\n" not in drawing.strip()
+    placed = [agv for agv in at.session_state["agv_fleet"] if agv["x"] is not None and agv["y"] is not None]
+    assert drawing.count("<g transform") == len(at.session_state["dt_workstations"]) + len(placed) > 0
+
+
 def test_regression_page_fits_without_statsmodels(app):
     at = press(app("Advanced Regression Analysis", tier=RESEARCH), "Fit Regression")
     run_again(at)

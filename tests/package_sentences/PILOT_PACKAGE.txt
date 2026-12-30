@@ -167,11 +167,11 @@ Where
 [separator]
 Target use-case definition
 Partly
-READINESS_BY_SEGMENT.md (segments and workflows); no named customer or persona
+READINESS_BY_SEGMENT.md (segments and workflows); no named customer
 [row]
 Named personas and workflow
-Not available
-—
+Partly
+DESIGN_PARTNER_KIT.md, section 1: drafts to test in interviews, not research
 [row]
 Synthetic demonstration environment
 Partly
@@ -191,8 +191,8 @@ Partly
 ENGINEERING_METHODOLOGY_REGISTER.csv; no licensed engineer has read the second calculations
 [row]
 User guide and training path
-Not available
-—
+Exists
+USER_GUIDE.md, with three tutorial scripts; no video
 [row]
 Support and incident contact process
 Partly
@@ -216,8 +216,8 @@ Exists
 RELEASE_AND_CHANGE_LOG.md
 [row]
 Customer feedback and defect triage process
-Not available
-—
+Partly
+DESIGN_PARTNER_KIT.md, section 7; response times are not set
 [row]
 ## 4. How value is measured (Annex 7.5 and FU 28)
 The baseline is the customer's own way of working, measured before the pilot, including every step: data cleaning, data preparation, upload, configuration, validation, engineering review, analysis, interpretation, export and rework.
@@ -319,31 +319,33 @@ Decision
 ## 9. The design-partner documents of Annex 7.3
 The planning aim is three to five organisations.
 None is contacted and none has agreed.
-"Not written" means no draft exists yet; writing one needs no customer, but sending one needs the owner.
+"Not written" means no draft exists yet.
+"Exists as a template" means a draft that nobody outside has read.
+Sending one needs the owner.
 Document
 State
 Where
 [row]
 [separator]
 Ideal customer profile
-Not written
-The segments in READINESS_BY_SEGMENT.md say which segment is nearest to a pilot
+Exists as a template
+DESIGN_PARTNER_KIT.md, section 2
 [row]
 Customer qualification scorecard
-Not written
-—
+Exists as a template
+DESIGN_PARTNER_KIT.md, section 3
 [row]
 Design-partner invitation
-Not written
-—
+Exists as a template
+DESIGN_PARTNER_KIT.md, section 4
 [row]
 Discovery interview guide
-Not written
-—
+Exists as a template
+DESIGN_PARTNER_KIT.md, section 5
 [row]
 Problem-validation questionnaire
-Not written
-—
+Exists as a template
+DESIGN_PARTNER_KIT.md, section 6
 [row]
 Data-readiness checklist
 Partly

@@ -227,3 +227,43 @@ branch yet. Passing here is not verification in staging or production.
   not known until the SEC-15 check in section 8 is run.
 - The stored plan labels, the live function versions and the production schema are unread. Section 7 reads them.
 - The register rows stay IMPLEMENTED, not TEST_PASSED, until section 8 is done.
+
+## 12. Staging runs a different function (read on 2026-12-30)
+
+Staging (`hfhrosthswcybccepmak`) was read and not changed. Production was not read.
+
+- Staging runs `shoir-persistence` version 15. Its code is the code of commit `96029ce3`, which is on
+  `feat/shoir-ie-release-hardening-20261105` and is not in this branch or in `main`.
+- That code has organisation, platform-record and dataset actions that the function in this branch lacks. **Deploying
+  this branch's function to staging would remove them.** Nothing in this branch's application calls them.
+- That code has none of the eight fixes in section 3.
+
+`proposed_functions/REVIEW_ONLY_staging_96029ce3_security_fixes.patch` puts the eight fixes onto the staging code. It
+also fixes two defects found while testing it: the record-key check refused ordinary keys and accepted control
+characters (R2-39), and plan and membership refusals answered 500 (R2-40). It adds `security_test.ts` cases and a
+`handler_test.ts`. It is not deployed. To build and test it:
+
+```bash
+git fetch origin feat/shoir-ie-release-hardening-20261105
+git archive 96029ce3 supabase/functions/shoir-persistence | tar -x -C <an empty folder>
+cd <that folder> && git apply <path to the patch>
+deno check supabase/functions/shoir-persistence/index.ts
+deno test --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,SHOIR_APP_SERVER_SECRET supabase/functions/shoir-persistence/security_test.ts supabase/functions/shoir-persistence/handler_test.ts
+```
+
+**Decision needed from the owner:** which function is the one to keep. Either merge the November feature branch into
+the release branch (the larger function, which then needs a full security review of the organisation, record and
+dataset actions), or retire those actions on staging and deploy this branch's function. Until then, deploy neither.
+
+### Other differences and findings on staging
+
+- Migrations: 24 are applied. 21 match a repository file after comments, spaces, `BEGIN` and `COMMIT` are removed. The
+  other three (`20261104183132`, `20261104184453`, `20261104192112`) differ from the files on the feature branch. In
+  the two functions the checks by pattern, length and size are the same; the statement text differs in error messages,
+  comments, spacing and one variable declaration. The `183132` record holds only the twelve
+  `ENABLE ROW LEVEL SECURITY` statements and the schema comment, not the table and grant statements of the file.
+- Role `shoir_staging_backup_reader` can sign in and has a read rule with `USING (true)` on `storage.buckets` and
+  `storage.objects`, so it sees the listing of every customer file. It is named as a backup reader; the owner should
+  confirm that it is still needed and who holds its password.
+- The security advisor reports nothing. The performance advisor reports six foreign keys without an index
+  (information level).

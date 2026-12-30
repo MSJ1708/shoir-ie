@@ -52,19 +52,19 @@ is not filled stays "—".
 
 | Pilot-readiness item | State | Where |
 |---|---|---|
-| Target use-case definition | Partly | `READINESS_BY_SEGMENT.md` (segments and workflows); no named customer or persona |
-| Named personas and workflow | Not available | — |
+| Target use-case definition | Partly | `READINESS_BY_SEGMENT.md` (segments and workflows); no named customer |
+| Named personas and workflow | Partly | `DESIGN_PARTNER_KIT.md`, section 1: drafts to test in interviews, not research |
 | Synthetic demonstration environment | Partly | Labelled sample data and guided examples (`tests/test_first_steps.py`, `tests/test_worked_workflows.py`); a reset of a demonstration account is not assessed |
 | Data onboarding checklist and mapping templates | Partly | `CUSTOMER_TRUST_AND_LIFECYCLE.md` ("Implementation method"); `WORKBENCH_AND_DATA_LINEAGE.md` |
 | Security and tenant-isolation evidence | Exists | `TENANT_SECURITY_AND_ACCESS_REPORT.md`; internal reviews only, no outside test |
 | Engineering calculation validation evidence | Partly | `ENGINEERING_METHODOLOGY_REGISTER.csv`; no licensed engineer has read the second calculations |
-| User guide and training path | Not available | — |
+| User guide and training path | Exists | `USER_GUIDE.md`, with three tutorial scripts; no video |
 | Support and incident contact process | Partly | `OPERATIONS_INCIDENT_AND_RECOVERY_RUNBOOK.md`; no named support person |
 | Pilot success metrics and exit criteria | Partly | `PILOT_PACKAGE.md`, section 4; the values are agreed per pilot |
 | Known limitations and excluded use cases | Exists | `REMAINING_BLOCKERS_AND_RISKS.md`; `READINESS_BY_SEGMENT.md` |
 | Backup and restore evidence | Partly | `PERSISTENCE_AND_RECOVERY_REPORT.md`: a restore drill on a disposable database; the live project was never restored |
 | Release, version and change log | Exists | `RELEASE_AND_CHANGE_LOG.md` |
-| Customer feedback and defect triage process | Not available | — |
+| Customer feedback and defect triage process | Partly | `DESIGN_PARTNER_KIT.md`, section 7; response times are not set |
 
 ## 4. How value is measured (Annex 7.5 and FU 28)
 
@@ -121,16 +121,16 @@ agreement with a lawyer; name a support contact. The owner approves each of thes
 
 ## 9. The design-partner documents of Annex 7.3
 
-The planning aim is three to five organisations. None is contacted and none has agreed. "Not written" means no draft exists yet;
-writing one needs no customer, but sending one needs the owner.
+The planning aim is three to five organisations. None is contacted and none has agreed. "Not written" means no draft exists yet.
+"Exists as a template" means a draft that nobody outside has read. Sending one needs the owner.
 
 | Document | State | Where |
 |---|---|---|
-| Ideal customer profile | Not written | The segments in `READINESS_BY_SEGMENT.md` say which segment is nearest to a pilot |
-| Customer qualification scorecard | Not written | — |
-| Design-partner invitation | Not written | — |
-| Discovery interview guide | Not written | — |
-| Problem-validation questionnaire | Not written | — |
+| Ideal customer profile | Exists as a template | `DESIGN_PARTNER_KIT.md`, section 2 |
+| Customer qualification scorecard | Exists as a template | `DESIGN_PARTNER_KIT.md`, section 3 |
+| Design-partner invitation | Exists as a template | `DESIGN_PARTNER_KIT.md`, section 4 |
+| Discovery interview guide | Exists as a template | `DESIGN_PARTNER_KIT.md`, section 5 |
+| Problem-validation questionnaire | Exists as a template | `DESIGN_PARTNER_KIT.md`, section 6 |
 | Data-readiness checklist | Partly | `CUSTOMER_TRUST_AND_LIFECYCLE.md`, "Implementation method", stages 4, 6 and 9 |
 | Security-readiness pack | Partly | `TENANT_SECURITY_AND_ACCESS_REPORT.md`; `PENETRATION_TEST_PACKAGE.md` (not sent) |
 | Pilot proposal | Not issued | Section 2 is its skeleton; a proposal needs the owner's approval |

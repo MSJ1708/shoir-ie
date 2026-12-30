@@ -3,7 +3,9 @@ import os
 import sqlite3
 
 import pandas as pd
+from streamlit.testing.v1 import AppTest
 
+import shoir_excel_studio as studio
 from shoir_application_shell import (
     PASTED_SPEC_UPDATES,
     PROVENANCE_STATES,
@@ -66,3 +68,72 @@ def test_shell_schema_can_be_created(tmp_path):
             ).fetchall()
         }
     assert "shoir_shell_decision_outcomes" in tables
+
+
+# --- where the shared table came from ----------------------------------------------
+
+
+def _header():
+    from shoir_application_shell import render_application_header
+
+    render_application_header("synthetic-user", "Starter Tier", "IoT Digital Twin")
+
+
+def _strip(at) -> str:
+    assert not at.exception
+    return next(item.value for item in at.markdown if 'class="shoir-shell-top"' in item.value)
+
+
+def test_a_table_nobody_imported_is_not_called_imported_or_named_by_its_variable():
+    at = AppTest.from_function(_header, default_timeout=60)
+    at.session_state["industrial_workbook_current_df"] = pd.DataFrame({"Item": ["A"], "Quantity": [10]})  # Example rows of a module.
+    strip = _strip(at.run())
+    assert "Industrial Workbook sheet (not imported)" in strip and ">DEMO<" in strip
+    assert "IMPORTED" not in strip and "industrial_workbook_current_df" not in strip
+
+
+def test_a_screen_with_no_imported_file_says_its_starting_values_are_examples():
+    from shoir_application_shell import EXAMPLE_VALUES_NOTE
+
+    at = AppTest.from_function(_header, default_timeout=60).run()
+    assert [item.value for item in at.caption].count(EXAMPLE_VALUES_NOTE) == 1
+    assert [item.value for item in at.run().caption].count(EXAMPLE_VALUES_NOTE) == 1  # Still once on the next run.
+
+    at = AppTest.from_function(_header, default_timeout=60)
+    at.session_state["shoir_data_source"], at.session_state["shoir_data_status"] = "orders.csv", "IMPORTED"
+    assert EXAMPLE_VALUES_NOTE not in [item.value for item in at.run().caption]
+
+
+def test_an_import_in_the_industrial_workbook_is_recorded_with_its_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def screen():
+        from shoir_application_shell import render_application_header
+        from shoir_industrial_workbook import render_industrial_workbook
+
+        render_industrial_workbook("Enterprise Plus Tier", "synthetic-user")
+        render_application_header("synthetic-user", "Enterprise Plus Tier", "Industrial Workbook")
+
+    at = AppTest.from_function(screen, default_timeout=120).run()
+    at.file_uploader(key="industrial_workbook_upload_v2").upload("orders.csv", b"Item,Quantity\nX,3\nY,4\n", "text/csv").run()
+    assert not at.exception
+    assert at.session_state["shoir_data_source"].startswith("orders.csv") and at.session_state["shoir_data_status"] == "IMPORTED"
+    assert list(at.session_state["universal_active_dataset"]["Quantity"]) == [3, 4]
+    strip = _strip(at)
+    assert "orders.csv" in strip and ">IMPORTED<" in strip
+
+
+def test_activating_a_cleaned_table_records_the_file_it_came_from():
+    def screen():
+        import shoir_excel_studio as studio
+
+        studio.render_excel_data_cleaning_studio("Enterprise Plus Tier", "synthetic-user")
+
+    at = AppTest.from_function(screen, default_timeout=120)
+    at.session_state["excel_studio_result"] = studio.process_uploaded_workbook(b"Item,Quantity\nX,3\nY,4\n", "stock.csv")
+    at.session_state["shoir_data_source"] = "an earlier file.xlsx"  # What the last table came from must not stay.
+    at.run()
+    next(button for button in at.button if str(button.key).startswith("excel_studio_activate_final_")).click().run()
+    assert not at.exception
+    assert at.session_state["shoir_data_source"].startswith("Excel Data Cleaning & Import: stock.csv")
+    assert at.session_state["shoir_data_status"] == "IMPORTED" and list(at.session_state["universal_active_dataset"]["Quantity"]) == [3, 4]

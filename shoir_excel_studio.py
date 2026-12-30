@@ -10,6 +10,7 @@ from __future__ import annotations
 from shoir_safe_archive import all_rows, check_text_table
 from shoir_plain_errors import plain_reason
 from shoir_table_view import show_first
+from shoir_lineage import activate_dataset
 import hashlib
 import math
 import io
@@ -4088,9 +4089,9 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 frame = frames[name].copy(deep=True)
                 st.session_state["excel_studio_active_dataset"] = name
                 st.session_state["excel_studio_active_dataset_df"] = frame
-                st.session_state["universal_active_dataset"] = frame
-                st.session_state["industrial_workbook_current_df"] = frame
-                st.session_state["data_platform_latest_df"] = frame
+                # One hand-off for every shared table, so that the source shown with it belongs to it.
+                activate_dataset(st.session_state, frame, source=f"Excel Data Cleaning & Import: {result.get('filename') or 'upload'}",
+                                 sheet=str(name), file_hash=str(result.get("signature") or ""), source_key="excel_studio")
                 result["active_table_id"] = name
                 result["active_table_df"] = frame
                 result["activation_contract"] = {
@@ -4503,9 +4504,9 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 frame = frames[name].copy(deep=True)
                 st.session_state["excel_studio_active_dataset"] = name
                 st.session_state["excel_studio_active_dataset_df"] = frame
-                st.session_state["universal_active_dataset"] = frame
-                st.session_state["industrial_workbook_current_df"] = frame
-                st.session_state["data_platform_latest_df"] = frame
+                # One hand-off for every shared table, so that the source shown with it belongs to it.
+                activate_dataset(st.session_state, frame, source=f"Excel Data Cleaning & Import: {result.get('filename') or 'upload'}",
+                                 sheet=str(name), file_hash=str(result.get("signature") or ""), source_key="excel_studio")
                 st.session_state["excel_studio_result"] = result
                 result["active_table_id"] = name
                 result["active_table_df"] = frame

@@ -19,8 +19,9 @@ Prices, terms, refunds and discounts are the owner's decisions. This says how to
 1. Press **Decline Request**. The request is marked Declined, the account is not created or extended, and the audit trail records
    it.
 2. The app sends no message on a decline. The owner tells the customer why and what to send.
-3. Receipt files kept on this server are listed under **Payment receipts kept on this server** in Admin Panel. Delete one only when
-   the owner's retention rule says so (none is set yet: V11A-12.23).
+3. Receipt files kept on this server are listed under **Payment receipts kept on this server** in Admin Panel. With the account
+   service connected, new receipts are not in that list: they are in the service's private storage and are deleted in its storage
+   console. Delete a receipt only when the owner's retention rule says so (none is set yet: V11A-12.23).
 
 ## Refunds
 

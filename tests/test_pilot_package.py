@@ -36,17 +36,17 @@ CLAIM_KINDS = ["modelled benefit", "pilot-observed benefit", "customer-confirmed
 # for a document that has never been written would pass every other check (the file named beside it exists). Change a state here
 # only together with the file that makes it true.
 EVIDENCE_STATE = {
-    "Target use-case definition": "Partly", "Named personas and workflow": "Not available",
+    "Target use-case definition": "Partly", "Named personas and workflow": "Partly",
     "Synthetic demonstration environment": "Partly", "Data onboarding checklist and mapping templates": "Partly",
     "Security and tenant-isolation evidence": "Exists", "Engineering calculation validation evidence": "Partly",
-    "User guide and training path": "Not available", "Support and incident contact process": "Partly",
+    "User guide and training path": "Exists", "Support and incident contact process": "Partly",
     "Pilot success metrics and exit criteria": "Partly", "Known limitations and excluded use cases": "Exists",
     "Backup and restore evidence": "Partly", "Release, version and change log": "Exists",
-    "Customer feedback and defect triage process": "Not available",
+    "Customer feedback and defect triage process": "Partly",
 }
 DOCUMENT_STATE = {
-    "Ideal customer profile": "Not written", "Customer qualification scorecard": "Not written", "Design-partner invitation": "Not written",
-    "Discovery interview guide": "Not written", "Problem-validation questionnaire": "Not written", "Data-readiness checklist": "Partly",
+    "Ideal customer profile": "Exists as a template", "Customer qualification scorecard": "Exists as a template", "Design-partner invitation": "Exists as a template",
+    "Discovery interview guide": "Exists as a template", "Problem-validation questionnaire": "Exists as a template", "Data-readiness checklist": "Partly",
     "Security-readiness pack": "Partly", "Pilot proposal": "Not issued", "Evaluation agreement": "Not written",
     "Success measurement framework": "Exists", "Pilot close-out report": "Exists as a template",
 }
@@ -155,7 +155,7 @@ def test_the_state_of_every_item_in_the_two_state_tables_is_the_one_that_was_rea
 
 
 def test_a_state_changed_to_a_better_word_is_found_even_when_a_real_file_is_named_beside_it():
-    planted = PACKAGE.replace("| Named personas and workflow | Not available | — |",
+    planted = PACKAGE.replace("| Named personas and workflow | Partly | `DESIGN_PARTNER_KIT.md`, section 1: drafts to test in interviews, not research |",
                               "| Named personas and workflow | Exists | `READINESS_BY_SEGMENT.md` |")
     assert planted != PACKAGE
     assert {row[0]: row[1] for row in table(section(3, planted))} != EVIDENCE_STATE

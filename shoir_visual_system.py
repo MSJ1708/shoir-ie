@@ -279,6 +279,8 @@ div[data-testid="stAlert"] {
     }
     .hero-title { font-size: 1.72rem !important; }
 }
+/* Code boxes wrap: a box that scrolls sideways cannot be reached with the keyboard. */
+[data-testid="stCode"] pre, [data-testid="stCode"] pre code { white-space: pre-wrap !important; overflow-wrap: anywhere; }
 </style>
 """
 
@@ -290,6 +292,46 @@ def apply_shoir_design_system() -> None:
     everything below moved up one place, so that the browser built the page anew and closed every open panel.
     """
     st.markdown(SHOIR_CSS, unsafe_allow_html=True)
+
+
+def line_chart(frame) -> None:
+    """One line for each column of ``frame`` against its index, in place of ``st.line_chart``.
+
+    ``st.line_chart`` keeps a point layer that is empty until the pointer is over the chart, and a screen reader meets
+    that empty layer as a graphic with no name. Here every point is always drawn, and only shown under the pointer.
+    """
+    import altair as alt
+    import pandas as pd
+    from pandas.api.types import is_bool_dtype, is_datetime64_any_dtype, is_numeric_dtype
+
+    def words(name) -> str:
+        text = str(name).replace("_", " ").strip()
+        return text[:1].upper() + text[1:]
+
+    index = frame.index
+    kind = "ordinal"
+    if is_datetime64_any_dtype(index):
+        kind = "temporal"
+    elif is_numeric_dtype(index) and not is_bool_dtype(index):
+        kind = "quantitative"
+    names = [words(column) for column in frame.columns]
+    # Fixed field names: Vega-Lite reads a dot or a bracket in a column name as a path into the row.
+    data = pd.concat([pd.DataFrame({"x": index.to_numpy(), "series": name, "value": frame.iloc[:, at].to_numpy()})
+                      for at, name in enumerate(names)], ignore_index=True)
+    x_title = words(index.name or "") or None
+    one = len(names) == 1
+    base = alt.Chart(data).encode(
+        x=alt.X("x", type=kind, title=x_title, **({"sort": None} if kind == "ordinal" else {})),
+        y=alt.Y("value", type="quantitative", title=names[0] if one else None),
+        color=alt.Color("series:N", sort=None, title=None, legend=None if one else alt.Legend(orient="bottom", symbolType="stroke")),
+    )
+    nearest = alt.selection_point(nearest=True, on="mousemove", fields=["x"], empty=False, clear="mouseleave")
+    points = base.mark_point(filled=True, size=65).encode(
+        opacity=alt.condition(nearest, alt.value(1), alt.value(0)),
+        tooltip=[alt.Tooltip("x", type=kind, title=x_title or "Row"), alt.Tooltip("series:N", title="Series"),
+                 alt.Tooltip("value:Q", title="Value")],
+    ).add_params(nearest)
+    st.altair_chart((base.mark_line() + points).interactive(bind_x=kind != "ordinal"), width="stretch")
 
 
 def _save_label(status: dict | None) -> tuple[str, str]:

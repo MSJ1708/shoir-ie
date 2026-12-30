@@ -12,6 +12,7 @@ and return explicit diagnostics rather than inventing data.
 from __future__ import annotations
 from shoir_plain_errors import plain_reason
 from shoir_table_view import show_first
+from shoir_visual_system import line_chart
 import io, json, math, os, re, sqlite3, hashlib, heapq, time, html
 from datetime import datetime, timedelta, timezone
 from itertools import product
@@ -1723,7 +1724,7 @@ def render_module(module: str, tier: str, username: str):
         with tabs[2]:
             inv=st.number_input("Initial inventory",0.0,100000.0,5000.0,key="sd_inv"); demand=st.number_input("Demand/day",0.1,10000.0,500.0,key="sd_dem"); repl=st.number_input("Replenishment/day",0.0,10000.0,550.0,key="sd_repl")
             if st.button("📈 Run System Dynamics",width="stretch",key="sd_run"): _run_result("sd","The simulation was not run.",lambda: system_dynamics_inventory(inv,demand,repl),inv,demand,repl)
-            if _is_current("sd",inv,demand,repl): st.dataframe(st.session_state["sd"],width="stretch"); st.line_chart(st.session_state["sd"].set_index("Day")[["Inventory","Demand","Replenishment"]])
+            if _is_current("sd",inv,demand,repl): st.dataframe(st.session_state["sd"],width="stretch"); line_chart(st.session_state["sd"].set_index("Day")[["Inventory","Demand","Replenishment"]])
         figs=[]; tables=[]
         if "sim_des_result" in st.session_state: tables.append(("DES Replications",st.session_state["sim_des_result"]))
         if "sim_agent_result" in st.session_state: tables.append(("Agent Summary",st.session_state["sim_agent_result"]))

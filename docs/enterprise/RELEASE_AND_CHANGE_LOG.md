@@ -404,3 +404,30 @@ Module names were not changed (D-18). Nothing was deployed and no migration was 
 | 12 Category D rows now name the kit that serves them instead of "Usability script." or "Test plan." | `build_completion_matrix.py --check`, `build_traceability_map.py --check`: 0 problems |
 
 No status was changed. Each of these rows still waits for a person outside the product.
+
+## Studies, the study workspace and the account screens (2026-12-30, after fae7cf1d)
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** "Your studies" on the New study page: open, duplicate, archive, bring back and delete (delete after a ticked box; a study with a research protocol is archived, not deleted). Opening a study brings back its title, objective and scenario table (V7-125) | `tests/test_studies.py` |
+| **Customer-visible.** Unified Study Center: sample figures are labelled next to the numbers, no data check is shown without a dataset, the downloads hold only what the user brought; a run is recorded once per change, not on every redraw; saving an empty table says nothing was saved (V11-100 to V11-102) | `tests/test_unified_workspace.py` |
+| **Customer-visible.** Sign-up has a payment-reference field, refuses nothing silently and keeps both fields inside the account service's limit (V11-93, V11-99) | `tests/test_sign_in_and_password.py` |
+| **Customer-visible.** Plant-floor drawing, header dataset name, file names recorded on import, plan-only page links, a line chart without an unnamed empty layer and wrapping code boxes (V11-94 to V11-98) | `tests/test_app_calculations.py`, `tests/test_application_shell.py`, `tests/test_page_links.py`, `tests/test_screen_accessibility.py`; a browser run with axe-core on the five rechecked pages showed no finding |
+| **Customer-visible.** A module screen with no imported file says that a tool's starting values are examples, and so are results calculated from them | `tests/test_application_shell.py`; one module opened through the app's search shows the line |
+| Documents: `docs/USER_GUIDE.md` with three tutorial scripts, `DESIGN_PARTNER_KIT.md` (drafts, nothing sent) | `tests/test_user_guide.py`, `tests/test_pilot_package.py`, `tests/test_package_claims.py` |
+
+**What this needs to deploy:** the app only. No Edge Function change and no migration.
+
+## Staging account-service candidate and records (2026-12-30; nothing pushed, deployed or applied)
+
+Staging was read, not changed. Production was not read.
+
+- `docs/enterprise/proposed_functions/REVIEW_ONLY_staging_96029ce3_security_fixes.patch`: the eight account-service
+  fixes put onto the code staging runs, with two defects found while testing it (R2-39 record-key check, R2-40 refusals
+  answered as 500). Staging's function is from an unmerged branch (R2-41); dossier section 12 asks the owner which
+  function to keep.
+- Register R2-39 to R2-41 added, R2-38 updated with where pgcrypto is on staging. Map 617 rows, matrix 363.
+- Checks: patch applies cleanly to `96029ce3`; `deno check` and 67 Deno tests pass on the result (in-memory stand-in,
+  no live service). Full Python suite 6,274 passed, 56 skipped, 0 failed. The 56 were then run on a temporary local
+  PostgreSQL 16: 56 passed. The document tests run again after the records: see the evidence index. `ruff check .` clean.
+

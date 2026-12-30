@@ -83,6 +83,10 @@ DOMAIN_RECOMMENDATIONS = {
 }
 
 
+STARTER_SOURCE = "Shoir-IE starter dataset"
+BEFORE_AFTER_SAMPLE = {"KPI": ["Cost index", "Service %", "Carbon index", "Risk index"], "Before": [100, 95, 100, 10], "After": [92, 97, 86, 8]}
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -183,14 +187,53 @@ def load_scenario_table(study_id: str) -> pd.DataFrame:
     ensure_unified_db()
     with _db() as conn:
         data = pd.read_sql(
-            "SELECT scenario AS Scenario, metric, value FROM unified_scenario_values WHERE study_id=? ORDER BY scenario,metric",
+            "SELECT scenario AS Scenario, metric, value FROM unified_scenario_values WHERE study_id=? ORDER BY id",
             conn,
             params=(study_id,),
         )
     if data.empty:
         return pd.DataFrame(STARTER_SCENARIOS)
-    wide = data.pivot_table(index="Scenario", columns="metric", values="value", aggfunc="first").reset_index()
+    # The rows and columns come back in the saved order: the first row is the baseline of every comparison.
+    order, columns = list(dict.fromkeys(data["Scenario"])), list(dict.fromkeys(data["metric"]))
+    wide = data.pivot_table(index="Scenario", columns="metric", values="value", aggfunc="first")
+    wide = wide.reindex(index=order, columns=columns).rename_axis(columns=None).reset_index()
     return wide
+
+
+def is_sample_scenarios(table: pd.DataFrame) -> bool:
+    """Whether a scenario table still holds only the sample figures."""
+    return table.to_dict("records") == STARTER_SCENARIOS
+
+
+def own_inputs(state: Mapping[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """The dataset and scenario table to export: only what the user brought. The third item says what is left out."""
+    left_out: list[str] = []
+    data = state.get("unified_data")
+    if data is None or state.get("unified_source") == STARTER_SOURCE:
+        data = pd.DataFrame()
+        left_out.append("no dataset of your own is loaded")
+    scenarios = state.get("unified_scenarios")
+    if scenarios is None or is_sample_scenarios(scenarios):
+        scenarios = pd.DataFrame()
+        left_out.append("the scenario table holds no figures of your own")
+    return data, scenarios, left_out
+
+
+def record_dataset_run(study_id: str, source: str, data: pd.DataFrame, ready: Mapping[str, Any]) -> bool:
+    """Keep one line for each different check of a study's data. Drawing the page again adds nothing."""
+    row = (source, len(data), len(data.columns), ready["score"], json.dumps(dict(ready), default=str))
+    with _db() as conn:
+        last = conn.execute(
+            "SELECT source_name,rows,columns,quality,readiness_json FROM unified_dataset_runs WHERE study_id=? ORDER BY id DESC LIMIT 1",
+            (study_id,),
+        ).fetchone()
+        if last == row:
+            return False
+        conn.execute(
+            "INSERT INTO unified_dataset_runs(study_id,source_name,rows,columns,quality,readiness_json,created_at) VALUES(?,?,?,?,?,?,?)",
+            (study_id, *row, _now()),
+        )
+    return True
 
 
 def create_unified_study(title: str, module: str, owner: str, objective: str) -> str:
@@ -336,6 +379,8 @@ def render_showcase(module: str, title: str, scenarios: pd.DataFrame, study_id: 
         "</div>".format(html.escape(title)),
         unsafe_allow_html=True,
     )
+    if is_sample_scenarios(scenarios):
+        st.caption("Sample figures, not your data.")
     cards = st.columns(4)
     for col, label, key in zip(cards, ["Baseline", "Cost delta", "Service delta", "Risk delta"], ["baseline", "Cost", "Service", "Risk"]):
         if key == "baseline":
@@ -427,19 +472,25 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
             st.info("Active study: " + str(st.session_state["unified_study_id"]))
         st.markdown("#### Before / After")
         before_after = st.data_editor(
-            pd.DataFrame({"KPI": ["Cost index", "Service %", "Carbon index", "Risk index"], "Before": [100, 95, 100, 10], "After": [92, 97, 86, 8]}),
+            pd.DataFrame(BEFORE_AFTER_SAMPLE),
             width="stretch",
             hide_index=True,
             key="ui_before_after",
         )
+        sample = before_after.to_dict("list") == BEFORE_AFTER_SAMPLE
+        if sample:
+            st.caption("Sample figures. Type your own measured values over them.")
         ba = before_after.melt(id_vars="KPI", var_name="State", value_name="Value")
-        fig = px.bar(ba, x="KPI", y="Value", color="State", barmode="group", title="Before / After impact view")
+        fig = px.bar(ba, x="KPI", y="Value", color="State", barmode="group", title="Before / After impact view" + (" · sample figures" if sample else ""))
         fig.update_layout(height=340, margin=dict(l=10, r=10, t=55, b=10))
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
-        readiness_score = float(st.session_state.get("unified_readiness_score", 0))
+        loaded = "unified_data" in st.session_state
+        readiness_score = float(st.session_state.get("unified_readiness_score", 0)) if loaded else 100.0
         scenario_count = int(st.session_state.get("unified_scenario_count", 1))
         recs = recommendations_for(module, readiness_score, scenario_count, st.session_state.get("unified_decision_status", "Draft"))
+        if not loaded:
+            recs = ["Load your own data in the Data Readiness tab.", *recs][:5]
         with st.container(border=True):
             st.markdown("#### Next best actions")
             for rec in recs:
@@ -461,29 +512,34 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         if "unified_data" not in st.session_state:
             if st.button("🧪 Load module starter dataset", width="stretch", key="ui_load_starter"):
                 st.session_state["unified_data"] = _starter_for_module(module)
-                st.session_state["unified_source"] = "Shoir-IE starter dataset"
-        data = st.session_state.get("unified_data", _starter_for_module(module))
-        required_text = st.text_input("Required columns (comma separated)", value="", key="ui_required_columns", placeholder="e.g. SKU, Demand, Date")
-        required = [x.strip() for x in required_text.split(",") if x.strip()]
-        ready = assess_data_readiness(data, required)
-        st.session_state["unified_readiness_score"] = ready["score"]
-        if st.session_state.get("unified_study_id"):
-            with _db() as conn:
-                conn.execute("INSERT INTO unified_dataset_runs(study_id,source_name,rows,columns,quality,readiness_json,created_at) VALUES(?,?,?,?,?,?,?)", (st.session_state["unified_study_id"], st.session_state.get("unified_source", "session"), len(data), len(data.columns), ready["score"], json.dumps(ready, default=str), _now()))
-                conn.commit()
-        d1, d2 = st.columns(2)
-        d1.metric("Data checks passed", f'{ready["passed"]} of {ready["total"]}')
-        d2.metric("Rows", f'{len(data):,}')
-        checks_df = pd.DataFrame(ready["checks"])
-        checks_df["Status"] = checks_df["status"].map(lambda x: "✓ PASS" if x else "⚠ REVIEW")
-        st.dataframe(checks_df[["name", "Status", "detail"]].rename(columns={"name":"Check","detail":"Details"}), width="stretch", hide_index=True)
-        nums = [c for c in data.columns if pd.api.types.is_numeric_dtype(data[c])]
-        if nums:
-            metric = st.selectbox("Readiness metric preview", nums, key="ui_readiness_metric")
-            chart = px.histogram(data, x=metric, nbins=20, title=f"Data distribution · {metric}")
-            chart.update_layout(height=300, margin=dict(l=10, r=10, t=55, b=10))
-            st.plotly_chart(chart, width="stretch", config={"displayModeBar": False})
-        show_first(data, 1000, width="stretch", hide_index=True)
+                st.session_state["unified_source"] = STARTER_SOURCE
+        data = st.session_state.get("unified_data")
+        if data is None:
+            st.session_state.pop("unified_readiness_score", None)
+            st.info("No dataset is loaded. Upload a file, or load the starter dataset to see what the checks look like.")
+        else:
+            source_name = str(st.session_state.get("unified_source", "session"))
+            if source_name == STARTER_SOURCE:
+                st.caption("Starter dataset: sample figures, not your data.")
+            required_text = st.text_input("Required columns (comma separated)", value="", key="ui_required_columns", placeholder="e.g. SKU, Demand, Date")
+            required = [x.strip() for x in required_text.split(",") if x.strip()]
+            ready = assess_data_readiness(data, required)
+            st.session_state["unified_readiness_score"] = ready["score"]
+            if st.session_state.get("unified_study_id") and source_name != STARTER_SOURCE:
+                record_dataset_run(st.session_state["unified_study_id"], source_name, data, ready)
+            d1, d2 = st.columns(2)
+            d1.metric("Data checks passed", f'{ready["passed"]} of {ready["total"]}')
+            d2.metric("Rows", f'{len(data):,}')
+            checks_df = pd.DataFrame(ready["checks"])
+            checks_df["Status"] = checks_df["status"].map(lambda x: "✓ PASS" if x else "⚠ REVIEW")
+            st.dataframe(checks_df[["name", "Status", "detail"]].rename(columns={"name":"Check","detail":"Details"}), width="stretch", hide_index=True)
+            nums = [c for c in data.columns if pd.api.types.is_numeric_dtype(data[c])]
+            if nums:
+                metric = st.selectbox("Readiness metric preview", nums, key="ui_readiness_metric")
+                chart = px.histogram(data, x=metric, nbins=20, title=f"Data distribution · {metric}")
+                chart.update_layout(height=300, margin=dict(l=10, r=10, t=55, b=10))
+                st.plotly_chart(chart, width="stretch", config={"displayModeBar": False})
+            show_first(data, 1000, width="stretch", hide_index=True)
 
     with tabs[2]:
         st.markdown("#### Scenario Laboratory")
@@ -493,8 +549,12 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         scenarios = keeping_editor(st.session_state["unified_scenarios"], num_rows="dynamic", width="stretch", hide_index=True, key="ui_scenarios")
         st.session_state["unified_scenarios"] = scenarios
         st.session_state["unified_scenario_count"] = int(scenarios["Scenario"].nunique()) if "Scenario" in scenarios.columns else 0
+        if is_sample_scenarios(scenarios):
+            st.caption("Sample figures, shown so you can see the layout. Type your own over them before you use a result.")
         if st.button("💾 Save Scenario Set", type="primary", width="stretch", key="ui_save_scenarios"):
-            if st.session_state.get("unified_study_id"):
+            if scenarios.empty or "Scenario" not in scenarios.columns:
+                st.warning("The table holds no scenario, so nothing was saved.")
+            elif st.session_state.get("unified_study_id"):
                 save_scenario_table(st.session_state["unified_study_id"], scenarios)
                 register_lineage("study", st.session_state["unified_study_id"], "scenario_set", st.session_state["unified_study_id"], "contains", username)
                 st.success("Scenario set saved to the study.")
@@ -624,8 +684,7 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         render_showcase(module, st.session_state.get("unified_title", module + " Improvement Study"), st.session_state.get("unified_scenarios", pd.DataFrame(STARTER_SCENARIOS)), st.session_state.get("unified_study_id"))
 
     with tabs[8]:
-        data = st.session_state.get("unified_data", _starter_for_module(module))
-        scenarios = st.session_state.get("unified_scenarios", pd.DataFrame(STARTER_SCENARIOS))
+        data, scenarios, left_out = own_inputs(st.session_state)
         implementation = _implementation_df(st.session_state.get("unified_study_id"))
         ready = assess_data_readiness(data)
         study = {
@@ -637,10 +696,12 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         }
         st.markdown("### Evidence Export Center")
         st.caption("A single package for the engineering trail — inputs, scenarios, implementation and validation evidence.")
+        if left_out:
+            st.info("Left out of the downloads: " + "; ".join(left_out) + ".")
         st.download_button("📦 Download Complete Evidence Pack", evidence_bundle(study, data, scenarios, implementation, ready, username), file_name="shoir_ie_unified_evidence.zip", mime="application/zip", type="primary", width="stretch")
         e1,e2,e3 = st.columns(3)
         e1.download_button("📄 Download Study Manifest", json.dumps(study, indent=2).encode(), file_name="study_manifest.json", mime="application/json", width="stretch")
-        e2.download_button("📊 Download Scenario CSV", safe_csv(scenarios, index=False).encode(), file_name=release_file_name("scenario_comparison.csv"), mime="text/csv", width="stretch")
+        e2.download_button("📊 Download Scenario CSV", safe_csv(scenarios, index=False).encode(), file_name=release_file_name("scenario_comparison.csv"), mime="text/csv", width="stretch", disabled=scenarios.empty)
         e3.download_button("🛠 Download Implementation CSV", safe_csv(implementation, index=False).encode(), file_name=release_file_name("implementation_tracker.csv"), mime="text/csv", width="stretch")
 
 
@@ -739,11 +800,12 @@ def render_global_product_dock(module: str, tier: str, username: str) -> None:
     if st.session_state.pop("showcase_inline", False):
         render_showcase(module, module + " · Showcase", st.session_state.get("unified_scenarios", pd.DataFrame(STARTER_SCENARIOS)), study_id)
     if st.session_state.pop("export_inline", False):
-        data = st.session_state.get("unified_data", _starter_for_module(module))
-        scenarios = st.session_state.get("unified_scenarios", pd.DataFrame(STARTER_SCENARIOS))
+        data, scenarios, left_out = own_inputs(st.session_state)
         ready = assess_data_readiness(data)
         implementation = _implementation_df(study_id)
         study = {"study_id": study_id, "module": module, "tier": tier}
+        if left_out:
+            st.info("Left out of the download: " + "; ".join(left_out) + ".")
         st.download_button(
             "📦 Download Quick Evidence Pack",
             evidence_bundle(study, data, scenarios, implementation, ready, username),

@@ -80,7 +80,7 @@ from workspace_recovery import (
     sign_out,
     sign_out_requested,
 )
-from shoir_visual_system import apply_shoir_design_system
+from shoir_visual_system import apply_shoir_design_system, line_chart
 from shoir_live_visuals import discover_visual_tables
 from shoir_module_parity import render_universal_module_parity
 from shoir_tier_capabilities import (
@@ -1331,7 +1331,7 @@ def _render_shock_simulation(key, sample_shocks):
     m1.metric("Demand Met with Shocks", f"{served_shocked:.1f}%", delta=f"{served:.1f}% without shocks", delta_color="off")
     m2.metric("Periods with a Shortage", f"{short_shocked} of {periods}", delta=f"{short} without shocks", delta_color="off")
     m3.metric("Lowest Stock with Shocks", f"{run['Stock with shocks'].min():,.0f}", delta=f"{run['Stock'].min():,.0f} without shocks", delta_color="off")
-    st.line_chart(run.set_index("Period")[["Stock", "Stock with shocks"]])
+    line_chart(run.set_index("Period")[["Stock", "Stock with shocks"]])
     st.caption(
         "One simulated run, not a forecast. Supply arrives before demand in each period, unmet demand is lost, and overlapping shocks multiply. "
         "The data is generated from your settings and contains no real records, so no privacy protection is applied or claimed."
@@ -1766,7 +1766,7 @@ if not st.session_state.get("current_user"):
         reg_name = st.text_input("Name / Username", key="reg_name")
         reg_email = st.text_input("Email Address", placeholder="name@company.com", key="reg_email", max_chars=254)
         reg_pass = st.text_input("Password", type="password", key="reg_pass")
-        reg_ticket_code = st.text_input("Activation / Ticket Code (If you already have one)", placeholder="Enter ticket code here", key="reg_ticket")
+        reg_ticket_code = st.text_input("Activation / Ticket Code (If you already have one)", placeholder="Enter ticket code here", key="reg_ticket", max_chars=40)
         reg_referral_code = st.text_input("Referral code (optional)", placeholder="Enter a referral code if someone invited you", key="reg_referral_code")
 
         st.markdown("---")
@@ -1813,11 +1813,14 @@ if not st.session_state.get("current_user"):
             except Exception:
                 st.info("Could not load image.")
 
+            reg_payment_reference = st.text_input("Transaction / payment reference", key="reg_payment_reference", max_chars=70,
+                                                  help="The number on your STC Pay receipt. Your payment is matched with it.")
+            st.caption("Give the payment reference, upload the receipt, or both.")
             uploaded_screenshot = st.file_uploader("Upload Payment Screenshot", type=["png", "jpg", "jpeg"], key="payment_screenshot_upload")
 
             st.markdown("---")
             confirmed_delivery = st.checkbox(
-                "Ticket code will be sent by shoirtheagent@gmail.com through email upon verification.",
+                "I understand that my account opens after the payment is checked, and that shoirtheagent@gmail.com e-mails me then.",
                 key="reg_confirm_delivery"
             )
 
@@ -1887,6 +1890,10 @@ if not st.session_state.get("current_user"):
                         st.warning("Please enter a valid email address.")
                     elif reg_pass and (len(reg_pass) < 8 or len(reg_pass) > 128):
                         st.warning("Password must be between 8 and 128 characters.")
+                    elif reg_name and reg_pass and reg_email and not (
+                        reg_payment_reference.strip() or reg_ticket_code.strip() or uploaded_screenshot is not None
+                    ):  # The account service refuses a request that has neither.
+                        st.warning("Enter the payment reference, or upload the receipt. Nothing was sent.")
                     elif reg_name and reg_pass and reg_email:
                         # Receipt upload is optional. If supplied, validate its actual
                         # bytes before writing either the remote request or local cache.
@@ -1913,6 +1920,8 @@ if not st.session_state.get("current_user"):
                             st.warning("Password must be between 8 and 128 characters.")
                             st.stop()
 
+                        # What the administrator matches with the payment record.
+                        _registration_reference = " / ticket ".join(part for part in (reg_payment_reference.strip(), reg_ticket_code.strip()) if part) or None
                         _registration_result = {}
                         # The durable service is authoritative. Submit it first so a
                         # failed remote write cannot leave a local-only pending request.
@@ -1922,7 +1931,7 @@ if not st.session_state.get("current_user"):
                                     "username": reg_name, "password": reg_pass,
                                     "email": reg_email, "tier": reg_tier,
                                     "request_type": "New", "payment_method": "STC Pay (QR)",
-                                    "transaction_id": reg_ticket_code if reg_ticket_code else None,
+                                    "transaction_id": _registration_reference,
                                     "screenshot_path": file_path, "status": "Pending",
                                     "proof_base64": _registration_proof_base64,
                                     "proof_content_type": _registration_proof_content_type,
@@ -1940,7 +1949,10 @@ if not st.session_state.get("current_user"):
                                         os.remove(file_path)
                                     except OSError:
                                         pass
-                                st.error(f"Could not create the durable account request: {exc}")
+                                if getattr(exc, "status", None) in (400, 409, 429):
+                                    st.error(f"{exc} Nothing was stored.")
+                                else:
+                                    st.error(f"Your request was not confirmed. Contact support before you pay again. {plain_reason(exc)}")
                                 _shoir_module_stop()
 
                         conn = sqlite3.connect("enterprise_full_workspace.db")
@@ -1963,7 +1975,7 @@ if not st.session_state.get("current_user"):
                             reg_email,
                             reg_tier,
                             "STC Pay (QR)",
-                            reg_ticket_code if reg_ticket_code else None,
+                            _registration_reference,
                             file_path,
                             "Pending",
                             datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -3721,7 +3733,7 @@ elif selected_module == "Evidence Degradation & Decision-Readiness Lab":
                 )
                 .sort_values("readiness_score")
             )
-            st.line_chart(curve.set_index("readiness_score")[["mean_regret"]])
+            line_chart(curve.set_index("readiness_score")[["mean_regret"]])
 
             st.markdown("#### Experimental observations")
             show_first(holdout, 100, width="stretch", hide_index=True)
@@ -3839,7 +3851,7 @@ elif selected_module == "Live Reproducible Paper Canvas":
         canvas_df = calc.simulate_reorder_point_stock(40, canvas_reorder + canvas_order, demand_val, math.sqrt(demand_val), canvas_reorder, canvas_order, canvas_lead, canvas_seed)
         canvas_df["Holding cost ($)"] = canvas_df["Closing stock"] * holding_val
 
-        st.line_chart(canvas_df.set_index("Day")[["Closing stock"]])
+        line_chart(canvas_df.set_index("Day")[["Closing stock"]])
         st.caption(
             f"Simulated, 40 days. Orders of {canvas_order:,} units (five days of demand) are placed when stock falls to {canvas_reorder:,}, with a {canvas_lead}-day lead time. "
             f"Total holding cost: ${canvas_df['Holding cost ($)'].sum():,.2f}, at the cost per unit per day entered on the left."
@@ -3982,7 +3994,7 @@ elif selected_module == "Paper-to-Simulation Auto-Engine":
             )
 
             st.markdown("**Simulated Stock and Demand**")
-            st.line_chart(res_df.assign(**{"Reorder point": reorder_point}).set_index("Day")[["Closing stock", "Reorder point"]])
+            line_chart(res_df.assign(**{"Reorder point": reorder_point}).set_index("Day")[["Closing stock", "Reorder point"]])
 
             with st.expander("🔍 View the simulated days"):
                 st.dataframe(res_df, width="stretch")
@@ -7639,7 +7651,7 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
             st.markdown("##### 🖥️ Plant Floor & AGV Layout")
             st.caption("Drawn from the workstations and AGVs entered on this page. It is not a live view of a plant.")
             svg_content = f"""
-            <svg width="100%" height="340" style="background: #090d16; border-radius: 12px; border: 1px solid rgba(255,255,255,0.1);">
+            <svg viewBox="0 0 720 340" width="100%" role="img" aria-label="Plant floor layout of the workstations and AGVs listed on this page" style="background: #090d16; border-radius: 12px; border: 1px solid rgba(255,255,255,0.1);">
                 <defs>
                     <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
                         <path d="M 30 0 L 0 0 0 30" fill="none" stroke="rgba(255,255,255,0.03)" stroke-width="1"/>
@@ -7648,14 +7660,14 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                 <rect width="100%" height="100%" fill="url(#grid)" />
             """
             for ws in st.session_state.dt_workstations:
-                color = "#34d399" if ws["status"] == "Running" else ("#f59e0b" if ws["status"] == "Idle" else "#f43f5e")
+                color = "#34d399" if ws["status"] == "Running" else ("#f59e0b" if ws["status"] == "Idle" else "#fb7185")
                 svg_content += f"""
                 <g transform="translate({ws['x']*6.5}, {ws['y']*2.8})">
                     <rect x="0" y="0" width="125" height="50" rx="6" fill="#1e293b" stroke="{color}" stroke-width="2"/>
                     <circle cx="12" cy="12" r="5" fill="{color}"/>
                     <text x="24" y="15" fill="#ffffff" font-family="sans-serif" font-size="10" font-weight="bold">{html.escape(str(ws['id']))}</text>
-                    <text x="10" y="32" fill="#94a3b8" font-family="sans-serif" font-size="8">{html.escape(str(ws['name'])[:16])}</text>
-                    <text x="10" y="42" fill="{color}" font-family="sans-serif" font-size="7" font-weight="600">{html.escape(str(ws['status']).upper())}</text>
+                    <text x="10" y="31" fill="#94a3b8" font-family="sans-serif" font-size="9">{html.escape(str(ws['name'])[:16])}</text>
+                    <text x="10" y="43" fill="{color}" font-family="sans-serif" font-size="9" font-weight="600">{html.escape(str(ws['status']).upper())}</text>
                 </g>
                 """
             unplaced_agvs = [str(agv["agv_id"]) for agv in st.session_state.agv_fleet if agv["x"] is None or agv["y"] is None]
@@ -7673,7 +7685,8 @@ if selected_module in ["Digital Twin & Discrete-Event Simulation", "Digital Twin
                 </g>
                 """
             svg_content += "</svg>"
-            st.markdown(svg_content, unsafe_allow_html=True)
+            # Markdown shows a line indented by four spaces, or after a blank line, as code, so the drawing goes on one line.
+            st.markdown(" ".join(line.strip() for line in svg_content.splitlines() if line.strip()), unsafe_allow_html=True)
             df_agv = pd.DataFrame(st.session_state.agv_fleet)
             st.dataframe(df_agv.rename(columns={"agv_id": "AGV Unit", "task": "Current Mission", "battery": "Battery (%)", "status": "Status"}), width="stretch", hide_index=True)
 

@@ -240,6 +240,30 @@ def _first_dataframe() -> tuple[pd.DataFrame, str]:
     return pd.DataFrame(), ""
 
 
+# Said under the identity strip, so that a figure from a tool's starting rows is not read as the user's own.
+EXAMPLE_VALUES_NOTE = (
+    "No file has been imported in this session. The values a tool starts with are examples built into it, "
+    "and so are the results calculated from them until you enter your own."
+)
+
+
+_TABLE_NAMES = {
+    "universal_active_dataset": "Shared table", "excel_studio_visual_df": "Excel Data Cleaning table",
+    "industrial_workbook_current_df": "Industrial Workbook sheet", "data_platform_latest_df": "Industrial Data Platform table",
+    "unified_data": "Shared workbook data", "os160_cleaned_df": "Cleaned table", "copilot_workbook": "Copilot workbook",
+}
+
+
+def dataset_label(source_key: str = "") -> str:
+    """Where the shared table came from, as recorded, or a plain name for a table that nobody imported."""
+    recorded = st.session_state.get("shoir_data_source")
+    if recorded:
+        return str(recorded)
+    if source_key:
+        return f"{_TABLE_NAMES.get(source_key, 'A table of this module')} (not imported)"
+    return "No active dataset"
+
+
 def infer_provenance(default: str = "DEMO") -> str:
     explicit = str(st.session_state.get("shoir_data_status", "")).upper().strip()
     if explicit in PROVENANCE_STATES:
@@ -255,8 +279,6 @@ def infer_provenance(default: str = "DEMO") -> str:
 
     _, discovered_key = _first_dataframe()
     joined = f"{key} {discovered_key}".lower()
-    if any(token in joined for token in ("upload", "import", "excel_studio", "universal_active", "workbook_current")):
-        return "IMPORTED"
     if any(token in joined for token in ("scenario", "simulation", "forecast", "monte", "experiment")):
         return "SIMULATED"
     return default
@@ -689,7 +711,7 @@ def render_shell_css() -> None:
         """
 <style>
 .shoir-shell-top {display:grid;grid-template-columns:minmax(270px,1.7fr) repeat(5,minmax(95px,.55fr));gap:8px;margin:0 0 14px;padding:8px;border:1px solid #dbe4ef;border-radius:17px;background:rgba(255,255,255,.82);backdrop-filter:blur(12px);box-shadow:0 8px 25px rgba(15,23,42,.045);}
-.shoir-shell-cell {min-height:52px;padding:8px 10px;border-radius:11px;background:#f8fafc;}
+.shoir-shell-cell {min-width:0;min-height:52px;padding:8px 10px;border-radius:11px;background:#f8fafc;}
 .shoir-shell-label {font-size:9px;font-weight:900;letter-spacing:.09em;text-transform:uppercase;color:#475569;}
 .shoir-shell-value {margin-top:3px;font-size:12px;font-weight:850;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .shoir-shell-workflow {display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:4px 0 16px;}
@@ -711,8 +733,8 @@ def render_shell_css() -> None:
 .shoir-home-step-copy {margin-top:4px;font-size:12px;color:#64748b;line-height:1.45;}
 .shoir-home-section {margin-top:18px;margin-bottom:9px;font-size:20px;font-weight:900;color:#0f172a;letter-spacing:-.02em;}
 .shoir-presentation .block-container {max-width:1450px !important;padding-top:1.2rem !important;}
-@media(max-width:1050px){.shoir-shell-top{grid-template-columns:1.7fr repeat(3,1fr);}}
-@media(max-width:700px){.shoir-shell-top{grid-template-columns:1fr 1fr;}}
+@media(max-width:1050px){.shoir-shell-top{grid-template-columns:minmax(0,1.7fr) repeat(3,minmax(0,1fr));}}
+@media(max-width:700px){.shoir-shell-top{grid-template-columns:repeat(2,minmax(0,1fr));}.shoir-shell-value{white-space:normal;overflow-wrap:anywhere;}}
 </style>
 """,
         unsafe_allow_html=True,
@@ -747,12 +769,7 @@ def render_application_header(username: str, tier: str, module: str) -> None:
         or st.session_state.get("workspace")
         or "No active project"
     )
-    dataset = (
-        st.session_state.get("shoir_data_source")
-        or st.session_state.get("shoir_data_version")
-        or source_key
-        or "No active dataset"
-    )
+    dataset = dataset_label(source_key)
     run_id = (
         st.session_state.get("shoir_latest_run_id")
         or st.session_state.get("last_run_id")
@@ -776,6 +793,8 @@ def render_application_header(username: str, tier: str, module: str) -> None:
 """,
         unsafe_allow_html=True,
     )
+    if provenance == "DEMO" and not st.session_state.get("shoir_data_source"):
+        st.caption(EXAMPLE_VALUES_NOTE)
 
 
 def render_module_workflow(module: str, provenance: str | None = None) -> None:
@@ -835,7 +854,7 @@ def render_inspector(module: str, username: str, tier: str) -> None:
         st.markdown("### Inspector")
         st.markdown(f"**Module:** {module}")
         st.markdown(f"**Data state:** {provenance_badge(metrics['provenance'])}", unsafe_allow_html=True)
-        st.markdown(f"**Dataset source:** `{source_key or 'none'}`")
+        st.markdown(f"**Dataset source:** `{dataset_label(source_key)}`")
         st.markdown(f"**Readiness:** `{metrics['data_readiness']:.1f}%`")
         st.markdown(f"**Rows × columns:** `{len(df):,} × {len(df.columns):,}`")
         st.markdown(f"**Assumptions:** `{metrics['assumptions']}`")
@@ -865,8 +884,7 @@ def render_inspector(module: str, username: str, tier: str) -> None:
         with st.expander("Provenance details", expanded=False):
             st.json({
                 "state": metrics["provenance"],
-                "source_key": source_key,
-                "source": st.session_state.get("shoir_data_source"),
+                "source": dataset_label(source_key),
                 "version": st.session_state.get("shoir_data_version"),
                 "hash": st.session_state.get("shoir_data_hash"),
             })
@@ -1429,7 +1447,7 @@ def render_data_catalog(username: str, tier: str) -> None:
             c4.metric("State", infer_provenance())
             show_first(active, 250, width="stretch", hide_index=True)
     with st.expander("Dataset details", expanded=False):
-        st.markdown(f"**Source key:** `{source_key or 'none'}`")
+        st.markdown(f"**Table:** `{dataset_label(source_key)}`")
         st.markdown(f"**Source:** `{st.session_state.get('shoir_data_source', 'not declared')}`")
         st.markdown(f"**Version:** `{st.session_state.get('shoir_data_version', 'session/latest')}`")
         st.markdown(f"**Source file SHA-256:** `{st.session_state.get('shoir_data_hash') or 'not recorded'}`")
@@ -1669,7 +1687,7 @@ def render_trust_center(username: str, tier: str) -> None:
             st.markdown("### Current evidence state")
             rows = [
                 {"Signal":"Provenance","Value":provenance,"Meaning":"LIVE / IMPORTED / SIMULATED / DEMO state of the active workspace data."},
-                {"Signal":"Active dataset","Value":source_key or "None","Meaning":"The dataset currently exposed to shared engineering surfaces."},
+                {"Signal":"Active dataset","Value":dataset_label(source_key),"Meaning":"The dataset currently exposed to shared engineering surfaces."},
                 {"Signal":"Rows × columns","Value":f"{len(df):,} × {len(df.columns):,}","Meaning":"Observed size of the active dataset."},
                 {"Signal":"Data warnings","Value":str(len(metrics["warnings"])),"Meaning":"Deterministic data-readiness warnings from the current dataset."},
                 {"Signal":"Assumptions recorded","Value":str(metrics["assumptions"]),"Meaning":"Explicit assumptions stored in the workspace."},
@@ -1678,7 +1696,7 @@ def render_trust_center(username: str, tier: str) -> None:
             st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
             if source_key:
                 st.markdown(
-                    f"<div class='kt-note'><b>Trace:</b> {html.escape(source_key)} · "
+                    f"<div class='kt-note'><b>Trace:</b> {html.escape(dataset_label(source_key))} · "
                     f"<b>version:</b> {html.escape(str(st.session_state.get('shoir_data_version','session/latest')))} · "
                     f"<b>source file hash:</b> {html.escape(str(st.session_state.get('shoir_data_hash') or 'not recorded')[:20])}</div>",
                     unsafe_allow_html=True,
@@ -1741,7 +1759,7 @@ def render_trust_center(username: str, tier: str) -> None:
         trace = pd.DataFrame([
             {"Trace item":"Latest run ID","Value":st.session_state.get("shoir_latest_run_id") or st.session_state.get("last_run_id") or "Not assigned"},
             {"Trace item":"Data version","Value":st.session_state.get("shoir_data_version","session/latest")},
-            {"Trace item":"Data source","Value":st.session_state.get("shoir_data_source") or source_key or "Not recorded"},
+            {"Trace item":"Data source","Value":dataset_label(source_key)},
             {"Trace item":"Workspace","Value":st.session_state.get("shoir_workspace_name") or st.session_state.get("workspace") or "default"},
         ])
         st.dataframe(trace, width="stretch", hide_index=True)
@@ -1816,7 +1834,7 @@ def render_presentation_mode(username: str, tier: str, module: str) -> None:
         f"""
 <div class="shoir-shell-card">
   <b>Evidence context</b>
-  <div class="shoir-shell-muted">Dataset source: {source_key or 'none'} · Readiness: {ready['score']:.1f}% · State: {provenance}</div>
+  <div class="shoir-shell-muted">Dataset source: {html.escape(dataset_label(source_key))} · Readiness: {ready['score']:.1f}% · State: {provenance}</div>
 </div>
 """,
         unsafe_allow_html=True,
@@ -1842,6 +1860,8 @@ def render_new_study(username: str, tier: str, current_module: str) -> None:
         except Exception as exc:
             st.error(f"Study could not be created: {plain_reason(exc)}")
     st.info("Existing module data is preserved; this action creates a governed study container rather than replacing your current workspace.")
+    from shoir_studies import open_workspace, render_studies
+    render_studies(username, lambda module: open_workspace(module, st.session_state.get("shoir_shell_allowed_modules") or []))
 
 
 def render_shell_surface(surface: str, username: str, tier: str, module: str, allowed_modules: Sequence[str], is_admin: bool = False) -> None:

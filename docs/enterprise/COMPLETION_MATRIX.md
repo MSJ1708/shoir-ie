@@ -7,7 +7,7 @@ copied columns are out of date.
 
 ## Reconciled totals
 
-- Defects: 275 rows, 275 unique IDs.
+- Defects: 288 rows, 288 unique IDs.
 - Requirements: 329 rows, 329 unique IDs.
 - Each row has exactly one status. The counts below add up to the row totals.
 
@@ -15,16 +15,16 @@ copied columns are out of date.
 
 | Status | Rows |
 |---|---|
-| BLOCKED | 8 |
+| BLOCKED | 11 |
 | CLOSED | 2 |
 | DEFERRED | 4 |
 | IMPLEMENTED | 8 |
 | INDEPENDENTLY_VALIDATED | 2 |
 | ISSUE_IDENTIFIED | 2 |
 | OPEN | 1 |
-| TEST_PASSED | 248 |
+| TEST_PASSED | 258 |
 
-Total: 275
+Total: 288
 
 ### Requirements by register status
 
@@ -32,8 +32,8 @@ Total: 275
 |---|---|
 | BLOCKED | 14 |
 | DEFERRED | 2 |
-| IMPLEMENTED | 31 |
-| IN_PROGRESS | 226 |
+| IMPLEMENTED | 37 |
+| IN_PROGRESS | 220 |
 | NOT_STARTED | 9 |
 | PROCESS_RULE | 46 |
 | VERIFIED | 1 |
@@ -46,23 +46,23 @@ Total: 329
 |---|---|---|
 | A | Claude can implement and verify within the current environment | 103 |
 | B | Implemented; deployment or infrastructure activation is required | 13 |
-| C | Requires a decision or authorization from the owner | 93 |
+| C | Requires a decision or authorization from the owner | 96 |
 | D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 61 |
 | E | Intentionally deferred; awaiting an explicit scope decision | 17 |
 | F | Process rule; needs evidence that the process was followed | 73 |
 
-Matrix rows: 360 (defects 31, requirements 329).
+Matrix rows: 363 (defects 34, requirements 329).
 
 ## Matrix rows by status in the words of the directive
 
 | Status | Rows |
 |---|---|
 | BLOCKED — EXTERNAL | 61 |
-| BLOCKED — USER | 93 |
+| BLOCKED — USER | 96 |
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
-| IMPLEMENTED | 22 |
+| IMPLEMENTED | 28 |
 | IMPLEMENTED — AWAITING DEPLOYMENT | 13 |
-| IN PROGRESS | 81 |
+| IN PROGRESS | 75 |
 | PROCESS RULE — EVIDENCE OF FOLLOWING | 73 |
 
 A row in category A has work Claude can still do here. It may also need something from outside to close;

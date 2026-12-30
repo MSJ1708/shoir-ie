@@ -462,3 +462,81 @@ def test_a_copy_with_its_own_settings_is_not_reported_as_the_built_in_default(mo
     monkeypatch.setattr(store, "APP_ENVIRONMENT", "staging")
     monkeypatch.setattr(store, "_CONFIGURED_EDGE_URL", "")
     assert store.account_service_source()["uses_built_in_default"] is False, "staging has no built-in fallback"
+
+
+# --- the payment reference of a new account -----------------------------------------
+
+
+def filled_registration() -> AppTest:
+    at = open_app()
+    at.text_input(key="reg_name").input("new-tenant")
+    at.text_input(key="reg_email").input("new-tenant@example.test")
+    at.text_input(key="reg_pass").input("synthetic-pass-1")
+    at.checkbox(key="reg_chk").check().run()
+    at.button(key="btn_confirm_pay").click().run()
+    return at
+
+
+def send_request(at: AppTest) -> AppTest:
+    at.checkbox(key="reg_confirm_delivery").check().run()
+    at.button(key="btn_send_request").click().run()
+    assert not at.exception
+    return at
+
+
+def requests_sent(edge: FakeEdge) -> list:
+    return [body for action, body in edge.calls if action == "register_request"]
+
+
+@pytest.mark.parametrize("reference, ticket, sent", [
+    ("STC-000123", "", "STC-000123"),
+    ("", "TICKET-9", "TICKET-9"),
+    ("STC-000123", "TICKET-9", "STC-000123 / ticket TICKET-9"),
+])
+def test_a_new_account_request_carries_the_payment_reference(edge, reference, ticket, sent):
+    at = filled_registration()
+    at.text_input(key="reg_payment_reference").input(reference)
+    at.text_input(key="reg_ticket").input(ticket)
+    send_request(at)
+    assert [body["transaction_id"] for body in requests_sent(edge)] == [sent]
+
+
+def test_the_second_tick_box_promises_an_email_and_no_code(edge):
+    # The approval e-mail says the account is active and that no code has to be typed anywhere.
+    label = filled_registration().checkbox(key="reg_confirm_delivery").label
+    assert "e-mails me" in label and "code" not in label.lower()
+
+
+def test_the_longest_reference_and_ticket_fit_what_the_service_accepts(edge):
+    at = filled_registration()
+    for key, letter in (("reg_payment_reference", "R"), ("reg_ticket", "T")):
+        field = at.text_input(key=key)
+        field.input(letter * field.max_chars)
+    send_request(at)
+    sent = requests_sent(edge)[0]["transaction_id"]
+    assert len(sent) <= 128  # register_request in the account service refuses a longer one
+    assert sent.startswith("RRRR") and sent.endswith("TTTT")
+
+
+def test_a_request_with_neither_a_reference_nor_a_receipt_is_not_sent(edge):
+    # The account service refuses such a request, so the screen says what is missing instead of sending it.
+    at = send_request(filled_registration())
+    assert "Enter the payment reference, or upload the receipt. Nothing was sent." in " ".join(item.value for item in at.warning)
+    assert requests_sent(edge) == []
+
+
+@pytest.mark.parametrize("failure, shown", [
+    (store.EdgeError("This username is not available.", 409), "This username is not available. Nothing was stored."),
+    (ConnectionError("no route"), "Your request was not confirmed. Contact support before you pay again."),
+])
+def test_a_request_that_fails_says_whether_anything_was_stored(edge, monkeypatch, failure, shown):
+    def fail(action, payload=None):
+        if action == "register_request":
+            raise failure
+        return edge(action, payload)
+
+    monkeypatch.setattr(store, "_edge_call", fail)
+    at = filled_registration()
+    at.text_input(key="reg_payment_reference").input("STC-000123")
+    send_request(at)
+    assert shown in errors(at) and "Request received" not in " ".join(item.value for item in at.success)

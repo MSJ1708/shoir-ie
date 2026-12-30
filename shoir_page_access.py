@@ -27,13 +27,16 @@ PAGES = (
     ("pages/Industrial_Platform_Command_Center.py", "Command Center"),
     ("pages/Research_Quality_Center.py", "Research Quality Center"),
 )
+PAGE_NEEDS = {"pages/Research_Quality_Center.py": "Research Pack"}  # A screen is linked only where it can open.
 
 
 def page_links() -> None:
     """Links to the app's screens in the sidebar. Each screen still checks for itself who may open it."""
+    tier = str(st.session_state.get("user_tier") or "Starter Tier")
     try:
         for path, title in PAGES:
-            st.sidebar.page_link(path, label=title)
+            if path not in PAGE_NEEDS or tier_allows(tier, PAGE_NEEDS[path]):
+                st.sidebar.page_link(path, label=title)
     except Exception:  # The script was started on its own, so there are no other screens to link to.
         pass
 

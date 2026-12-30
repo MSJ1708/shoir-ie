@@ -11,7 +11,7 @@
 [![Streamlit](https://img.shields.io/badge/Framework-Streamlit-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
 [![License](https://img.shields.io/badge/License-Proprietary-111827)](LICENSE)
 
-[**Open the live demo**](https://shoir-ie-app.streamlit.app/) · [Explore the code](https://github.com/MSJ1708/shoir-ie) · [Report an issue](https://github.com/MSJ1708/shoir-ie/issues)
+[**Open the live demo**](https://shoir-ie-app.streamlit.app/) · [User guide](docs/USER_GUIDE.md) · [Explore the code](https://github.com/MSJ1708/shoir-ie) · [Report an issue](https://github.com/MSJ1708/shoir-ie/issues)
 
 > **BETA — TESTING IN PROGRESS (21 October 2026).** Shoir-IE is actively being tested and improved. Calculations, AI responses, simulations, exports, integrations and stored data may be wrong, incomplete or unavailable. Validate results independently and use synthetic or approved non-sensitive data. Do not use the beta as the sole basis for safety-critical or other high-consequence decisions. No disclaimer replaces mandatory legal rights or an independent legal/security review.
 >
