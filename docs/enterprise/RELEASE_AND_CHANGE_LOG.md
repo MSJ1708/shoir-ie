@@ -435,3 +435,19 @@ Staging was read, not changed. Production was not read.
   reader's read access to every table (proposal in the runbook). An earlier line of the dossier said that role could
   list stored files; it cannot. Map 620 rows, matrix 366.
 
+## Fixes from the review of the study screens (2026-12-30, after 0da3c42a; nothing pushed, deployed or applied)
+
+An internal agent review of the two commits before this one returned "changes required" with seven findings. It is not an
+external review.
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** "Save Scenario Set" keeps the whole table (V11-103); a button saves into the open study, a second one saves a new study (V11-107); a copy of a research study can be deleted (V11-108) | `tests/test_studies.py`, `tests/test_unified_workspace.py` |
+| **Customer-visible.** Sample data is told from the customer's own by how it was loaded (V11-104); opening a study shows no other study's dataset (V11-106) | `tests/test_unified_workspace.py`, `tests/test_studies.py` |
+| **Customer-visible.** Uploads in the Data Platform and the study workspace are recorded; the header note claims no more than that (V11-105) | `tests/test_application_shell.py` |
+| Test gaps: the study list is now checked for another account inside the owner's file; a guide name must be a whole label of the app; a "Studies" part was added to the user guide | `tests/test_studies.py`, `tests/test_user_guide.py` |
+
+Two edits of the earlier commit in `shoir_excel_studio.py` are in a screen that the application does not call: the live
+Excel screen is `shoir_excel_runtime.py`, which already recorded its imports. They change nothing that a customer sees.
+
+**What this needs to deploy:** the app only. It adds one table to each account's record file.

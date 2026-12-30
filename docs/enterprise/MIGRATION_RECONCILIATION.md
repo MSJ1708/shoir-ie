@@ -14,10 +14,19 @@ of this branch's `20261018204857` (R2-43). Review-only fix: `proposed_migrations
 
 **Before any migration is applied**
 
-- Applying this branch's `20261215182750` to staging needs a check that it agrees with the seven staging-only
-  migrations, which this branch does not hold.
+- `20261215182750` against the seven staging-only migrations, which this branch does not hold: an internal review
+  replayed the 24 saved staging migrations on a local PostgreSQL 16, applied this branch's two newest files twice and
+  found no function, setting or grant that differed from staging's, comments aside. That used a saved copy, not staging.
 - A rebuild from this branch alone does not make staging's database: the dataset, record-API and organisation objects
   would be missing.
 - The `20261023130000` version difference would make a tool that compares version numbers apply it again.
+
+**Behaviour of `20261023130000` and `20261215182750` to know first** (seen by that review on the local database):
+
+- A pending "New" request that accepted refund policy v1 can no longer be approved. Count these before applying.
+- The database accepts a request for "Research Pack ($30 add-on)" alone, and approving it as a renewal replaced an
+  Enterprise plan. Only the account service refuses it.
+- Approving a renewal switches a switched-off account back on.
+- A request inserted already marked Approved skips the consent check. Only `service_role` can insert one.
 
 **Decision needed:** with D-02 and dossier section 12, which line is the source of truth. Until then apply nothing.

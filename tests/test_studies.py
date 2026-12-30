@@ -11,7 +11,7 @@ from streamlit.testing.v1 import AppTest
 import shoir_studies as studies
 from industrial_experience import _db, ensure_experience_db, save_project
 from shoir_records import acting_for
-from shoir_unified_product import ensure_unified_db, load_scenario_table, save_scenario_table
+from shoir_unified_product import ensure_unified_db, load_saved_scenarios, load_scenario_table, save_scenario_table
 from test_customer_records import edge, sign_in  # noqa: F401
 
 OWNER, OTHER = "study-owner", "other-account"
@@ -84,7 +84,7 @@ def test_another_account_cannot_see_change_or_delete_a_study():
         study = study_with_entries()
     for account in (OTHER, OWNER):  # in their own file, and naming the other account as owner inside the owner's file
         with acting_for(account):
-            assert account == OWNER or studies.list_studies(OTHER) == []
+            assert studies.list_studies(OTHER) == []
             for act in (studies.delete_study, studies.duplicate_study, lambda s, o: studies.set_archived(s, o, True)):
                 with pytest.raises(PermissionError):
                     act(study, OTHER)
@@ -181,3 +181,63 @@ def test_in_the_application_an_opened_study_shows_its_saved_scenarios(edge):  # 
     assert at.text_input(key="ui_study_title").value == "Cell 4 rebalance"
     assert at.text_area(key="ui_study_objective").value == "less walking"
     assert at.session_state["unified_scenarios"].to_dict("records") == [{"Scenario": "Today", "Cost": 61.0}, {"Scenario": "New cell", "Cost": 47.0}]
+
+
+# --- what "Save Scenario Set" keeps ---------------------------------------------------
+
+
+@pytest.mark.parametrize("table", [
+    pd.DataFrame([{"Scenario": "Today", "Cost": 61.0, "Note": "as measured"},
+                  {"Scenario": "Opt", "Cost": 8.0, "Note": "one operator"},
+                  {"Scenario": "Opt", "Cost": 7.0, "Note": "two operators"}]),
+    pd.DataFrame([{"Scenario": "Today", "Layout": "U cell"}, {"Scenario": "Option", "Layout": "Line"}]),
+    pd.DataFrame({"Scenario": ["Today", "Option"], "Cost": [float("nan"), float("nan")]}),
+], ids=["text column and a repeated name", "text only", "no number typed yet"])
+def test_every_cell_of_a_saved_scenario_table_comes_back(table):
+    with acting_for(OWNER):
+        ensure_experience_db()
+        study = save_project("Whole table", "Industrial Workbook", OWNER, {})
+        save_scenario_table(study, pd.DataFrame([{"Scenario": "Earlier", "Cost": 1.0}]))
+        save_scenario_table(study, table)
+        pd.testing.assert_frame_equal(load_scenario_table(study), table)
+        pd.testing.assert_frame_equal(studies.study_inputs(study, OWNER)["scenarios"], table)
+        copy = studies.duplicate_study(study, OWNER)
+        pd.testing.assert_frame_equal(load_scenario_table(copy), table)
+        studies.delete_study(study, OWNER)
+        assert load_saved_scenarios(study) is None
+
+
+def test_numbers_saved_later_by_an_earlier_release_are_not_hidden_by_the_stored_table():
+    with acting_for(OWNER):
+        ensure_experience_db()
+        study = save_project("Rolled back", "Industrial Workbook", OWNER, {})
+        save_scenario_table(study, pd.DataFrame([{"Scenario": "Old", "Cost": 1.0}]))
+        with _db() as conn:  # an earlier release replaces the number rows and knows no other table
+            conn.execute("DELETE FROM unified_scenario_values WHERE study_id=?", (study,))
+            conn.execute("INSERT INTO unified_scenario_values(study_id,scenario,metric,value,unit,created_at) VALUES(?,?,?,?,?,?)",
+                         (study, "Newer", "Cost", 2.0, "", "2999-01-01T00:00:00+00:00"))
+        assert load_scenario_table(study).to_dict("records") == [{"Scenario": "Newer", "Cost": 2.0}]
+
+
+def test_a_copy_of_a_study_with_a_protocol_can_be_deleted_and_the_original_cannot():
+    with acting_for(OWNER):
+        ensure_experience_db()
+        study = save_project("Trial", "Experiment Lab", OWNER, {"objective": "test", "research_protocol": {"title": "Trial"}})
+        copy = studies.duplicate_study(study, OWNER)
+        studies.delete_study(copy, OWNER)
+        assert [item["id"] for item in studies.list_studies(OWNER)] == [study]
+        with pytest.raises(ValueError, match="research protocol"):
+            studies.delete_study(study, OWNER)
+
+
+def test_opening_a_study_leaves_no_dataset_of_another_study():
+    with acting_for(OWNER):
+        study = study_with_entries()
+    at = panel()
+    for key, value in {"unified_data": pd.DataFrame({"a": [1]}), "unified_source": "for_another_study.csv",
+                       "unified_is_sample": False, "unified_readiness_score": 80.0, "unified_scenario_count": 3}.items():
+        at.session_state[key] = value
+    at.button(key="shoir_studies_open").click().run()
+    assert at.session_state["unified_study_id"] == study
+    assert not [key for key in ("unified_data", "unified_source", "unified_is_sample", "unified_readiness_score",
+                                "unified_scenario_count") if key in at.session_state]

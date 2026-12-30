@@ -66,6 +66,22 @@ def activate_dataset(
     state["shoir_data_hash"] = str(file_hash or "")
     state["shoir_data_version"] = version or str(file_hash or "")[:12] or datetime.now(timezone.utc).strftime("import %Y-%m-%d %H:%M:%S UTC")
     state["shoir_active_workbook_sheet"] = str(sheet)
+    # The study workspace reads the same table, so it gets the same name and the same answer to "is this the user's data?".
+    state["unified_source"] = state["shoir_data_source"]
+    state["unified_is_sample"] = status in ("DEMO", "SIMULATED")
+
+
+def activate_upload(
+    state: MutableMapping[str, Any], table: pd.DataFrame, upload: Any, *, source_key: str, sheet: str = "",
+) -> None:
+    """``activate_dataset`` for a file uploader. The uploader holds its file on every run; the file is taken in once."""
+    taken = f"_shoir_upload_taken_{source_key}"
+    mark = getattr(upload, "file_id", "") or hashlib.sha256(upload.getvalue()).hexdigest()
+    if state.get(taken) == mark and "unified_data" in state:
+        return
+    activate_dataset(state, table, source=str(upload.name), sheet=sheet,
+                     file_hash=hashlib.sha256(upload.getvalue()).hexdigest(), source_key=source_key)
+    state[taken] = mark
 
 
 def data_context(state: MutableMapping[str, Any]) -> dict[str, Any]:

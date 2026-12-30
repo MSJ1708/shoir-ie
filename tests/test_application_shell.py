@@ -3,6 +3,7 @@ import os
 import sqlite3
 
 import pandas as pd
+import pytest
 from streamlit.testing.v1 import AppTest
 
 import shoir_excel_studio as studio
@@ -88,7 +89,7 @@ def test_a_table_nobody_imported_is_not_called_imported_or_named_by_its_variable
     at = AppTest.from_function(_header, default_timeout=60)
     at.session_state["industrial_workbook_current_df"] = pd.DataFrame({"Item": ["A"], "Quantity": [10]})  # Example rows of a module.
     strip = _strip(at.run())
-    assert "Industrial Workbook sheet (not imported)" in strip and ">DEMO<" in strip
+    assert "Industrial Workbook sheet (source not recorded)" in strip and ">DEMO<" in strip
     assert "IMPORTED" not in strip and "industrial_workbook_current_df" not in strip
 
 
@@ -137,3 +138,29 @@ def test_activating_a_cleaned_table_records_the_file_it_came_from():
     assert not at.exception
     assert at.session_state["shoir_data_source"].startswith("Excel Data Cleaning & Import: stock.csv")
     assert at.session_state["shoir_data_status"] == "IMPORTED" and list(at.session_state["universal_active_dataset"]["Quantity"]) == [3, 4]
+
+
+def test_a_file_ingested_in_the_data_platform_is_recorded_as_the_shared_dataset(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def screen():
+        from shoir_records import acting_for
+        from industrial_platform import render_module
+
+        with acting_for("synthetic-user"):
+            render_module("Industrial Data Platform", "Enterprise Plus Tier", "synthetic-user")
+
+    at = AppTest.from_function(screen, default_timeout=120).run()
+    at.file_uploader(key="data_platform_upload").upload("orders.csv", b"Item,Quantity\nX,3\nY,4\n", "text/csv").run()
+    assert not at.exception
+    assert at.session_state["shoir_data_source"] == "orders.csv" and at.session_state["shoir_data_status"] == "IMPORTED"
+    assert list(at.session_state["universal_active_dataset"]["Quantity"]) == [3, 4]
+
+def test_the_header_claims_no_more_than_it_knows_about_imports():
+    from shoir_application_shell import EXAMPLE_VALUES_NOTE
+
+    assert not EXAMPLE_VALUES_NOTE.startswith("No file has been imported")
+    at = AppTest.from_function(_header, default_timeout=60)
+    at.session_state["industrial_workbook_current_df"] = pd.DataFrame({"Item": ["A"]})
+    strip = _strip(at.run())
+    assert "Industrial Workbook sheet (source not recorded)" in strip and "(not imported)" not in strip

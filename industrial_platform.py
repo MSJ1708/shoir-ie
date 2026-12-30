@@ -25,7 +25,7 @@ from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from shoir_table_checks import duplicated_rows
 from shoir_app_calculations import oee_from_rates
-from shoir_lineage import activate_dataset, release
+from shoir_lineage import activate_dataset, activate_upload, release
 from shoir_records import connect_records, connect_shared
 from industrial_experience import (
     render_experience_shell, render_blank_module_studio, create_decision,
@@ -1822,6 +1822,8 @@ def render_module(module: str, tier: str, username: str):
                     st.session_state["data_platform_latest_df"] = df.copy(deep=True)
                     st.subheader(name); st.write(data_quality_report(df)); show_first(df, 25,width="stretch")
                     st.success(f"Registered dataset {did}")
+                first, table = next(iter(sheets.items()))
+                activate_upload(st.session_state, table, up, sheet="" if first == "CSV" else str(first), source_key="data_platform")
                 with connect_records("enterprise_full_workspace.db") as c: cat=pd.read_sql("SELECT * FROM platform_datasets ORDER BY created_at DESC",c)
                 st.dataframe(cat,width="stretch",hide_index=True)
             except Exception as exc: st.error(f"Ingestion failed: {exc}")

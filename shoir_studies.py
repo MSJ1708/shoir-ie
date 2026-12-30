@@ -13,11 +13,12 @@ import streamlit as st
 
 from industrial_experience import _db, _now, ensure_experience_db, save_project
 from shoir_plain_errors import plain_reason
-from shoir_unified_product import ensure_unified_db, load_scenario_table
+from shoir_unified_product import ensure_unified_db, load_saved_scenarios
 
 ARCHIVED = "Archived"
-# Tables whose rows belong to one study. The first two are the user's own entries and go into a copy; the rest are history.
-_ENTRIES = (("unified_scenario_values", "study_id"), ("unified_implementation_actions", "study_id"))
+# Tables whose rows belong to one study. ``_ENTRIES`` are the user's own and go into a copy; ``_HISTORY`` stays behind.
+_ENTRIES = (("unified_scenario_values", "study_id"), ("unified_scenario_tables", "study_id"),
+            ("unified_implementation_actions", "study_id"))
 _HISTORY = (("unified_dataset_runs", "study_id"), ("experience_project_snapshots", "project_id"), ("experience_comments", "project_id"))
 _PROTOCOL = ("(EXISTS(SELECT 1 FROM experience_research_studies r WHERE r.study_id=p.project_id)"
              " OR p.payload_json LIKE '%\"research_protocol\"%')")
@@ -55,10 +56,9 @@ def study_inputs(study_id: str, owner: str) -> dict:
     _ensure()
     with _db() as conn:
         name, module, payload, _ = _owned(conn, study_id, owner)
-        saved = conn.execute("SELECT 1 FROM unified_scenario_values WHERE study_id=? LIMIT 1", (study_id,)).fetchone()
     return {
         "title": name, "module": module, "objective": json.loads(payload or "{}").get("objective"),
-        "scenarios": load_scenario_table(study_id) if saved else None,
+        "scenarios": load_saved_scenarios(study_id),
     }
 
 
@@ -73,7 +73,9 @@ def duplicate_study(study_id: str, owner: str) -> str:
     _ensure()
     with _db() as conn:
         name, module, payload, _ = _owned(conn, study_id, owner)
-    copy_id = save_project(f"{name} (copy)", module, owner, json.loads(payload or "{}"))
+    # A protocol is evidence of the original. A copy that kept it could never be deleted.
+    inputs = {key: value for key, value in json.loads(payload or "{}").items() if key != "research_protocol"}
+    copy_id = save_project(f"{name} (copy)", module, owner, inputs)
     try:
         with _db() as conn:
             for table, key in _ENTRIES:
@@ -111,9 +113,13 @@ def delete_study(study_id: str, owner: str) -> None:
 
 
 def _put_on_screen(study_id: str, inputs: dict) -> None:
-    """Make the study the active one, with its own saved inputs. Nothing typed for another study stays with it."""
+    """Make the study the active one, with its own saved inputs. Nothing typed or loaded for another study stays with it.
+
+    A dataset is not stored with a study, so the workspace shows none until the user loads it again.
+    """
     state = st.session_state
     for key in ("unified_objective", "unified_scenarios", "unified_decision_id", "unified_decision_status",
+                "unified_data", "unified_source", "unified_is_sample", "unified_readiness_score", "unified_scenario_count",
                 "ui_study_title", "ui_study_objective", "ui_decision_title"):
         state.pop(key, None)
     state["unified_study_id"] = study_id

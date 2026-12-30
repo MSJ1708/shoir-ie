@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import zipfile
 
 import pandas as pd
@@ -100,3 +101,89 @@ def test_the_export_screen_says_what_is_left_out():
     at = workspace()
     notes = [str(item.value) for item in at.info if str(item.value).startswith("Left out")]
     assert notes == ["Left out of the downloads: no dataset of your own is loaded; the scenario table holds no figures of your own."]
+
+
+# --- whose data the workspace holds ---------------------------------------------------
+
+from shoir_first_steps import SAMPLE_SOURCE, sample_table  # noqa: E402
+from shoir_lineage import activate_dataset  # noqa: E402
+
+
+def studies_of(owner: str = USER) -> list:
+    with acting_for(owner), unified._db() as conn:
+        return conn.execute("SELECT project_id,name,payload_json FROM experience_projects WHERE owner=? ORDER BY rowid", (owner,)).fetchall()
+
+
+def shared(table: pd.DataFrame, source: str, status: str = "IMPORTED", before: dict | None = None) -> dict:
+    """The session after another tool has made ``table`` the shared dataset."""
+    state = dict(before or {})
+    activate_dataset(state, table, source=source, status=status)
+    return state
+
+
+def test_a_file_imported_in_another_tool_after_the_starter_is_the_users_data():
+    orders = pd.DataFrame({"Item": ["X"], "Quantity": [3]})
+    state = shared(orders, "orders.csv", before={"unified_source": "Shoir-IE starter dataset", "unified_study_id": "PRJ-1"})
+    data, _, left_out = unified.own_inputs(state)
+    assert data.equals(orders) and "no dataset of your own is loaded" not in left_out
+    at = workspace(**state)
+    assert not any("sample figures, not your data" in text for text in captions(at) if text.startswith("Starter"))
+    assert runs() == [("PRJ-1", "orders.csv", 1)]
+
+
+def test_the_apps_own_sample_is_not_exported_or_recorded_as_the_users_data():
+    state = shared(sample_table(), SAMPLE_SOURCE, "DEMO", before={"unified_study_id": "PRJ-1"})
+    data, _, left_out = unified.own_inputs(state)
+    assert data.empty and "no dataset of your own is loaded" in left_out
+    at = workspace(**state)
+    assert runs() == [] and "Sample data: the figures are not yours." in captions(at)
+
+
+def test_a_sample_saved_before_this_release_is_still_left_out():
+    data, _, left_out = unified.own_inputs({"unified_data": sample_table(), "shoir_data_status": "DEMO"})
+    assert data.empty and "no dataset of your own is loaded" in left_out
+
+
+def test_after_the_sample_is_removed_no_dataset_is_reported():
+    at = workspace(**shared(pd.DataFrame(), "", ""))
+    assert [item.label for item in at.metric if item.label in ("Data checks passed", "Rows")] == []
+    assert any(str(item.value).startswith("No dataset is loaded.") for item in at.info)
+
+
+def test_an_upload_in_the_workspace_is_recorded_as_an_import_of_that_file():
+    at = workspace(unified_study_id="PRJ-1", **{"shoir_data_status": "DEMO", "unified_is_sample": True})
+    at.file_uploader(key="ui_data_upload").upload("mine.csv", b"Item,Quantity\nX,3\n", "text/csv").run()
+    assert not at.exception
+    assert at.session_state["shoir_data_source"] == "mine.csv" and at.session_state["shoir_data_status"] == "IMPORTED"
+    held = {key: at.session_state[key] for key in ("unified_data", "unified_source", "unified_is_sample", "unified_scenarios")}
+    assert unified.own_inputs(held)[2] == ["the scenario table holds no figures of your own"]
+    assert runs() == [("PRJ-1", "mine.csv", 1)]
+    # Another tool then makes another file the shared one. The held upload must not take it back.
+    activate_dataset(at.session_state, pd.DataFrame({"Item": ["Y", "Z"]}), source="later.csv")
+    at.run()
+    assert at.session_state["shoir_data_source"] == "later.csv" and runs()[-1] == ("PRJ-1", "later.csv", 2)
+
+
+def test_saving_an_open_study_again_changes_it_and_a_new_one_is_a_separate_choice():
+    at = workspace()
+    at.text_input(key="ui_study_title").set_value("First title").run()
+    at.button(key="ui_save_study").click().run()
+    first = at.session_state["unified_study_id"]
+    at.text_input(key="ui_study_title").set_value("Better title").run()
+    at.text_area(key="ui_study_objective").set_value("Shorter cycle").run()
+    at.button(key="ui_save_study").click().run()
+    assert not at.exception and at.session_state["unified_study_id"] == first
+    assert [(row[0], row[1], json.loads(row[2])["objective"]) for row in studies_of()] == [(first, "Better title", "Shorter cycle")]
+    at.button(key="ui_save_study_new").click().run()
+    assert not at.exception and at.session_state["unified_study_id"] != first
+    assert [row[1] for row in studies_of()] == ["Better title", "Better title"]
+
+
+def test_the_scenario_table_saved_on_the_screen_keeps_its_text_column():
+    table = pd.DataFrame([{"Scenario": "Today", "Cost": 5.0, "Note": "measured"}])
+    at = workspace(unified_scenarios=table)
+    at.button(key="ui_save_study").click().run()
+    at.button(key="ui_save_scenarios").click().run()
+    with acting_for(USER):
+        saved = unified.load_scenario_table(at.session_state["unified_study_id"])
+    pd.testing.assert_frame_equal(saved, table)

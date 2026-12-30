@@ -27,7 +27,9 @@ from shoir_table_checks import duplicated_rows
 from shoir_table_view import show_first
 from shoir_records import connect_records
 
+from shoir_lineage import activate_upload
 from industrial_experience import (
+    autosave_project,
     create_decision,
     ensure_experience_db,
     feature_stats,
@@ -105,6 +107,7 @@ def ensure_unified_db(path: str = "enterprise_full_workspace.db") -> None:
         for statement in [
             "CREATE TABLE IF NOT EXISTS unified_implementation_actions(action_id TEXT PRIMARY KEY,study_id TEXT,action TEXT,owner TEXT,due_date TEXT,status TEXT,kpi TEXT,baseline REAL,target REAL,actual REAL,notes TEXT,created_at TEXT,updated_at TEXT)",
             "CREATE TABLE IF NOT EXISTS unified_scenario_values(id INTEGER PRIMARY KEY AUTOINCREMENT,study_id TEXT,scenario TEXT,metric TEXT,value REAL,unit TEXT,created_at TEXT)",
+            "CREATE TABLE IF NOT EXISTS unified_scenario_tables(study_id TEXT PRIMARY KEY,table_json TEXT,created_at TEXT)",
             "CREATE TABLE IF NOT EXISTS unified_dataset_runs(id INTEGER PRIMARY KEY AUTOINCREMENT,study_id TEXT,source_name TEXT,rows INTEGER,columns INTEGER,quality REAL,readiness_json TEXT,created_at TEXT)",
             "CREATE TABLE IF NOT EXISTS unified_module_state(module TEXT PRIMARY KEY,last_opened TEXT,readiness REAL,study_id TEXT,updated_at TEXT)",
         ]:
@@ -162,11 +165,19 @@ def scenario_metrics(df: pd.DataFrame) -> dict:
 
 
 def save_scenario_table(study_id: str, df: pd.DataFrame) -> None:
+    """Keep the whole table. Its numbers are also kept one by one, which is all that an earlier release reads."""
     ensure_unified_db()
     if df.empty or "Scenario" not in df.columns:
         return
+    stamp = _now()
+    whole = json.dumps({
+        "columns": [str(column) for column in df.columns], "dtypes": [str(dtype) for dtype in df.dtypes],
+        "rows": df.astype(object).where(df.notna(), None).values.tolist(),
+    }, default=str)
     with _db() as conn:
         conn.execute("DELETE FROM unified_scenario_values WHERE study_id=?", (study_id,))
+        conn.execute("DELETE FROM unified_scenario_tables WHERE study_id=?", (study_id,))
+        conn.execute("INSERT INTO unified_scenario_tables(study_id,table_json,created_at) VALUES(?,?,?)", (study_id, whole, stamp))
         for rec in df.to_dict("records"):
             scenario = str(rec.get("Scenario", ""))
             for metric, value in rec.items():
@@ -178,21 +189,37 @@ def save_scenario_table(study_id: str, df: pd.DataFrame) -> None:
                     continue
                 conn.execute(
                     "INSERT INTO unified_scenario_values(study_id,scenario,metric,value,unit,created_at) VALUES(?,?,?,?,?,?)",
-                    (study_id, scenario, metric, numeric, "", _now()),
+                    (study_id, scenario, metric, numeric, "", stamp),
                 )
         conn.commit()
 
 
-def load_scenario_table(study_id: str) -> pd.DataFrame:
+def _stored_table(text: str) -> pd.DataFrame:
+    stored = json.loads(text)
+    table = pd.DataFrame(stored["rows"], columns=stored["columns"])
+    for column, dtype in zip(stored["columns"], stored["dtypes"]):
+        try:
+            table[column] = table[column].astype(dtype)
+        except (TypeError, ValueError):
+            pass  # The values are kept as they are.
+    return table
+
+
+def load_saved_scenarios(study_id: str) -> Optional[pd.DataFrame]:
+    """The study's saved scenario table, or None when none was saved."""
     ensure_unified_db()
     with _db() as conn:
+        whole = conn.execute("SELECT table_json,created_at FROM unified_scenario_tables WHERE study_id=?", (study_id,)).fetchone()
         data = pd.read_sql(
-            "SELECT scenario AS Scenario, metric, value FROM unified_scenario_values WHERE study_id=? ORDER BY id",
+            "SELECT scenario AS Scenario, metric, value, created_at FROM unified_scenario_values WHERE study_id=? ORDER BY id",
             conn,
             params=(study_id,),
         )
+    # Numbers newer than the stored table were saved by an earlier release, which does not write that table.
+    if whole and not (len(data) and str(data["created_at"].max()) > str(whole[1])):
+        return _stored_table(whole[0])
     if data.empty:
-        return pd.DataFrame(STARTER_SCENARIOS)
+        return None
     # The rows and columns come back in the saved order: the first row is the baseline of every comparison.
     order, columns = list(dict.fromkeys(data["Scenario"])), list(dict.fromkeys(data["metric"]))
     wide = data.pivot_table(index="Scenario", columns="metric", values="value", aggfunc="first")
@@ -200,16 +227,39 @@ def load_scenario_table(study_id: str) -> pd.DataFrame:
     return wide
 
 
+def load_scenario_table(study_id: str) -> pd.DataFrame:
+    saved = load_saved_scenarios(study_id)
+    return pd.DataFrame(STARTER_SCENARIOS) if saved is None else saved
+
+
 def is_sample_scenarios(table: pd.DataFrame) -> bool:
     """Whether a scenario table still holds only the sample figures."""
     return table.to_dict("records") == STARTER_SCENARIOS
 
 
+def workspace_dataset(state: Mapping[str, Any]) -> Optional[pd.DataFrame]:
+    """The dataset the workspace holds, or None. Removing the sample leaves an empty table that names no source."""
+    data = state.get("unified_data")
+    if data is None or (data.empty and not state.get("unified_source")):
+        return None
+    return data
+
+
+def dataset_is_sample(state: Mapping[str, Any]) -> bool:
+    """Whether the workspace dataset is one that the application supplied, not one that the user brought."""
+    if state.get("unified_source") == STARTER_SOURCE:
+        return True
+    if "unified_is_sample" in state:
+        return bool(state["unified_is_sample"])
+    # A session saved before the flag existed: a shared sample set the status and named no workspace source.
+    return "unified_source" not in state and state.get("shoir_data_status") in ("DEMO", "SIMULATED")
+
+
 def own_inputs(state: Mapping[str, Any]) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """The dataset and scenario table to export: only what the user brought. The third item says what is left out."""
     left_out: list[str] = []
-    data = state.get("unified_data")
-    if data is None or state.get("unified_source") == STARTER_SOURCE:
+    data = workspace_dataset(state)
+    if data is None or dataset_is_sample(state):
         data = pd.DataFrame()
         left_out.append("no dataset of your own is loaded")
     scenarios = state.get("unified_scenarios")
@@ -240,6 +290,20 @@ def create_unified_study(title: str, module: str, owner: str, objective: str) ->
     ensure_unified_db()
     from industrial_experience import save_project
     return save_project(title, module, owner, {"objective": objective, "workflow": [x[1] for x in WORKFLOW_STEPS]})
+
+
+def update_study(study_id: str, owner: str, title: str, objective: str) -> bool:
+    """Save the title and objective into the owner's study. False when the owner has no such study."""
+    ensure_unified_db()
+    with _db() as conn:
+        row = conn.execute("SELECT name,payload_json FROM experience_projects WHERE project_id=? AND owner=?", (study_id, owner)).fetchone()
+    if row is None:
+        return False
+    autosave_project(study_id, {**json.loads(row[1] or "{}"), "objective": objective}, owner)  # keeps the earlier version
+    with _db() as conn:
+        conn.execute("UPDATE experience_projects SET name=? WHERE project_id=? AND owner=?",
+                     (str(title).strip()[:160] or row[0], study_id, owner))
+    return True
 
 
 def _implementation_df(study_id: Optional[str]) -> pd.DataFrame:
@@ -458,8 +522,14 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         with a:
             title = st.text_input("Study title", value=st.session_state.get("unified_title", module + " Improvement Study"), key="ui_study_title")
             objective = st.text_area("Engineering objective", value=st.session_state.get("unified_objective", "Define the problem, evidence and target outcome before changing the operation."), key="ui_study_objective", height=90)
-            if st.button("✨ Create / Save Study", type="primary", width="stretch", key="ui_save_study"):
-                pid = create_unified_study(title, module, username, objective)
+            active = st.session_state.get("unified_study_id")
+            save = st.button("💾 Save changes to this study" if active else "✨ Create / Save Study", type="primary", width="stretch", key="ui_save_study")
+            as_new = bool(active) and st.button("Save as a new study", width="stretch", key="ui_save_study_new")
+            if save or as_new:
+                if save and active and update_study(active, username, title, objective):
+                    pid = active
+                else:
+                    pid = create_unified_study(title, module, username, objective)
                 st.session_state["unified_study_id"] = pid
                 st.session_state["unified_title"] = title
                 st.session_state["unified_objective"] = objective
@@ -485,7 +555,7 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
         fig.update_layout(height=340, margin=dict(l=10, r=10, t=55, b=10))
         st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
-        loaded = "unified_data" in st.session_state
+        loaded = workspace_dataset(st.session_state) is not None
         readiness_score = float(st.session_state.get("unified_readiness_score", 0)) if loaded else 100.0
         scenario_count = int(st.session_state.get("unified_scenario_count", 1))
         recs = recommendations_for(module, readiness_score, scenario_count, st.session_state.get("unified_decision_status", "Draft"))
@@ -503,29 +573,31 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
             try:
                 raw = source.getvalue()
                 data = pd.read_excel(io.BytesIO(raw)) if source.name.lower().endswith("xlsx") else pd.read_csv(io.BytesIO(raw))
-                st.session_state["unified_data"] = data
-                st.session_state["unified_source"] = source.name
+                activate_upload(st.session_state, data, source, source_key="study_workspace")
                 st.success("Dataset loaded and ready for validation.")
             except Exception as exc:
                 st.error("The dataset could not be read safely. Check that the file is a valid Excel/CSV workbook.")
                 st.caption("Technical detail: " + str(exc)[:180])
-        if "unified_data" not in st.session_state:
+        if workspace_dataset(st.session_state) is None:
             if st.button("🧪 Load module starter dataset", width="stretch", key="ui_load_starter"):
                 st.session_state["unified_data"] = _starter_for_module(module)
                 st.session_state["unified_source"] = STARTER_SOURCE
-        data = st.session_state.get("unified_data")
+        data = workspace_dataset(st.session_state)
         if data is None:
             st.session_state.pop("unified_readiness_score", None)
             st.info("No dataset is loaded. Upload a file, or load the starter dataset to see what the checks look like.")
         else:
             source_name = str(st.session_state.get("unified_source", "session"))
+            sample_data = dataset_is_sample(st.session_state)
             if source_name == STARTER_SOURCE:
                 st.caption("Starter dataset: sample figures, not your data.")
+            elif sample_data:
+                st.caption("Sample data: the figures are not yours.")
             required_text = st.text_input("Required columns (comma separated)", value="", key="ui_required_columns", placeholder="e.g. SKU, Demand, Date")
             required = [x.strip() for x in required_text.split(",") if x.strip()]
             ready = assess_data_readiness(data, required)
             st.session_state["unified_readiness_score"] = ready["score"]
-            if st.session_state.get("unified_study_id") and source_name != STARTER_SOURCE:
+            if st.session_state.get("unified_study_id") and not sample_data:
                 record_dataset_run(st.session_state["unified_study_id"], source_name, data, ready)
             d1, d2 = st.columns(2)
             d1.metric("Data checks passed", f'{ready["passed"]} of {ready["total"]}')

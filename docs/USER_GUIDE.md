@@ -50,6 +50,16 @@ If you do not know where a tool is, type what you need in **⌕ Search modules a
 
 A module that your plan does not include is not listed in the menu.
 
+### Studies
+
+A study keeps a title, an objective, a scenario table and a follow-up plan together. **＋ New study** opens the page that
+creates one and lists the ones you have. There you can use **Open study**, **Duplicate study**, **Archive study** and
+**Delete study**. A study that holds a research protocol can be archived but not deleted.
+
+In an open study, **Save changes to this study** updates its title and objective, **Save as a new study** leaves it as it is,
+and **Save Scenario Set** keeps the whole scenario table, text columns included. A dataset is not stored with a study:
+load the file again after you open one.
+
 ## 3. Know whether your work is saved
 
 The strip at the top of the page shows where your work is stored and what happened at the last save.

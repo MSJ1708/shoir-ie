@@ -242,8 +242,8 @@ def _first_dataframe() -> tuple[pd.DataFrame, str]:
 
 # Said under the identity strip, so that a figure from a tool's starting rows is not read as the user's own.
 EXAMPLE_VALUES_NOTE = (
-    "No file has been imported in this session. The values a tool starts with are examples built into it, "
-    "and so are the results calculated from them until you enter your own."
+    "No file is recorded as the shared dataset. The values a tool starts with are examples built into it, "
+    "and so are the results calculated from them until you enter or import your own."
 )
 
 
@@ -260,7 +260,7 @@ def dataset_label(source_key: str = "") -> str:
     if recorded:
         return str(recorded)
     if source_key:
-        return f"{_TABLE_NAMES.get(source_key, 'A table of this module')} (not imported)"
+        return f"{_TABLE_NAMES.get(source_key, 'A table of this module')} (source not recorded)"
     return "No active dataset"
 
 

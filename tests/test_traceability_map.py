@@ -233,10 +233,10 @@ def test_the_stored_map_agrees_with_the_registers_and_the_files():
 def test_every_requirement_and_every_defect_has_exactly_one_row():
     reqs, gaps = builder.read(builder.REQ_CSV), builder.read(builder.GAP_CSV)
     stored = builder.read(builder.MAP_CSV)
-    assert (len(reqs), len(gaps)) == (329, 291)
+    assert (len(reqs), len(gaps)) == (329, 297)
     assert sorted(r["id"] for r in stored if r["register"] == "requirement") == sorted(r["requirement_id"] for r in reqs)
     assert sorted(r["id"] for r in stored if r["register"] == "defect") == sorted(g["id"] for g in gaps)
-    assert len({(r["register"], r["id"]) for r in stored}) == len(stored) == 620
+    assert len({(r["register"], r["id"]) for r in stored}) == len(stored) == 626
 
 
 def test_every_link_in_the_stored_map_is_a_file_that_exists():
