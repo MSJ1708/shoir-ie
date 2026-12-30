@@ -254,3 +254,25 @@ def test_a_page_that_is_opened_first_installs_it():
                           capture_output=True, text=True, timeout=120, cwd=ROOT)
     assert done.returncode == 0, done.stderr[-800:]
     assert done.stdout.strip().splitlines()[-1] == str(sorted(shoir_table_view._GUARDED))
+
+
+def _show_static_tables():
+    import pandas as pd
+    import streamlit as st
+
+    import shoir_table_view
+
+    shoir_table_view.install_safe_tables()
+    st.table(pd.DataFrame({"Part": ["=1+1", "Plain"], "Qty": [-5, 2]}, index=["+row", "r2"]))
+    st.table({"Factor": ["@SUM(A1)", "ok"], "Value": ["0.500", "1.000"]})
+
+
+def test_a_static_table_is_made_safe_too_and_an_edited_table_is_left_as_typed():
+    at = AppTest.from_function(_show_static_tables, default_timeout=60).run()
+    assert not at.exception and len(at.table) == 2
+    first, second = at.table[0].value, at.table[1].value
+    assert first["Part"].tolist() == ["'=1+1", "Plain"] and first["Qty"].tolist() == [-5, 2]
+    assert first.index.tolist() == ["'+row", "r2"]
+    assert second["Factor"].tolist() == ["'@SUM(A1)", "ok"] and second["Value"].tolist() == ["0.500", "1.000"]
+    # What a person types into a table is theirs: an apostrophe would become part of it.
+    assert "data_editor" not in shoir_table_view._GUARDED and "table" in shoir_table_view._GUARDED

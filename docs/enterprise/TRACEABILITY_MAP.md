@@ -12,8 +12,8 @@ Rows: 329 requirements and 275 defects.
 |---|---:|---:|
 | NAMED_TEST | 110 | 262 |
 | NAMED_SCRIPT_ONLY | 0 | 1 |
-| DERIVED_ONLY | 63 | 6 |
-| NO_TEST_LINK | 51 | 2 |
+| DERIVED_ONLY | 69 | 7 |
+| NO_TEST_LINK | 45 | 1 |
 | NO_IMPLEMENTATION_POINTER | 59 | 4 |
 | PROCESS_RULE | 46 | 0 |
 

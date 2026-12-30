@@ -11,8 +11,9 @@ data exists when it does not.
 from __future__ import annotations
 
 import hashlib
+import math
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import numpy as np
 import pandas as pd
@@ -495,24 +496,42 @@ def _decision() -> Dict[str, Any]:
     return decision
 
 
-def _impact(decision: Dict[str, Any]) -> Dict[str, float]:
+def _impact(decision: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    """The modelled value of the demo plan. The exposure, the cost and the benefit are set by the scenario script.
+
+    ROI is the net value as a share of the cost, so with no cost there is none: it is ``None``, not a ratio on an invented 1.
+    No time saving is held here. Nobody has measured one, and the screen asks the visitor for their own two times.
+    """
     rescue = decision.get("rescue_case") or _rescue_case()
     baseline_exposure = float(rescue["baseline"]["Financial exposure SAR"])
     avoided_exposure = float(rescue["avoided_exposure"])
     intervention_cost = float(rescue["intervention_cost"])
     net_value = avoided_exposure - intervention_cost
-    roi = net_value / max(intervention_cost, 1.0) * 100.0
-    time_manual_hours = 7.0
-    time_shoir_minutes = 8.0
+    roi = net_value / intervention_cost * 100.0 if intervention_cost > 0 else None
     return {
         "baseline_exposure": baseline_exposure,
         "avoided_exposure": avoided_exposure,
         "net_value": net_value,
         "roi": roi,
-        "manual_hours": time_manual_hours,
-        "shoir_minutes": time_shoir_minutes,
-        "time_saved_hours": time_manual_hours - time_shoir_minutes / 60.0,
     }
+
+
+def _time_difference(manual_hours: Any, platform_minutes: Any) -> Optional[Dict[str, float]]:
+    """The time between two times that the visitor typed in, or ``None`` until both are usable.
+
+    Worked by hand: 2.0 h is 120 min, so 30 min on the platform leaves 90 min, which is 1.5 h and 90 / 120 = 75% of the
+    analyst's time. A time that is missing, zero, negative or not finite gives ``None`` and never zero: a missing time is not
+    a short one.
+    """
+    try:
+        manual_min = float(manual_hours) * 60.0
+        platform_min = float(platform_minutes)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(manual_min) and math.isfinite(platform_min)) or manual_min <= 0 or platform_min <= 0:
+        return None
+    saved_min = manual_min - platform_min
+    return {"saved_hours": saved_min / 60.0, "share": saved_min / manual_min}
 
 
 def _simulated_outcome(decision: Dict[str, Any]) -> pd.DataFrame:
@@ -556,6 +575,9 @@ def _simulated_outcome(decision: Dict[str, Any]) -> pd.DataFrame:
     )
 
 
+DEMO_TWIN_WORKSPACE = "investor-demo"  # the demo's made-up assets stay out of the twin state of the visitor's own workspace
+
+
 def _persist_twin(username: str) -> None:
     try:
         twin = _twin_frame().rename(columns={"ID": "Asset"})
@@ -566,6 +588,7 @@ def _persist_twin(username: str) -> None:
             twin[["Asset", "Type", "Name", "Value", "Scenario"]],
             source="investor-demo",
             scenario_name="Investor Demo · Live",
+            workspace=DEMO_TWIN_WORKSPACE,
         )
         save_twin_scenario(
             username,
@@ -578,6 +601,7 @@ def _persist_twin(username: str) -> None:
             },
             parent_name="Live",
             notes="Investor demo scenario; synthetic data only.",
+            workspace=DEMO_TWIN_WORKSPACE,
         )
         _set("twin_persistence_warning", None)
     except Exception as exc:
@@ -1107,7 +1131,7 @@ def _render_impact() -> None:
     c1.metric("Avoided exposure", _format_sar(rescue["avoided_exposure"]))
     c2.metric("Intervention cost", _format_sar(rescue["intervention_cost"]))
     c3.metric("Net modelled value", _format_sar(impact["net_value"]))
-    c4.metric("Modelled ROI", f"{impact['roi']:.0f}%")
+    c4.metric("Modelled ROI", f"{impact['roi']:.0f}%" if impact["roi"] is not None else "n/a")
     st.caption(f"Demo figures for the {DEMO_PLAN} plan. They are set by the scenario script and were not measured in a plant.")
     st.markdown("#### 🆚 Modelled business effect")
     result_df = pd.DataFrame({
@@ -1129,19 +1153,30 @@ def _render_impact() -> None:
         ],
     })
     st.dataframe(result_df, use_container_width=True, hide_index=True)
-    st.markdown("#### ⏱️ Workflow time compression")
-    t1, t2 = st.columns(2)
-    with t1:
-        st.metric("Manual analyst estimate", "7.0 h")
-        st.progress(1.0)
-    with t2:
-        st.metric("Shoir-IE demo workflow", "8 min")
-        st.progress(8 / 420)
-    st.success(
-        f"**Estimated time saved:** {impact['time_saved_hours']:.1f} hours "
-        f"({impact['time_saved_hours']/impact['manual_hours']*100:.0f}%). "
-        "These are demonstration assumptions, not customer claims."
+    st.markdown("#### ⏱️ Time to a decision: your own two times")
+    st.caption(
+        "Shoir-IE has no measured time saving to quote, so none is shown. Type how long your own team needs and how long the "
+        "same analysis takes in Shoir-IE; the difference is worked out from those two numbers and nothing else."
     )
+    t1, t2 = st.columns(2)
+    manual_hours = t1.number_input(
+        "Hours your analyst needs for this analysis today", min_value=0.0, max_value=1000.0, value=0.0, step=0.5,
+        key=f"{DEMO_KEY}_input_manual_hours",
+    )
+    platform_minutes = t2.number_input(
+        "Minutes the same analysis takes in Shoir-IE", min_value=0.0, max_value=60000.0, value=0.0, step=5.0,
+        key=f"{DEMO_KEY}_input_platform_minutes",
+    )
+    difference = _time_difference(manual_hours, platform_minutes)
+    if difference is None:
+        st.info("Enter both times to see the difference. Until then nothing is shown, because nothing was measured.")
+    elif difference["saved_hours"] <= 0:
+        st.warning("With these two times Shoir-IE is not faster than your analyst, so there is no time saving to show.")
+    else:
+        m1, m2 = st.columns(2)
+        m1.metric("Time saved with your figures", f"{difference['saved_hours']:.1f} h")
+        m2.metric("Share of your analyst time", f"{difference['share'] * 100:.0f}%")
+        st.caption("Worked out from the two times you typed in. It is not a measurement of Shoir-IE.")
 
 
 def _render_simulated_outcome() -> None:

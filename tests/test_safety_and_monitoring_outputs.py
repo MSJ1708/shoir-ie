@@ -555,6 +555,64 @@ def test_investor_demo_calls_its_outcome_simulated(app):
     assert not at.exception
 
 
+def _run_the_demo(app):
+    at = app("Industrial Control Center")
+    by_key(at.button, "preset_flagship").click().run()
+    by_key(at.button, "investor_control_center_full").click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    return at
+
+
+def test_investor_demo_shows_no_time_saving_that_nobody_measured(app):
+    """V7-030. The impact stage showed a fixed 7.0 h analyst time, a fixed 8 min platform time and the saving between them.
+    Nobody measured either time, so until the visitor types their own two times the screen shows no saving at all."""
+    at = _run_the_demo(app)
+    shown = metrics(at)
+    assert "Manual analyst estimate" not in shown and "Shoir-IE demo workflow" not in shown
+    assert "Time saved with your figures" not in shown and "7.0 h" not in " ".join(shown.values())
+    assert "Estimated time saved" not in texts(at, "success", "info", "warning", "markdown", "caption")
+    assert "Enter both times" in texts(at, "info")
+
+
+def test_investor_demo_works_out_the_time_difference_from_the_visitors_own_two_times(app):
+    """Worked by hand. 2.0 h is 120 min; 30 min on the platform leaves 90 min = 1.5 h, and 90 / 120 = 75%.
+    A second pair, so that the arithmetic is not one remembered answer: 5.0 h = 300 min and 40 min leave 260 min = 4.33 h
+    (shown as 4.3 h), and 260 / 300 = 86.7% (shown as 87%)."""
+    at = _run_the_demo(app)
+    by_key(at.number_input, "_input_manual_hours").set_value(2.0).run()
+    assert not at.exception and "Time saved with your figures" not in metrics(at), "one time is not enough"
+    by_key(at.number_input, "_input_platform_minutes").set_value(30.0).run()
+    assert not at.exception
+    assert (metrics(at)["Time saved with your figures"], metrics(at)["Share of your analyst time"]) == ("1.5 h", "75%")
+    by_key(at.number_input, "_input_manual_hours").set_value(5.0).run()
+    by_key(at.number_input, "_input_platform_minutes").set_value(40.0).run()
+    assert (metrics(at)["Time saved with your figures"], metrics(at)["Share of your analyst time"]) == ("4.3 h", "87%")
+    # The platform taking longer than the analyst is not shown as a saving.
+    by_key(at.number_input, "_input_platform_minutes").set_value(400.0).run()
+    assert not at.exception and "Time saved with your figures" not in metrics(at)
+    assert "not faster" in texts(at, "warning")
+
+
+def test_the_time_difference_needs_two_usable_times():
+    assert demo._time_difference(2.0, 30.0) == pytest.approx({"saved_hours": 1.5, "share": 0.75})
+    assert demo._time_difference(2.0, 120.0) == pytest.approx({"saved_hours": 0.0, "share": 0.0})
+    for manual, platform in ((0.0, 30.0), (2.0, 0.0), (-1.0, 30.0), (2.0, -5.0), (None, 30.0), (2.0, None),
+                             ("two", 30.0), (float("nan"), 30.0), (2.0, float("inf"))):
+        assert demo._time_difference(manual, platform) is None, (manual, platform)
+
+
+def _rescue(avoided, cost):
+    return {"rescue_case": {"baseline": {"Financial exposure SAR": 100.0}, "avoided_exposure": avoided, "intervention_cost": cost}}
+
+
+def test_the_demo_roi_is_a_number_only_when_there_was_a_cost():
+    # By hand: net value 150 - 50 = 100, and 100 / 50 = 2.0 = 200%.
+    assert demo._impact(_rescue(150.0, 50.0))["roi"] == pytest.approx(200.0)
+    # With no cost there is nothing to return a ratio on. It used to divide by 1 and report 50 000% for an avoided 500.
+    assert demo._impact(_rescue(500.0, 0.0))["roi"] is None
+    assert not {"manual_hours", "shoir_minutes", "time_saved_hours"} & set(demo._impact(_rescue(150.0, 50.0)))
+
+
 def test_control_tower_screen_does_not_turn_unknown_into_attention(app):
     at = app("Control Tower")
     assert not at.exception

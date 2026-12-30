@@ -963,6 +963,134 @@ def twin_replay(username: str, scenario_name: Optional[str] = None, workspace: s
     return df
 
 
+# The twin state is built from the readings an account stored on the Live Industrial Digital Twin screen. Nothing here reads a
+# sensor, a controller or any other live source.
+TWIN_READINGS_LIMIT = 50_000
+_TWIN_FIXED_COLUMNS = ("Asset", "Source", "Updated At")  # the state table adds the last two to every row it returns
+
+
+def _clean_text(series: pd.Series) -> pd.Series:
+    return series.map(lambda value: "" if value is None or (not isinstance(value, str) and pd.isna(value)) else str(value).strip())
+
+
+def _unused_name(name: str, taken: set[str]) -> str:
+    candidate, number = name, 2
+    while candidate in taken:
+        candidate, number = f"{name} ({number})", number + 1
+    taken.add(candidate)
+    return candidate
+
+
+def twin_state_from_readings(readings: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
+    """The newest reading of each metric for each asset, one row per asset, and how many readings were left out and why.
+
+    ``readings`` has the columns of the stored telemetry: ``id``, ``asset_id``, ``ts``, ``metric`` and ``value``, and may have
+    ``source``. With ``source`` every value comes with its source in a column of its own, and a reading whose source says
+    ``simulated`` or ``sample`` never takes the place of a reading from another source: a sample is shown only where nothing
+    else was stored for that asset and metric, and it is labelled. A reading is
+    used only when it names an asset and a metric, its time is written year-month-day (``2026-01-05 08:00``,
+    ``2026-01-05T08:00:00``, or with an offset such as ``+02:00``) and its value is a finite number. A time without an offset
+    is read as UTC. A time written another way, such as ``05/01/2026``, is left out, because the day and the month cannot be
+    told apart. Of two readings of one asset and metric the later time wins; at the same time the one stored later (the
+    higher ``id``) wins. A metric that an asset never had stays empty: it is not filled with zero. Each value comes with the
+    time of the reading it came from, so an old reading shows its age.
+    """
+    needed = ("id", "asset_id", "ts", "metric", "value")
+    if not isinstance(readings, pd.DataFrame):
+        raise TypeError("Stored readings must be a table.")
+    absent = [name for name in needed if name not in readings.columns]
+    if absent:
+        raise ValueError("Stored readings need the columns " + ", ".join(needed) + "; missing: " + ", ".join(absent) + ".")
+    with_source = "source" in readings.columns
+    frame = readings.loc[:, list(needed) + (["source"] if with_source else [])].copy()
+    frame["source_text"] = _clean_text(frame["source"]) if with_source else ""
+    # A sample reading ranks below every other one, whatever its time (False sorts first, so the last of a group is the winner).
+    frame["not_sample"] = ~frame["source_text"].str.lower().str.contains(r"simulat|sample", regex=True)
+    frame["asset"], frame["metric"], frame["ts_text"] = (_clean_text(frame[name]) for name in ("asset_id", "metric", "ts"))
+    frame["number"] = pd.to_numeric(frame["value"], errors="coerce").astype(float)
+    shaped = frame["ts_text"].str.match(r"\d{4}-\d{2}-\d{2}")
+    frame["when"] = pd.to_datetime(frame["ts_text"].where(shaped, None), errors="coerce", utc=True, format="ISO8601")
+    named = (frame["asset"] != "") & (frame["metric"] != "")
+    timed = named & frame["when"].notna()
+    usable = timed & np.isfinite(frame["number"])
+    left_out = {
+        "no asset or metric": int((~named).sum()),
+        "a time that is not written year-month-day": int((named & ~timed).sum()),
+        "a value that is not a finite number": int((timed & ~usable).sum()),
+    }
+    newest = frame.loc[usable].sort_values(["not_sample", "when", "id"], kind="mergesort").groupby(["asset", "metric"], sort=False).tail(1)
+    metrics = sorted(newest["metric"].unique())
+    taken = set(_TWIN_FIXED_COLUMNS)
+    columns = {
+        metric: (_unused_name(metric, taken), _unused_name(f"{metric} · time", taken))
+        + ((_unused_name(f"{metric} · source", taken),) if with_source else ())
+        for metric in metrics
+    }
+    rows: dict[str, dict[str, Any]] = {}
+    for reading in newest.itertuples(index=False):
+        value_column, time_column, *source_column = columns[reading.metric]
+        row = rows.setdefault(reading.asset, {"Asset": reading.asset})
+        row[value_column] = float(reading.number)
+        row[time_column] = reading.when.strftime("%Y-%m-%d %H:%M:%S UTC")
+        if source_column:
+            row[source_column[0]] = reading.source_text or "not stated"
+    order = ["Asset"] + [name for metric in metrics for name in columns[metric]]
+    return pd.DataFrame([rows[asset] for asset in sorted(rows)], columns=order), left_out
+
+
+def stored_twin_readings(limit: int = TWIN_READINGS_LIMIT) -> pd.DataFrame:
+    """The newest ``limit`` readings the signed-in account stored on the Live Industrial Digital Twin screen, newest first."""
+    connection = _local_connect()
+    try:
+        rows = connection.execute(
+            "SELECT id, asset_id, ts, metric, value, source FROM telemetry_events ORDER BY id DESC LIMIT ?", (max(1, int(limit)),)
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        rows = []  # No reading was ever stored, so the table was never made.
+    finally:
+        connection.close()
+    return pd.DataFrame(rows, columns=["id", "asset_id", "ts", "metric", "value", "source"])
+
+
+def update_twin_state_from_stored_readings(username: str, workspace: str = "default") -> dict[str, Any]:
+    """Build the twin state from the readings this account stored, keep it as the twin state and add a replay snapshot.
+
+    Nothing is written when no stored reading can be used, or when the twin state already holds what the stored readings give,
+    so a snapshot always stands for readings that exist and pressing the button twice does not double the replay list. The
+    check against the twin state looks at the 2,000 most recently updated assets (the most the loader returns); with more
+    assets than that every press adds a snapshot. The assets that are already in the twin state are kept: an asset whose
+    readings are all older than the newest ones read keeps the state it had. The
+    result holds what the screen has to say: ``readings_read``, ``capped`` (older readings were not read), ``readings_used``,
+    ``left_out`` (reason to count, only the reasons that happened), ``assets``, ``unchanged`` and ``snapshot_id`` (``None``
+    when nothing was written).
+    """
+    readings = stored_twin_readings(TWIN_READINGS_LIMIT + 1)
+    capped = len(readings) > TWIN_READINGS_LIMIT
+    readings = readings.head(TWIN_READINGS_LIMIT)
+    state, left_out = twin_state_from_readings(readings)
+    result: dict[str, Any] = {
+        "readings_read": len(readings), "capped": capped, "readings_used": len(readings) - sum(left_out.values()),
+        "left_out": {reason: count for reason, count in left_out.items() if count}, "assets": len(state),
+        "unchanged": False, "snapshot_id": None,
+    }
+    if state.empty:
+        return result
+
+    def present(row: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in row.items() if not (value is None or value is pd.NA or (isinstance(value, float) and math.isnan(value)))}
+
+    records = [present(row) for row in state.to_dict("records")]
+    held = {str(row["Asset"]): present({name: value for name, value in row.items() if name not in ("Source", "Updated At")})
+            for row in load_twin_state(username, workspace, limit=2000).to_dict("records")}
+    if all(held.get(record["Asset"]) == record for record in records):
+        result["unchanged"] = True
+        return result
+    result["snapshot_id"] = save_twin_snapshot(username, records, source="stored readings", scenario_name="Stored readings", workspace=workspace)
+    return result
+
+
 def _status_from_health(status: str, alerts: int = 0, records: int = 0) -> str:
     stated = recorded_health_state(status)
     if alerts > 0 or stated == "Attention":
@@ -2922,18 +3050,33 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
     )
     module = str(module)
 
-    # Digital Twin: augment the existing twin with durable state, replay and what-if.
+    # Digital Twin: the state this account stored, with replay and what-if. Nothing here is a live feed.
     if module in {"Live Industrial Digital Twin", "Digital Twin & Discrete-Event Simulation", "Predictive Maintenance Digital Twin", "Industrial Simulation Lab"}:
-        st.markdown("### 🌐 Connected Digital Twin")
+        st.markdown("### 🗂️ Stored twin state")
+        st.caption("No live source is connected. The twin state is the newest stored reading of each metric for each asset, and it changes only when you press the button.")
+        if st.button("🔄 Update twin state from stored readings", key="ent_twin_sync"):
+            update = update_twin_state_from_stored_readings(username, workspace)
+            if update["snapshot_id"]:
+                st.success(f"Twin state updated: {update['assets']:,} asset(s) from {update['readings_used']:,} stored reading(s). Snapshot {update['snapshot_id']} was added to the replay list.")
+            elif update["unchanged"]:
+                st.info(f"The twin state already matches the {update['readings_used']:,} usable stored reading(s). No snapshot was added.")
+            elif not update["readings_read"]:
+                st.warning("Nothing was updated: no readings are stored yet.")
+            else:
+                st.warning("Nothing was updated: none of the stored readings could be used.")
+            if update["left_out"]:
+                reasons = "; ".join(f"{count:,} with {reason}" for reason, count in update["left_out"].items())
+                st.warning(f"Not used: {reasons}. A time is read when it is written year-month-day, for example 2026-01-05 08:00; a time without an offset is read as UTC.")
+            if update["capped"]:
+                st.info(f"Only the {TWIN_READINGS_LIMIT:,} most recently stored readings were read. An asset whose readings are all older keeps the state it already had; an asset with some newer readings is rebuilt from those only.")
         twin = load_twin_state(username, workspace)
+        if len(twin) >= 500:
+            st.caption("The table shows the 500 most recently updated assets.")
         if twin.empty:
-            st.info("No live Digital Twin state is currently connected to this workspace. Import telemetry or synchronize a real source to activate the twin view.")
-        t1,t2,t3,t4 = st.tabs(["Live State","What-if","Scenario Replay","Scenarios"])
+            st.info("No twin state is stored yet. Readings are stored on the Live Industrial Digital Twin screen (Enterprise Plus); then press the button above.")
+        t1,t2,t3,t4 = st.tabs(["Stored State","What-if","Scenario Replay","Scenarios"])
         with t1:
             st.dataframe(twin, use_container_width=True, hide_index=True)
-            if st.button("🔄 Synchronize current state", key="ent_twin_sync"):
-                sid=save_twin_snapshot(username,twin.to_dict("records"),source="module_state",scenario_name="Live",workspace=workspace)
-                st.success(f"Twin snapshot synchronized: {sid}")
         with t2:
             numeric=[c for c in twin.columns if pd.api.types.is_numeric_dtype(twin[c])]
             if numeric:
@@ -2947,15 +3090,21 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
                     st.dataframe(scenario,use_container_width=True,hide_index=True)
                     if not audit.empty: st.dataframe(audit,use_container_width=True,hide_index=True)
                     record_artifact(username,"digital_twin_what_if",module,{"changes":changes,"audit":audit.to_dict("records")},workspace)
+            else:
+                st.info("The what-if changes stored numeric readings, and none are in the twin state yet. Update the twin state first.")
         with t3:
             replay=twin_replay(username,workspace=workspace)
-            st.dataframe(replay,use_container_width=True,hide_index=True)
+            if replay.empty:
+                st.info("No snapshot has been added yet. One is added each time the twin state is updated.")
+            else:
+                st.caption("Each row is a snapshot added when the twin state was updated. The scenario name is a label, not a feed.")
+                st.dataframe(replay,use_container_width=True,hide_index=True)
         with t4:
             scenario_name=st.text_input("Scenario name","Capacity Shock",key="ent_twin_scenario_name")
             params=st.text_area("Scenario parameters JSON",'{"capacity_delta":-10}',key="ent_twin_scenario_params")
             if st.button("💾 Save twin scenario",key="ent_twin_save_scenario"):
                 try:
-                    save_twin_scenario(username,scenario_name,json.loads(params),parent_name="Live",workspace=workspace)
+                    save_twin_scenario(username,scenario_name,json.loads(params),parent_name="Stored readings",workspace=workspace)
                     st.success("Scenario saved.")
                 except Exception as exc: st.error(f"Scenario could not be saved: {exc}")
             st.dataframe(list_twin_scenarios(username,workspace),use_container_width=True,hide_index=True)
@@ -3422,7 +3571,7 @@ def build_enterprise_visual_frames(module: str, username: str, workspace: str = 
         if m in {"Live Industrial Digital Twin", "Digital Twin & Discrete-Event Simulation", "Predictive Maintenance Digital Twin", "Industrial Simulation Lab"}:
             twin = load_twin_state(username, workspace)
             if not twin.empty:
-                frames.append(("Digital Twin Live State", twin))
+                frames.append(("Digital Twin Stored State", twin))
             replay = twin_replay(username, workspace=workspace, limit=200)
             if not replay.empty:
                 frames.append(("Digital Twin Replay", replay))

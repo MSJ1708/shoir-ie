@@ -17,7 +17,7 @@
 | QA-N7: accounts with no end date | Business rule | Decide: open, closed or fixed end date |
 | Legacy Research Pack accounts keep Enterprise until expiry; which dependencies the pack may open | Commercial | Decide |
 | Mid-Tier users lose six Workbench modules | Customer-visible | Confirm |
-| Reworded catalogue, plan and approval-email text; modules named "Real-Time" or "Live" | Public claims | Review wording |
+| Reworded catalogue, plan and approval-email text; modules named "Real-Time" or "Live" (D-18) | Public claims | Review wording; choose A or B in D-18 |
 | Licence and trial codes are never redeemed | Product decision | Decide: build or remove |
 | Turning on the AI service | Paid key and a new dependency | Approve or decline |
 | Removing prototype and dead files (MOD-20) | Deletion | Approve a list |
@@ -33,7 +33,8 @@
 - ARC-05, 08, 09, 10: duplicated engines, file size, unpinned requirements, invented value receipts.
 - Bandit findings not triaged (46 SQL-string, 45 hash without `usedforsecurity=False`).
 - `detect_twin_anomalies` pools assets; three panels imported but never called; the multi-objective tab does not say how many incomplete rows were left out; `FEATURES_60` marks 57 of 60 "Implemented" by self-declared labels (58 until 2026-12-27, when item 20, Arabic / RTL, was corrected to "Not available"; the other 3 are 2 integration-ready and that one); LaTeX Formatter pre-fills a real person's name; MTM values need the official card.
-- Streamlit's own table CSV download does not neutralise formulas.
+- Streamlit's table download and copy: `st.dataframe`, `st.table` and the built-in charts are made safe (`shoir_table_view.py`); `st.data_editor` (87 calls) is not, so a cell filled from an imported file reaches that table's download unchanged (REQ-040).
+- The module scan (`scripts/scan_modules_through_search.py`) reads each module once after opening and once after a rerun. A claim that appears only after a button press is covered by that screen's own tests, not by the scan.
 - Payment proofs are saved locally with no reader and no deletion.
 
 ## Not done at all

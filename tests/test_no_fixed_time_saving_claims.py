@@ -8,9 +8,13 @@ Every text a person reads starts as a string constant in the code. The test read
 renders a screen (the syntax tree, not a text search of the files) and checks them against the patterns below. The patterns are
 proved on known claims and on ordinary wording first, so that the test can fail.
 
-Limit: the number in an f-string that is filled in at run time is not a constant, so a claim built from a typed-in constant and a
-computed number is not seen here. On 2026-12-29 all 96 app modules were also opened in the real app, through global search, and
-their text was read for the same patterns; the scan found none (docs/enterprise/EVIDENCE_INDEX.md).
+Limit: the number in an f-string that is filled in at run time is not a constant, so a claim built from a fixed number and a
+computed one is not seen by the text scan. A second scan, further down, reads the numbers instead: no screen file may bind a fixed
+number to a name that says it is a manual, analyst, platform or Shoir-IE time, or a time saved (the investor demo held
+``time_manual_hours = 7.0`` and printed the saving between that and ``8.0`` minutes). It sees a number held under such a name, not
+one held under another name or computed from several. A third check opens every app module through the global search, in
+Streamlit's AppTest, and reads the text of each for the same patterns (scripts/scan_modules_through_search.py; its runs, and what
+it cannot show, are in docs/enterprise/TEST_EVIDENCE_INDEX.md). It is not a browser.
 """
 from __future__ import annotations
 
@@ -130,3 +134,119 @@ def test_no_python_file_outside_the_tests_names_the_competition():
         if re.search(r"ieom", path.read_text(encoding="utf-8", errors="replace"), re.I)
     ]
     assert named == []
+
+
+def test_no_python_file_outside_the_tests_names_simul8():
+    """V7-030: the discrete-event tool is a companion to a simulation package, not a SIMUL8 engine, and the code never names the product."""
+    named = [
+        str(path.relative_to(ROOT))
+        for folder in (ROOT, ROOT / "pages", ROOT / "scripts")
+        for path in folder.glob("*.py")
+        if re.search(r"simul8", path.read_text(encoding="utf-8", errors="replace"), re.I)
+    ]
+    assert named == []
+
+
+# --------------------------------------------------------------------------------- a fixed time that the code holds in a variable
+
+UNITS = {"hour", "hours", "minute", "minutes", "min", "mins", "day", "days"}
+
+# A fixed time that a screen is allowed to hold, because a test shows the screen calling it a demonstration value next to the
+# numbers. (file name, the name it is held under): the test that proves it. An entry without its code is refused below, so the
+# list cannot be left behind to excuse a later claim of the same name.
+LABELLED_SAMPLES = {
+    ("shoir_venture_studio.py", "Shoir-IE hours / study"): "tests/test_venture_studio.py",  # the demo's ROI / Report tab, on a second run too
+}
+
+
+def _says_a_time(name: str) -> bool:
+    """Whether a name says that it is a manual, analyst, platform or Shoir-IE time, or a time saved. Worked word by word."""
+    words = set(re.split(r"[^a-z]+", name.lower()))
+    return bool((words & {"manual", "analyst", "shoir", "platform"} and words & UNITS)
+                or (words & {"saved", "saving", "savings"} and words & (UNITS | {"time"})))
+
+
+def _number(node: ast.AST):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        inner = _number(node.operand)
+        return -inner if inner is not None else None
+    return None
+
+
+def _fixed_times(source: str) -> list[tuple[int, str, float]]:
+    """(line, name, number) for every fixed non-zero number held under a name that says it is such a time or a saving.
+
+    A name is a variable (``x = 7.0``, ``x: float = 7.0``) or the key of a dictionary (``{"manual_hours": 7.0}``). Zero is a
+    placeholder and is left alone, and so is a number that is typed in, computed or taken from a column.
+    """
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        pairs: list[tuple[str, ast.AST]] = []
+        if isinstance(node, ast.Assign):
+            pairs = [(t.id, node.value) for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            pairs = [(node.target.id, node.value)]
+        elif isinstance(node, ast.Dict):
+            pairs = [(k.value, v) for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant) and isinstance(k.value, str)]
+        for name, value in pairs:
+            number = _number(value)
+            if number and _says_a_time(name):
+                found.append((node.lineno, name, number))
+    return found
+
+
+FIXED_TIMES = [
+    "time_manual_hours = 7.0",
+    "time_shoir_minutes = 8",
+    "analyst_hours: float = 6",
+    "times = {'manual_hours': 7.0}",
+    "time_saved_hours = 6.9",
+    "hours_saved = 12",
+    "platform_minutes = 5",
+    "row = {'Shoir-IE hours / study': 3.0}",
+]
+ORDINARY_CODE = [
+    "time_manual_hours = typed_in",
+    "hours_saved = baseline - shoir",
+    "manual_hours = 0.0",
+    "baseline_lead_time_hours = 24",
+    "shift_minutes = 480",
+    "saved_view = 1",
+    "platform_name = 'x'",
+    "times = {'manual_hours': hours_from_the_form}",
+    "planning = {'Planning hours': 8}",
+]
+
+
+@pytest.mark.parametrize("code", FIXED_TIMES)
+def test_the_rule_finds_a_fixed_time_in_code(code):
+    assert _fixed_times(code), f"not found: {code!r}"
+
+
+@pytest.mark.parametrize("code", ORDINARY_CODE)
+def test_the_rule_leaves_ordinary_code_alone(code):
+    assert _fixed_times(code) == [], f"wrongly found: {code!r}"
+
+
+def test_the_demo_as_it_was_would_have_been_found():
+    """The two lines that the investor demo held until 2026-12-29, with the line that printed the saving between them."""
+    old = "time_manual_hours = 7.0\ntime_shoir_minutes = 8.0\nsaved = time_manual_hours - time_shoir_minutes / 60.0\n"
+    assert [(line, name) for line, name, _ in _fixed_times(old)] == [(1, "time_manual_hours"), (2, "time_shoir_minutes")]
+
+
+def test_no_screen_file_fixes_a_time_that_nobody_measured():
+    problems = []
+    for path in _screen_files():
+        for line, name, number in _fixed_times(path.read_text(encoding="utf-8")):
+            if (path.name, name) not in LABELLED_SAMPLES:
+                problems.append(f"{path.relative_to(ROOT)}:{line}: {name} = {number}")
+    assert problems == [], "A time must be typed in by the person, or listed in LABELLED_SAMPLES with the test that shows its label:\n" + "\n".join(problems)
+
+
+def test_each_labelled_sample_is_still_in_the_code_and_still_has_its_test():
+    present = {(path.name, name) for path in _screen_files() for _, name, _ in _fixed_times(path.read_text(encoding="utf-8"))}
+    assert set(LABELLED_SAMPLES) <= present, sorted(set(LABELLED_SAMPLES) - present)
+    for proof in LABELLED_SAMPLES.values():
+        assert (ROOT / proof).is_file(), proof

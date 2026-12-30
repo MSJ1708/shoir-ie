@@ -405,6 +405,14 @@ can be run by `PUBLIC` until its own migration revokes that, and a schema defaul
 
 **Recommendation: A first**; if pgcrypto is in `public`, B. I applied nothing to any database and will not.
 
+## D-18. Module names that say "Live" or "Real-Time" when no live feed exists (Low, C NEEDS THE OWNER)
+
+Four module names say it. Two say "Live": Live Industrial Digital Twin and Live Reproducible Paper Canvas. Two say "Real-Time": Real-Time Quantum-Classical Hybrid Optimization Router and Real-Time Urban Mobility & Smart Infrastructure Grid. None of them reads a live source. Each screen was read in Streamlit's AppTest (not a browser) by the module scan of 2026-12-30 on the final tree: the twin screen says "No sensor feed is connected" and "No live source is connected" (`tests/test_screen_claims_are_backed.py` for the second sentence, `tests/test_platform_calculations.py` for the first); the Urban Mobility screen says it "is not connected to live traffic signals"; the Quantum router says "No quantum computer or emulator is connected". The Paper Canvas heading says "Live" for recalculation on sample data, and the shared panel under every module says "live graphs" for interactive graphs. I did not rename anything: the names are the keys of the plan table (`shoir_tier_capabilities.py`), of search and of saved workspaces, and a rename could take away a module that a customer already bought.
+
+**Options.** A. Keep the names; the screens already say what is and is not connected (what is in place). B. Change what a customer sees (menu, heading, search result) to names without "Live" or "Real-Time", keep the old names as search words and keep the keys, with a test that every old name still finds its module and opens it at the same plan. C. Rename the keys too (needs a migration of saved workspaces; not recommended).
+
+**Recommendation: A for now; B before a public launch**, because an investor or buyer reads a name before a screen. Nothing changes until you choose.
+
 ---
 
 # Facts and documents only you can supply

@@ -1258,6 +1258,49 @@ def _known_number(value) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _cell_text(value: Any) -> str:
+    """What a table cell holds as text, with a missing cell as an empty string."""
+    return "" if value is None or (not isinstance(value, str) and pd.isna(value)) else str(value).strip()
+
+
+def store_twin_telemetry(frame: pd.DataFrame) -> dict[str, Any]:
+    """Store the readings of ``frame`` that are complete and not stored yet, and report what was left out and why.
+
+    A reading is complete when it names an asset and a metric, has a time, and has a finite number as its value. A row that is
+    not complete is not stored and is reported by its position in the table: a missing reading is not a zero. A reading that is
+    already stored (same asset, time, metric, value and source) is not stored again, so pressing the button twice does not
+    double the history that the twin and the pages that count readings read.
+    """
+    stored = already = 0
+    skipped: list[tuple[int, str]] = []
+    with connect_records("enterprise_full_workspace.db") as c:
+        for position, row in enumerate(frame.to_dict("records"), start=1):
+            asset, metric, when = (_cell_text(row.get(name)) for name in ("Asset", "Metric", "Timestamp"))
+            source = _cell_text(row.get("Source")) or "not stated"
+            raw = _cell_text(row.get("Value"))
+            problem = "no asset" if not asset else "no metric" if not metric else "no time" if not when else "no value" if not raw else None
+            value = 0.0
+            if problem is None:
+                try:
+                    value = float(raw)
+                except ValueError:
+                    problem = "the value is not a number"
+                else:
+                    if not math.isfinite(value):
+                        problem = "the value is not a finite number"
+            if problem:
+                skipped.append((position, problem))
+                continue
+            reading = (asset, when, metric, value, source)
+            if c.execute("SELECT 1 FROM telemetry_events WHERE asset_id=? AND ts=? AND metric=? AND value=? AND source=? LIMIT 1", reading).fetchone():
+                already += 1
+                continue
+            c.execute("INSERT INTO telemetry_events(asset_id,ts,metric,value,source) VALUES(?,?,?,?,?)", reading)
+            stored += 1
+        c.commit()
+    return {"stored": stored, "already_stored": already, "skipped": skipped}
+
+
 def render_module(module: str, tier: str, username: str):
     import streamlit as st
     import plotly.express as px
@@ -1450,8 +1493,12 @@ def render_module(module: str, tier: str, username: str):
                 if _undated: st.warning(f"{_undated} order(s) have no due date, so their lateness is not known.")
                 sch=st.session_state["aps_schedule_result"]; st.dataframe(sch,use_container_width=True); fig=px.timeline(sch,x_start="Start",x_end="Finish",y="Machine",color="Product",hover_data=["Order","LateMin"]); st.plotly_chart(fig,use_container_width=True)
         with tabs[2]:
-            st.info("Dispatch uses the validated finite schedule as the release list. Export it as Excel/PDF/PPT from the panel below.")
-            st.dataframe(st.session_state.get("aps_schedule_result",pd.DataFrame()),use_container_width=True)
+            if _is_current("aps_schedule_result",orders):
+                release=st.session_state["aps_schedule_result"]; due=release.get("LateMin",pd.Series(dtype=float)).dropna()
+                lateness=f"{int((due>0).sum())} of {len(due)} order(s) with a due date finish after it." if len(due) else "No order has a due date, so lateness is not known."
+                st.info(f"Release list: {len(release)} order(s), in start order on each machine. Shifts, labor and material are not considered, so the planner checks them before an order is released. {lateness} Export it as Excel/PDF/PPT from the panel below.")
+                st.dataframe(release.sort_values(["Machine","Start"]) if {"Machine","Start"}<=set(release.columns) else release,use_container_width=True)
+            else: st.info("No schedule has been built for these orders. Build the finite schedule in the previous tab; it becomes the release list here.")
         tables=[("Demand",demand),("BOM",bom),("Finite Schedule",st.session_state.get("aps_schedule_result",pd.DataFrame()))]
         figs=[("Finite Schedule",fig)] if "fig" in locals() else []
         render_export_bar(module,tables,figs,tier,username)
@@ -1821,14 +1868,21 @@ def render_module(module: str, tier: str, username: str):
         st.info("Advanced Copilot orchestration is configured through the main AI Copilot module. Use the AI Copilot to approve multi-step workflows; this module exposes governance and execution history.")
         st.write("Available tool families:",[x["name"] for x in PLATFORM_CATALOG if x["tier"] in ("Starter","Mid-Tier Pro","Professional","Enterprise")][:20])
     elif module=="Live Industrial Digital Twin":
+        st.caption("No sensor feed is connected. The twin holds the readings in this table and the readings stored in this workspace. The three starting rows are sample readings (Source: simulated).")
         tel=st.data_editor(st.session_state.setdefault("twin_tel",pd.DataFrame({"Asset":["CNC-01","CNC-01","Packing-01"],"Timestamp":[_now(),_now(),_now()],"Metric":["Temperature","Vibration","Temperature"],"Value":[65,2.4,72],"Source":["simulated","simulated","simulated"]})),num_rows="dynamic",use_container_width=True,key="twin_editor")
-        if st.button("🌐 Update Twin State",type="primary",use_container_width=True,key="twin_update"):
-            with connect_records("enterprise_full_workspace.db") as c:
-                for r in tel.to_dict("records"): c.execute("INSERT INTO telemetry_events(asset_id,ts,metric,value,source) VALUES(?,?,?,?,?)",(r["Asset"],str(r["Timestamp"]),r["Metric"],float(r["Value"]),r["Source"]))
-                c.commit()
+        if st.button("💾 Store these readings",type="primary",use_container_width=True,key="twin_update"):
+            outcome=store_twin_telemetry(tel)
+            if outcome["stored"]: st.success(f"Stored {outcome['stored']} new reading(s).")
+            if outcome["already_stored"]: st.info(f"{outcome['already_stored']} reading(s) were already stored and were not stored again.")
+            if outcome["skipped"]:
+                shown="; ".join(f"Row {n}: {why}" for n,why in outcome["skipped"][:10]); more=len(outcome["skipped"])-10
+                st.warning(f"Not stored: {shown}"+(f"; and {more} more" if more>0 else "")+".")
+            if not (outcome["stored"] or outcome["already_stored"] or outcome["skipped"]): st.warning("The table has no readings to store.")
         with connect_records("enterprise_full_workspace.db") as c: stored=pd.read_sql("SELECT * FROM telemetry_events ORDER BY id DESC LIMIT 100",c)
-        st.dataframe(stored,use_container_width=True,hide_index=True)
-        st.success("Twin state synchronized from persisted telemetry.")
+        if stored.empty: st.info("No readings are stored in this workspace yet. Fill in the table above and store it; the twin reads what is stored.")
+        else:
+            st.caption(f"The latest {len(stored):,} readings stored in this workspace, newest first.")
+            st.dataframe(stored,use_container_width=True,hide_index=True)
         render_export_bar(module,[("Telemetry Input",tel),("Stored Telemetry",stored)],tier,username)
     elif module=="Scenario Versioning & Comparison":
         st.subheader("🧪 Scenario Versioning")

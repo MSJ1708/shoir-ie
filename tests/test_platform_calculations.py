@@ -625,6 +625,92 @@ def test_planning_and_oee_screens_name_the_row_to_fix(open_app):
     assert "OEE" not in metrics_of(at) and any("more good units" in e.value for e in at.error)
 
 
+def _said(at, *kinds):
+    return " ".join(str(item.value) for kind in kinds for item in getattr(at, kind))
+
+
+def test_dispatch_tab_lists_only_a_schedule_that_was_built_and_says_what_it_leaves_out(open_app):
+    """It said "Dispatch uses the validated finite schedule as the release list" over an empty table, and nothing was validated.
+
+    The schedule puts one order at a time on each machine and ignores shifts, labor and material, so a release list needs
+    those checked by the planner. Worked by hand with three orders on one machine (300 + 240 + 180 minutes of work): due in 2099
+    none is late, due in 2020 all three are.
+    """
+    def release_text():
+        return next((i.value for i in at.info if i.value.startswith(("Release list:", "No schedule has been built"))), None)
+
+    at = open_app("Advanced Planning & Scheduling")
+    assert not at.exception and release_text().startswith("No schedule has been built for these orders")
+    assert "Dispatch uses the validated finite schedule" not in _said(at, "info")
+    at.session_state["aps_orders"] = orders(DueDate=["2099-01-01 00:00"] * 3)
+    press(at.run(), "aps_schedule")
+    text = release_text()
+    assert text.startswith("Release list: 3 order(s)") and "0 of 3 order(s) with a due date finish after it" in text
+    assert "shifts, labor and material are not considered" in text.lower() and "validated" not in text
+    at.session_state["aps_orders"] = orders(DueDate=["2020-01-01 00:00"] * 3)
+    press(at.run(), "aps_schedule")
+    assert "3 of 3 order(s) with a due date finish after it" in release_text()
+    # Orders with no due date: lateness is not known, and the list does not call it zero.
+    at.session_state["aps_orders"] = orders(DueDate=[None] * 3)
+    press(at.run(), "aps_schedule")
+    assert "No order has a due date, so lateness is not known" in release_text()
+    # Typing other orders removes the schedule built from the old ones, and the release list stops showing it.
+    at.session_state["aps_orders"] = orders(ProcessingMin=[10, 20, 30])
+    at.run()
+    assert not at.exception and "aps_schedule_result" not in at.session_state
+    assert _said(at, "info").count("The inputs have changed") == 1
+    assert release_text().startswith("No schedule has been built for these orders")
+
+
+def _stored_readings(at):
+    return next((d.value for d in at.dataframe if {"asset_id", "ts", "metric", "value"} <= set(d.value.columns)), None)
+
+
+def test_twin_screen_stores_each_reading_once_and_claims_no_sync_it_did_not_do(open_app):
+    """It said "Twin state synchronized from persisted telemetry." on every view, stored nothing until the button was pressed,
+    and stored every row again at each press. Three sample rows: the first press stores 3, the second stores none."""
+    at = open_app("Live Industrial Digital Twin")
+    assert not at.exception
+    page = _said(at, "success", "info", "caption")
+    assert "synchronized" not in page, "nothing is stored yet"
+    assert "No sensor feed is connected" in page and "No readings are stored in this workspace yet" in page
+    assert _stored_readings(at) is None
+    press(at, "twin_update")
+    assert "Stored 3 new reading(s)" in _said(at, "success")
+    assert len(_stored_readings(at)) == 3
+    press(at, "twin_update")
+    assert "3 reading(s) were already stored" in _said(at, "info") and "Stored" not in _said(at, "success")
+    assert len(_stored_readings(at)) == 3, "the same three readings were entered twice"
+    at.run()
+    assert not at.exception and len(_stored_readings(at)) == 3 and "synchronized" not in _said(at, "success", "info", "caption")
+
+
+def test_twin_screen_names_the_rows_it_cannot_store_instead_of_failing_or_storing_a_zero(open_app):
+    """Row 1 is complete. Row 2 has no value, row 3 no asset, row 4 a value that is not a finite number, row 5 text for a value."""
+    at = open_app("Live Industrial Digital Twin")
+    at.session_state["twin_tel"] = pd.DataFrame({
+        "Asset": ["CNC-01", "CNC-01", "", "Press-02", "Press-03"],
+        "Timestamp": ["2026-01-05T08:00:00"] * 5,
+        "Metric": ["Temperature", "Vibration", "Temperature", "Pressure", "Pressure"],
+        "Value": [65.0, None, 70.0, float("inf"), "high"],
+        "Source": ["manual entry"] * 5,
+    })
+    press(at.run(), "twin_update")
+    assert "Stored 1 new reading(s)" in _said(at, "success")
+    warning = _said(at, "warning")
+    for expected in ("Row 2: no value", "Row 3: no asset", "Row 4: the value is not a finite number", "Row 5: the value is not a number"):
+        assert expected in warning, (expected, warning)
+    stored = _stored_readings(at)
+    assert stored[["asset_id", "metric", "value", "source"]].values.tolist() == [["CNC-01", "Temperature", 65.0, "manual entry"]]
+
+
+def test_twin_screen_with_an_empty_table_says_so(open_app):
+    at = open_app("Live Industrial Digital Twin")
+    at.session_state["twin_tel"] = pd.DataFrame({"Asset": [], "Timestamp": [], "Metric": [], "Value": [], "Source": []})
+    press(at.run(), "twin_update")
+    assert "The table has no readings to store" in _said(at, "warning") and _stored_readings(at) is None
+
+
 def test_optimisation_and_forecast_studios_say_what_was_proven():
     at = AppTest.from_string("import shoir_engine_studio as s\ns.render_optimization_studio('Enterprise Plus Tier', 'synthetic-user')", default_timeout=60).run()
     press(at, "optimization_nl_run")

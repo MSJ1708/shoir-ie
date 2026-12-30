@@ -3,8 +3,9 @@
 Streamlit lets a person download a table from the toolbar over it and copy its cells. Both take what the table holds, and a
 spreadsheet runs a text cell that starts with "=", "+", "-" or "@". Text that came from data (an imported file, a name that
 someone registered with) must not reach a person's spreadsheet as a formula, so every table the app shows is made safe first.
-``install_safe_tables`` does that once for ``st.dataframe`` and Streamlit's own charts, so a screen cannot forget it.
-A table that a person edits is not changed: what they type is theirs, and an apostrophe would become part of it.
+``install_safe_tables`` does that once for ``st.dataframe``, ``st.table`` and Streamlit's own charts, so a screen cannot
+forget it. A table that a person edits (``st.data_editor``) is not changed: what they type is theirs, and an apostrophe would
+become part of it.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from shoir_safe_export import inert_table
 
 # The methods of Streamlit that show a table, or a chart with a table view. A chart names its columns in ``x`` and ``y``, so
 # its headings stay as they are; the cells and the row labels, which a chart shows on its axis, are made safe.
-_GUARDED = {"dataframe": True, "line_chart": False, "bar_chart": False, "area_chart": False, "scatter_chart": False}
+_GUARDED = {"dataframe": True, "table": True, "line_chart": False, "bar_chart": False, "area_chart": False, "scatter_chart": False}
 _MARK = "_shoir_inert_tables"
 
 

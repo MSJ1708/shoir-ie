@@ -1,8 +1,9 @@
 """Screens must not say more than the page does (CLAUDE.md: no invented results; never say something is saved unless it was).
 
 On 2026-12-29 all 96 app modules were opened in the real app, through global search, and everything a person can read on
-them was checked for claims. Four were found that the page did not back. Each test below opens the screen in the real app,
-signed in as a synthetic user, and does a second interaction, because some faults show only on the rerun.
+them was checked for claims. Four were found that the page did not back, and a fifth (the digital twin) on a read of the code
+afterwards. Each test below opens the screen in the real app, signed in as a synthetic user, and does a second interaction,
+because some faults show only on the rerun.
 
 * Experiment Lab said "Research records are persistent" whatever the storage was (the same page says saves reach the
   managed database "when it is configured"), and showed an internal note, "No placeholder action strip".
@@ -10,6 +11,9 @@ signed in as a synthetic user, and does a second interaction, because some fault
   4.1 "Compliant").
 * Green IE & Sustainability called a list of typed values "Carbon Auditing", a "Life Cycle Assessment (LCA)" and "ISO 50001
   Compliance". It computes none of these; the status words are the user's own labels.
+* The Live Industrial Digital Twin called a table of stored values a "Connected Digital Twin" with a "Live State" tab, said to
+  "synchronize a real source", and answered its button with "Twin snapshot synchronized" while storing an empty snapshot. No
+  live source exists, and nothing but that button could fill the table.
 * "Set-up checks passed: 100%" did not say what is checked (tables exist and four built-in functions work), and could be read
   as a test of the engineering results.
 """
@@ -110,3 +114,42 @@ def test_the_set_up_check_figure_says_what_it_checks(open_app):
     assert not at.exception, [e.value for e in at.exception]
     metric = next(m for m in at.metric if m.label == "Set-up checks passed")
     assert metric.help == "Tables exist and four built-in functions return the expected value. This does not test engineering results."
+
+
+def test_the_twin_screen_claims_no_live_source_and_builds_its_state_from_the_readings_that_were_stored(open_app):
+    at = open_app("Live Industrial Digital Twin")
+    assert not at.exception, [e.value for e in at.exception]
+    for page in (shown(at), shown(rerun(at))):
+        assert "Connected Digital Twin" not in page and "Live State" not in page
+        assert "synchroniz" not in page.lower(), "nothing is synchronized from anywhere"
+        assert "Stored twin state" in page and "No live source is connected" in page
+        assert "Update twin state from stored readings" in page and "No twin state is stored yet" in page
+
+    def update():
+        at.button(key="ent_twin_sync").click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        return shown(at)
+
+    def snapshots():
+        tables = [d.value for d in at.dataframe if "snapshot_id" in d.value.columns]
+        return tables[0] if tables else []
+
+    # Nothing is stored: it says so, and adds no snapshot.
+    page = update()
+    assert "Nothing was updated: no readings are stored yet." in page and "Twin state updated" not in page
+    assert "No snapshot has been added yet" in page and len(snapshots()) == 0
+
+    # Store the three sample readings (CNC-01 temperature 65 and vibration 2.4, Packing-01 temperature 72), then update.
+    at.button(key="twin_update").click().run()
+    assert not at.exception and "Stored 3 new reading(s)" in " ".join(str(s.value) for s in at.success)
+    page = update()
+    assert "Twin state updated: 2 asset(s) from 3 stored reading(s)." in page
+    state = next(d.value for d in at.dataframe if "Temperature · time" in d.value.columns).set_index("Asset")
+    assert state["Temperature"].to_dict() == {"CNC-01": 65.0, "Packing-01": 72.0}
+    assert state.loc["CNC-01", "Vibration"] == 2.4 and state["Vibration"].isna().tolist() == [False, True]
+    assert len(snapshots()) == 1
+
+    # The same readings again: the state already matches, so no second snapshot. A rerun keeps the state.
+    assert "already matches the 3 usable stored reading(s)" in update() and len(snapshots()) == 1
+    rerun(at)
+    assert len(snapshots()) == 1 and any("Temperature · time" in d.value.columns for d in at.dataframe)
