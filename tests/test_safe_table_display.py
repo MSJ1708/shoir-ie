@@ -111,7 +111,7 @@ def _show_with_every_call():
 
     shoir_table_view.install_safe_tables()
     table = pd.DataFrame({"Part": ['=HYPERLINK("http://example.test","Open")', "Plain"], "Qty": [-5, 2]}, index=["+row", "r2"])
-    st.dataframe(table, hide_index=False, use_container_width=True)
+    st.dataframe(table, hide_index=False, width="stretch")
     shoir_table_view.show_first(table, 10, hide_index=False)
     st.write(table)
     st.columns(2)[0].dataframe(table)
@@ -326,6 +326,36 @@ def test_what_a_person_types_is_kept_and_untouched_cells_keep_their_first_text()
     assert result.index.tolist() == ["+row", "r2", "r3", "new row"]
     assert result["Qty"].tolist() == [-5, 2, 3, 7]
     pd.testing.assert_frame_equal(given, imported())
+
+
+def test_an_edit_next_to_a_mark_inside_the_text_does_not_save_the_apostrophe():
+    # A spreadsheet starts a new cell after ";", so the app also marks what follows it.
+    given = pd.DataFrame({"Note": ["a;=b", "=c;=d", "x;'=typed before"]})
+
+    def person(shown: pd.DataFrame) -> pd.DataFrame:
+        assert shown["Note"].tolist() == ["a;'=b", "'=c;'=d", "x;'=typed before"]
+        shown.loc[0, "Note"] = "aa;'=b"
+        shown.loc[1, "Note"] = "'=c;'=dd"
+        return shown
+
+    result, _ = edited(given, person)
+    assert result["Note"].tolist() == ["aa;=b", "=c;=dd", "x;'=typed before"]
+
+
+def test_a_marked_cell_copied_to_another_place_brings_its_first_text():
+    given = pd.DataFrame({"Note": ["- see page 2", "plain", "also plain"], "Other": ["a", "'- see page 2", "c"]})
+
+    def person(shown: pd.DataFrame) -> pd.DataFrame:
+        assert shown["Note"].tolist() == ["'- see page 2", "plain", "also plain"]
+        shown.loc[1, "Note"] = shown.loc[0, "Note"]  # A row in which this column had no mark.
+        shown.loc[2, "Other"] = shown.loc[0, "Note"]  # A column in which the app marked nothing.
+        shown.loc[3] = [shown.loc[0, "Note"], "d"]  # A new row.
+        return shown
+
+    result, _ = edited(given, person)
+    assert result["Note"].tolist() == ["- see page 2", "- see page 2", "also plain", "- see page 2"]
+    # The second cell of "Other" held an apostrophe before the app showed it, and nobody touched it.
+    assert result["Other"].tolist() == ["a", "'- see page 2", "- see page 2", "d"]
 
 
 def test_the_options_that_name_columns_follow_a_marked_heading_and_the_answer_has_the_first_heading():

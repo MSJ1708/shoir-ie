@@ -107,8 +107,11 @@ def shared_rows() -> None:
             INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-05 08:01', 'tenant-b', 'stranger action');
             INSERT INTO security_events (username, event_type, details, created_at) VALUES ('tenant-a', 'report_export', 'OEE|pdf', '2026-01-05');
             INSERT INTO security_events (username, event_type, details, created_at) VALUES ('tenant-b', 'report_export', 'stranger|pdf', '2026-01-05');
-            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('TENANT-A', 0, '2026-01-04 10:00');
-            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('tenant-b', 1, '2026-01-04 11:00');
+            -- The app files a sign-in attempt as "name|visitor". The last two names only start like the first account's.
+            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('TENANT-A|9f2c', 0, '2026-01-04 10:00');
+            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('tenant-b|9f2c', 1, '2026-01-04 11:00');
+            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('tenant-a2|9f2c', 1, '2026-01-04 12:00');
+            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('tenant-a|x|9f2c', 1, '2026-01-04 13:00');
             INSERT INTO workspace_members VALUES ('Plant North', 'tenant-a', 'Engineer', '2026-01-03');
             INSERT INTO workspace_members VALUES ('Plant North', 'stranger-colleague', 'Owner', '2026-01-03');
             INSERT INTO affiliate_referrals (referrer, referred_user, discount_applied, timestamp, referral_code, status)
@@ -151,6 +154,25 @@ def test_what_the_shared_file_holds_about_the_account_comes_out_and_nothing_abou
     for word in (b"stranger", b"tenant-b", b"hash-secret", b"payment_proofs", b"TX-turned-down"):
         assert word not in everything, word
     assert not manifest["left_out"] and check_export(content) == []
+
+
+def test_a_name_matches_its_own_rows_when_the_case_is_not_english_or_a_space_is_around_it(folder):
+    # SQLite's LOWER changes only A to Z, so "\u00c9mile" did not match its own rows.
+    shared = connect_shared()
+    with shared:
+        shared.executescript("""
+            CREATE TABLE audit_trail (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, user TEXT, action TEXT);
+            INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-05', '\u00c9mile', 'Changed password');
+            INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-06', ' \u00e9MILE ', 'Updated User Profile');
+            INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-07', 'emile', 'stranger action');
+        """)
+    shared.close()
+
+    content, manifest = build_export("\u00e9mile", session("\u00e9mile"))
+    archive, _ = opened(content)
+
+    assert account_files(archive) == {"account/activity_log.csv": [
+        ["timestamp", "action"], ["2026-01-05", "Changed password"], ["2026-01-06", "Updated User Profile"]]}
 
 
 def test_the_administrators_export_leaves_the_shared_entries_out_and_says_so(folder):

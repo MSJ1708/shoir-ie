@@ -827,13 +827,18 @@ from shoir_chart_image import chart_png
 def _report_source() -> str:
     return f"Made {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC with Shoir-IE release {release()}. Not certified or approved by a person."
 
+def _report_note() -> str:
+    """For a file's document properties. Without them the libraries write placeholders, such as another person's name."""
+    return f"Made with Shoir-IE release {release()}. Not certified or approved by a person."
+
 def export_pdf(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: Sequence[Tuple[str,Any]]=()) -> bytes:
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, Image
     from reportlab.lib import colors
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.lib.units import inch
-    out=io.BytesIO(); doc=SimpleDocTemplate(out,pagesize=landscape(A4)); styles=getSampleStyleSheet()
+    out=io.BytesIO(); styles=getSampleStyleSheet()
+    doc=SimpleDocTemplate(out,pagesize=landscape(A4),title=str(title or "Shoir-IE Report"),author="Shoir-IE",creator=f"Shoir-IE release {release()}",subject=_report_note(),keywords="Shoir-IE")
     small=styles["BodyText"].clone("ReportCell",fontSize=7,leading=8.5,wordWrap="CJK"); head=small.clone("ReportHead",textColor=colors.white)
     text=lambda value,style: Paragraph(html.escape(str(value), quote=False),style)
     story=[text(title or "",styles["Title"]),text(_report_source(),styles["Normal"]),Spacer(1,8)]
@@ -860,6 +865,9 @@ def export_pptx(title: str, tables: Sequence[Tuple[str,pd.DataFrame]], figures: 
     from pptx import Presentation
     from pptx.util import Inches, Pt
     prs=Presentation(); cover=prs.slides.add_slide(prs.slide_layouts[0]); cover.shapes.title.text=str(title or "Shoir-IE Report"); cover.placeholders[1].text="Shoir-IE Industrial Decision Platform\n"+_report_source()
+    properties=prs.core_properties; made=datetime.now(timezone.utc).replace(tzinfo=None,microsecond=0)
+    properties.title=str(title or "Shoir-IE Report")[:255]; properties.author=properties.last_modified_by="Shoir-IE"
+    properties.subject=properties.keywords=""; properties.comments=_report_note(); properties.created=properties.modified=made; properties.revision=1
     for label,fig in figures:
         safe_label=str(label or "Chart")[:180]
         try:
@@ -929,7 +937,7 @@ def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], fi
             except Exception:
                 x=None
         if x:
-            if st.download_button("📊 Download Excel",x,f"shoir_ie_{slug}.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key=key("xlsx")):
+            if st.download_button("📊 Download Excel",x,f"shoir_ie_{slug}.xlsx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",width="stretch",key=key("xlsx")):
                 log_security_event(username,"report_export",module+"|xlsx")
         else:
             st.error("Excel export could not be generated for this result set.")
@@ -937,14 +945,14 @@ def render_export_bar(module: str, tables: Sequence[Tuple[str,pd.DataFrame]], fi
         if tier_allows(tier,"Enterprise"):
             try:
                 # Made when the button is clicked: each chart picture starts a browser and takes seconds.
-                if st.download_button("📄 Download PDF",lambda: export_pdf("Shoir-IE | "+module,tables,figures),f"shoir_ie_{slug}.pdf","application/pdf",use_container_width=True,key=key("pdf")): log_security_event(username,"report_export",module+"|pdf")
+                if st.download_button("📄 Download PDF",lambda: export_pdf("Shoir-IE | "+module,tables,figures),f"shoir_ie_{slug}.pdf","application/pdf",width="stretch",key=key("pdf")): log_security_event(username,"report_export",module+"|pdf")
             except Exception:
                 st.warning("PDF export could not be generated for this result set.")
         else: st.info("PDF export: Enterprise")
     with c:
         if tier_allows(tier,"Enterprise"):
             try:
-                if st.download_button("📽️ Download PowerPoint",lambda: export_pptx("Shoir-IE | "+module,tables,figures),f"shoir_ie_{slug}.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",use_container_width=True,key=key("pptx")): log_security_event(username,"report_export",module+"|pptx")
+                if st.download_button("📽️ Download PowerPoint",lambda: export_pptx("Shoir-IE | "+module,tables,figures),f"shoir_ie_{slug}.pptx","application/vnd.openxmlformats-officedocument.presentationml.presentation",width="stretch",key=key("pptx")): log_security_event(username,"report_export",module+"|pptx")
             except Exception:
                 st.warning("PowerPoint export could not be generated for this result set.")
         else: st.info("PowerPoint: Enterprise")
@@ -1027,12 +1035,12 @@ def render_module_data_exchange(module: str, st, tier: str, username: str) -> No
         if isinstance(imported, pd.DataFrame) and not imported.empty:
             source = st.session_state.get(f"{slug}_import_source", "Imported dataset")
             st.success(f"{source} · {len(imported):,} rows × {len(imported.columns):,} columns staged.")
-            show_first(imported, 12, use_container_width=True, hide_index=True)
+            show_first(imported, 12, width="stretch", hide_index=True)
 
             actions = st.columns(2)
             if target_exists:
                 with actions[0]:
-                    if st.button("🔄 Apply to module tables", use_container_width=True, key=f"{slug}_apply_import"):
+                    if st.button("🔄 Apply to module tables", width="stretch", key=f"{slug}_apply_import"):
                         applied = 0
                         for key in table_keys:
                             target = st.session_state.get(key)
@@ -1051,13 +1059,13 @@ def render_module_data_exchange(module: str, st, tier: str, username: str) -> No
                     st.info("This module does not expose a dedicated table contract; the imported data can still drive shared platform analysis.")
 
             with actions[1]:
-                if st.button("⚡ Activate as shared dataset", type="primary", use_container_width=True, key=f"{slug}_activate_import"):
+                if st.button("⚡ Activate as shared dataset", type="primary", width="stretch", key=f"{slug}_activate_import"):
                     activate_dataset(st.session_state, imported, source=source, source_key=f"module:{slug}")
                     st.success("Dataset activated in the shared industrial workspace. Downstream shared surfaces can now reuse it.")
 
     with st.expander("⚙️ Module workspace controls", expanded=False):
         st.caption("Reset only this module's transient state; durable account, dataset and project records remain untouched.")
-        if st.button("↩️ Reset module workspace", use_container_width=True, key=f"{slug}_reset"):
+        if st.button("↩️ Reset module workspace", width="stretch", key=f"{slug}_reset"):
             module_reset(module, st)
             st.rerun()
 
@@ -1391,12 +1399,12 @@ def render_module(module: str, tier: str, username: str):
         return
     if module=="Engineering Validation Center":
         df=st.session_state.setdefault("validation_df",pd.DataFrame({"Metric":["Cost","Service Level","Capacity"],"Value":[100000,95,12000],"Unit":["USD","%","units"]}))
-        edited=st.data_editor(df,num_rows="dynamic",use_container_width=True,key="validation_editor")
-        if st.button("🔎 Validate Model",type="primary",use_container_width=True,key="validation_run"):
+        edited=st.data_editor(df,num_rows="dynamic",width="stretch",key="validation_editor")
+        if st.button("🔎 Validate Model",type="primary",width="stretch",key="validation_run"):
             res=validate_table(edited,required=["Metric","Value"]); st.session_state["validation_result"]=res
         if st.session_state.get("validation_result"):
             res=st.session_state.validation_result; st.metric("Data Quality",f'{res["quality"]["score"]:.1f}%'); st.write(res)
-        st.dataframe(edited,use_container_width=True)
+        st.dataframe(edited,width="stretch")
         render_export_bar(module,[("Validation Table",edited)],tier,username=username)
     elif module=="Industrial Data Model & Digital Thread":
         st.subheader("🧬 Industrial Data Model & Digital Thread")
@@ -1406,13 +1414,13 @@ def render_module(module: str, tier: str, username: str):
             entity_type=st.selectbox("Entity type",["Product","SKU","Customer","Supplier","Facility","Machine","Employee","Material","Route","Operation","Order","Process","Quality","Maintenance","Energy","Cost","Scenario","Decision","Outcome"],key="thread_entity_type_v2")
             id_col=st.text_input("Identity column","ID",key="thread_id_col_v2")
             default_entity=pd.DataFrame({"ID":["FAC-001","MCH-001","WO-001"],"name":["Riyadh DC","CNC-01","WO-001"],"status":["Active","Active","Released"],"owner":["Operations","Maintenance","Production"],"capacity":[1000,80,100],"unit":["units/day","units/hour","units"]})
-            df=keeping_editor(st.session_state.setdefault("thread_df",default_entity),num_rows="dynamic",use_container_width=True,hide_index=True,key="thread_editor_v2")
+            df=keeping_editor(st.session_state.setdefault("thread_df",default_entity),num_rows="dynamic",width="stretch",hide_index=True,key="thread_editor_v2")
             st.session_state["thread_df"]=df.copy(deep=True)
             q=data_quality_report(df)
             m1,m2,m3,m4=st.columns(4)
             m1.metric("Rows",f"{len(df):,}"); m2.metric("Fields",f"{len(df.columns):,}"); m3.metric("Quality",f"{q['score']:.1f}%")
             m4.metric("Duplicate IDs",f"{int(df[id_col].duplicated().sum()) if id_col in df.columns else 0:,}")
-            if st.button("🔗 Register / update entities",type="primary",use_container_width=True,key="thread_register_v2"):
+            if st.button("🔗 Register / update entities",type="primary",width="stretch",key="thread_register_v2"):
                 try:
                     if id_col not in df.columns: raise ValueError(f"Identity column '{id_col}' is missing.")
                     n=upsert_entities(df,entity_type,id_col)
@@ -1421,23 +1429,23 @@ def render_module(module: str, tier: str, username: str):
                 except Exception as exc: st.error(f"Entity registration failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
                 ent=pd.read_sql("SELECT entity_id,entity_type,name,attributes_json,updated_at FROM industrial_entities ORDER BY updated_at DESC LIMIT 500",con)
-            st.dataframe(ent,use_container_width=True,hide_index=True)
+            st.dataframe(ent,width="stretch",hide_index=True)
         with tabs[1]:
             with connect_records("enterprise_full_workspace.db") as con:
                 entity_frame=pd.read_sql("SELECT entity_id,entity_type,name FROM industrial_entities ORDER BY entity_type,name",con)
             entity_ids=entity_frame["entity_id"].astype(str).tolist() if not entity_frame.empty else ["Facility:FAC-001","Machine:MCH-001"]
             default_rel=pd.DataFrame({"From":[entity_ids[0]],"Relationship":["contains"],"To":[entity_ids[1] if len(entity_ids)>1 else entity_ids[0]],"Evidence":["User-entered relationship"]})
-            rel=keeping_editor(st.session_state.setdefault("thread_rel",default_rel),num_rows="dynamic",use_container_width=True,hide_index=True,key="thread_rel_editor_v2")
+            rel=keeping_editor(st.session_state.setdefault("thread_rel",default_rel),num_rows="dynamic",width="stretch",hide_index=True,key="thread_rel_editor_v2")
             st.session_state["thread_rel"]=rel.copy(deep=True)
             persisted_rel=load_entity_relationships()
             a,b,c2=st.columns(3); a.metric("Registered entities",f"{len(entity_ids):,}"); b.metric("Persisted links",f"{len(persisted_rel):,}"); c2.metric("Relation types",f"{persisted_rel['Relationship'].nunique() if not persisted_rel.empty else 0:,}")
-            if st.button("💾 Save explicit relationships",type="primary",use_container_width=True,key="thread_rel_save_v2"):
+            if st.button("💾 Save explicit relationships",type="primary",width="stretch",key="thread_rel_save_v2"):
                 try:
                     n=upsert_relationships(rel)
                     shoir_notices.success(f"{n:,} relationship(s) persisted.")
                     st.rerun()
                 except Exception as exc: st.error(f"Relationship save blocked: {plain_reason(exc)}")
-            show_first(persisted_rel, 500, use_container_width=True,hide_index=True)
+            show_first(persisted_rel, 500, width="stretch",hide_index=True)
         with tabs[2]:
             rels=load_entity_relationships()
             if rels.empty:
@@ -1454,8 +1462,8 @@ def render_module(module: str, tier: str, username: str):
                 labels={str(r.entity_id):f"{r.entity_type} · {r.name}" for r in ent.itertuples()} if isinstance(ent,pd.DataFrame) and not ent.empty else {}
                 fig.add_trace(go.Scatter(x=[pos[x][0] for x in all_ids],y=[pos[x][1] for x in all_ids],mode="markers+text",text=[labels.get(x,x) for x in all_ids],textposition="top center",marker=dict(size=16),hovertext=all_ids,showlegend=False))
                 fig.update_layout(height=520,showlegend=False,xaxis=dict(visible=False),yaxis=dict(visible=False),margin=dict(l=10,r=10,t=20,b=10))
-                st.plotly_chart(fig,use_container_width=True)
-                st.dataframe(rels,use_container_width=True,hide_index=True)
+                st.plotly_chart(fig,width="stretch")
+                st.dataframe(rels,width="stretch",hide_index=True)
         with tabs[3]:
             rels=load_entity_relationships()
             with connect_records("enterprise_full_workspace.db") as con:
@@ -1468,36 +1476,36 @@ def render_module(module: str, tier: str, username: str):
                 incoming=rels[rels["ToEntity"].eq(selected_id)] if not rels.empty else pd.DataFrame()
                 outgoing=rels[rels["FromEntity"].eq(selected_id)] if not rels.empty else pd.DataFrame()
                 a,b,c2=st.columns(3); a.metric("Incoming links",len(incoming)); b.metric("Outgoing links",len(outgoing)); c2.metric("Impact paths",len(incoming)+len(outgoing))
-                st.markdown("#### Incoming"); st.dataframe(incoming,use_container_width=True,hide_index=True)
-                st.markdown("#### Outgoing / downstream"); st.dataframe(outgoing,use_container_width=True,hide_index=True)
-                st.markdown("#### Entity attributes"); st.dataframe(ents[ents["entity_id"].astype(str).eq(selected_id)],use_container_width=True,hide_index=True)
+                st.markdown("#### Incoming"); st.dataframe(incoming,width="stretch",hide_index=True)
+                st.markdown("#### Outgoing / downstream"); st.dataframe(outgoing,width="stretch",hide_index=True)
+                st.markdown("#### Entity attributes"); st.dataframe(ents[ents["entity_id"].astype(str).eq(selected_id)],width="stretch",hide_index=True)
         with tabs[4]:
             st.json(data_quality_report(df))
         render_export_bar(module,[("Entities",df),("Relationships",load_entity_relationships())],tier,username=username)
     elif module=="Advanced Planning & Scheduling":
         tabs=st.tabs(["Demand / MRP","Finite Schedule","Dispatch"])
         with tabs[0]:
-            demand=st.data_editor(st.session_state.setdefault("aps_demand",pd.DataFrame({"Product":["P-100","P-200"],"DemandQty":[1000,600]})),num_rows="dynamic",use_container_width=True,key="aps_demand_editor")
-            bom=st.data_editor(st.session_state.setdefault("aps_bom",pd.DataFrame({"Parent":["P-100","P-200"],"Component":["C-1","C-2"],"QtyPer":[2,3]})),num_rows="dynamic",use_container_width=True,key="aps_bom_editor")
-            if st.button("🧮 Explode MRP",use_container_width=True,key="aps_mrp"): _run_result("aps_mrp_result","Requirements were not calculated.",lambda: mrp_explode(demand,bom),demand,bom)
+            demand=st.data_editor(st.session_state.setdefault("aps_demand",pd.DataFrame({"Product":["P-100","P-200"],"DemandQty":[1000,600]})),num_rows="dynamic",width="stretch",key="aps_demand_editor")
+            bom=st.data_editor(st.session_state.setdefault("aps_bom",pd.DataFrame({"Parent":["P-100","P-200"],"Component":["C-1","C-2"],"QtyPer":[2,3]})),num_rows="dynamic",width="stretch",key="aps_bom_editor")
+            if st.button("🧮 Explode MRP",width="stretch",key="aps_mrp"): _run_result("aps_mrp_result","Requirements were not calculated.",lambda: mrp_explode(demand,bom),demand,bom)
             if _is_current("aps_mrp_result",demand,bom):
                 for note in st.session_state["aps_mrp_result"].attrs.get("warnings",[]): st.warning(note)
-                st.dataframe(st.session_state["aps_mrp_result"],use_container_width=True)
+                st.dataframe(st.session_state["aps_mrp_result"],width="stretch")
         with tabs[1]:
-            orders=st.data_editor(st.session_state.setdefault("aps_orders",pd.DataFrame({"Order":["WO-001","WO-002","WO-003"],"Product":["P-100","P-200","P-100"],"Qty":[100,200,150],"DueDate":[datetime.now()+timedelta(hours=8),datetime.now()+timedelta(hours=10),datetime.now()+timedelta(hours=12)],"ProcessingMin":[30,40,25],"SetupMin":[5,10,5],"Machine":["M-01","M-01","M-02"],"Priority":[2,1,3]})),num_rows="dynamic",use_container_width=True,key="aps_orders_editor")
+            orders=st.data_editor(st.session_state.setdefault("aps_orders",pd.DataFrame({"Order":["WO-001","WO-002","WO-003"],"Product":["P-100","P-200","P-100"],"Qty":[100,200,150],"DueDate":[datetime.now()+timedelta(hours=8),datetime.now()+timedelta(hours=10),datetime.now()+timedelta(hours=12)],"ProcessingMin":[30,40,25],"SetupMin":[5,10,5],"Machine":["M-01","M-01","M-02"],"Priority":[2,1,3]})),num_rows="dynamic",width="stretch",key="aps_orders_editor")
             st.caption("ProcessingMin is the time for the whole order, not for one unit. To use a time per unit, add a MinutesPerUnit column when you import your orders.")
-            if st.button("📅 Build Finite Schedule",type="primary",use_container_width=True,key="aps_schedule"):
+            if st.button("📅 Build Finite Schedule",type="primary",width="stretch",key="aps_schedule"):
                 _run_result("aps_schedule_result","The schedule was not built.",lambda: finite_schedule(orders),orders)
             if _is_current("aps_schedule_result",orders):
                 _undated=st.session_state["aps_schedule_result"]["DueDate"].isna().sum()
                 if _undated: st.warning(f"{_undated} order(s) have no due date, so their lateness is not known.")
-                sch=st.session_state["aps_schedule_result"]; st.dataframe(sch,use_container_width=True); fig=px.timeline(sch,x_start="Start",x_end="Finish",y="Machine",color="Product",hover_data=["Order","LateMin"]); st.plotly_chart(fig,use_container_width=True)
+                sch=st.session_state["aps_schedule_result"]; st.dataframe(sch,width="stretch"); fig=px.timeline(sch,x_start="Start",x_end="Finish",y="Machine",color="Product",hover_data=["Order","LateMin"]); st.plotly_chart(fig,width="stretch")
         with tabs[2]:
             if _is_current("aps_schedule_result",orders):
                 release=st.session_state["aps_schedule_result"]; due=release.get("LateMin",pd.Series(dtype=float)).dropna()
                 lateness=f"{int((due>0).sum())} of {len(due)} order(s) with a due date finish after it." if len(due) else "No order has a due date, so lateness is not known."
                 st.info(f"Release list: {len(release)} order(s), in start order on each machine. Shifts, labor and material are not considered, so the planner checks them before an order is released. {lateness} Export it as Excel/PDF/PPT from the panel below.")
-                st.dataframe(release.sort_values(["Machine","Start"]) if {"Machine","Start"}<=set(release.columns) else release,use_container_width=True)
+                st.dataframe(release.sort_values(["Machine","Start"]) if {"Machine","Start"}<=set(release.columns) else release,width="stretch")
             else: st.info("No schedule has been built for these orders. Build the finite schedule in the previous tab; it becomes the release list here.")
         tables=[("Demand",demand),("BOM",bom),("Finite Schedule",st.session_state.get("aps_schedule_result",pd.DataFrame()))]
         figs=[("Finite Schedule",fig)] if "fig" in locals() else []
@@ -1517,17 +1525,17 @@ def render_module(module: str, tier: str, username: str):
             k1.metric("Work orders",f"{len(summary):,}"); k2.metric("WIP qty",f"{wip:,.0f}"); k3.metric("Running / paused",f"{running:,}"); k4.metric("Completed",f"{completed:,}")
             if total:
                 st.progress(min(1.0,max(0.0,(total-wip)/total)),text=f"Gross completion {(total-wip)/total*100:.1f}%")
-            st.dataframe(summary,use_container_width=True,hide_index=True)
+            st.dataframe(summary,width="stretch",hide_index=True)
             try:
                 with connect_records("enterprise_full_workspace.db") as con:
                     event_counts=pd.read_sql("SELECT event_type AS Event, COUNT(*) AS Count FROM mes_events GROUP BY event_type ORDER BY Count DESC",con)
                 if not event_counts.empty:
-                    st.plotly_chart(px.bar(event_counts,x="Event",y="Count",title="Shop-floor event mix"),use_container_width=True)
+                    st.plotly_chart(px.bar(event_counts,x="Event",y="Count",title="Shop-floor event mix"),width="stretch")
             except Exception:
                 pass
         with tabs[1]:
             wo_default=pd.DataFrame({"Work Order":["WO-001","WO-002"],"Product":["P-100","P-200"],"Quantity":[1000,600],"Due Date":[str(datetime.now()+timedelta(days=1)),str(datetime.now()+timedelta(days=2))],"Status":["Released","Released"],"Machine":["M-01","M-02"],"Operator":["",""]})
-            wo=keeping_editor(st.session_state.setdefault("mes_wo_df",wo_default),num_rows="dynamic",use_container_width=True,hide_index=True,key="mes_wo_editor_v2")
+            wo=keeping_editor(st.session_state.setdefault("mes_wo_df",wo_default),num_rows="dynamic",width="stretch",hide_index=True,key="mes_wo_editor_v2")
             st.session_state["mes_wo_df"]=wo.copy(deep=True)
             left,right=st.columns([1,1])
             with left:
@@ -1556,14 +1564,14 @@ def render_module(module: str, tier: str, username: str):
                 if not ids: st.info("Create a work order first. Then you can change its state here.")
                 operator=st.text_input("Operator / supervisor",key="mes_operator")
                 lifecycle=st.selectbox("Lifecycle action",["Released","Dispatched","Running","Paused","Completed","On Hold","Cancelled"],key="mes_lifecycle")
-                if st.button("⚙️ Apply lifecycle action",type="primary",use_container_width=True,key="mes_transition",disabled=not ids):
+                if st.button("⚙️ Apply lifecycle action",type="primary",width="stretch",key="mes_transition",disabled=not ids):
                     try:
                         mes_transition_work_order(selected_wo,lifecycle,operator); shoir_notices.success(f"{selected_wo} moved to {lifecycle}."); st.rerun()
                     except Exception as exc:
                         st.error(f"Lifecycle transition failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
                 saved=pd.read_sql("SELECT * FROM mes_work_orders ORDER BY updated_at DESC",con)
-            st.dataframe(saved,use_container_width=True,hide_index=True)
+            st.dataframe(saved,width="stretch",hide_index=True)
         with tabs[2]:
             ids=sorted(set(summary["Work Order"].astype(str))) if not summary.empty else []
             selected_event_wo=st.selectbox("Work order",ids,key="mes_event_wo") if ids else ""
@@ -1577,7 +1585,7 @@ def render_module(module: str, tier: str, username: str):
                 event_operator=st.text_input("Operator",key="mes_event_operator")
             with e3:
                 st.write(" ")
-                if st.button("📝 Record shop-floor event",type="primary",use_container_width=True,key="mes_record_event_v2",disabled=not ids):
+                if st.button("📝 Record shop-floor event",type="primary",width="stretch",key="mes_record_event_v2",disabled=not ids):
                     try:
                         mes_record_event(selected_event_wo,event_type,event_qty,event_reason,event_operator)
                         status_map={"COMPLETE":"Completed","START":"Running","PAUSE":"Paused","RESUME":"Running","HOLD":"On Hold","RELEASE":"Released","DISPATCH":"Dispatched"}
@@ -1587,12 +1595,12 @@ def render_module(module: str, tier: str, username: str):
                         st.error(f"Event capture failed: {exc}")
             with connect_records("enterprise_full_workspace.db") as con:
                 events=pd.read_sql("SELECT id,work_order,event_type,event_time,quantity,reason,operator FROM mes_events ORDER BY id DESC LIMIT 500",con)
-            st.dataframe(events,use_container_width=True,hide_index=True)
+            st.dataframe(events,width="stretch",hide_index=True)
         with tabs[3]:
             oe_default=pd.DataFrame({"PlannedMin":[480],"DowntimeMin":[45],"IdealCycleSec":[30],"TotalCount":[800],"GoodCount":[760]})
-            oe=keeping_editor(st.session_state.setdefault("mes_oee_df",oe_default),num_rows="dynamic",use_container_width=True,hide_index=True,key="mes_oee_editor_v2")
+            oe=keeping_editor(st.session_state.setdefault("mes_oee_df",oe_default),num_rows="dynamic",width="stretch",hide_index=True,key="mes_oee_editor_v2")
             st.session_state["mes_oee_df"]=oe.copy(deep=True)
-            if st.button("📊 Calculate OEE",type="primary",use_container_width=True,key="mes_oee_run_v2"):
+            if st.button("📊 Calculate OEE",type="primary",width="stretch",key="mes_oee_run_v2"):
                 try: st.session_state["mes_oee_result"]=oee_from_events(oe)
                 except Exception as exc: st.session_state.pop("mes_oee_result",None); st.error(f"OEE was not calculated. {exc}")
             res=st.session_state.get("mes_oee_result")
@@ -1602,7 +1610,7 @@ def render_module(module: str, tier: str, username: str):
                 if res.get("Warning"): st.warning(res["Warning"])
                 if res.get("Note"): st.caption(res["Note"])
             st.markdown("#### Live execution summary")
-            st.dataframe(summary,use_container_width=True,hide_index=True)
+            st.dataframe(summary,width="stretch",hide_index=True)
         with tabs[4]:
             st.markdown("#### Quality release")
             q1,q2=st.columns(2)
@@ -1614,13 +1622,13 @@ def render_module(module: str, tier: str, username: str):
                 defect_qty=st.number_input("Defect quantity",0.0,1000000.0,0.0,key="mes_defect_qty")
                 qnotes=st.text_area("Quality notes",height=80,key="mes_quality_notes")
                 qoperator=st.text_input("Quality operator",key="mes_quality_operator")
-            if st.button("✅ Save quality release",type="primary",use_container_width=True,key="mes_quality_save"):
+            if st.button("✅ Save quality release",type="primary",width="stretch",key="mes_quality_save"):
                 with connect_records("enterprise_full_workspace.db") as con:
                     con.execute("INSERT INTO mes_quality_releases(work_order,lot,status,defect_qty,notes,operator,created_at) VALUES(?,?,?,?,?,?,?)",(qwo,lot,qstatus,float(defect_qty),qnotes,qoperator,_now())); con.commit()
                 shoir_notices.success("Quality release recorded."); st.rerun()
             with connect_records("enterprise_full_workspace.db") as con:
                 qreleases=pd.read_sql("SELECT * FROM mes_quality_releases ORDER BY id DESC LIMIT 200",con)
-            st.dataframe(qreleases,use_container_width=True,hide_index=True)
+            st.dataframe(qreleases,width="stretch",hide_index=True)
             st.markdown("#### Lot genealogy")
             g1,g2,g3=st.columns(3)
             with g1:
@@ -1631,21 +1639,21 @@ def render_module(module: str, tier: str, username: str):
                 material=st.text_input("Material","MAT-001",key="mes_genealogy_material")
             with g3:
                 gqty=st.number_input("Material quantity",0.0,1000000.0,100.0,key="mes_genealogy_qty")
-                if st.button("➕ Record genealogy",use_container_width=True,key="mes_genealogy_save"):
+                if st.button("➕ Record genealogy",width="stretch",key="mes_genealogy_save"):
                     with connect_records("enterprise_full_workspace.db") as con:
                         con.execute("INSERT INTO mes_genealogy(work_order,lot,parent_lot,material,quantity,created_at) VALUES(?,?,?,?,?,?)",(gwo,glot,parent,material,float(gqty),_now())); con.commit()
                     shoir_notices.success("Genealogy link recorded."); st.rerun()
             with connect_records("enterprise_full_workspace.db") as con:
                 genealogy=pd.read_sql("SELECT * FROM mes_genealogy ORDER BY id DESC LIMIT 300",con)
-            st.dataframe(genealogy,use_container_width=True,hide_index=True)
+            st.dataframe(genealogy,width="stretch",hide_index=True)
         render_export_bar(module,[("Work Orders",wo),("Execution Events",events if 'events' in locals() else pd.DataFrame()),("Execution Summary",summary),("OEE Input",oe),("Quality Releases",qreleases if 'qreleases' in locals() else pd.DataFrame()),("Genealogy",genealogy if 'genealogy' in locals() else pd.DataFrame())],tier,username)
     elif module=="Quality Engineering & Reliability":
         tabs=st.tabs(["SPC & Capability","MSA","DOE / ANOVA / Regression","FMEA & Reliability"])
         with tabs[0]:
-            qc=st.data_editor(st.session_state.setdefault("quality_df",pd.DataFrame({"Sample":range(1,21),"Measurement":np.random.default_rng(1).normal(10,0.2,20)})),num_rows="dynamic",use_container_width=True,key="quality_editor")
+            qc=st.data_editor(st.session_state.setdefault("quality_df",pd.DataFrame({"Sample":range(1,21),"Measurement":np.random.default_rng(1).normal(10,0.2,20)})),num_rows="dynamic",width="stretch",key="quality_editor")
             st.caption("Sample readings. Replace them with your own, one row per reading in the order they were measured.")
             lsl=st.number_input("LSL",value=9.0,key="quality_lsl"); usl=st.number_input("USL",value=11.0,key="quality_usl")
-            if st.button("📈 Analyze SPC & Capability",type="primary",use_container_width=True,key="quality_spc_run"):
+            if st.button("📈 Analyze SPC & Capability",type="primary",width="stretch",key="quality_spc_run"):
                 _run_result("quality_spc_result","Quality analysis was not run.",lambda: {**capability(qc["Measurement"],lsl,usl),**spc_limits(qc["Measurement"])},qc,lsl,usl)
             if _is_current("quality_spc_result",qc,lsl,usl):
                 _qr = st.session_state["quality_spc_result"]
@@ -1656,9 +1664,9 @@ def render_module(module: str, tier: str, username: str):
                 if _qr.get("out_of_control"): st.warning(f"{_qr['out_of_control']} reading(s) fall outside the control limits. The process is not stable, so do not use the capability values until the cause is found.")
                 st.json(_qr)
         with tabs[1]:
-            msa=st.data_editor(st.session_state.setdefault("msa_df",pd.DataFrame({"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3,"Measurement":[10.1,10.12,10.2,10.17,11.0,10.97,10.9,10.93,9.9,9.93,10.0,9.98]})),num_rows="dynamic",use_container_width=True,key="msa_editor")
+            msa=st.data_editor(st.session_state.setdefault("msa_df",pd.DataFrame({"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3,"Measurement":[10.1,10.12,10.2,10.17,11.0,10.97,10.9,10.93,9.9,9.93,10.0,9.98]})),num_rows="dynamic",width="stretch",key="msa_editor")
             st.caption("Sample readings. Replace them with your own study: every operator must measure every part at least twice, one row per reading.")
-            if st.button("🔬 Calculate Gage R&R",use_container_width=True,key="msa_run"):
+            if st.button("🔬 Calculate Gage R&R",width="stretch",key="msa_run"):
                 try:
                     msa_result=gage_rr(msa)
                 except ValueError as exc:
@@ -1669,22 +1677,22 @@ def render_module(module: str, tier: str, username: str):
                     st.info(msa_result["AIAG guideline"]+" At least 5 distinct categories are normally expected.")
                     st.json(msa_result)
         with tabs[2]:
-            anova=st.data_editor(st.session_state.setdefault("anova_df",pd.DataFrame({"Group":["A","A","B","B","C","C"],"Value":[1.0,1.1,1.8,1.7,2.2,2.1],"X1":[1,2,3,4,5,6]})),num_rows="dynamic",use_container_width=True,key="anova_editor")
-            if st.button("🧪 Run ANOVA",use_container_width=True,key="anova_run"): _run_result("anova_result","ANOVA was not calculated.",lambda: one_way_anova(anova,"Group","Value"),anova)
+            anova=st.data_editor(st.session_state.setdefault("anova_df",pd.DataFrame({"Group":["A","A","B","B","C","C"],"Value":[1.0,1.1,1.8,1.7,2.2,2.1],"X1":[1,2,3,4,5,6]})),num_rows="dynamic",width="stretch",key="anova_editor")
+            if st.button("🧪 Run ANOVA",width="stretch",key="anova_run"): _run_result("anova_result","ANOVA was not calculated.",lambda: one_way_anova(anova,"Group","Value"),anova)
             if _is_current("anova_result",anova):
                 anova_result=st.session_state["anova_result"]; st.json(anova_result)
                 if anova_result["left_out"]: st.warning(f"Left out, because a group needs two or more numbers: {', '.join(anova_result['left_out'])}.")
             target=st.selectbox("Regression target",list(anova.columns),key="quality_reg_target"); feats=st.multiselect("Regression features",[c for c in anova.columns if c!=target],key="quality_reg_feats")
-            if feats and st.button("📐 Fit Regression",use_container_width=True,key="reg_run"): _run_result("reg_result","Regression was not calculated.",lambda: regression_fit(anova,target,feats),anova,target,feats)
+            if feats and st.button("📐 Fit Regression",width="stretch",key="reg_run"): _run_result("reg_result","Regression was not calculated.",lambda: regression_fit(anova,target,feats),anova,target,feats)
             if _is_current("reg_result",anova,target,feats): st.dataframe(st.session_state["reg_result"][0]); st.json(st.session_state["reg_result"][1])
         with tabs[3]:
-            fmea=st.data_editor(st.session_state.setdefault("fmea_df",pd.DataFrame({"Failure Mode":["Bearing wear","Loose fastener"],"Severity":[8,6],"Occurrence":[5,4],"Detection":[3,5]})),num_rows="dynamic",use_container_width=True,key="fmea_editor")
-            if st.button("⚠️ Calculate RPN",use_container_width=True,key="fmea_run"): _run_result("fmea_result","RPN was not calculated.",lambda: fmea_score(fmea),fmea)
-            if _is_current("fmea_result",fmea): st.dataframe(st.session_state["fmea_result"],use_container_width=True)
+            fmea=st.data_editor(st.session_state.setdefault("fmea_df",pd.DataFrame({"Failure Mode":["Bearing wear","Loose fastener"],"Severity":[8,6],"Occurrence":[5,4],"Detection":[3,5]})),num_rows="dynamic",width="stretch",key="fmea_editor")
+            if st.button("⚠️ Calculate RPN",width="stretch",key="fmea_run"): _run_result("fmea_result","RPN was not calculated.",lambda: fmea_score(fmea),fmea)
+            if _is_current("fmea_result",fmea): st.dataframe(st.session_state["fmea_result"],width="stretch")
             st.markdown("#### Weibull life analysis")
             st.caption("Sample data. Replace it with your own: one row per unit, its time in service, and whether it failed. Leave Failed empty for a unit that is still running.")
-            life=st.data_editor(st.session_state.setdefault("weibull_df",pd.DataFrame({"Hours":[120.0,210.0,260.0,340.0,410.0,480.0,560.0,600.0,600.0,600.0],"Failed":[True]*7+[False]*3})),num_rows="dynamic",use_container_width=True,key="weibull_editor")
-            if st.button("📉 Fit Weibull",use_container_width=True,key="weibull_run"):
+            life=st.data_editor(st.session_state.setdefault("weibull_df",pd.DataFrame({"Hours":[120.0,210.0,260.0,340.0,410.0,480.0,560.0,600.0,600.0,600.0],"Failed":[True]*7+[False]*3})),num_rows="dynamic",width="stretch",key="weibull_editor")
+            if st.button("📉 Fit Weibull",width="stretch",key="weibull_run"):
                 def _fit_weibull():
                     if not {"Hours","Failed"}<=set(life.columns): raise ValueError("The table needs the columns Hours and Failed.")
                     _units=life.dropna(how="all")
@@ -1699,32 +1707,32 @@ def render_module(module: str, tier: str, username: str):
         tabs=st.tabs(["Discrete Event","Agent Based","System Dynamics"])
         with tabs[0]:
             c1,c2,c3=st.columns(3); ar=c1.number_input("Arrival rate / hr",1.0,1000.0,20.0,key="sim_ar"); sr=c2.number_input("Service rate / hr / server",1.0,1000.0,25.0,key="sim_sr"); servers=c3.number_input("Servers",1,20,2,key="sim_servers")
-            if st.button("▶ Run DES Replications",type="primary",use_container_width=True,key="sim_des_run"):
+            if st.button("▶ Run DES Replications",type="primary",width="stretch",key="sim_des_run"):
                 _run_result("sim_des_result","The simulation was not run.",lambda: queue_simulation(ar,sr,servers),ar,sr,servers)
             _sim_des_result = _safe_df(st.session_state["sim_des_result"]) if _is_current("sim_des_result",ar,sr,servers) else pd.DataFrame()
             if not _sim_des_result.empty:
-                st.dataframe(_sim_des_result,use_container_width=True)
+                st.dataframe(_sim_des_result,width="stretch")
                 st.caption("Each row is a separate 24-hour run that starts with an empty queue, with random arrivals and service times. Close to capacity, one day is too short to reach the long-run waiting time.")
         with tabs[1]:
             agents=st.slider("Agents",5,200,30,key="sim_agents"); steps=st.slider("Steps",20,500,100,key="sim_steps")
-            if st.button("🤖 Run Agent Simulation",use_container_width=True,key="sim_agent_run"):
+            if st.button("🤖 Run Agent Simulation",width="stretch",key="sim_agent_run"):
                 _run_result("sim_agent_result","The simulation was not run.",lambda: agent_simulation(agents,steps),agents,steps)
             _sim_agent_result = _safe_df(st.session_state["sim_agent_result"]) if _is_current("sim_agent_result",agents,steps) else pd.DataFrame()
             if not _sim_agent_result.empty:
-                st.dataframe(_sim_agent_result,use_container_width=True)
+                st.dataframe(_sim_agent_result,width="stretch")
         with tabs[2]:
             inv=st.number_input("Initial inventory",0.0,100000.0,5000.0,key="sd_inv"); demand=st.number_input("Demand/day",0.1,10000.0,500.0,key="sd_dem"); repl=st.number_input("Replenishment/day",0.0,10000.0,550.0,key="sd_repl")
-            if st.button("📈 Run System Dynamics",use_container_width=True,key="sd_run"): _run_result("sd","The simulation was not run.",lambda: system_dynamics_inventory(inv,demand,repl),inv,demand,repl)
-            if _is_current("sd",inv,demand,repl): st.dataframe(st.session_state["sd"],use_container_width=True); st.line_chart(st.session_state["sd"].set_index("Day")[["Inventory","Demand","Replenishment"]])
+            if st.button("📈 Run System Dynamics",width="stretch",key="sd_run"): _run_result("sd","The simulation was not run.",lambda: system_dynamics_inventory(inv,demand,repl),inv,demand,repl)
+            if _is_current("sd",inv,demand,repl): st.dataframe(st.session_state["sd"],width="stretch"); st.line_chart(st.session_state["sd"].set_index("Day")[["Inventory","Demand","Replenishment"]])
         figs=[]; tables=[]
         if "sim_des_result" in st.session_state: tables.append(("DES Replications",st.session_state["sim_des_result"]))
         if "sim_agent_result" in st.session_state: tables.append(("Agent Summary",st.session_state["sim_agent_result"]))
         if "sd" in st.session_state: tables.append(("System Dynamics",st.session_state["sd"]))
         render_export_bar(module,tables,[],tier,username)
     elif module=="3D Factory Designer":
-        df=st.data_editor(st.session_state.setdefault("factory3d_df",pd.DataFrame({"Asset":["CNC-01","Assembly","Packing","WIP Buffer"],"Type":["Machine","Station","Station","Storage"],"X":[0,6,12,3],"Y":[0,2,2,5],"Z":[0,0,0,0],"Length":[2,4,4,3],"Width":[2,2,2,3],"Height":[2,3,3,2]})),num_rows="dynamic",use_container_width=True,key="factory3d_editor")
-        fig=px.scatter_3d(df,x="X",y="Y",z="Z",color="Type",text="Asset",size="Height",title="3D Factory Model"); st.plotly_chart(fig,use_container_width=True)
-        if st.button("📏 Analyze Travel Distances",use_container_width=True,key="factory3d_dist_run"):
+        df=st.data_editor(st.session_state.setdefault("factory3d_df",pd.DataFrame({"Asset":["CNC-01","Assembly","Packing","WIP Buffer"],"Type":["Machine","Station","Station","Storage"],"X":[0,6,12,3],"Y":[0,2,2,5],"Z":[0,0,0,0],"Length":[2,4,4,3],"Width":[2,2,2,3],"Height":[2,3,3,2]})),num_rows="dynamic",width="stretch",key="factory3d_editor")
+        fig=px.scatter_3d(df,x="X",y="Y",z="Z",color="Type",text="Asset",size="Height",title="3D Factory Model"); st.plotly_chart(fig,width="stretch")
+        if st.button("📏 Analyze Travel Distances",width="stretch",key="factory3d_dist_run"):
             st.session_state.pop("factory3d_dist_result",None)
             try:
                 placed=df.dropna(how="all").reset_index(drop=True); pts=placed_points(placed,["X","Y","Z"]).to_numpy(); pairs=[]
@@ -1736,14 +1744,14 @@ def render_module(module: str, tier: str, username: str):
                 st.error(f"Travel analysis failed: {exc}")
         _factory3d_dist_result = _safe_df(st.session_state.get("factory3d_dist_result"))
         if not _factory3d_dist_result.empty:
-            show_first(_factory3d_dist_result, 50,use_container_width=True)
+            show_first(_factory3d_dist_result, 50,width="stretch")
         render_export_bar(module,[("3D Layout",df),("Travel Matrix",st.session_state.get("factory3d_dist_result",pd.DataFrame()))],[("3D Factory",fig)],tier,username)
     elif module=="Industrial Connectivity Hub":
         tabs=st.tabs(["REST / SAP / Oracle / WMS","SQL","MQTT / OPC-UA"])
         with tabs[0]:
-            conn_df=st.data_editor(st.session_state.setdefault("conn_df",pd.DataFrame({"Name":["SAP Demo","Oracle Demo","WMS Demo"],"System Type":["SAP","Oracle","WMS"],"Endpoint":["https://example.com","",""],"Status":["Not Tested","",""]})),num_rows="dynamic",use_container_width=True,key="conn_editor")
+            conn_df=st.data_editor(st.session_state.setdefault("conn_df",pd.DataFrame({"Name":["SAP Demo","Oracle Demo","WMS Demo"],"System Type":["SAP","Oracle","WMS"],"Endpoint":["https://example.com","",""],"Status":["Not Tested","",""]})),num_rows="dynamic",width="stretch",key="conn_editor")
             selected=st.selectbox("Connector",conn_df["Name"].tolist(),key="conn_selected"); token=st.text_input("Bearer token (session only)",type="password",key="conn_token")
-            if st.button("🔌 Test REST Connector",type="primary",use_container_width=True,key="conn_rest"):
+            if st.button("🔌 Test REST Connector",type="primary",width="stretch",key="conn_rest"):
                 row=conn_df[conn_df["Name"]==selected].iloc[0]; url=str(row["Endpoint"]).strip()
                 if not url: st.error("Enter an endpoint.")
                 else:
@@ -1757,17 +1765,17 @@ def render_module(module: str, tier: str, username: str):
             st.caption("Query your own tables with SQL. Your upload is available as `uploaded` and the connector list as `connectors`. Queries run in a private in-memory database and cannot see other data.")
             source=st.file_uploader("CSV or Excel table to query (optional)",type=["csv","xlsx"],key="conn_sql_file")
             query=st.text_area("SQL query","SELECT * FROM connectors",key="conn_sql_query")
-            if st.button("🗄️ Run query",use_container_width=True,key="conn_sql"):
+            if st.button("🗄️ Run query",width="stretch",key="conn_sql"):
                 try:
                     tables={"connectors":conn_df}
                     if source is not None: tables["uploaded"]=pd.read_csv(source) if source.name.lower().endswith(".csv") else pd.read_excel(source)
-                    st.dataframe(query_isolated_tables(tables,query),use_container_width=True,hide_index=True)
+                    st.dataframe(query_isolated_tables(tables,query),width="stretch",hide_index=True)
                 except ConnectorBlocked as exc: st.error(str(exc))
                 except Exception as exc: st.error(f"The file could not be read as a table ({type(exc).__name__}).")
         with tabs[2]:
             st.info("MQTT and OPC-UA connectors are configuration-ready. Live sessions require the site broker/server and protocol libraries.")
             mqtt_topic=st.text_input("MQTT topic","factory/telemetry/#"); opc_url=st.text_input("OPC-UA endpoint","opc.tcp://localhost:4840")
-            if st.button("🧪 Validate Connector Settings",use_container_width=True,key="conn_validate"): st.write({"MQTT":mqtt_topic,"OPC-UA":opc_url,"Status":"Configuration accepted; no live connection attempted."})
+            if st.button("🧪 Validate Connector Settings",width="stretch",key="conn_validate"): st.write({"MQTT":mqtt_topic,"OPC-UA":opc_url,"Status":"Configuration accepted; no live connection attempted."})
         render_export_bar(module,[("Connector Profiles",conn_df)],tier,username)
         from shoir_enterprise_ops import render_connectivity_extension
         render_connectivity_extension()
@@ -1778,16 +1786,16 @@ def render_module(module: str, tier: str, username: str):
             d=st.data_editor(st.session_state.setdefault("robust_df",pd.DataFrame({
                 "Metric":["Demand Mean","Demand Std","Capacity","Lead Time Mean","Lead Time Std","Disruption Probability","Disruption Capacity Multiplier"],
                 "Value":[1000,150,1100,7,1.5,.05,.6]
-            })),num_rows="dynamic",use_container_width=True,key="robust_editor")
+            })),num_rows="dynamic",width="stretch",key="robust_editor")
             sims=st.number_input("Risk simulations",500,100000,5000,500,key="robust_sims")
-            if st.button("🎲 Run Robust Risk Analysis",type="primary",use_container_width=True,key="robust_run"):
+            if st.button("🎲 Run Robust Risk Analysis",type="primary",width="stretch",key="robust_run"):
                 try:
                     vals=d.set_index("Metric")["Value"].to_dict()
                     res=robust_risk_analysis(float(vals["Demand Mean"]),float(vals["Demand Std"]),float(vals["Capacity"]),float(vals["Lead Time Mean"]),float(vals["Lead Time Std"]),float(vals["Disruption Probability"]),float(vals["Disruption Capacity Multiplier"]),int(sims))
                     st.session_state["robust_result"]=res; st.session_state["robust_result_df"]=pd.DataFrame([res])
                 except Exception as exc: st.error(f"Robust risk analysis failed: {exc}")
             if "robust_result_df" in st.session_state:
-                st.dataframe(st.session_state["robust_result_df"],use_container_width=True,hide_index=True)
+                st.dataframe(st.session_state["robust_result_df"],width="stretch",hide_index=True)
                 st.metric("Service probability",f'{float(st.session_state["robust_result"]["Service Probability"])*100:.1f}%')
             render_export_bar(module,[("Risk Inputs",d),("Risk Result",st.session_state.get("robust_result_df",pd.DataFrame()))],tier,username)
         with tabs_r[1]:
@@ -1798,7 +1806,7 @@ def render_module(module: str, tier: str, username: str):
         shoir_model_registry.render(username,lambda tables: render_export_bar(module,tables,tier=tier,username=username))
         notes=st.session_state.get("model_registry_df")
         if isinstance(notes,pd.DataFrame) and not notes.empty and notes.to_dict("list")!=_OLD_REGISTRY_SAMPLE:
-            with st.expander("Your table from the earlier version of this page"): st.dataframe(notes,use_container_width=True,hide_index=True)
+            with st.expander("Your table from the earlier version of this page"): st.dataframe(notes,width="stretch",hide_index=True)
     elif module=="Industrial Control Center":
         render_investor_control_center(tier, username)
     elif module=="Industrial Data Platform":
@@ -1811,16 +1819,16 @@ def render_module(module: str, tier: str, username: str):
                 for name,df in sheets.items():
                     did=register_dataset(name,up.name,df)
                     st.session_state["data_platform_latest_df"] = df.copy(deep=True)
-                    st.subheader(name); st.write(data_quality_report(df)); show_first(df, 25,use_container_width=True)
+                    st.subheader(name); st.write(data_quality_report(df)); show_first(df, 25,width="stretch")
                     st.success(f"Registered dataset {did}")
                 with connect_records("enterprise_full_workspace.db") as c: cat=pd.read_sql("SELECT * FROM platform_datasets ORDER BY created_at DESC",c)
-                st.dataframe(cat,use_container_width=True,hide_index=True)
+                st.dataframe(cat,width="stretch",hide_index=True)
             except Exception as exc: st.error(f"Ingestion failed: {exc}")
     elif module=="Capital Investment & Engineering Economics":
-        cf=st.data_editor(st.session_state.setdefault("capex_df",pd.DataFrame({"Year":[1,2,3,4,5],"Cash Flow":[45000,50000,55000,60000,65000]})),num_rows="dynamic",use_container_width=True,key="capex_editor")
+        cf=st.data_editor(st.session_state.setdefault("capex_df",pd.DataFrame({"Year":[1,2,3,4,5],"Cash Flow":[45000,50000,55000,60000,65000]})),num_rows="dynamic",width="stretch",key="capex_editor")
         initial=st.number_input("Initial investment",0.0,100000000.0,180000.0,key="capex_initial"); rate=st.number_input("Discount rate",0.0,1.0,.1,key="capex_rate")
         salvage=st.number_input("Salvage value",0.0,100000000.0,0.0,key="capex_salvage")
-        if st.button("💰 Calculate NPV / IRR / Payback",type="primary",use_container_width=True,key="capex_run"): _run_result("capex_result","The investment was not evaluated.",lambda: capital_table_metrics(initial,cf,rate,salvage),initial,cf,rate,salvage)
+        if st.button("💰 Calculate NPV / IRR / Payback",type="primary",width="stretch",key="capex_run"): _run_result("capex_result","The investment was not evaluated.",lambda: capital_table_metrics(initial,cf,rate,salvage),initial,cf,rate,salvage)
         if _is_current("capex_result",initial,cf,rate,salvage):
             _capex=st.session_state["capex_result"]; st.json({k:v for k,v in _capex.items() if k!="Note"})
             if _capex.get("Note"): st.info(_capex["Note"])
@@ -1829,10 +1837,10 @@ def render_module(module: str, tier: str, username: str):
     elif module=="Workforce Engineering":
         tabs=st.tabs(["Balance & Takt","Staffing","Skills / Ergonomics"])
         with tabs[0]:
-            elems=st.data_editor(st.session_state.setdefault("work_elements",pd.DataFrame({"Element":["Pick","Assemble","Inspect","Pack"],"TimeMin":[2.5,3.5,1.5,2.0],"Predecessors":["","Pick","Assemble","Inspect"]})),num_rows="dynamic",use_container_width=True,key="work_editor")
+            elems=st.data_editor(st.session_state.setdefault("work_elements",pd.DataFrame({"Element":["Pick","Assemble","Inspect","Pack"],"TimeMin":[2.5,3.5,1.5,2.0],"Predecessors":["","Pick","Assemble","Inspect"]})),num_rows="dynamic",width="stretch",key="work_editor")
             st.caption("Sample data. In Predecessors, list the elements that must be finished first, separated by commas.")
             takt=st.number_input("Takt time (min)",0.1,120.0,5.0,key="takt")
-            if st.button("⚖️ Balance Line",type="primary",use_container_width=True,key="balance_run"):
+            if st.button("⚖️ Balance Line",type="primary",width="stretch",key="balance_run"):
                 def _balance_line():
                     st.session_state["balance_result"],metrics=line_balance(elems,takt)
                     return metrics
@@ -1840,37 +1848,37 @@ def render_module(module: str, tier: str, username: str):
             if not _is_current("balance_metrics",elems,takt): st.session_state.pop("balance_result",None)
             elif "balance_result" in st.session_state:
                 _balance=st.session_state["balance_metrics"]
-                if _balance.get("Status")!="NOT FEASIBLE": st.dataframe(st.session_state["balance_result"],use_container_width=True); st.caption(_balance.get("Method",""))
+                if _balance.get("Status")!="NOT FEASIBLE": st.dataframe(st.session_state["balance_result"],width="stretch"); st.caption(_balance.get("Method",""))
                 else: st.error(f"Not feasible at this takt. {_balance['Method']}")
                 st.json(_balance)
         with tabs[1]:
             staff=st.number_input("Staff",1,500,10,key="staff"); mins=st.number_input("Minutes/shift",60.0,1440.0,480.0,key="staff_mins"); prod=st.slider("Productive %",10,100,85,key="staff_prod")
             st.json(staffing_capacity(staff,mins,prod))
         with tabs[2]:
-            skill=st.data_editor(st.session_state.setdefault("skills_df",pd.DataFrame({"Employee":["E1","E2","E3"],"Skill":["Welding","Assembly","Inspection"],"Level":[3,2,4]})),num_rows="dynamic",use_container_width=True,key="skills_editor")
-            st.dataframe(skill,use_container_width=True)
+            skill=st.data_editor(st.session_state.setdefault("skills_df",pd.DataFrame({"Employee":["E1","E2","E3"],"Skill":["Welding","Assembly","Inspection"],"Level":[3,2,4]})),num_rows="dynamic",width="stretch",key="skills_editor")
+            st.dataframe(skill,width="stretch")
         render_export_bar(module,[("Work Elements",elems),("Balance",st.session_state.get("balance_result",pd.DataFrame())),("Skills",skill)],tier,username)
     elif module=="Industrial Sustainability & LCA":
-        df=st.data_editor(st.session_state.setdefault("sustain_df",pd.DataFrame({"Activity":["Electricity","Diesel","Freight"],"Scope":["Scope 2","Scope 1","Scope 3"],"LifeCycleStage":["Operations","Operations","Distribution"],"Quantity":[10000,2500,15000],"EmissionFactor":[0.42,2.68,0.1]})),num_rows="dynamic",use_container_width=True,key="sustain_editor")
-        if st.button("🌱 Calculate Footprint",type="primary",use_container_width=True,key="sustain_run"): _run_result("sustain_result","The footprint was not calculated.",lambda: sustainability_accounting(df),df)
+        df=st.data_editor(st.session_state.setdefault("sustain_df",pd.DataFrame({"Activity":["Electricity","Diesel","Freight"],"Scope":["Scope 2","Scope 1","Scope 3"],"LifeCycleStage":["Operations","Operations","Distribution"],"Quantity":[10000,2500,15000],"EmissionFactor":[0.42,2.68,0.1]})),num_rows="dynamic",width="stretch",key="sustain_editor")
+        if st.button("🌱 Calculate Footprint",type="primary",width="stretch",key="sustain_run"): _run_result("sustain_result","The footprint was not calculated.",lambda: sustainability_accounting(df),df)
         st.caption("Sample data. EmissionFactor is in kg CO2e per unit of Quantity, so check that both use the same unit. Take factors from a source you can cite.")
         if _is_current("sustain_result",df):
-            res=st.session_state["sustain_result"]; st.metric("Total tCO2e",f'{res["tCO2e"].sum():,.2f}'); st.dataframe(lca_summary(res),use_container_width=True); fig=px.bar(res,x="Activity",y="tCO2e",color="Scope",title="Lifecycle Footprint")
-            st.plotly_chart(fig,use_container_width=True)
+            res=st.session_state["sustain_result"]; st.metric("Total tCO2e",f'{res["tCO2e"].sum():,.2f}'); st.dataframe(lca_summary(res),width="stretch"); fig=px.bar(res,x="Activity",y="tCO2e",color="Scope",title="Lifecycle Footprint")
+            st.plotly_chart(fig,width="stretch")
         render_export_bar(module,[("Sustainability Inputs",df),("Footprint",st.session_state.get("sustain_result",pd.DataFrame()))],[("Footprint",fig)] if "fig" in locals() else [],tier,username)
     elif module=="Benchmarking & Engineering Standards":
-        actual=st.data_editor(st.session_state.setdefault("benchmark_actual",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy per Unit"],"Actual":[82,96,5.2,1.8]})),num_rows="dynamic",use_container_width=True,key="benchmark_actual_editor")
-        bench=st.data_editor(st.session_state.setdefault("benchmark_targets",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy per Unit"],"Benchmark":[85,98,6.0,1.5],"Unit":["%","%","x","kWh/unit"],"Source":["Company Target"]*4,"Source Date":["2026-01"]*4})),num_rows="dynamic",use_container_width=True,key="benchmark_targets_editor")
-        if st.button("📏 Compare Benchmarks",type="primary",use_container_width=True,key="benchmark_run"): _run_result("benchmark_result","The comparison was not made.",lambda: benchmark_compare(actual,bench),actual,bench)
-        if _is_current("benchmark_result",actual,bench): st.dataframe(st.session_state["benchmark_result"],use_container_width=True)
+        actual=st.data_editor(st.session_state.setdefault("benchmark_actual",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy per Unit"],"Actual":[82,96,5.2,1.8]})),num_rows="dynamic",width="stretch",key="benchmark_actual_editor")
+        bench=st.data_editor(st.session_state.setdefault("benchmark_targets",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy per Unit"],"Benchmark":[85,98,6.0,1.5],"Unit":["%","%","x","kWh/unit"],"Source":["Company Target"]*4,"Source Date":["2026-01"]*4})),num_rows="dynamic",width="stretch",key="benchmark_targets_editor")
+        if st.button("📏 Compare Benchmarks",type="primary",width="stretch",key="benchmark_run"): _run_result("benchmark_result","The comparison was not made.",lambda: benchmark_compare(actual,bench),actual,bench)
+        if _is_current("benchmark_result",actual,bench): st.dataframe(st.session_state["benchmark_result"],width="stretch")
         render_export_bar(module,[("Actual",actual),("Benchmarks",bench),("Comparison",st.session_state.get("benchmark_result",pd.DataFrame()))],tier,username)
     elif module=="Advanced Engineering Copilot":
         st.info("Advanced Copilot orchestration is configured through the main AI Copilot module. Use the AI Copilot to approve multi-step workflows; this module exposes governance and execution history.")
         st.write("Available tool families:",[x["name"] for x in PLATFORM_CATALOG if x["tier"] in ("Starter","Mid-Tier Pro","Professional","Enterprise")][:20])
     elif module=="Live Industrial Digital Twin":
         st.caption("No sensor feed is connected. The twin holds the readings in this table and the readings stored in this workspace. The three starting rows are sample readings (Source: simulated).")
-        tel=st.data_editor(st.session_state.setdefault("twin_tel",pd.DataFrame({"Asset":["CNC-01","CNC-01","Packing-01"],"Timestamp":[_now(),_now(),_now()],"Metric":["Temperature","Vibration","Temperature"],"Value":[65,2.4,72],"Source":["simulated","simulated","simulated"]})),num_rows="dynamic",use_container_width=True,key="twin_editor")
-        if st.button("💾 Store these readings",type="primary",use_container_width=True,key="twin_update"):
+        tel=st.data_editor(st.session_state.setdefault("twin_tel",pd.DataFrame({"Asset":["CNC-01","CNC-01","Packing-01"],"Timestamp":[_now(),_now(),_now()],"Metric":["Temperature","Vibration","Temperature"],"Value":[65,2.4,72],"Source":["simulated","simulated","simulated"]})),num_rows="dynamic",width="stretch",key="twin_editor")
+        if st.button("💾 Store these readings",type="primary",width="stretch",key="twin_update"):
             outcome=store_twin_telemetry(tel)
             if outcome["stored"]: st.success(f"Stored {outcome['stored']} new reading(s).")
             if outcome["already_stored"]: st.info(f"{outcome['already_stored']} reading(s) were already stored and were not stored again.")
@@ -1882,17 +1890,17 @@ def render_module(module: str, tier: str, username: str):
         if stored.empty: st.info("No readings are stored in this workspace yet. Fill in the table above and store it; the twin reads what is stored.")
         else:
             st.caption(f"The latest {len(stored):,} readings stored in this workspace, newest first.")
-            st.dataframe(stored,use_container_width=True,hide_index=True)
+            st.dataframe(stored,width="stretch",hide_index=True)
         render_export_bar(module,[("Telemetry Input",tel),("Stored Telemetry",stored)],tier,username)
     elif module=="Scenario Versioning & Comparison":
         st.subheader("🧪 Scenario Versioning")
-        base=st.data_editor(st.session_state.setdefault("scenario_df",pd.DataFrame({"Scenario":["Baseline Q3 Logistics","High-Tariff Expansion","Supplier Shock"],"Cost":[100000,125000,140000],"Service":[95,91,84],"Capacity":[10000,9500,8200],"Carbon":[1000,1100,1250]})),num_rows="dynamic",use_container_width=True,key="scenario_editor")
-        if st.button("💾 Save Scenario Versions",type="primary",use_container_width=True,key="scenario_save"):
+        base=st.data_editor(st.session_state.setdefault("scenario_df",pd.DataFrame({"Scenario":["Baseline Q3 Logistics","High-Tariff Expansion","Supplier Shock"],"Cost":[100000,125000,140000],"Service":[95,91,84],"Capacity":[10000,9500,8200],"Carbon":[1000,1100,1250]})),num_rows="dynamic",width="stretch",key="scenario_editor")
+        if st.button("💾 Save Scenario Versions",type="primary",width="stretch",key="scenario_save"):
             for r in base.to_dict("records"): save_scenario(r["Scenario"],"Baseline Q3 Logistics",r,{},username)
             st.success("Scenario versions saved.")
-        saved=scenario_table(); st.dataframe(saved,use_container_width=True,hide_index=True)
+        saved=scenario_table(); st.dataframe(saved,width="stretch",hide_index=True)
         if len(base)>=2:
-            st.plotly_chart(px.bar(base,x="Scenario",y=["Cost","Service","Capacity","Carbon"],barmode="group",title="Side-by-side Scenario Comparison"),use_container_width=True)
+            st.plotly_chart(px.bar(base,x="Scenario",y=["Cost","Service","Capacity","Carbon"],barmode="group",title="Side-by-side Scenario Comparison"),width="stretch")
         render_export_bar(module,[("Scenario Inputs",base),("Persisted Scenarios",saved)],tier,username)
     elif module=="Team Workspaces & RBAC":
         st.subheader("👥 Team Workspace & Role-Based Access")
@@ -1910,7 +1918,7 @@ def render_module(module: str, tier: str, username: str):
         members=st.data_editor(
             st.session_state[members_key],
             num_rows="dynamic",
-            use_container_width=True,
+            width="stretch",
             key="workspace_members_editor_"+hashlib.sha256(ws.strip().casefold().encode("utf-8")).hexdigest()[:12],
             column_config={
                 "Username":st.column_config.TextColumn("Username",required=True),
@@ -1918,7 +1926,7 @@ def render_module(module: str, tier: str, username: str):
                 "Updated At":st.column_config.TextColumn("Updated At",disabled=True),
             },
         )
-        if st.button("💾 Save Workspace Members",type="primary",use_container_width=True,key="workspace_save"):
+        if st.button("💾 Save Workspace Members",type="primary",width="stretch",key="workspace_save"):
             try:
                 saved=save_workspace_members(ws,username,members.to_dict("records"))
                 st.session_state[members_key]=saved.copy(deep=True)
@@ -1926,36 +1934,36 @@ def render_module(module: str, tier: str, username: str):
             except Exception as exc:
                 st.error(f"Workspace membership was not changed: {plain_reason(exc)}")
         st.markdown("### Members available to this workspace")
-        st.dataframe(saved,use_container_width=True,hide_index=True)
+        st.dataframe(saved,width="stretch",hide_index=True)
         render_export_bar(module,[("Workspace Members",saved)],tier,username)
     elif module=="Executive Report Center":
         st.subheader("📋 Executive Report Center")
-        report=st.data_editor(st.session_state.setdefault("exec_report_df",pd.DataFrame({"KPI":["Cost","Service Level","Carbon","Risk"],"Baseline":[100,95,100,10],"Scenario":[92,97,84,8],"Unit":["index","%","index","index"]})),num_rows="dynamic",use_container_width=True,key="exec_report_editor")
+        report=st.data_editor(st.session_state.setdefault("exec_report_df",pd.DataFrame({"KPI":["Cost","Service Level","Carbon","Risk"],"Baseline":[100,95,100,10],"Scenario":[92,97,84,8],"Unit":["index","%","index","index"]})),num_rows="dynamic",width="stretch",key="exec_report_editor")
         fig=px.bar(report,x="KPI",y=["Baseline","Scenario"],barmode="group",title="Executive KPI Comparison")
-        st.plotly_chart(fig,use_container_width=True)
+        st.plotly_chart(fig,width="stretch")
         render_export_bar(module,[("Executive KPIs",report)],[("Executive KPI Chart",fig)],tier,username)
     elif module=="Predictive Maintenance Digital Twin":
         st.subheader("🛠️ Predictive Maintenance")
         st.caption("Sample readings. Temperature is in °C, vibration in mm/s RMS. Use the same units for the limits.")
-        maint=st.data_editor(st.session_state.setdefault("maint_df",pd.DataFrame({"Asset":["CNC-01","Press-02","Packing-01"],"AssetClass":["CNC machine","Press","Packing line"],"Temperature":[65,82,71],"Vibration":[1.1,3.8,2.2],"RuntimeHours":[1200,3200,2100]})),num_rows="dynamic",use_container_width=True,key="maint_editor")
+        maint=st.data_editor(st.session_state.setdefault("maint_df",pd.DataFrame({"Asset":["CNC-01","Press-02","Packing-01"],"AssetClass":["CNC machine","Press","Packing line"],"Temperature":[65,82,71],"Vibration":[1.1,3.8,2.2],"RuntimeHours":[1200,3200,2100]})),num_rows="dynamic",width="stretch",key="maint_editor")
         st.markdown("#### Limits for each asset class")
         st.caption("Enter your own limits. Take them from the maker's manual, your baseline readings, or a vibration standard such as ISO 20816 for the machine type. Without limits an asset gets no score.")
-        maint_limits=st.data_editor(st.session_state.setdefault("maint_limits_df",pd.DataFrame({"AssetClass":["CNC machine","Press","Packing line"],**{c:pd.Series([np.nan]*3,dtype=float) for c in MAINTENANCE_LIMIT_COLUMNS[1:]}})),num_rows="dynamic",use_container_width=True,key="maint_limits_editor")
-        if st.button("🔮 Score Maintenance Risk",type="primary",use_container_width=True,key="maint_run"):
+        maint_limits=st.data_editor(st.session_state.setdefault("maint_limits_df",pd.DataFrame({"AssetClass":["CNC machine","Press","Packing line"],**{c:pd.Series([np.nan]*3,dtype=float) for c in MAINTENANCE_LIMIT_COLUMNS[1:]}})),num_rows="dynamic",width="stretch",key="maint_limits_editor")
+        if st.button("🔮 Score Maintenance Risk",type="primary",width="stretch",key="maint_run"):
             _run_result("maint_result","Maintenance analysis was not run.",lambda: predictive_maintenance_score(maint,maint_limits),maint,maint_limits)
         if _is_current("maint_result",maint,maint_limits):
-            st.dataframe(st.session_state["maint_result"],use_container_width=True,hide_index=True)
+            st.dataframe(st.session_state["maint_result"],width="stretch",hide_index=True)
             st.caption("Risk Score is the reading closest to its action limit, as a percentage of that limit. It is not a probability of failure. Highest Readings Rank only orders the assets in this table.")
         render_export_bar(module,[("Telemetry Features",maint),("Maintenance Risk",st.session_state.get("maint_result",pd.DataFrame()))],tier,username)
     elif module=="Localization & Multi-Currency":
         st.subheader("🌍 Localization & Multi-Currency")
-        fx=st.data_editor(st.session_state.setdefault("currency_df",pd.DataFrame({"Item":["Facility A","Facility B","Supplier C"],"Amount":[100000,85000,120000],"Currency":["USD","EUR","SAR"],"Region":["US","EU","SA"]})),num_rows="dynamic",use_container_width=True,key="currency_editor")
+        fx=st.data_editor(st.session_state.setdefault("currency_df",pd.DataFrame({"Item":["Facility A","Facility B","Supplier C"],"Amount":[100000,85000,120000],"Currency":["USD","EUR","SAR"],"Region":["US","EU","SA"]})),num_rows="dynamic",width="stretch",key="currency_editor")
         rates=st.text_area("Rates to base currency (1 base = rate units)",'{"USD":1,"EUR":0.92,"SAR":3.75}',key="currency_rates")
         base_cur=st.text_input("Base currency","USD",key="base_currency")
-        if st.button("💱 Convert to Base Currency",type="primary",use_container_width=True,key="currency_run"):
+        if st.button("💱 Convert to Base Currency",type="primary",width="stretch",key="currency_run"):
             _run_result("currency_result","The amounts were not converted.",lambda: currency_convert(fx,"Amount","Currency",base_cur,json.loads(rates)),fx,rates,base_cur)
-        if _is_current("currency_result",fx,rates,base_cur): st.dataframe(st.session_state["currency_result"],use_container_width=True)
-        rules=st.data_editor(st.session_state.setdefault("trade_rules_df",pd.DataFrame({"Region From":["SA","EU"],"Region To":["EU","SA"],"Product Class":["Industrial","Industrial"],"Rule":["Check customs code","Check origin documentation"],"Active":[True,True]})),num_rows="dynamic",use_container_width=True,key="trade_rules_editor")
+        if _is_current("currency_result",fx,rates,base_cur): st.dataframe(st.session_state["currency_result"],width="stretch")
+        rules=st.data_editor(st.session_state.setdefault("trade_rules_df",pd.DataFrame({"Region From":["SA","EU"],"Region To":["EU","SA"],"Product Class":["Industrial","Industrial"],"Rule":["Check customs code","Check origin documentation"],"Active":[True,True]})),num_rows="dynamic",width="stretch",key="trade_rules_editor")
         render_export_bar(module,[("Currency Inputs",fx),("Converted",st.session_state.get("currency_result",pd.DataFrame())),("Trade Rules",rules)],tier,username)
     elif module=="Enterprise Security & Governance":
         tabs=st.tabs(["Posture","Roles","Audit"])
@@ -1964,7 +1972,7 @@ def render_module(module: str, tier: str, username: str):
         with tabs[1]:
             role=st.session_state.setdefault("security_roles",pd.DataFrame({"Role":["Owner","Planner","Engineer","Viewer"],"Read":["Yes","Yes","Yes","Yes"],"Write":["Yes","Yes","Yes","No"],"Execute":["Yes","Yes","Yes","No"],"Admin":["Yes","No","No","No"]}))
             st.caption("Role matrix preview only. Editing this display does not change authorization policy. Enforced access checks are server-side and separately tested.")
-            st.dataframe(role,use_container_width=True,hide_index=True)
+            st.dataframe(role,width="stretch",hide_index=True)
         with tabs[2]:
             audit_workspace=str(
                 st.session_state.get("shoir_workspace_name")
@@ -1982,7 +1990,7 @@ def render_module(module: str, tier: str, username: str):
                 with connect_shared() as c:
                     c.execute(SECURITY_LOG_SQL)
                     audit=pd.read_sql("SELECT * FROM security_events ORDER BY id DESC LIMIT 200",c)
-                st.dataframe(audit,use_container_width=True,hide_index=True)
+                st.dataframe(audit,width="stretch",hide_index=True)
                 render_export_bar(module,[("Roles",role),("Security Events",audit)],tier,username)
     else:
         render_experience_shell(module, tier, username)

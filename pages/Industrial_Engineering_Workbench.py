@@ -224,7 +224,7 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
         for key, frame in frames.items():
             with st.container(border=True):
                 st.markdown(f"**{_result_label(key)}**")
-                st.dataframe(frame, use_container_width=True, hide_index=True)
+                st.dataframe(frame, width="stretch", hide_index=True)
                 if not frame.empty:
                     safe_key = re.sub(r"[^a-zA-Z0-9_]+", "_", f"{key_prefix}_{key}").strip("_")
                     st.download_button(
@@ -257,20 +257,20 @@ def render_engineering_result(value, title="Analysis result", key_prefix="result
                 for key, item in nested.items():
                     st.markdown(f"**{_result_label(key)}**")
                     if isinstance(item, dict):
-                        st.dataframe(pd.DataFrame([item]), use_container_width=True, hide_index=True)
+                        st.dataframe(pd.DataFrame([item]), width="stretch", hide_index=True)
                     elif isinstance(item, (list, tuple, np.ndarray)):
                         rows = list(item)
                         if not rows:
                             st.caption("No items.")
                         elif all(isinstance(row, Mapping) for row in rows):
-                            st.dataframe(pd.json_normalize(rows), use_container_width=True, hide_index=True)
+                            st.dataframe(pd.json_normalize(rows), width="stretch", hide_index=True)
                         else:
                             st.write(rows)
         return
 
     if isinstance(value, pd.DataFrame):
         with st.container(border=True):
-            st.dataframe(value, use_container_width=True, hide_index=True)
+            st.dataframe(value, width="stretch", hide_index=True)
             st.download_button(
                 "Download table (CSV)",
                 data=safe_csv(value, index=False).encode("utf-8-sig"),
@@ -304,7 +304,7 @@ def _render_result_chart(df, title, key_prefix):
     else:
         fig = px.bar(df, y=default_y, title=title)
     fig.update_layout(height=360, margin=dict(l=10, r=10, t=55, b=10), template="plotly_white")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
     with st.expander("Customize visualization", expanded=False):
         chart_y = st.selectbox("Chart metric", numeric, index=numeric.index(default_y), key=f"{key_prefix}_metric")
@@ -324,7 +324,7 @@ def _render_result_chart(df, title, key_prefix):
             else:
                 custom_fig = px.bar(plot, x=x_column, y=chart_y, title=title) if x_column else px.bar(plot, y=chart_y, title=title)
             custom_fig.update_layout(height=360, margin=dict(l=10, r=10, t=55, b=10), template="plotly_white")
-            st.plotly_chart(custom_fig, use_container_width=True)
+            st.plotly_chart(custom_fig, width="stretch")
 
 def _require_focused_tool_actor():
     """Require a real authenticated account before executing specialist actions."""
@@ -420,7 +420,7 @@ if _pending_tool_module:
 
 st.sidebar.header("Industrial Engineering Workbench")
 st.sidebar.caption(f"SHOIR-IE shell v3.3 · {len(TOOL_TARGETS)} specialist tools indexed")
-if st.sidebar.button("← Home / Command Center", use_container_width=True, key="shoir_workbench_return_home"):
+if st.sidebar.button("← Home / Command Center", width="stretch", key="shoir_workbench_return_home"):
     st.session_state["shoir_shell_section"] = "HOME"
     st.session_state.pop("shoir_shell_section_radio", None)
     st.switch_page("app.py")
@@ -469,7 +469,7 @@ if _shell_allowed_modules:
         )
         if _selected_plan_module != "Choose a module" and st.button(
             "Open selected app module",
-            use_container_width=True,
+            width="stretch",
             key="workbench_open_selected_plan_module",
         ):
             st.session_state["_shoir_requested_module"] = _selected_plan_module
@@ -482,7 +482,7 @@ if _shell_module_hits:
         if st.sidebar.button(
             f"Open module · {_module_name}",
             key="workbench_shell_module_" + _module_key,
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state["_shoir_requested_module"] = _module_name
             _open_app_module(_module_name)
@@ -525,7 +525,7 @@ if _sidebar_tool_matches:
         if st.sidebar.button(
             f"Open {_tool_id} · {_tool_name}",
             key=f"workbench_search_open_{_tool_id}",
-            use_container_width=True,
+            width="stretch",
         ):
             st.session_state["shoir_100_tool_query"] = _tool_name
             st.session_state["shoir_100_tool_workbench"] = "All workbenches"
@@ -567,21 +567,21 @@ if not _selected_module_allowed:
     # Keep the tool directory usable for discovery on every tier, but do not
     # render the selected legacy module until the directory has completed.
     st.warning(f"🔒 {selected} needs the {required} plan. Your plan is {TIER}.")
-    st.dataframe(available[["Category","Module","Required Tier","Available"]], use_container_width=True, hide_index=True)
+    st.dataframe(available[["Category","Module","Required Tier","Available"]], width="stretch", hide_index=True)
 
 # New cross-cutting platform controls
 top1,top2,top3,top4 = st.columns(4)
 with top1:
-    if st.button("📥 Import / Validate", use_container_width=True):
+    if st.button("📥 Import / Validate", width="stretch"):
         st.session_state["show_exchange"]=True
 with top2:
-    if st.button("🧪 Scenario Lab", use_container_width=True):
+    if st.button("🧪 Scenario Lab", width="stretch"):
         st.session_state["show_scenario"]=True
 with top3:
-    if st.button("🩺 Model Health", use_container_width=True):
+    if st.button("🩺 Model Health", width="stretch"):
         st.session_state["show_health"]=True
 with top4:
-    if st.button("📋 Decision Card", use_container_width=True):
+    if st.button("📋 Decision Card", width="stretch"):
         st.session_state["show_decision"]=True
 
 
@@ -637,7 +637,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
         })
     st.caption(f"Showing {len(directory_rows)} of {len(TOOL_TARGETS)} target tools.")
     if directory_rows:
-        st.dataframe(pd.DataFrame(directory_rows), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(directory_rows), width="stretch", hide_index=True)
         choices = [
             f'{item["tool_id"]} · {item["canonical_name"]}'
             for item in listed_tools
@@ -670,7 +670,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                 # This page has no screen for the module, so open it in the main application.
                 if not tool_allowed:
                     st.caption(f"{app_module} requires {tool_required_plan(selected_tool['tool_id'])}.")
-                elif st.button(f"Open {app_module}", key="shoir_open_app_" + selected_tool["tool_id"], use_container_width=True):
+                elif st.button(f"Open {app_module}", key="shoir_open_app_" + selected_tool["tool_id"], width="stretch"):
                     st.session_state["_shoir_requested_module"] = app_module
                     _open_app_module(app_module)
             elif mapped_row:
@@ -685,7 +685,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                 elif st.button(
                     "Open mapped Workbench module",
                     key="shoir_open_mapped_" + selected_tool["tool_id"],
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     st.session_state["shoir_pending_tool_module"] = mapped_route
                     st.rerun()
@@ -745,7 +745,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 height=260,
                                 key=_payload_widget_key,
                             )
-                            run_method = st.form_submit_button("Run " + selected_tool["canonical_name"], type="primary", use_container_width=True, key="additional_tool_run_" + selected_tool["tool_id"])
+                            run_method = st.form_submit_button("Run " + selected_tool["canonical_name"], type="primary", width="stretch", key="additional_tool_run_" + selected_tool["tool_id"])
                         elif selected_tool["tool_id"] == "T007":
                             st.caption("Paste only the relevant error message. This inspector redacts common credentials and contact details, does not read server logs, and offers rule-based next checks.")
                             diagnostic_inspector_text = st.text_area(
@@ -758,7 +758,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 ["Auto-detect", "Access / login", "Data import / export", "Calculation / units", "Persistence / connectivity", "Other"],
                                 key="tool007_category",
                             )
-                            run_method = st.form_submit_button("Inspect and redact diagnostic", type="primary", use_container_width=True, key="tool007_run")
+                            run_method = st.form_submit_button("Inspect and redact diagnostic", type="primary", width="stretch", key="tool007_run")
                         elif selected_tool["tool_id"] == "T009":
                             st.caption("This report summarizes the source registry only. It is not a live health check or authenticated browser acceptance report.")
                             capability_status_filter = st.selectbox(
@@ -767,7 +767,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 key="tool009_status_filter",
                             )
                             capability_status_limit = st.number_input("Maximum capability rows", min_value=1, max_value=100, value=100, step=5, key="tool009_limit")
-                            run_method = st.form_submit_button("Build capability status report", type="primary", use_container_width=True, key="tool009_run")
+                            run_method = st.form_submit_button("Build capability status report", type="primary", width="stretch", key="tool009_run")
                         elif selected_tool["tool_id"] == "T010":
                             st.caption("Searchable guidance is generated from canonical tool metadata and its stated limitations; it does not replace method documentation or validation.")
                             help_query = st.text_input("Search tools, methods, inputs or outputs", key="tool010_query", placeholder="e.g. facility layout, OEE, demand forecast")
@@ -776,7 +776,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 ["All workbenches"] + sorted({str(item.get("workbench", "")) for item in TOOL_TARGETS if item.get("workbench")}),
                                 key="tool010_workbench",
                             )
-                            run_method = st.form_submit_button("Search engineering help", type="primary", use_container_width=True, key="tool010_run")
+                            run_method = st.form_submit_button("Search engineering help", type="primary", width="stretch", key="tool010_run")
                         elif selected_tool["tool_id"] == "T100":
                             st.caption("Creates a local, redacted support packet only. No ticketing backend is configured and this action does not transmit diagnostic data.")
                             support_component = st.selectbox(
@@ -790,7 +790,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 value="Example: T017 join preview did not return the expected matched row count.",
                                 key="tool100_diagnostic",
                             )
-                            run_method = st.form_submit_button("Prepare redacted support bundle", type="primary", use_container_width=True, key="tool100_run")
+                            run_method = st.form_submit_button("Prepare redacted support bundle", type="primary", width="stretch", key="tool100_run")
                         elif selected_tool["tool_id"] == "T015":
                             st.caption("Field mapping is advisory: exact aliases are still reviewable and fuzzy suggestions always require confirmation.")
                             field_headers_text = st.text_input(
@@ -805,7 +805,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Minimum fuzzy-match confidence", min_value=0.0, max_value=1.0,
                                 value=0.65, step=0.05, key="tool015_confidence",
                             )
-                            run_method = st.form_submit_button("Map industrial fields", type="primary", use_container_width=True, key="tool015_run")
+                            run_method = st.form_submit_button("Map industrial fields", type="primary", width="stretch", key="tool015_run")
                         elif selected_tool["tool_id"] == "T049":
                             st.caption("Greedy priority heuristic, not a globally optimal schedule. Confirm asset criticality, permits, spares, dependencies and safety constraints before dispatch.")
                             backlog_orders_json = st.text_area(
@@ -815,7 +815,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             )
                             backlog_hours = st.number_input("Available maintenance labor hours", min_value=0.0, value=7.0, step=0.5, key="tool049_hours")
                             backlog_skills_text = st.text_input("Available skills (comma-separated)", "Mechanical, Electrical", key="tool049_skills")
-                            run_method = st.form_submit_button("Prioritize maintenance backlog", type="primary", use_container_width=True, key="tool049_run")
+                            run_method = st.form_submit_button("Prioritize maintenance backlog", type="primary", width="stretch", key="tool049_run")
                         elif selected_tool["tool_id"] == "T052":
                             st.caption("Aggregate deterministic supply/demand reconciliation. Scheduled receipts, planned production and capacity must share one period and product-family basis.")
                             sop_periods_json = st.text_area(
@@ -824,7 +824,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 key="tool052_periods",
                             )
                             sop_starting_inventory = st.number_input("Starting inventory", min_value=0.0, value=20.0, step=5.0, key="tool052_starting_inventory")
-                            run_method = st.form_submit_button("Reconcile S&OP plan", type="primary", use_container_width=True, key="tool052_run")
+                            run_method = st.form_submit_button("Reconcile S&OP plan", type="primary", width="stretch", key="tool052_run")
                         elif selected_tool["tool_id"] == "T058":
                             st.caption("Scores and weights are user-defined. Suppliers with missing criteria are shown as incomplete and are not ranked.")
                             supplier_scores_json = st.text_area(
@@ -836,7 +836,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Criterion weights (JSON object)", value='{"Delivery":0.4,"Quality":0.6}',
                                 key="tool058_weights",
                             )
-                            run_method = st.form_submit_button("Score supplier performance", type="primary", use_container_width=True, key="tool058_run")
+                            run_method = st.form_submit_button("Score supplier performance", type="primary", width="stretch", key="tool058_run")
                         elif selected_tool["tool_id"] == "T016":
                             st.caption("Prefilled amount and unit pair are illustrative examples. Physical units use fixed conversion factors; currency conversion requires a dated, sourced rate you provide.")
                             amount_to_convert = st.number_input("Value to convert", value=100.0, step=1.0, key="tool016_amount")
@@ -846,12 +846,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             exchange_rate_value = st.number_input("Exchange rate (target currency per source currency unit)", min_value=0.000001, value=1.0, step=0.01, key="tool016_rate")
                             exchange_rate_date_value = st.text_input("Exchange-rate date (YYYY-MM-DD; currency conversion only)", key="tool016_rate_date")
                             exchange_rate_source_value = st.text_input("Exchange-rate source (currency conversion only)", key="tool016_rate_source")
-                            run_method = st.form_submit_button("Convert value", type="primary", use_container_width=True, key="tool016_run")
+                            run_method = st.form_submit_button("Convert value", type="primary", width="stretch", key="tool016_run")
                         elif selected_tool["tool_id"] == "T031":
                             st.caption("The prefilled observations are SYNTHETIC examples, not plant measurements. Individuals/Moving-Range reports points outside calculated 3-sigma limits; control limits are not specification limits.")
                             spc_measurements_text = st.text_input("Chronological measurements (comma-separated)", "10, 11, 9, 10, 12, 11", key="tool031_measurements")
                             spc_unit = st.text_input("Measurement unit", "units", key="tool031_unit")
-                            run_method = st.form_submit_button("Calculate I-MR control limits", type="primary", use_container_width=True, key="tool031_run")
+                            run_method = st.form_submit_button("Calculate I-MR control limits", type="primary", width="stretch", key="tool031_run")
                         elif selected_tool["tool_id"] == "T039":
                             st.caption("Structured 8D/CAPA record-completeness and due-date review. It tracks missing fields and closure evidence but does not certify the cause, action effectiveness or regulatory compliance.")
                             capa_records_json = st.text_area(
@@ -869,7 +869,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 value="[]",
                                 key="tool039_transitions",
                             )
-                            run_method = st.form_submit_button("Review CAPA / 8D register", type="primary", use_container_width=True, key="tool039_run")
+                            run_method = st.form_submit_button("Review CAPA / 8D register", type="primary", width="stretch", key="tool039_run")
                         elif selected_tool["tool_id"] == "T040":
                             st.caption("Prefilled quantities/costs are SYNTHETIC examples. Replace with a measured period and traceable costs. Scrap and rework are mutually exclusive dispositions of defective units.")
                             quality_period = st.text_input("Measurement period", "Example period — replace with actual period", key="tool040_period")
@@ -881,12 +881,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             quality_scrap_cost = st.number_input("Scrap cost per unit", min_value=0.0, value=20.0, step=1.0, key="tool040_scrap_cost")
                             quality_rework_cost = st.number_input("Rework cost per unit", min_value=0.0, value=8.0, step=1.0, key="tool040_rework_cost")
                             quality_inspection_cost = st.number_input("Inspection cost for period", min_value=0.0, value=400.0, step=25.0, key="tool040_inspection_cost")
-                            run_method = st.form_submit_button("Calculate quality costs", type="primary", use_container_width=True, key="tool040_run")
+                            run_method = st.form_submit_button("Calculate quality costs", type="primary", width="stretch", key="tool040_run")
                         elif selected_tool["tool_id"] == "T042":
                             st.caption("Prefilled repair durations are SYNTHETIC examples, not actual asset history. This uses complete recorded events only and does not infer censored/incomplete intervals.")
                             mtbf_operating_hours = st.number_input("Accumulated operating hours (repair downtime excluded)", min_value=0.001, value=600.0, step=50.0, key="tool042_operating_hours")
                             repair_durations_text = st.text_input("Repair durations in hours (comma-separated)", "2, 1.5, 3", key="tool042_repairs")
-                            run_method = st.form_submit_button("Calculate MTBF / MTTR", type="primary", use_container_width=True, key="tool042_run")
+                            run_method = st.form_submit_button("Calculate MTBF / MTTR", type="primary", width="stretch", key="tool042_run")
                         elif selected_tool["tool_id"] == "T056":
                             st.caption("The prefilled SKU JSON is SYNTHETIC sample inventory; replace it with validated history. ABC uses annual usage value and XYZ uses population coefficient of variation over aligned periods.")
                             inventory_items_json = st.text_area("SKU data (JSON list)", value='[{"sku":"A","annual_demand":100,"unit_cost":8,"period_demand":[8,10,12]},{"sku":"B","annual_demand":50,"unit_cost":3,"period_demand":[1,10,3]},{"sku":"C","annual_demand":25,"unit_cost":2,"period_demand":[1,20,0]}]', key="tool056_items")
@@ -895,7 +895,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             abc_b_threshold = st.number_input("B-class cumulative cutoff (fraction)", min_value=0.02, max_value=1.0, value=0.95, step=0.01, key="tool056_b_threshold")
                             xyz_x_cutoff = st.number_input("Maximum X demand CV", min_value=0.0, value=0.50, step=0.05, key="tool056_x_cv")
                             xyz_y_cutoff = st.number_input("Maximum Y demand CV", min_value=0.01, value=1.0, step=0.05, key="tool056_y_cv")
-                            run_method = st.form_submit_button("Classify ABC / XYZ inventory", type="primary", use_container_width=True, key="tool056_run")
+                            run_method = st.form_submit_button("Classify ABC / XYZ inventory", type="primary", width="stretch", key="tool056_run")
                         elif selected_tool["tool_id"] == "T002":
                             st.caption("Build a rule-based study plan from the problem you selected and the fields you already have. The wizard does not calculate results or bypass the access gate of any recommended tool.")
                             guided_goal = st.selectbox(
@@ -917,7 +917,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 placeholder="source_file, validated_dataset, process_table, demand, time_unit",
                                 key="tool002_available_fields",
                             )
-                            run_method = st.form_submit_button("Build guided study plan", type="primary", use_container_width=True, key="tool002_run")
+                            run_method = st.form_submit_button("Build guided study plan", type="primary", width="stretch", key="tool002_run")
                         elif selected_tool["tool_id"] == "T089":
                             st.caption("Starter practice mode with fixed, reproducible engineering examples. Answers are checked against an explicit formula and worked solution; examples are not plant data.")
                             practice_topic = st.selectbox(
@@ -929,7 +929,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             st.info(_TOOL089_PRACTICE_TOPICS[practice_topic]["question"])
                             st.caption("Units: " + _TOOL089_PRACTICE_TOPICS[practice_topic]["unit"])
                             practice_answer = st.number_input("Your numerical answer", value=0.0, step=0.1, key="tool089_answer")
-                            run_method = st.form_submit_button("Check answer and show worked solution", type="primary", use_container_width=True, key="tool089_run")
+                            run_method = st.form_submit_button("Check answer and show worked solution", type="primary", width="stretch", key="tool089_run")
                         elif selected_tool["tool_id"] == "T048":
                             st.caption("Robust point-anomaly screening with configurable threshold and a separate data-freshness result. This is not a predictive-maintenance model and does not identify root cause.")
                             anomaly_observations_json = st.text_area("Time-series observations (JSON list with timestamp and value)", _TOOL048_EXAMPLE_OBSERVATIONS, key="tool048_observations")
@@ -938,14 +938,14 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             anomaly_threshold = st.number_input("Modified-z threshold", min_value=1.0, max_value=10.0, value=3.5, step=0.1, key="tool048_threshold")
                             anomaly_max_age = st.number_input("Maximum accepted data age (hours)", min_value=0.01, max_value=8760.0, value=72.0, step=1.0, key="tool048_max_age")
                             anomaly_eval_time = st.text_input("Evaluation time UTC (blank uses current UTC)", value="", key="tool048_eval_time")
-                            run_method = st.form_submit_button("Detect anomalies and check freshness", type="primary", use_container_width=True, key="tool048_run")
+                            run_method = st.form_submit_button("Detect anomalies and check freshness", type="primary", width="stretch", key="tool048_run")
                         elif selected_tool["tool_id"] == "T069":
                             st.caption("Minimize one-period facility opening and shipment costs. All customer demand must be met; opening, route and facility capacities are hard constraints. This is a modelled plan, not a live logistics recommendation.")
                             facility_location_facilities_json = st.text_area("Candidate facilities (JSON list: id, fixed_opening_cost, capacity)", _TOOL069_EXAMPLE_FACILITIES, key="tool069_facilities")
                             facility_location_customers_json = st.text_area("Customer demand (JSON list: id, demand)", _TOOL069_EXAMPLE_CUSTOMERS, key="tool069_customers")
                             facility_location_routes_json = st.text_area("Available routes (JSON list: facility, customer, unit_cost, capacity; optional available flag)", _TOOL069_EXAMPLE_ROUTES, key="tool069_routes")
                             facility_location_time_limit = st.number_input("Solver time limit (seconds)", min_value=0.1, max_value=300.0, value=10.0, step=1.0, key="tool069_time_limit")
-                            run_method = st.form_submit_button("Optimize network flow and facility locations", type="primary", use_container_width=True, key="tool069_run")
+                            run_method = st.form_submit_button("Optimize network flow and facility locations", type="primary", width="stretch", key="tool069_run")
                         elif selected_tool["tool_id"] == "T071":
                             st.caption("Event-driven FCFS simulation with finite servers, explicit deterministic/exponential arrivals and service times, seeded replications and job-based warm-up exclusion. Not a calibrated digital twin.")
                             des_steps_json = st.text_area("Ordered stations (JSON list)", value=_TOOL071_EXAMPLE_STATIONS, key="tool071_steps")
@@ -956,7 +956,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             des_replications = st.number_input("Replications", min_value=1, max_value=100, value=10, step=1, key="tool071_replications")
                             des_seed = st.number_input("Base random seed", min_value=-2147483648, max_value=2147483647, value=42, step=1, key="tool071_seed")
                             des_time_unit = st.text_input("Time unit", value="minutes", key="tool071_unit")
-                            run_method = st.form_submit_button("Run discrete-event simulation", type="primary", use_container_width=True, key="tool071_run")
+                            run_method = st.form_submit_button("Run discrete-event simulation", type="primary", width="stretch", key="tool071_run")
                         elif selected_tool["tool_id"] == "T062":
                             st.caption("Run a linear or mixed-integer model and independently check variable bounds/integrality and each constraint residual. Solver status is not the same as proof that the model formulation is correct; no IIS is generated.")
                             solver_variables_json = st.text_area("Variables (JSON object: name → {low, up, category})", value=_TOOL062_EXAMPLE_VARIABLES, key="tool062_variables")
@@ -965,7 +965,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             solver_direction = st.selectbox("Objective direction", ["minimize", "maximize"], key="tool062_direction")
                             solver_time_limit = st.number_input("Solver time limit (seconds)", min_value=0.1, max_value=300.0, value=10.0, step=1.0, key="tool062_time_limit")
                             solver_tolerance = st.select_slider("Feasibility tolerance", options=[1e-7, 1e-6, 1e-5, 1e-4, 1e-3], value=1e-7, key="tool062_tolerance")
-                            run_method = st.form_submit_button("Solve and diagnose model", type="primary", use_container_width=True, key="tool062_run")
+                            run_method = st.form_submit_button("Solve and diagnose model", type="primary", width="stretch", key="tool062_run")
                         elif selected_tool["tool_id"] == "T087":
                             st.caption("Package a previously completed, authorized tool result with method/environment metadata, configuration fingerprint and SHA-256 checksums. Raw inputs and detailed result tables are opt-in. Review the ZIP contents before sharing.")
                             result_id_candidates = sorted({
@@ -1007,7 +1007,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             run_method = st.form_submit_button(
                                 "Build reproducibility ZIP",
                                 type="primary",
-                                use_container_width=True,
+                                width="stretch",
                                 key="tool087_run",
                                 disabled=not bool(result_id_candidates),
                             )
@@ -1030,7 +1030,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Allowance (% of standard time)", min_value=0.0, max_value=99.9,
                                 value=10.0, step=1.0, key="tool021_allowance"
                             )
-                            run_method = st.form_submit_button("Calculate standard time", type="primary", use_container_width=True, key="tool021_run")
+                            run_method = st.form_submit_button("Calculate standard time", type="primary", width="stretch", key="tool021_run")
                         elif selected_tool["tool_id"] == "T022":
                             st.caption("Illustrative counts are sample data only. Replace them with observations collected under a representative sampling plan.")
                             work_sampling_counts_json = st.text_area(
@@ -1046,7 +1046,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Target margin of error (percentage points)", min_value=0.1,
                                 max_value=49.9, value=5.0, step=0.5, key="tool022_margin"
                             )
-                            run_method = st.form_submit_button("Analyze work sampling", type="primary", use_container_width=True, key="tool022_run")
+                            run_method = st.form_submit_button("Analyze work sampling", type="primary", width="stretch", key="tool022_run")
                         elif selected_tool["tool_id"] == "T023":
                             st.caption("Available time, demand and cycle time must refer to the same production period and time unit.")
                             available_time = st.number_input(
@@ -1065,7 +1065,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Time unit shared by available time and cycle time",
                                 ["seconds", "minutes", "hours"], index=1, key="tool023_unit"
                             )
-                            run_method = st.form_submit_button("Calculate takt and capacity", type="primary", use_container_width=True, key="tool023_run")
+                            run_method = st.form_submit_button("Calculate takt and capacity", type="primary", width="stretch", key="tool023_run")
                         elif selected_tool["tool_id"] == "T028":
                             st.caption("Pareto concentration is not proof of causation. A complete 5-Why record is optional; use five non-empty lines when recording one.")
                             pareto_counts_json = st.text_area(
@@ -1085,7 +1085,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             action_due_date = st.text_input(
                                 "Action due date (YYYY-MM-DD)", key="tool028_due_date"
                             )
-                            run_method = st.form_submit_button("Analyze Pareto / record causes", type="primary", use_container_width=True, key="tool028_run")
+                            run_method = st.form_submit_button("Analyze Pareto / record causes", type="primary", width="stretch", key="tool028_run")
                         elif selected_tool["tool_id"] == "T029":
                             st.caption("Illustrative example values are self-assessment data. Replace them with an approved checklist and verifiable evidence.")
                             audit_items_json = st.text_area(
@@ -1094,7 +1094,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 help='Each item needs category (one per 5S pillar), criterion, score 0–4, and optional evidence/owner/due_date.',
                                 key="tool029_items_json",
                             )
-                            run_method = st.form_submit_button("Score 5S audit", type="primary", use_container_width=True, key="tool029_run")
+                            run_method = st.form_submit_button("Score 5S audit", type="primary", width="stretch", key="tool029_run")
                         elif selected_tool["tool_id"] == "T030":
                             st.caption("A3 plans and measured outcomes are kept separate. A Verified/Closed status requires an actual, dated review and a post-change evidence reference.")
                             record_id_input = st.text_input(
@@ -1118,18 +1118,18 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 index=0, key="tool030_status"
                             )
                             a3_review_date = st.text_input("Human review date (YYYY-MM-DD)", key="tool030_review_date")
-                            run_method = st.form_submit_button("Save A3 record / revision", type="primary", use_container_width=True, key="tool030_run")
+                            run_method = st.form_submit_button("Save A3 record / revision", type="primary", width="stretch", key="tool030_run")
                         elif selected_tool["tool_id"] == "T059":
                             st.caption("Gives each SKU one slot that it fits in: as many SKUs as possible, then the least picks × distance. The SKUs that are picked most get a slot first.")
                             slotting_items_json = st.text_area("Items (JSON list: sku, picks_per_day, storage_units, compatibility_group, current_distance_m)", value='[{"sku":"SKU-A","picks_per_day":10,"storage_units":4,"compatibility_group":"food","current_distance_m":10},{"sku":"SKU-B","picks_per_day":4,"storage_units":9,"compatibility_group":"chemical","current_distance_m":20}]', key="tool059_items")
                             slotting_slots_json = st.text_area("Slots (JSON list: slot_id, distance_m, capacity_units, compatibility_group)", value='[{"slot_id":"near-food","distance_m":2,"capacity_units":5,"compatibility_group":"food"},{"slot_id":"near-chemical","distance_m":3,"capacity_units":10,"compatibility_group":"chemical"},{"slot_id":"far-general","distance_m":8,"capacity_units":10,"compatibility_group":"*"}]', key="tool059_slots")
-                            run_method = st.form_submit_button("Assign slots", type="primary", use_container_width=True, key="tool059_run")
+                            run_method = st.form_submit_button("Assign slots", type="primary", width="stretch", key="tool059_run")
                         elif selected_tool["tool_id"] == "T063":
                             st.caption("One-to-one minimum-cost assignment only; no calendars, precedence, multi-period or skill constraints.")
                             assignment_tasks_json = st.text_area("Task names (JSON list)", '["Task A","Task B","Task C"]', key="tool063_tasks")
                             assignment_resources_json = st.text_area("Resource names (JSON list)", '["Worker 1","Worker 2","Worker 3"]', key="tool063_resources")
                             assignment_costs_json = st.text_area("Cost matrix (JSON list of rows; task rows × resource columns)", '[[9,2,7],[6,4,3],[5,8,1]]', key="tool063_costs")
-                            run_method = st.form_submit_button("Solve assignment", type="primary", use_container_width=True, key="tool063_run")
+                            run_method = st.form_submit_button("Solve assignment", type="primary", width="stretch", key="tool063_run")
                         elif selected_tool["tool_id"] == "T066":
                             st.caption("One-dimensional cutting stock. Kerf is charged as an allowance per produced piece.")
                             stock_len = st.number_input(
@@ -1145,7 +1145,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 help='Each item needs a unique name, positive length and positive integer quantity.',
                                 key="tool066_parts_json"
                             )
-                            run_method = st.form_submit_button("Solve cutting plan", type="primary", use_container_width=True, key="tool066_run")
+                            run_method = st.form_submit_button("Solve cutting plan", type="primary", width="stretch", key="tool066_run")
                         elif selected_tool["tool_id"] == "T075":
                             st.caption("Checks aligned forecast/actual observations against an absolute mean-absolute-error threshold.")
                             predictions_text = st.text_input(
@@ -1162,7 +1162,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Trailing window (0 = all observations)", min_value=0, max_value=10000,
                                 value=0, step=1, key="tool075_window"
                             )
-                            run_method = st.form_submit_button("Check forecast drift", type="primary", use_container_width=True, key="tool075_run")
+                            run_method = st.form_submit_button("Check forecast drift", type="primary", width="stretch", key="tool075_run")
                         elif selected_tool["tool_id"] == "T026":
                             st.caption("OEE uses aligned planned time, downtime, ideal cycle, total and good output. Values above 100% are flagged for review, not capped.")
                             oee_planned = st.number_input("Planned production time", min_value=0.001, value=480.0, step=30.0, key="tool026_planned")
@@ -1171,7 +1171,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             oee_total = st.number_input("Total output (whole units)", min_value=1, value=200, step=10, key="tool026_total")
                             oee_good = st.number_input("Good output (whole units)", min_value=0, value=190, step=10, key="tool026_good")
                             oee_unit = st.selectbox("Time unit shared by times", ["seconds", "minutes", "hours"], index=1, key="tool026_unit")
-                            run_method = st.form_submit_button("Calculate OEE and losses", type="primary", use_container_width=True, key="tool026_run")
+                            run_method = st.form_submit_button("Calculate OEE and losses", type="primary", width="stretch", key="tool026_run")
                         elif selected_tool["tool_id"] == "T032":
                             st.caption("Enter measurements in chronological order, grouped into equal-size consecutive subgroups. Normality/control are not assumed.")
                             capability_measurements = st.text_input("Measurements (comma-separated)", "9, 10, 11, 9, 10, 11", key="tool032_measurements")
@@ -1179,7 +1179,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             capability_usl = st.number_input("Upper specification limit (USL)", value=12.0, step=0.1, key="tool032_usl")
                             capability_subgroup = st.number_input("Consecutive subgroup size", min_value=2, max_value=100, value=3, step=1, key="tool032_subgroup")
                             capability_unit = st.text_input("Measurement unit", "units", key="tool032_unit")
-                            run_method = st.form_submit_button("Calculate capability indices", type="primary", use_container_width=True, key="tool032_run")
+                            run_method = st.form_submit_button("Calculate capability indices", type="primary", width="stretch", key="tool032_run")
                         elif selected_tool["tool_id"] == "T055":
                             st.caption("Classical EOQ assumes stable independent daily demand and deterministic lead time.")
                             inv_demand = st.number_input("Mean daily demand (units/day)", min_value=0.001, value=10.0, step=1.0, key="tool055_demand")
@@ -1190,7 +1190,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             inv_days = st.number_input("Operating days per year", min_value=1, max_value=366, value=250, step=1, key="tool055_days")
                             service_options = {"90%": 1.2815515655, "95%": 1.6448536270, "97.5%": 1.9599639845, "99%": 2.3263478740}
                             inv_service = st.selectbox("Target cycle service level (normal z factor)", list(service_options), index=1, key="tool055_service")
-                            run_method = st.form_submit_button("Calculate inventory policy", type="primary", use_container_width=True, key="tool055_run")
+                            run_method = st.form_submit_button("Calculate inventory policy", type="primary", width="stretch", key="tool055_run")
                         elif selected_tool["tool_id"] == "T078":
                             st.caption("Use a dated, sourced emission factor in kg CO2e per activity unit. Factor validity is not independently verified.")
                             carbon_amount = st.number_input("Activity amount", min_value=0.0, value=250.0, step=25.0, key="tool078_amount")
@@ -1200,14 +1200,14 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             carbon_source = st.text_input("Emission factor source", "User supplied factor", key="tool078_source")
                             carbon_date = st.text_input("Factor date (YYYY-MM-DD)", "2026-01-01", key="tool078_date")
                             carbon_boundary = st.text_input("Accounting boundary / scope", "Scope 2 location-based electricity", key="tool078_boundary")
-                            run_method = st.form_submit_button("Calculate carbon emissions", type="primary", use_container_width=True, key="tool078_run")
+                            run_method = st.form_submit_button("Calculate carbon emissions", type="primary", width="stretch", key="tool078_run")
                         elif selected_tool["tool_id"] == "T081":
                             st.caption("Cash flows must be equally spaced; CF0 occurs at time zero. IRR is omitted when a supported conventional root cannot be established.")
                             economics_cash_flows = st.text_input("Cash flows by period (comma-separated; CF0 first)", "-1000, 600, 600", key="tool081_cashflows")
                             economics_rate = st.number_input("Discount rate (%)", min_value=-99.0, value=10.0, step=1.0, key="tool081_rate")
                             economics_currency = st.text_input("Currency code", "SAR", key="tool081_currency")
                             economics_period = st.selectbox("Cash-flow period unit", ["years", "months", "quarters", "weeks", "days"], index=0, key="tool081_period")
-                            run_method = st.form_submit_button("Calculate project economics", type="primary", use_container_width=True, key="tool081_run")
+                            run_method = st.form_submit_button("Calculate project economics", type="primary", width="stretch", key="tool081_run")
                         elif selected_tool["tool_id"] == "T024":
                             st.caption("Greedy precedence-feasible heuristic, not a global optimum proof. JSON task rows are illustrative only.")
                             line_tasks_json = st.text_area(
@@ -1217,7 +1217,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             )
                             line_cycle_time = st.number_input("Station cycle-time limit", min_value=0.001, value=5.0, step=0.5, key="tool024_cycle")
                             line_time_unit = st.selectbox("Task time unit", ["seconds", "minutes", "hours"], index=1, key="tool024_unit")
-                            run_method = st.form_submit_button("Balance production line", type="primary", use_container_width=True, key="tool024_run")
+                            run_method = st.form_submit_button("Balance production line", type="primary", width="stretch", key="tool024_run")
                         elif selected_tool["tool_id"] == "T025":
                             st.caption("Capacity comparison only; capacities must share the same period, product mix and units. Example data are synthetic.")
                             bottleneck_processes_json = st.text_area(
@@ -1227,7 +1227,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             )
                             bottleneck_demand = st.number_input("Required demand per period", min_value=0.001, value=90.0, step=5.0, key="tool025_demand")
                             bottleneck_period = st.text_input("Capacity period / unit label", "units/shift", key="tool025_period")
-                            run_method = st.form_submit_button("Identify capacity constraint", type="primary", use_container_width=True, key="tool025_run")
+                            run_method = st.form_submit_button("Identify capacity constraint", type="primary", width="stretch", key="tool025_run")
                         elif selected_tool["tool_id"] == "T027":
                             st.caption("First-pass VSM estimate using WIP / required flow rate plus availability-adjusted process time. Validate the process sequence and data boundaries.")
                             vsm_steps_json = st.text_area(
@@ -1238,7 +1238,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             vsm_demand = st.number_input("Demand per production period (whole units)", min_value=1, value=100, step=10, key="tool027_demand")
                             vsm_available_time = st.number_input("Available time in same period", min_value=0.001, value=480.0, step=30.0, key="tool027_available")
                             vsm_time_unit = st.selectbox("Time unit", ["seconds", "minutes", "hours"], index=1, key="tool027_unit")
-                            run_method = st.form_submit_button("Calculate value-stream lead time", type="primary", use_container_width=True, key="tool027_run")
+                            run_method = st.form_submit_button("Calculate value-stream lead time", type="primary", width="stretch", key="tool027_run")
                         elif selected_tool["tool_id"] == "T038":
                             st.caption("RPN bands are screening conventions, not a universal standard. High severity is flagged separately even when RPN is low.")
                             fmea_json = st.text_area(
@@ -1246,13 +1246,13 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 value='[{"failure_mode":"Bearing failure","effect":"Unplanned line stop","cause":"Lubrication loss","existing_controls":"Preventive inspection","severity":8,"occurrence":4,"detection":5,"action":"Review lubrication interval","owner":"","due_date":""}]',
                                 key="tool038_fmea",
                             )
-                            run_method = st.form_submit_button("Rank FMEA risks", type="primary", use_container_width=True, key="tool038_run")
+                            run_method = st.form_submit_button("Rank FMEA risks", type="primary", width="stretch", key="tool038_run")
                         elif selected_tool["tool_id"] == "T070":
                             st.caption("Analytical M/M/1 model only; arrivals and service are assumed Poisson/exponential with one stable server.")
                             queue_arrival_rate = st.number_input("Arrival rate (entities per time unit)", min_value=0.0, value=4.0, step=0.5, key="tool070_arrival")
                             queue_service_rate = st.number_input("Service rate (entities per time unit)", min_value=0.001, value=6.0, step=0.5, key="tool070_service")
                             queue_time_unit = st.selectbox("Rate time unit", ["hours", "minutes", "days"], index=0, key="tool070_unit")
-                            run_method = st.form_submit_button("Analyze M/M/1 queue", type="primary", use_container_width=True, key="tool070_run")
+                            run_method = st.form_submit_button("Analyze M/M/1 queue", type="primary", width="stretch", key="tool070_run")
                         elif selected_tool["tool_id"] == "T082":
                             st.caption("Direct-material variance only. Positive variance is adverse; negative is favorable. Replace all defaults with one comparable measured period.")
                             cost_standard_qty_per_unit = st.number_input("Standard input quantity per output unit", min_value=0.001, value=2.0, step=0.1, key="tool082_std_qty")
@@ -1262,7 +1262,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             cost_actual_price = st.number_input("Actual unit cost", min_value=0.0, value=6.0, step=0.25, key="tool082_actual_price")
                             cost_currency = st.text_input("Currency code", "SAR", key="tool082_currency")
                             cost_period = st.text_input("Measurement period", "Example period — replace with actual period", key="tool082_period")
-                            run_method = st.form_submit_button("Reconcile cost variance", type="primary", use_container_width=True, key="tool082_run")
+                            run_method = st.form_submit_button("Reconcile cost variance", type="primary", width="stretch", key="tool082_run")
                         elif selected_tool["tool_id"] == "T083":
                             st.caption("The arithmetic is computed from user-entered costs. Evidence references and a verifier are not treated as proof that savings were realized.")
                             roi_baseline = st.number_input("Comparable baseline cost", min_value=0.0, value=1000.0, step=50.0, key="tool083_baseline")
@@ -1273,7 +1273,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             roi_baseline_evidence = st.text_input("Baseline evidence reference", key="tool083_baseline_evidence")
                             roi_outcome_evidence = st.text_input("Post-change evidence reference", key="tool083_outcome_evidence")
                             roi_verifier = st.text_input("Independent verifier / reviewer", key="tool083_verifier")
-                            run_method = st.form_submit_button("Calculate ROI (verification remains required)", type="primary", use_container_width=True, key="tool083_run")
+                            run_method = st.form_submit_button("Calculate ROI (verification remains required)", type="primary", width="stretch", key="tool083_run")
                         elif selected_tool["tool_id"] == "T017":
                             st.caption("Join keys must be validated. Many-to-many matches may multiply rows; use duplicate rejection for keys expected to be unique.")
                             join_left_json = st.text_area(
@@ -1290,7 +1290,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             join_right_key = st.text_input("Right join key", "component_id", key="tool017_right_key")
                             join_type = st.selectbox("Join type", ["left", "inner", "outer", "right"], key="tool017_type")
                             duplicate_policy = st.selectbox("Duplicate key handling", ["allow", "reject"], key="tool017_duplicates")
-                            run_method = st.form_submit_button("Preview and reconcile join", type="primary", use_container_width=True, key="tool017_run")
+                            run_method = st.form_submit_button("Preview and reconcile join", type="primary", width="stretch", key="tool017_run")
                         elif selected_tool["tool_id"] == "T018":
                             st.caption("Timestamps are normalized to UTC. Gaps and duplicates are reported; invalid timestamps are rejected rather than silently dropped.")
                             time_series_json = st.text_area(
@@ -1303,7 +1303,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             ts_expected_interval = st.text_input("Expected sample interval (optional)", "1h", key="tool018_expected_interval")
                             ts_resample_frequency = st.text_input("Resample frequency (optional, e.g. 15min)", "1h", key="tool018_resample")
                             ts_aggregation = st.selectbox("Resampling aggregation", ["mean", "sum", "min", "max", "first", "last"], key="tool018_agg")
-                            run_method = st.form_submit_button("Process timestamps and gaps", type="primary", use_container_width=True, key="tool018_run")
+                            run_method = st.form_submit_button("Process timestamps and gaps", type="primary", width="stretch", key="tool018_run")
                         elif selected_tool["tool_id"] == "T019":
                             st.caption("Generated rows are explicitly labelled SYNTHETIC and are intended for teaching/testing, not claims about a live plant.")
                             synthetic_rows = st.number_input("Rows to generate", min_value=1, max_value=100000, value=100, step=25, key="tool019_rows")
@@ -1313,7 +1313,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             synthetic_defect_rate = st.number_input("Defect rate (%)", min_value=0.0, max_value=100.0, value=2.0, step=0.5, key="tool019_defect")
                             synthetic_downtime = st.number_input("Mean downtime per record (minutes)", min_value=0.0, value=5.0, step=1.0, key="tool019_downtime")
                             synthetic_energy = st.number_input("Energy per good-scale output unit (kWh)", min_value=0.0, value=0.5, step=0.1, key="tool019_energy")
-                            run_method = st.form_submit_button("Generate synthetic dataset", type="primary", use_container_width=True, key="tool019_run")
+                            run_method = st.form_submit_button("Generate synthetic dataset", type="primary", width="stretch", key="tool019_run")
                         elif selected_tool["tool_id"] == "T034":
                             st.caption("Single-sample binomial plan. Confirm any contractual sampling standard and finite-lot conditions before use.")
                             sampling_aql = st.number_input("AQL defect fraction (%)", min_value=0.0, max_value=99.0, value=1.0, step=0.5, key="tool034_aql")
@@ -1321,11 +1321,11 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             sampling_alpha = st.number_input("Producer risk (%)", min_value=0.1, max_value=99.0, value=5.0, step=1.0, key="tool034_alpha")
                             sampling_beta = st.number_input("Consumer risk (%)", min_value=0.1, max_value=99.0, value=10.0, step=1.0, key="tool034_beta")
                             sampling_max_n = st.number_input("Maximum sample size to search", min_value=1, max_value=5000, value=500, step=50, key="tool034_max_n")
-                            run_method = st.form_submit_button("Find attributes sampling plan", type="primary", use_container_width=True, key="tool034_run")
+                            run_method = st.form_submit_button("Find attributes sampling plan", type="primary", width="stretch", key="tool034_run")
                         elif selected_tool["tool_id"] == "T041":
                             st.caption("Two-parameter Weibull maximum-likelihood fit for positive uncensored failure times only. Censored observations and confidence intervals are not supported.")
                             weibull_times_json = st.text_area("Uncensored failure times (JSON list, consistent time unit)", value='[120,220,300,410,520,680,800,950,1120,1390]', key="tool041_times")
-                            run_method = st.form_submit_button("Fit Weibull reliability model", type="primary", use_container_width=True, key="tool041_run")
+                            run_method = st.form_submit_button("Fit Weibull reliability model", type="primary", width="stretch", key="tool041_run")
                         elif selected_tool["tool_id"] == "T043":
                             st.caption("Interval-based due-date planner. It does not optimize labor, parts or downtime windows.")
                             pm_tasks_json = st.text_area(
@@ -1334,7 +1334,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 key="tool043_tasks",
                             )
                             pm_as_of_date = st.text_input("Plan as-of date (YYYY-MM-DD)", "2026-10-24", key="tool043_as_of")
-                            run_method = st.form_submit_button("Calculate maintenance due list", type="primary", use_container_width=True, key="tool043_run")
+                            run_method = st.form_submit_button("Calculate maintenance due list", type="primary", width="stretch", key="tool043_run")
                         elif selected_tool["tool_id"] == "T044":
                             st.caption("Review-first worksheet: checks decision completeness and flags limited consequence/task mismatches; it does not make or certify RCM decisions.")
                             rcm_modes_json = st.text_area(
@@ -1343,11 +1343,11 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 key="tool044_modes",
                             )
                             st.caption("Strategies: condition_directed, scheduled_restoration, scheduled_discard, failure_finding, run_to_failure, redesign, undecided. Every row remains pending human review.")
-                            run_method = st.form_submit_button("Validate RCM decision register", type="primary", use_container_width=True, key="tool044_run")
+                            run_method = st.form_submit_button("Validate RCM decision register", type="primary", width="stretch", key="tool044_run")
                         elif selected_tool["tool_id"] == "T045":
                             st.caption("Reorder point = average daily demand × lead time + safety stock. Criticality is a user-entered score.")
                             spare_parts_json = st.text_area("Spare parts (JSON list: part, average_daily_demand, lead_time_days, safety_stock, on_hand, scheduled_receipts, unit_cost, criticality_score)", value='[{"part":"Bearing","average_daily_demand":2,"lead_time_days":5,"safety_stock":10,"on_hand":5,"scheduled_receipts":0,"unit_cost":20,"criticality_score":5},{"part":"Gasket","average_daily_demand":0.5,"lead_time_days":2,"safety_stock":1,"on_hand":10,"scheduled_receipts":0,"unit_cost":3,"criticality_score":2}]', key="tool045_parts")
-                            run_method = st.form_submit_button("Prioritize spare-parts replenishment", type="primary", use_container_width=True, key="tool045_run")
+                            run_method = st.form_submit_button("Prioritize spare-parts replenishment", type="primary", width="stretch", key="tool045_run")
                         elif selected_tool["tool_id"] == "T046":
                             st.caption(
                                 "Single-task Revised NIOSH Lifting Equation (RNLE) screening. "
@@ -1406,7 +1406,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             )
                             run_method = st.form_submit_button(
                                 "Calculate RNLE screening", type="primary",
-                                use_container_width=True, key="tool046_run"
+                                width="stretch", key="tool046_run"
                             )
                         elif selected_tool["tool_id"] == "T047":
                             st.caption("Screening register only, not a certified or legally sufficient site safety assessment.")
@@ -1415,12 +1415,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 value='[{"hazard":"Moving conveyor","activity":"Clearing jam","consequence":"Entanglement injury","severity":5,"likelihood":3,"controls":"Lockout/tagout procedure; verify isolation","residual_severity":5,"residual_likelihood":1,"required_action":"Confirm isolation procedure and training","owner":"Safety lead","review_date":"2026-11-01"}]',
                                 key="tool047_hazards",
                             )
-                            run_method = st.form_submit_button("Screen and review hazards", type="primary", use_container_width=True, key="tool047_run")
+                            run_method = st.form_submit_button("Screen and review hazards", type="primary", width="stretch", key="tool047_run")
                         elif selected_tool["tool_id"] == "T050":
                             st.caption("Rates use the entered period-specific work-hour denominator; trends do not establish causation.")
                             safety_periods_json = st.text_area("Safety periods (JSON list: period, incidents_by_category, work_hours, lost_workdays)", value='[{"period":"2026-Q1","incidents_by_category":{"Slip":2,"Cut":1},"work_hours":20000,"lost_workdays":4},{"period":"2026-Q2","incidents_by_category":{"Slip":1,"Fatigue":1},"work_hours":40000,"lost_workdays":2}]', key="tool050_periods")
                             safety_rate_base = st.number_input("Rate base work hours", min_value=1.0, value=200000.0, step=25000.0, key="tool050_base")
-                            run_method = st.form_submit_button("Calculate incident trend and rates", type="primary", use_container_width=True, key="tool050_run")
+                            run_method = st.form_submit_button("Calculate incident trend and rates", type="primary", width="stretch", key="tool050_run")
                         elif selected_tool["tool_id"] == "T054":
                             st.caption("One-level BOM explosion only. Provide the current validated BOM; this does not recursively explode subassemblies.")
                             mrp_bom_json = st.text_area(
@@ -1435,7 +1435,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             )
                             mrp_parent_demand = st.number_input("Parent-assembly demand (whole units)", min_value=1, value=10, step=1, key="tool054_demand")
                             mrp_due_period = st.number_input("Demand due period index (0 = current period)", min_value=-120, max_value=120, value=0, step=1, key="tool054_due")
-                            run_method = st.form_submit_button("Calculate component requirements", type="primary", use_container_width=True, key="tool054_run")
+                            run_method = st.form_submit_button("Calculate component requirements", type="primary", width="stretch", key="tool054_run")
                         elif selected_tool["tool_id"] == "T076":
                             st.caption("This reconstructs event-log variants and directly-follows transitions. It is not full conformance checking or causal analysis.")
                             process_event_log_json = st.text_area(
@@ -1443,12 +1443,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 value='[{"case_id":"1","activity":"Receive","timestamp":"2026-01-01T00:00:00Z"},{"case_id":"1","activity":"Inspect","timestamp":"2026-01-01T01:00:00Z"},{"case_id":"2","activity":"Receive","timestamp":"2026-01-01T00:00:00Z"},{"case_id":"2","activity":"Pack","timestamp":"2026-01-01T02:00:00Z"}]',
                                 key="tool076_event_log",
                             )
-                            run_method = st.form_submit_button("Analyze event-log flow", type="primary", use_container_width=True, key="tool076_run")
+                            run_method = st.form_submit_button("Analyze event-log flow", type="primary", width="stretch", key="tool076_run")
                         elif selected_tool["tool_id"] == "T077":
                             st.caption("Scenario comparison only; this does not control industrial equipment or guarantee savings.")
                             energy_baseline_json = st.text_area("Baseline (JSON object: name, energy_kwh, output_units, cost_per_kwh, emission_factor_kg_per_kwh)", value='{"name":"Baseline","energy_kwh":1000,"output_units":100,"cost_per_kwh":0.2,"emission_factor_kg_per_kwh":0.5}', key="tool077_baseline")
                             energy_alternatives_json = st.text_area("Alternatives (JSON list with the same metric fields)", value='[{"name":"Improved","energy_kwh":800,"output_units":100,"cost_per_kwh":0.2,"emission_factor_kg_per_kwh":0.5},{"name":"Lower volume","energy_kwh":700,"output_units":70,"cost_per_kwh":0.2,"emission_factor_kg_per_kwh":0.5}]', key="tool077_alternatives")
-                            run_method = st.form_submit_button("Compare energy scenarios", type="primary", use_container_width=True, key="tool077_run")
+                            run_method = st.form_submit_button("Compare energy scenarios", type="primary", width="stretch", key="tool077_run")
                         elif selected_tool["tool_id"] == "T079":
                             st.caption("Flow balance requires same-unit quantities and comparable measurement boundaries. Unreconciled balance is reported, not silently allocated.")
                             water_flows_json = st.text_area(
@@ -1456,7 +1456,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 value='[{"process":"Wash","input_quantity":100,"product_output_quantity":85,"waste_quantity":15,"unit":"L","period":"2026-09"},{"process":"Rinse","input_quantity":50,"product_output_quantity":45,"waste_quantity":5,"unit":"L","period":"2026-09"}]',
                                 key="tool079_flows",
                             )
-                            run_method = st.form_submit_button("Balance water and waste flows", type="primary", use_container_width=True, key="tool079_run")
+                            run_method = st.form_submit_button("Balance water and waste flows", type="primary", width="stretch", key="tool079_run")
                         elif selected_tool["tool_id"] == "T084":
                             st.caption("Criterion weights are subjective inputs. Scores are normalized direction-aware; sensitivity analysis is not yet included.")
                             portfolio_criteria_json = st.text_area(
@@ -1469,7 +1469,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 value='[{"name":"Project A","scores":{"Cost":100,"Quality":70}},{"name":"Project B","scores":{"Cost":200,"Quality":90}}]',
                                 key="tool084_alternatives",
                             )
-                            run_method = st.form_submit_button("Score project portfolio", type="primary", use_container_width=True, key="tool084_run")
+                            run_method = st.form_submit_button("Score project portfolio", type="primary", width="stretch", key="tool084_run")
                         elif selected_tool["tool_id"] == "T033":
                             st.caption("Balanced crossed design: every part must be measured by every operator on each repeated trial. Review the organization's MSA standard and acceptance criteria before decisions.")
                             msa_observations_json = st.text_area(
@@ -1478,7 +1478,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 key="tool033_observations",
                             )
                             msa_tolerance = st.number_input("Tolerance width (0 = not supplied)", min_value=0.0, value=6.0, step=0.1, key="tool033_tolerance")
-                            run_method = st.form_submit_button("Analyze crossed Gage R&R", type="primary", use_container_width=True, key="tool033_run")
+                            run_method = st.form_submit_button("Analyze crossed Gage R&R", type="primary", width="stretch", key="tool033_run")
                         elif selected_tool["tool_id"] == "T035":
                             st.caption("Complete 2-level factorial only, factors coded -1/+1, main effects plus pairwise interactions. Plan randomized run order separately; results are not causal proof.")
                             doe_observations_json = st.text_area(
@@ -1489,7 +1489,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             doe_response_field = st.text_input("Response column", "response", key="tool035_response")
                             doe_factor_fields_text = st.text_input("Factor columns (comma-separated)", "A,B", key="tool035_factors")
                             doe_alpha = st.number_input("Significance level (alpha)", min_value=0.001, max_value=0.5, value=0.05, step=0.01, key="tool035_alpha")
-                            run_method = st.form_submit_button("Analyze factorial DOE", type="primary", use_container_width=True, key="tool035_run")
+                            run_method = st.form_submit_button("Analyze factorial DOE", type="primary", width="stretch", key="tool035_run")
                         elif selected_tool["tool_id"] == "T036":
                             regression_mode = st.selectbox(
                                 "Analysis method", ["Linear regression", "One-way ANOVA"],
@@ -1510,7 +1510,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Significance level (alpha)", min_value=0.001, max_value=0.5,
                                 value=0.05, step=0.01, key="tool036_alpha",
                             )
-                            run_method = st.form_submit_button("Run regression / ANOVA", type="primary", use_container_width=True, key="tool036_run")
+                            run_method = st.form_submit_button("Run regression / ANOVA", type="primary", width="stretch", key="tool036_run")
                         elif selected_tool["tool_id"] == "T037":
                             st.caption("Research Pack method: Welch's two-sided t-test for two independent samples. The method does not assume equal population variances.")
                             hypothesis_sample_a = st.text_input("Sample A (comma-separated numeric observations)", "2, 3, 4, 5", key="tool037_sample_a")
@@ -1519,14 +1519,14 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Significance level (alpha)", min_value=0.001, max_value=0.5,
                                 value=0.05, step=0.01, key="tool037_alpha",
                             )
-                            run_method = st.form_submit_button("Run Welch t-test", type="primary", use_container_width=True, key="tool037_run")
+                            run_method = st.form_submit_button("Run Welch t-test", type="primary", width="stretch", key="tool037_run")
                         elif selected_tool["tool_id"] == "T051":
                             st.caption("Chronological holdout comparison of naïve, training-mean and trailing moving-average baselines. Forecast intervals and seasonal models are not included.")
                             demand_history_text = st.text_area("Demand history in chronological order (comma-separated)", "10, 12, 13, 15, 17, 20, 23, 25, 26, 28", key="tool051_history")
                             demand_holdout = st.number_input("Holdout periods", min_value=2, max_value=100, value=3, step=1, key="tool051_holdout")
                             demand_horizon = st.number_input("Forecast horizon", min_value=1, max_value=100, value=3, step=1, key="tool051_horizon")
                             demand_ma_window = st.number_input("Moving-average window", min_value=1, max_value=100, value=3, step=1, key="tool051_window")
-                            run_method = st.form_submit_button("Compare demand baselines", type="primary", use_container_width=True, key="tool051_run")
+                            run_method = st.form_submit_button("Compare demand baselines", type="primary", width="stretch", key="tool051_run")
                         elif selected_tool["tool_id"] == "T072":
                             st.caption("Independent-input Monte Carlo screening. Declare each benefit/cost distribution; correlations are not inferred, and outputs are simulations, not verified ROI.")
                             monte_carlo_components_json = st.text_area(
@@ -1537,7 +1537,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             monte_carlo_iterations = st.number_input("Simulation trials", min_value=1000, max_value=100000, value=10000, step=1000, key="tool072_iterations")
                             monte_carlo_seed = st.number_input("Random seed", min_value=0, max_value=4294967295, value=42, step=1, key="tool072_seed")
                             monte_carlo_unit = st.text_input("Net outcome unit / currency label", "SAR (illustrative)", key="tool072_unit")
-                            run_method = st.form_submit_button("Run Monte Carlo simulation", type="primary", use_container_width=True, key="tool072_run")
+                            run_method = st.form_submit_button("Run Monte Carlo simulation", type="primary", width="stretch", key="tool072_run")
                         elif selected_tool["tool_id"] == "T085":
                             st.caption("Balanced, independent, two-sided two-sample t-test; normal outcomes and equal-variance assumptions.")
                             effect_size = st.number_input(
@@ -1556,7 +1556,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Maximum sample size per group to search", min_value=2, max_value=100000,
                                 value=10000, step=100, key="tool085_search_limit"
                             )
-                            run_method = st.form_submit_button("Calculate sample size", type="primary", use_container_width=True, key="tool085_run")
+                            run_method = st.form_submit_button("Calculate sample size", type="primary", width="stretch", key="tool085_run")
 
                     if selected_tool["tool_id"] in _ADDITIONAL_TOOL_IDS:
                         current_tool_inputs = {"payload_json": additional_tool_payload}
@@ -2467,7 +2467,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 register = result.get("review_register")
                                 if isinstance(register, pd.DataFrame):
                                     st.markdown("**RCM review register**")
-                                    st.dataframe(register, use_container_width=True, hide_index=True)
+                                    st.dataframe(register, width="stretch", hide_index=True)
                                 else:
                                     st.error("The RCM review register was not returned; rerun the tool with valid inputs.")
                                 st.caption(result.get("assumptions", "User-provided decision inputs require validation."))
@@ -2484,7 +2484,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                     file_name=f"{result['support_reference']}.json",
                                     mime="application/json",
                                     key="tool100_download_bundle",
-                                    use_container_width=True,
+                                    width="stretch",
                                 )
                                 st.info("Prepared locally only. Review the contents before sharing; no ticket was opened and no data was sent.")
                     elif selected_tool["tool_id"] in _ADDITIONAL_TOOL_IDS:
@@ -2517,10 +2517,10 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             st.markdown(f"**Signal status:** {result['status']}")
                             st.caption(result["formula"])
                             st.warning(result["warning"])
-                            st.dataframe(result["chart_data"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["chart_data"], width="stretch", hide_index=True)
                             chart = result["chart_data"]
-                            st.plotly_chart(px.line(chart, x="Observation", y=[f"Measurement ({result['unit']})", f"I center ({result['unit']})", f"I UCL ({result['unit']})", f"I LCL ({result['unit']})"], markers=True, title="Individuals control chart"), use_container_width=True)
-                            st.plotly_chart(px.line(chart, x="Observation", y=["Moving range", "MR center", "MR UCL", "MR LCL"], markers=True, title="Moving-range control chart"), use_container_width=True)
+                            st.plotly_chart(px.line(chart, x="Observation", y=[f"Measurement ({result['unit']})", f"I center ({result['unit']})", f"I UCL ({result['unit']})", f"I LCL ({result['unit']})"], markers=True, title="Individuals control chart"), width="stretch")
+                            st.plotly_chart(px.line(chart, x="Observation", y=["Moving range", "MR center", "MR UCL", "MR LCL"], markers=True, title="Moving-range control chart"), width="stretch")
                     elif selected_tool["tool_id"] == "T039":
                         result = st.session_state.get("shoir_tool_result_T039")
                         if result:
@@ -2531,11 +2531,11 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             c3.metric("Records missing evidence", result["records_with_missing_evidence"])
                             c4.metric("Complete closure records", result["complete_closure_count"])
                             st.caption(f"Review as of {result['as_of_date']} · provenance: {result.get('data_provenance', 'USER_ENTERED_UNVERIFIED')}")
-                            st.dataframe(result["records"], use_container_width=True, hide_index=True)
-                            st.dataframe(result["workflow_summary"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["records"], width="stretch", hide_index=True)
+                            st.dataframe(result["workflow_summary"], width="stretch", hide_index=True)
                             if result.get("transition_audit"):
                                 st.markdown("**CAPA / 8D transition audit**")
-                                st.dataframe(pd.json_normalize(result["transition_audit"]), use_container_width=True, hide_index=True)
+                                st.dataframe(pd.json_normalize(result["transition_audit"]), width="stretch", hide_index=True)
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T040":
                         result = st.session_state.get("shoir_tool_result_T040")
@@ -2547,8 +2547,8 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             c3.metric(f"COPQ per unit ({result['currency']})", f"{result['copq_per_produced_unit']:,.3f}")
                             st.caption(result["formula"])
                             st.warning(result["warning"])
-                            st.dataframe(result["cost_breakdown"], use_container_width=True, hide_index=True)
-                            st.plotly_chart(px.bar(result["cost_breakdown"], x="Cost component", y=f"Cost ({result['currency']})", title="Scoped quality-cost components"), use_container_width=True)
+                            st.dataframe(result["cost_breakdown"], width="stretch", hide_index=True)
+                            st.plotly_chart(px.bar(result["cost_breakdown"], x="Cost component", y=f"Cost ({result['currency']})", title="Scoped quality-cost components"), width="stretch")
                     elif selected_tool["tool_id"] == "T042":
                         result = st.session_state.get("shoir_tool_result_T042")
                         if result:
@@ -2559,7 +2559,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             c3.metric("Availability estimate", f"{result['steady_state_availability_estimate_pct']:.3f}%")
                             st.caption(result["formula"])
                             st.warning(result["warning"])
-                            st.dataframe(result["repair_summary"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["repair_summary"], width="stretch", hide_index=True)
                     elif selected_tool["tool_id"] == "T056":
                         result = st.session_state.get("shoir_tool_result_T056")
                         if result:
@@ -2569,9 +2569,9 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             c2.metric(f"Total annual usage value ({result['currency']})", f"{result['annual_usage_value_total']:,.2f}")
                             st.caption(result["formula"])
                             st.warning(result["warning"])
-                            st.dataframe(result["classification"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["classification"], width="stretch", hide_index=True)
                             value_column = f"Annual usage value ({result['currency']})"
-                            st.plotly_chart(px.bar(result["classification"], x="SKU", y=value_column, color="ABC", title="ABC value segmentation"), use_container_width=True)
+                            st.plotly_chart(px.bar(result["classification"], x="SKU", y=value_column, color="ABC", title="ABC value segmentation"), width="stretch")
                     elif selected_tool["tool_id"] == "T002":
                         result = st.session_state.get("shoir_tool_result_T002")
                         if result:
@@ -2585,7 +2585,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 st.info(f"Next ready step: {next_step['tool_id']} · {next_step['canonical_name']}. Select that target in the Workbench to run it.")
                             else:
                                 st.info("No step is immediately ready. Review the missing inputs, tier restrictions and foundation-only statuses below.")
-                            st.dataframe(result["steps"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["steps"], width="stretch", hide_index=True)
                             st.warning(result["warning"])
                             st.caption("The guided wizard orders work only; it does not run downstream methods or fabricate results.")
                     elif selected_tool["tool_id"] == "T089":
@@ -2616,13 +2616,13 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                     file_name=result.get("filename", "shoir_ie_reproducibility_pack.zip"),
                                     mime="application/zip",
                                     key="tool087_download",
-                                    use_container_width=True,
+                                    width="stretch",
                                 )
                             else:
                                 st.caption("The ZIP file is not kept between visits. Run the tool again to make it and download it.")
                             inventory = result.get("artifact_inventory")
                             if isinstance(inventory, pd.DataFrame):
-                                st.dataframe(inventory, use_container_width=True, hide_index=True)
+                                st.dataframe(inventory, width="stretch", hide_index=True)
                             st.json(result.get("manifest", {}))
 
                     elif selected_tool["tool_id"] == "T021":
@@ -2635,13 +2635,13 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             c3.metric(f"Standard time ({result['time_unit']})", f"{result['standard_time']:,.4g}")
                             st.caption(result["formula"])
                             st.caption(result["warning"])
-                            st.dataframe(result["observations"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["observations"], width="stretch", hide_index=True)
                             fig = px.line(
                                 result["observations"],
                                 x="Observation", y=f"Observed time ({result['time_unit']})",
                                 markers=True, title="Observed cycle times",
                             )
-                            st.plotly_chart(fig, use_container_width=True)
+                            st.plotly_chart(fig, width="stretch")
                     elif selected_tool["tool_id"] == "T022":
                         result = st.session_state.get("shoir_tool_result_T022")
                         if result:
@@ -2659,7 +2659,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             st.caption(result["warning"])
                             st.warning(result["provenance_warning"]) if result["data_provenance"] == "SYNTHETIC_EXAMPLE" else st.caption(result["provenance_warning"])
                             df = result["activity_summary"]
-                            st.dataframe(df, use_container_width=True, hide_index=True)
+                            st.dataframe(df, width="stretch", hide_index=True)
                             low_col = f"{confidence_pct:.1f}% Wilson lower (%)"
                             high_col = f"{confidence_pct:.1f}% Wilson upper (%)"
                             df = df.copy()
@@ -2670,7 +2670,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 error_y="Error above (%)", error_y_minus="Error below (%)",
                                 title="Observed activity proportions with Wilson intervals",
                             )
-                            st.plotly_chart(fig, use_container_width=True)
+                            st.plotly_chart(fig, width="stretch")
                     elif selected_tool["tool_id"] == "T023":
                         result = st.session_state.get("shoir_tool_result_T023")
                         if result:
@@ -2686,10 +2686,10 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 "Measure": ["Demand", "Implied capacity"],
                                 "Units per period": [result["demand_units_per_period"], result["implied_capacity_units_per_period"]],
                             })
-                            st.dataframe(comparison, use_container_width=True, hide_index=True)
+                            st.dataframe(comparison, width="stretch", hide_index=True)
                             st.plotly_chart(
                                 px.bar(comparison, x="Measure", y="Units per period", title="Demand versus implied capacity"),
-                                use_container_width=True,
+                                width="stretch",
                             )
                     elif selected_tool["tool_id"] == "T028":
                         result = st.session_state.get("shoir_tool_result_T028")
@@ -2704,14 +2704,14 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             st.warning(result["provenance_warning"]) if result["data_provenance"] == "SYNTHETIC_EXAMPLE" else st.caption(result["provenance_warning"])
                             st.warning(result["warning"])
                             pareto = result["pareto_summary"]
-                            st.dataframe(pareto, use_container_width=True, hide_index=True)
+                            st.dataframe(pareto, width="stretch", hide_index=True)
                             st.plotly_chart(
                                 px.bar(pareto, x="Category", y="Count", title="Pareto category counts"),
-                                use_container_width=True,
+                                width="stretch",
                             )
                             if result["why_chain"]:
                                 st.markdown("**Recorded 5-Why chain (requires evidence review)**")
-                                st.dataframe(pd.DataFrame(result["why_chain"]), use_container_width=True, hide_index=True)
+                                st.dataframe(pd.DataFrame(result["why_chain"]), width="stretch", hide_index=True)
                                 st.markdown(f"**Problem:** {result['problem_statement']}")
                                 st.markdown(f"**Countermeasure:** {result['countermeasure'] or 'Not yet recorded'}")
                                 st.markdown(f"**Owner:** {result['owner'] or 'Not yet assigned'}")
@@ -2729,12 +2729,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             st.caption(result["formula"])
                             st.warning(result["provenance_warning"]) if result["data_provenance"] == "SYNTHETIC_EXAMPLE" else st.caption(result["provenance_warning"])
                             st.warning(result["warning"])
-                            st.dataframe(result["pillar_summary"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["pillar_summary"], width="stretch", hide_index=True)
                             st.markdown("**Checklist**")
-                            st.dataframe(result["checklist"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["checklist"], width="stretch", hide_index=True)
                             if len(result["priority_actions"]):
                                 st.markdown("**Items requiring follow-up**")
-                                st.dataframe(result["priority_actions"], use_container_width=True, hide_index=True)
+                                st.dataframe(result["priority_actions"], width="stretch", hide_index=True)
                     elif selected_tool["tool_id"] == "T030":
                         result = st.session_state.get("shoir_tool_result_T030")
                         if result:
@@ -2765,10 +2765,10 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                     "Revision": item.get("revision_number", 1),
                                     "Updated at": item.get("updated_at", item.get("created_at", "")),
                                 } for item in records]
-                                st.dataframe(pd.DataFrame(overview), use_container_width=True, hide_index=True)
+                                st.dataframe(pd.DataFrame(overview), width="stretch", hide_index=True)
                                 if result.get("revision_history"):
                                     st.markdown("**Prior revisions**")
-                                    st.dataframe(pd.DataFrame(result["revision_history"]), use_container_width=True, hide_index=True)
+                                    st.dataframe(pd.DataFrame(result["revision_history"]), width="stretch", hide_index=True)
                     elif selected_tool["tool_id"] == "T066":
                         result = st.session_state.get("shoir_tool_result_T066")
                         if result:
@@ -2780,16 +2780,16 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 c1.metric("Stock pieces", f"{result['stock_count']:,}")
                                 c2.metric("Physical utilization", f"{result['physical_utilization_pct']:.1f}%")
                                 c3.metric("Calculated waste", f"{result['waste_length']:,.3f}")
-                                st.dataframe(result["cut_plan"], use_container_width=True, hide_index=True)
+                                st.dataframe(result["cut_plan"], width="stretch", hide_index=True)
                                 if not result["cut_plan"].empty:
                                     fig = px.bar(
                                         result["cut_plan"], x="Pattern", y="Stocks",
                                         title="Stock pieces cut with each pattern",
                                         hover_data=["Part mix", "Pieces per stock", "Waste per stock"],
                                     )
-                                    st.plotly_chart(fig, use_container_width=True)
+                                    st.plotly_chart(fig, width="stretch")
                             elif result.get("issues"):
-                                st.dataframe(pd.DataFrame(result["issues"]), use_container_width=True, hide_index=True)
+                                st.dataframe(pd.DataFrame(result["issues"]), width="stretch", hide_index=True)
                             else:
                                 st.warning("The solver found no plan, so there is no cut list.")
                     elif selected_tool["tool_id"] == "T075":
@@ -2802,12 +2802,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             c3.metric("RMSE", f"{result['rmse']:.4g}")
                             c4.metric("Mean error", f"{result['bias_actual_minus_prediction']:.4g}")
                             st.caption(result["warning"])
-                            st.dataframe(result["series"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["series"], width="stretch", hide_index=True)
                             fig = px.line(
                                 result["series"], x="Observation", y=["Prediction", "Actual"],
                                 markers=True, title="Forecasts versus later actuals",
                             )
-                            st.plotly_chart(fig, use_container_width=True)
+                            st.plotly_chart(fig, width="stretch")
                     elif selected_tool["tool_id"] == "T085":
                         result = st.session_state.get("shoir_tool_result_T085")
                         if result:
@@ -2827,7 +2827,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             st.plotly_chart(
                                 px.bar(chart_df, x="Metric", y="Power", range_y=[0, 1],
                                        title="Requested versus achieved power"),
-                                use_container_width=True,
+                                width="stretch",
                             )
                             if result["status"] == "LIMIT_REACHED":
                                 st.warning(result["message"])
@@ -2841,7 +2841,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m1.metric("Source columns", result["source_column_count"])
                             m2.metric("Mapped/suggested", result["mapped_or_suggested_count"])
                             m3.metric("Needs review", result["needs_manual_review_count"])
-                            st.dataframe(result["mapping_table"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["mapping_table"], width="stretch", hide_index=True)
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T049":
                         result = st.session_state.get("shoir_tool_result_T049")
@@ -2853,9 +2853,9 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m3.metric("Labor hours selected", f"{result['selected_labor_hours']:.2f}")
                             st.markdown(f"**Priority method:** {result['method']}")
                             st.markdown("**Recommended queue**")
-                            st.dataframe(result["selected_work_orders"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["selected_work_orders"], width="stretch", hide_index=True)
                             st.markdown("**Deferred / blocked**")
-                            st.dataframe(result["deferred_work_orders"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["deferred_work_orders"], width="stretch", hide_index=True)
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T052":
                         result = st.session_state.get("shoir_tool_result_T052")
@@ -2865,8 +2865,8 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m1.metric("Total demand", f"{result['total_demand']:,.0f}")
                             m2.metric("Ending inventory", f"{result['ending_inventory']:,.1f}")
                             m3.metric("Ending backlog", f"{result['ending_backlog']:,.1f}")
-                            st.dataframe(result["period_plan"], use_container_width=True, hide_index=True)
-                            st.plotly_chart(px.bar(result["period_plan"], x="Period", y=["Demand", "Capacity-constrained production", "Ending inventory", "Ending backlog"], barmode="group", title="S&OP supply, demand and remaining position"), use_container_width=True)
+                            st.dataframe(result["period_plan"], width="stretch", hide_index=True)
+                            st.plotly_chart(px.bar(result["period_plan"], x="Period", y=["Demand", "Capacity-constrained production", "Ending inventory", "Ending backlog"], barmode="group", title="S&OP supply, demand and remaining position"), width="stretch")
                             st.caption(result["assumptions"])
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T058":
@@ -2877,7 +2877,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m1.metric("Suppliers", result["supplier_count"])
                             m2.metric("Complete scorecards", result["complete_score_count"])
                             m3.metric("Incomplete", result["incomplete_score_count"])
-                            st.dataframe(result["scorecard"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["scorecard"], width="stretch", hide_index=True)
                             st.caption(result["warning"])
                     elif selected_tool["tool_id"] == "T033":
                         result = st.session_state.get("shoir_tool_result_T033")
@@ -2890,8 +2890,8 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m4.metric("Distinct categories", str(result["number_of_distinct_categories"] or "Not estimable"))
                             if result["percent_tolerance"] is not None:
                                 st.metric("% of tolerance (6σ / tolerance)", f"{result['percent_tolerance']:.2f}%")
-                            st.dataframe(result["variance_components"], use_container_width=True, hide_index=True)
-                            st.dataframe(result["anova_table"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["variance_components"], width="stretch", hide_index=True)
+                            st.dataframe(result["anova_table"], width="stretch", hide_index=True)
                             for warning in result["warnings"]:
                                 st.warning(warning)
                             st.caption(result["assumptions"])
@@ -2904,9 +2904,9 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m1.metric("Full-factorial combinations", result["factorial_combinations"])
                             m2.metric("Runs", result["run_count"])
                             m3.metric("Model R²", "N/A" if result["r_squared"] is None else f"{result['r_squared']:.4f}")
-                            st.dataframe(result["effects"], use_container_width=True, hide_index=True)
-                            st.plotly_chart(px.bar(result["effects"], x="Term", y="Estimated effect (high − low)", title="DOE estimated factor and pairwise effects"), use_container_width=True)
-                            st.dataframe(result["run_results"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["effects"], width="stretch", hide_index=True)
+                            st.plotly_chart(px.bar(result["effects"], x="Term", y="Estimated effect (high − low)", title="DOE estimated factor and pairwise effects"), width="stretch")
+                            st.dataframe(result["run_results"], width="stretch", hide_index=True)
                             st.caption(result["assumptions"])
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T036":
@@ -2921,17 +2921,17 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 m3.metric("R²", f"{result['r_squared']:.4f}")
                                 m4.metric("Slope p-value", f"{result['slope_p_value']:.4g}")
                                 st.caption(f"95% slope confidence interval: {result['slope_confidence_interval']}")
-                                st.dataframe(result["anova_table"], use_container_width=True, hide_index=True)
-                                st.plotly_chart(px.scatter(result["residuals"], x="X", y="Residual", title="Regression residuals by predictor"), use_container_width=True)
-                                st.dataframe(result["residuals"], use_container_width=True, hide_index=True)
+                                st.dataframe(result["anova_table"], width="stretch", hide_index=True)
+                                st.plotly_chart(px.scatter(result["residuals"], x="X", y="Residual", title="Regression residuals by predictor"), width="stretch")
+                                st.dataframe(result["residuals"], width="stretch", hide_index=True)
                             else:
                                 m1, m2, m3 = st.columns(3)
                                 m1.metric("F statistic", f"{result['f_statistic']:.4g}")
                                 m2.metric("p-value", f"{result['p_value']:.4g}")
                                 m3.metric("Eta squared", f"{result['eta_squared']:.4f}")
                                 st.markdown(f"**Decision at alpha={result['alpha']}:** {result['decision']}")
-                                st.dataframe(result["group_summary"], use_container_width=True, hide_index=True)
-                                st.dataframe(result["anova_table"], use_container_width=True, hide_index=True)
+                                st.dataframe(result["group_summary"], width="stretch", hide_index=True)
+                                st.dataframe(result["anova_table"], width="stretch", hide_index=True)
                             st.warning(result["warning"])
                             st.caption(result["assumptions"])
                     elif selected_tool["tool_id"] == "T037":
@@ -2949,7 +2949,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 {"Measure": "Sample B mean", "Value": result["mean_b"]},
                                 {"Measure": "Degrees of freedom", "Value": result["degrees_of_freedom"]},
                                 {"Measure": "Descriptive standardized difference", "Value": result["descriptive_standardized_difference"]},
-                            ]), use_container_width=True, hide_index=True)
+                            ]), width="stretch", hide_index=True)
                             st.caption(result["assumptions"])
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T051":
@@ -2960,16 +2960,16 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m1.metric("Selected baseline", result["selected_model"])
                             m2.metric("Holdout periods", str(result["holdout_count"]))
                             m3.metric("Forecast horizon", str(len(result["forecast"])))
-                            st.dataframe(result["metrics"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["metrics"], width="stretch", hide_index=True)
                             st.markdown("**Chronological holdout comparison**")
-                            st.dataframe(result["backtest"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["backtest"], width="stretch", hide_index=True)
                             st.markdown("**Selected baseline forecast**")
-                            st.dataframe(result["forecast"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["forecast"], width="stretch", hide_index=True)
                             st.plotly_chart(px.line(
                                 result["backtest"], x="Holdout step",
                                 y=["Observed demand", "Naive last value", "Training mean", "Trailing moving average"],
                                 markers=True, title="Forecast baselines on holdout data",
-                            ), use_container_width=True)
+                            ), width="stretch")
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T072":
                         result = st.session_state.get("shoir_tool_result_T072")
@@ -2981,12 +2981,12 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             m3.metric("Probability of negative outcome", f"{result['probability_negative_pct']:.2f}%")
                             st.markdown(f"**Trials:** {result['iterations']:,} · **Seed:** {result['seed']}")
                             percentile_frame = pd.DataFrame([{"Percentile": f"P{key}", "Outcome": value} for key, value in result["percentiles"].items()])
-                            st.dataframe(percentile_frame, use_container_width=True, hide_index=True)
+                            st.dataframe(percentile_frame, width="stretch", hide_index=True)
                             st.markdown("**Component distribution assumptions and sensitivity**")
-                            st.dataframe(result["component_summary"], use_container_width=True, hide_index=True)
+                            st.dataframe(result["component_summary"], width="stretch", hide_index=True)
                             sample_col = result["sample_outcomes"].columns[-1]
-                            st.plotly_chart(px.histogram(result["sample_outcomes"], x=sample_col, nbins=40, title="Simulated net-outcome distribution (sample shown)"), use_container_width=True)
-                            st.plotly_chart(px.line(result["convergence"], x="Trials", y="Running mean", markers=True, title="Running mean diagnostic"), use_container_width=True)
+                            st.plotly_chart(px.histogram(result["sample_outcomes"], x=sample_col, nbins=40, title="Simulated net-outcome distribution (sample shown)"), width="stretch")
+                            st.plotly_chart(px.line(result["convergence"], x="Trials", y="Running mean", markers=True, title="Running mean diagnostic"), width="stretch")
                             st.caption(result["assumptions"])
                             st.warning(result["warning"])
                     elif selected_tool["tool_id"] == "T026":
@@ -3000,8 +3000,8 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             k4.metric("OEE", f"{result['oee_pct']:.2f}%")
                             st.caption(result["formula"])
                             st.warning(result["warning"]) if result["status"] != "CALCULATED" else st.caption(result["warning"])
-                            st.dataframe(result["losses"], use_container_width=True, hide_index=True)
-                            st.plotly_chart(px.bar(result["losses"], x="Component", y=f"Time equivalent ({result['time_unit']})", title="OEE loss decomposition"), use_container_width=True)
+                            st.dataframe(result["losses"], width="stretch", hide_index=True)
+                            st.plotly_chart(px.bar(result["losses"], x="Component", y=f"Time equivalent ({result['time_unit']})", title="OEE loss decomposition"), width="stretch")
                     elif selected_tool["tool_id"] == "T032":
                         result = st.session_state.get("shoir_tool_result_T032")
                         if result:
@@ -3011,8 +3011,8 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                                 col.metric(label, f"{result[metric]:.4f}")
                             st.caption(result["formula"])
                             st.warning(result["warning"])
-                            st.dataframe(result["series"], use_container_width=True, hide_index=True)
-                            st.plotly_chart(px.line(result["series"], x="Observation", y=f"Measurement ({result['unit']})", markers=True, title="Process measurements by observation"), use_container_width=True)
+                            st.dataframe(result["series"], width="stretch", hide_index=True)
+                            st.plotly_chart(px.line(result["series"], x="Observation", y=f"Measurement ({result['unit']})", markers=True, title="Process measurements by observation"), width="stretch")
                     elif selected_tool["tool_id"] == "T055":
                         result = st.session_state.get("shoir_tool_result_T055")
                         if result:
@@ -3023,7 +3023,7 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             cols[2].metric("Reorder point", f"{result['reorder_point_units']:,.2f}")
                             st.caption(result["formula"])
                             st.warning(result["warning"])
-                            st.dataframe(pd.DataFrame([{"Measure": "Annual demand (units)", "Value": result["annual_demand_units"]}, {"Measure": "EOQ (units/order)", "Value": result["economic_order_quantity_units"]}, {"Measure": "Safety stock (units)", "Value": result["safety_stock_units"]}, {"Measure": "Reorder point (units)", "Value": result["reorder_point_units"]}]), use_container_width=True, hide_index=True)
+                            st.dataframe(pd.DataFrame([{"Measure": "Annual demand (units)", "Value": result["annual_demand_units"]}, {"Measure": "EOQ (units/order)", "Value": result["economic_order_quantity_units"]}, {"Measure": "Safety stock (units)", "Value": result["safety_stock_units"]}, {"Measure": "Reorder point (units)", "Value": result["reorder_point_units"]}]), width="stretch", hide_index=True)
                     elif selected_tool["tool_id"] == "T078":
                         result = st.session_state.get("shoir_tool_result_T078")
                         if result:
@@ -3044,8 +3044,8 @@ with st.expander("🧭 Engineering tools — searchable by name", expanded=_expa
                             cols[2].metric("Simple payback", f"{result['simple_payback_periods']:.3f} periods" if result["simple_payback_periods"] is not None else "Not reached")
                             st.caption(result["formula"])
                             st.warning(result["warning"])
-                            st.dataframe(result["cash_flow_schedule"], use_container_width=True, hide_index=True)
-                            st.plotly_chart(px.line(result["cash_flow_schedule"], x="Period", y=f"Cumulative cash flow ({result['currency']})", markers=True, title="Cumulative project cash flow"), use_container_width=True)
+                            st.dataframe(result["cash_flow_schedule"], width="stretch", hide_index=True)
+                            st.plotly_chart(px.line(result["cash_flow_schedule"], x="Period", y=f"Cumulative cash flow ({result['currency']})", markers=True, title="Cumulative project cash flow"), width="stretch")
     else:
         st.info("No target tools match these filters. Clear the search or select All workbenches / All statuses.")
 
@@ -3062,7 +3062,7 @@ if selected == "Engineering Validation Center":
         "Value":[10,11,np.nan,999],
         "Unit":["units","units","units","units"],
     }))
-    edited = st.data_editor(source, num_rows="dynamic", use_container_width=True, key="wb_validation_editor")
+    edited = st.data_editor(source, num_rows="dynamic", width="stretch", key="wb_validation_editor")
     a,b,c = st.columns(3)
     with a:
         required_cols = st.multiselect("Required columns", list(edited.columns), default=[edited.columns[0]] if len(edited.columns) else [])
@@ -3070,7 +3070,7 @@ if selected == "Engineering Validation Center":
         unique_cols = st.multiselect("Unique columns", list(edited.columns), default=[])
     with c:
         unit = st.text_input("Primary unit", "units")
-    if st.button("🔎 Run Full Validation", type="primary", use_container_width=True):
+    if st.button("🔎 Run Full Validation", type="primary", width="stretch"):
         schema=validate_schema(edited,required_cols,unique_cols)
         units=validate_units({"Primary":unit})
         st.session_state["wb_validation_result"]={"schema":schema,"units":units}
@@ -3082,7 +3082,7 @@ if selected == "Engineering Validation Center":
         m2.metric("Validation", "PASS" if res["schema"]["valid"] and res["units"]["valid"] else "ATTENTION")
         m3.metric("Rows", len(edited))
         render_engineering_result(res,"Validation result","validation_result")
-    st.dataframe(edited,use_container_width=True)
+    st.dataframe(edited,width="stretch")
 
 elif selected == "Industrial Data Model & Digital Thread":
     st.subheader("🔗 Industrial Digital Thread")
@@ -3092,10 +3092,10 @@ elif selected == "Industrial Data Model & Digital Thread":
             "ID":["FAC-001","MCH-001","SKU-001","SUP-001"],
             "Name":["Riyadh DC","CNC-01","SKU-A","Supplier A"],
             "Type":["Facility","Machine","SKU","Supplier"],
-        })),num_rows="dynamic",use_container_width=True,key="wb_entities_editor")
+        })),num_rows="dynamic",width="stretch",key="wb_entities_editor")
         st.session_state["wb_entities"]=entities
         entity_type=st.selectbox("Entity type",sorted(entities["Type"].dropna().astype(str).unique()) if "Type" in entities.columns else ["Facility"])
-        if st.button("🔗 Sync Entity Records",type="primary",use_container_width=True):
+        if st.button("🔗 Sync Entity Records",type="primary",width="stretch"):
             from industrial_platform import upsert_entities
             count=upsert_entities(entities.rename(columns={"ID":"EntityID"}),"IndustrialEntity","EntityID")
             st.success(f"Synchronized {count:,} entities into the shared digital-thread store.")
@@ -3104,19 +3104,19 @@ elif selected == "Industrial Data Model & Digital Thread":
             "From":["FAC-001","FAC-001","MCH-001"],
             "Relationship":["contains","ships","produces"],
             "To":["MCH-001","SKU-001","SKU-001"],
-        })),num_rows="dynamic",use_container_width=True,key="wb_relationship_editor")
+        })),num_rows="dynamic",width="stretch",key="wb_relationship_editor")
         st.session_state["wb_relationships"]=rel
-        if st.button("🔗 Persist Relationships",type="primary",use_container_width=True):
+        if st.button("🔗 Persist Relationships",type="primary",width="stretch"):
             from industrial_platform_excellence import upsert_relationships
             st.success(f"Saved {upsert_relationships(rel,USER):,} relationships.")
     with tab3:
         target=st.text_input("Start entity","FAC-001")
         hops=st.number_input("Maximum hops",1,10,4)
-        if st.button("🧭 Trace downstream impact",use_container_width=True):
+        if st.button("🧭 Trace downstream impact",width="stretch"):
             from industrial_platform_excellence import impact_analysis
             impact=impact_analysis(target,int(hops))
             st.session_state["impact"]=impact
-        st.dataframe(st.session_state.get("impact",pd.DataFrame()),use_container_width=True,hide_index=True)
+        st.dataframe(st.session_state.get("impact",pd.DataFrame()),width="stretch",hide_index=True)
 
 elif selected == "Advanced Planning & Scheduling":
     st.subheader("📅 Advanced Planning & Scheduling")
@@ -3133,20 +3133,20 @@ elif selected == "Advanced Planning & Scheduling":
             "Machine":["M-01","M-01","M-02","M-02"],
             "Priority":[3,1,2,2],
             "MaterialReady":[datetime.now(),datetime.now()+pd.Timedelta(hours=1),datetime.now(),datetime.now()+pd.Timedelta(hours=2)],
-        })),num_rows="dynamic",use_container_width=True,key="wb_orders_editor")
+        })),num_rows="dynamic",width="stretch",key="wb_orders_editor")
         st.session_state["wb_orders"]=orders
     with tab2:
         c1,c2=st.columns(2)
         with c1:
-            labor_df=st.data_editor(st.session_state.get("wb_labor",pd.DataFrame({"Machine":["M-01","M-02"],"CapacityHours":[8,8]})),num_rows="dynamic",use_container_width=True,key="wb_labor_editor")
+            labor_df=st.data_editor(st.session_state.get("wb_labor",pd.DataFrame({"Machine":["M-01","M-02"],"CapacityHours":[8,8]})),num_rows="dynamic",width="stretch",key="wb_labor_editor")
         with c2:
-            material_df=st.data_editor(st.session_state.get("wb_material",pd.DataFrame({"Product":["P-100","P-200","P-300"],"Available":[500,300,100]})),num_rows="dynamic",use_container_width=True,key="wb_material_editor")
+            material_df=st.data_editor(st.session_state.get("wb_material",pd.DataFrame({"Product":["P-100","P-200","P-300"],"Available":[500,300,100]})),num_rows="dynamic",width="stretch",key="wb_material_editor")
         maintenance=st.data_editor(st.session_state.get("wb_maintenance",pd.DataFrame({
             "Machine":["M-02"],"Start":[datetime.now()+pd.Timedelta(hours=3)],"End":[datetime.now()+pd.Timedelta(hours=4)],
-        })),num_rows="dynamic",use_container_width=True,key="wb_maintenance_editor")
+        })),num_rows="dynamic",width="stretch",key="wb_maintenance_editor")
         setup_text=st.text_area("Sequence-dependent setup matrix JSON",'{"P-100|P-200":15,"P-200|P-100":12}')
     with tab3:
-        if st.button("▶ Build Constraint-Aware Schedule",type="primary",use_container_width=True):
+        if st.button("▶ Build Constraint-Aware Schedule",type="primary",width="stretch"):
             setup={}
             try:
                 for k,v in json.loads(setup_text).items():
@@ -3160,10 +3160,10 @@ elif selected == "Advanced Planning & Scheduling":
                 st.error(f"Schedule could not be completed: {plain_reason(exc)}")
         sch=st.session_state.get("wb_schedule")
         if sch is not None:
-            st.dataframe(sch,use_container_width=True,hide_index=True)
+            st.dataframe(sch,width="stretch",hide_index=True)
             render_engineering_result(st.session_state["wb_schedule_diag"],"Schedule diagnostics","schedule_diag")
             fig=px.timeline(sch,x_start="Start",x_end="Finish",y="Machine",color="Product",hover_data=["Order","LateMin"])
-            st.plotly_chart(fig,use_container_width=True)
+            st.plotly_chart(fig,width="stretch")
 
 elif selected == "Quality Engineering & Reliability":
     st.subheader("📈 Quality Engineering & Reliability")
@@ -3186,7 +3186,7 @@ elif selected == "Quality Engineering & Reliability":
             sizes=st.text_input("Units inspected in each sample","",key="wb_sample_size",placeholder="for example 50, or one number for each sample: 50,48,52",help="Enter one number if every sample has the same size.")
         else:
             vals=st.text_area("Measurements","10,10.1,9.9,10.05,9.95,10.2,10.0,9.8",help="Sample data. Separate the readings with commas, in the order they were measured.")
-        if st.button("📊 Build control chart",type="primary",use_container_width=True):
+        if st.button("📊 Build control chart",type="primary",width="stretch"):
             try:
                 nums=_typed_numbers(vals,"Counts" if chart in {"p","u"} else "Measurements")
                 if chart in {"p","u"}:
@@ -3201,7 +3201,7 @@ elif selected == "Quality Engineering & Reliability":
                 st.session_state.pop("wb_spc",None)
                 st.error(f"The control chart was not built. {exc}")
         if "wb_spc" in st.session_state:
-            out=st.session_state["wb_spc"]; st.dataframe(out,use_container_width=True,hide_index=True)
+            out=st.session_state["wb_spc"]; st.dataframe(out,width="stretch",hide_index=True)
             ycol="Rate" if "Rate" in out else "Value"
             st.line_chart(out.set_index(out.columns[0])[[c for c in (ycol,"Center","UCL","LCL") if c in out]])
             flagged=int(out["OutOfControl"].sum())+int(out["MR OutOfControl"].sum() if "MR OutOfControl" in out else 0)
@@ -3212,7 +3212,7 @@ elif selected == "Quality Engineering & Reliability":
         readings=st.text_area("Readings in time order","10.02,9.95,10.08,9.91,10.05,10.11,9.97,10.0,9.89,10.06,9.98,10.03",key="wb_capability_readings",help="Sample data. Separate the readings with commas, in the order they were measured. Do not use Gage R&R readings: they repeat the same parts.")
         lsl=st.number_input("LSL",value=9.0); usl=st.number_input("USL",value=11.0); target=st.number_input("Target",value=10.0)
         subgroup=st.number_input("Readings per subgroup",1,25,1,key="wb_capability_subgroup",help="Leave at 1 for single readings. Otherwise each group of this many consecutive readings was measured together.")
-        if st.button("📐 Calculate capability",type="primary",use_container_width=True,key="wb_capability_run"):
+        if st.button("📐 Calculate capability",type="primary",width="stretch",key="wb_capability_run"):
             try:
                 capability=capability_extended(_typed_numbers(readings,"Readings"),lsl,usl,target,subgroup_size=int(subgroup))
             except ValueError as exc:
@@ -3222,9 +3222,9 @@ elif selected == "Quality Engineering & Reliability":
                 method=capability.pop("Method")
                 render_engineering_result({"Capability":capability,"method":method},"Process capability","capability_result")
         st.markdown("#### Gage R&R")
-        qc=st.data_editor(st.session_state.get("wb_qc",pd.DataFrame({"Measurement":[10.1,10.12,10.0,10.03,9.9,9.88,9.85,9.87,10.2,10.17,10.15,10.18],"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3})),num_rows="dynamic",use_container_width=True,key="wb_qc_editor")
+        qc=st.data_editor(st.session_state.get("wb_qc",pd.DataFrame({"Measurement":[10.1,10.12,10.0,10.03,9.9,9.88,9.85,9.87,10.2,10.17,10.15,10.18],"Part":[1,1,1,1,2,2,2,2,3,3,3,3],"Operator":["A","A","B","B"]*3})),num_rows="dynamic",width="stretch",key="wb_qc_editor")
         st.caption("Sample readings. For Gage R&R, every operator must measure every part at least twice, one row per reading.")
-        if st.button("🔬 Calculate Gage R&R",use_container_width=True):
+        if st.button("🔬 Calculate Gage R&R",width="stretch"):
             try:
                 gauge={"Gage R&R":gage_rr_extended(qc)}
             except ValueError as exc:
@@ -3232,16 +3232,16 @@ elif selected == "Quality Engineering & Reliability":
             else:
                 render_engineering_result(gauge,"Gage R&R","gage_rr_result")
     with tab3:
-        doe=st.data_editor(st.session_state.get("wb_doe",pd.DataFrame({"A":[-1,-1,1,1],"B":[-1,1,-1,1],"Response":[10,12,14,16]})),num_rows="dynamic",use_container_width=True,key="wb_doe_editor")
+        doe=st.data_editor(st.session_state.get("wb_doe",pd.DataFrame({"A":[-1,-1,1,1],"B":[-1,1,-1,1],"Response":[10,12,14,16]})),num_rows="dynamic",width="stretch",key="wb_doe_editor")
         response=st.selectbox("Response",list(doe.columns),index=2 if len(doe.columns)>2 else 0)
         factors=st.multiselect("Factors",[c for c in doe.columns if c!=response])
-        if factors and st.button("🧪 Estimate effects",use_container_width=True):
-            st.dataframe(doe_2level_effects(doe,response,factors),use_container_width=True,hide_index=True)
+        if factors and st.button("🧪 Estimate effects",width="stretch"):
+            st.dataframe(doe_2level_effects(doe,response,factors),width="stretch",hide_index=True)
     with tab4:
         failures=st.text_area("Failure times","10,20,30,40",help="Sample data. Time in service when each unit failed, separated by commas.")
         still=st.text_area("Times of units still running","50,65,80",key="wb_running_times",help="Sample data. Time in service so far for units that have not failed. Leave empty if every unit failed.")
         st.caption("Leaving out units that are still running makes the life look shorter than it is.")
-        if st.button("📉 Fit reliability model",use_container_width=True):
+        if st.button("📉 Fit reliability model",width="stretch"):
             try:
                 failed,running=_typed_numbers(failures,"Failure times"),_typed_numbers(still,"Times of units still running")
                 render_engineering_result(reliability_summary(failed+running,[False]*len(failed)+[True]*len(running)),"Reliability result","reliability_result")
@@ -3252,14 +3252,14 @@ elif selected == "Industrial Simulation Lab":
     st.subheader("🧪 Industrial Simulation Lab")
     tab1,tab2 = st.tabs(["Replication Statistics","Warm-up Diagnostics"])
     with tab1:
-        sim=st.data_editor(st.session_state.get("wb_sim",pd.DataFrame({"Replication":range(1,11),"Throughput":[95,99,101,98,100,102,97,100,99,101],"MeanWait":[11,13,12,14,10,12,13,11,12,12]})),num_rows="dynamic",use_container_width=True,key="wb_sim_editor")
+        sim=st.data_editor(st.session_state.get("wb_sim",pd.DataFrame({"Replication":range(1,11),"Throughput":[95,99,101,98,100,102,97,100,99,101],"MeanWait":[11,13,12,14,10,12,13,11,12,12]})),num_rows="dynamic",width="stretch",key="wb_sim_editor")
         metric=st.selectbox("Metric", [c for c in sim.columns if c!="Replication"] or ["Throughput"])
-        if st.button("📏 Calculate 95% confidence interval",type="primary",use_container_width=True):
+        if st.button("📏 Calculate 95% confidence interval",type="primary",width="stretch"):
             render_engineering_result(simulation_statistics(sim,metric),"Simulation statistics","simulation_result")
     with tab2:
         series=st.text_area("Observed metric series","100,101,102,102,101,100,100,99,100,100,101,100,100,101,100,100")
         window=st.number_input("Rolling window",3,50,5)
-        if st.button("🧭 Diagnose warm-up",use_container_width=True):
+        if st.button("🧭 Diagnose warm-up",width="stretch"):
             try:
                 nums=[float(x.strip()) for x in series.split(",") if x.strip()]
                 render_engineering_result(warmup_diagnostic(nums,int(window)),"Warm-up diagnostics","warmup_result")
@@ -3273,13 +3273,13 @@ elif selected == "3D Factory Designer":
         "Type":["Machine","Station","Station","Storage"],
         "X":[0,5,11,3],"Y":[0,2,2,5],"Z":[0,0,0,0],
         "Length":[2,4,4,3],"Width":[2,2,2,3],"Height":[2,3,3,2],
-    })),num_rows="dynamic",use_container_width=True,key="wb_layout_editor")
+    })),num_rows="dynamic",width="stretch",key="wb_layout_editor")
     st.session_state["wb_layout"]=layout
     fig=px.scatter_3d(layout,x="X",y="Y",z="Z",color="Type",text="Asset",size="Height",title="Factory Model")
-    st.plotly_chart(fig,use_container_width=True)
+    st.plotly_chart(fig,width="stretch")
     c1,c2=st.columns(2)
     with c1:
-        if st.button("🧱 Collision check",use_container_width=True):
+        if st.button("🧱 Collision check",width="stretch"):
             st.session_state.pop("wb_collisions",None)
             try:
                 st.session_state["wb_collisions"]=bbox_collision_check(layout)
@@ -3287,28 +3287,28 @@ elif selected == "3D Factory Designer":
                 st.error(f"The layout was not checked. {exc}")
     with c2:
         seq=st.text_input("Flow sequence","CNC-01,Assembly-01,Packing-01")
-        if st.button("🚶 Analyze flow distance",use_container_width=True):
+        if st.button("🚶 Analyze flow distance",width="stretch"):
             st.session_state.pop("wb_flow",None)
             try:
                 st.session_state["wb_flow"]=flow_distance(layout,[x.strip() for x in seq.split(",") if x.strip()])
             except ValueError as exc:
                 st.error(f"The distance was not calculated. {exc}")
     if "wb_collisions" in st.session_state:
-        st.dataframe(st.session_state["wb_collisions"],use_container_width=True,hide_index=True)
+        st.dataframe(st.session_state["wb_collisions"],width="stretch",hide_index=True)
     if "wb_flow" in st.session_state:
         st.metric("Flow distance",f"{st.session_state['wb_flow']['Total Distance']:.2f}")
-        st.dataframe(st.session_state["wb_flow"]["Legs"],use_container_width=True,hide_index=True)
+        st.dataframe(st.session_state["wb_flow"]["Legs"],width="stretch",hide_index=True)
 
 elif selected == "Multi-Objective Optimization":
     st.subheader("⚖️ Multi-Objective Optimization")
     df=st.data_editor(st.session_state.get("wb_multi",pd.DataFrame({
         "Scenario":["A","B","C","D"],"Cost":[100,90,120,110],"Carbon":[80,120,60,75],"Service":[94,97,99,96],"Risk":[12,20,8,15]
-    })),num_rows="dynamic",use_container_width=True,key="wb_multi_editor")
+    })),num_rows="dynamic",width="stretch",key="wb_multi_editor")
     objectives=st.multiselect("Objectives",["Cost","Carbon","Service","Risk"],default=["Cost","Carbon","Service"])
     minimize={c:st.checkbox(f"Minimize {c}",value=(c!="Service"),key=f"wb_min_{c}") for c in objectives}
-    if objectives and st.button("⚖️ Calculate Pareto frontier",type="primary",use_container_width=True):
+    if objectives and st.button("⚖️ Calculate Pareto frontier",type="primary",width="stretch"):
         st.session_state["wb_pareto"]=pareto_frontier_v2(df,objectives,[minimize[c] for c in objectives])
-    st.dataframe(st.session_state.get("wb_pareto",pd.DataFrame()),use_container_width=True,hide_index=True)
+    st.dataframe(st.session_state.get("wb_pareto",pd.DataFrame()),width="stretch",hide_index=True)
 
 elif selected == "Robust & Resilient Optimization":
     st.subheader("🎲 Robust & Resilient Optimization")
@@ -3317,14 +3317,14 @@ elif selected == "Robust & Resilient Optimization":
         "Demand Mean":[1000,1200,1050,1000],"Demand Std":[100,150,120,100],
         "Capacity":[1100,1100,700,1300],"Disruption Probability":[0.05,0.1,0.2,0.05],
         "Disruption Multiplier":[0.6,0.6,0.5,0.8],
-    })),num_rows="dynamic",use_container_width=True,key="wb_robust_editor")
+    })),num_rows="dynamic",width="stretch",key="wb_robust_editor")
     sims=st.number_input("Simulations",1000,100000,5000,500)
-    if st.button("🎲 Run robust scenarios",type="primary",use_container_width=True):
+    if st.button("🎲 Run robust scenarios",type="primary",width="stretch"):
         out=robust_scenarios({},scenarios,int(sims))
         st.session_state["wb_robust_result"]=out
     if "wb_robust_result" in st.session_state:
-        st.dataframe(st.session_state["wb_robust_result"],use_container_width=True,hide_index=True)
-        st.plotly_chart(px.bar(st.session_state["wb_robust_result"],x="Scenario",y="Service Probability",title="Service probability by scenario"),use_container_width=True)
+        st.dataframe(st.session_state["wb_robust_result"],width="stretch",hide_index=True)
+        st.plotly_chart(px.bar(st.session_state["wb_robust_result"],x="Scenario",y="Service Probability",title="Service probability by scenario"),width="stretch")
 
 elif selected == "Capital Investment & Engineering Economics":
     st.subheader("💰 Capital Investment & Engineering Economics")
@@ -3333,7 +3333,7 @@ elif selected == "Capital Investment & Engineering Economics":
     c1,c2=st.columns(2)
     rates_text=c1.text_input("Discount rates","0.08,0.10,0.12")
     mult_text=c2.text_input("CAPEX multipliers","0.9,1.0,1.1")
-    if st.button("💰 Run sensitivity",type="primary",use_container_width=True):
+    if st.button("💰 Run sensitivity",type="primary",width="stretch"):
         try:
             cf=[float(x.strip()) for x in flows.split(",") if x.strip()]
             rates=[float(x.strip()) for x in rates_text.split(",") if x.strip()]
@@ -3343,8 +3343,8 @@ elif selected == "Capital Investment & Engineering Economics":
         except Exception as exc:
             st.error(f"Economics calculation failed: {exc}")
     if "wb_econ" in st.session_state:
-        st.dataframe(st.session_state["wb_econ"],use_container_width=True,hide_index=True)
-        st.plotly_chart(px.density_heatmap(st.session_state["wb_econ"],x="Discount Rate",y="CAPEX Multiplier",z="NPV",text_auto=".0f"),use_container_width=True)
+        st.dataframe(st.session_state["wb_econ"],width="stretch",hide_index=True)
+        st.plotly_chart(px.density_heatmap(st.session_state["wb_econ"],x="Discount Rate",y="CAPEX Multiplier",z="NPV",text_auto=".0f"),width="stretch")
 
 elif selected == "Workforce Engineering":
     st.subheader("👷 Workforce Engineering")
@@ -3355,7 +3355,7 @@ elif selected == "Workforce Engineering":
     absent=st.slider("Absenteeism %",0,50,5)
     overtime=st.number_input("Overtime hours",0.0,24.0,2.0)
     wage=st.number_input("Wage/hour",0.0,1000.0,25.0)
-    if st.button("👷 Evaluate workforce scenario",type="primary",use_container_width=True):
+    if st.button("👷 Evaluate workforce scenario",type="primary",width="stretch"):
         render_engineering_result(workforce_scenario(staff,minutes,prod,absent,overtime,wage),"Workforce scenario","workforce_result")
 
 elif selected == "Industrial Sustainability & LCA":
@@ -3369,32 +3369,32 @@ elif selected == "Industrial Sustainability & LCA":
         "Energy_kWh":[10000,0,0,0,0],
         "Water_m3":[0,0,0,3000,0],
         "Waste_kg":[0,0,0,0,12000],
-    })),num_rows="dynamic",use_container_width=True,key="wb_lca_editor")
-    if st.button("🌱 Calculate lifecycle impacts",type="primary",use_container_width=True):
+    })),num_rows="dynamic",width="stretch",key="wb_lca_editor")
+    if st.button("🌱 Calculate lifecycle impacts",type="primary",width="stretch"):
         st.session_state["wb_lca_result"]=sustainability_scenario(df)
     if "wb_lca_result" in st.session_state:
         r=st.session_state["wb_lca_result"]
         st.metric("Total tCO2e",f"{r['total_tCO2e']:,.3f}")
-        st.dataframe(r["scope_summary"],use_container_width=True,hide_index=True)
-        st.dataframe(r["detail"],use_container_width=True,hide_index=True)
+        st.dataframe(r["scope_summary"],width="stretch",hide_index=True)
+        st.dataframe(r["detail"],width="stretch",hide_index=True)
 
 elif selected == "Benchmarking & Engineering Standards":
     st.subheader("📏 Benchmarking & Engineering Standards")
-    actual=st.data_editor(st.session_state.get("wb_bench_actual",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy / Unit"],"Actual":[82,96,5.2,1.8]})),num_rows="dynamic",use_container_width=True,key="wb_bench_actual_editor")
-    bench=st.data_editor(st.session_state.get("wb_bench_benchmark",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy / Unit"],"Benchmark":[85,98,6,1.5],"Source":["Configured Target"]*4,"Source Date":["2026-01"]*4})),num_rows="dynamic",use_container_width=True,key="wb_bench_benchmark_editor")
-    if st.button("📏 Compare benchmark gaps",type="primary",use_container_width=True):
+    actual=st.data_editor(st.session_state.get("wb_bench_actual",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy / Unit"],"Actual":[82,96,5.2,1.8]})),num_rows="dynamic",width="stretch",key="wb_bench_actual_editor")
+    bench=st.data_editor(st.session_state.get("wb_bench_benchmark",pd.DataFrame({"Metric":["OEE","OTIF","Inventory Turns","Energy / Unit"],"Benchmark":[85,98,6,1.5],"Source":["Configured Target"]*4,"Source Date":["2026-01"]*4})),num_rows="dynamic",width="stretch",key="wb_bench_benchmark_editor")
+    if st.button("📏 Compare benchmark gaps",type="primary",width="stretch"):
         st.session_state["wb_bench_result"]=benchmark_gap(actual,bench)
     if "wb_bench_result" in st.session_state:
-        st.dataframe(st.session_state["wb_bench_result"],use_container_width=True,hide_index=True)
+        st.dataframe(st.session_state["wb_bench_result"],width="stretch",hide_index=True)
 
 elif selected == "Engineering Decision Center":
     st.subheader("📋 Engineering Decision Center")
     title=st.text_input("Decision title","Open additional packing capacity")
-    metrics_df=st.data_editor(pd.DataFrame({"Metric":["Cost Delta","Service Delta","Carbon Delta"],"Value":[-8.2,2.1,-4.5]}),num_rows="dynamic",use_container_width=True,key="wb_decision_metrics")
+    metrics_df=st.data_editor(pd.DataFrame({"Metric":["Cost Delta","Service Delta","Carbon Delta"],"Value":[-8.2,2.1,-4.5]}),num_rows="dynamic",width="stretch",key="wb_decision_metrics")
     assumptions=st.text_area("Assumptions JSON",'{"Demand":"12-week forecast v4","Capacity":"Verified"}')
     uncertainty=st.text_area("Uncertainty JSON",'{"Demand P95":"Base + 18%","Supplier disruption":"5%"}')
     status=st.selectbox("Status",["Proposed","Needs Revision","Approved","Rejected"])
-    if st.button("📋 Save Decision Card",type="primary",use_container_width=True):
+    if st.button("📋 Save Decision Card",type="primary",width="stretch"):
         try:
             card=build_decision_card(title,selected,{r["Metric"]:r["Value"] for r in metrics_df.to_dict("records")},json.loads(assumptions),json.loads(uncertainty),status)
             did=save_decision(card,USER)
@@ -3407,7 +3407,7 @@ elif selected == "Engineering Decision Center":
         note=st.text_input("Approval note","")
         st.caption("Decisions are private to your account, so this records your own verdict. It is not a second person's approval.")
         for column,(label,verdict) in zip(st.columns(3),(("✅ Approve","Approved"),("↩ Needs Revision","Needs Revision"),("❌ Reject","Rejected"))):
-            if column.button(label,use_container_width=True,key="wb_decision_"+verdict.replace(" ","_").lower()):
+            if column.button(label,width="stretch",key="wb_decision_"+verdict.replace(" ","_").lower()):
                 verdict_record=record_approval(decision_id,USER,verdict,note)
                 st.success(f"{decision_id} is now {verdict_record.status}, recorded by {verdict_record.actor}.")
 
@@ -3415,7 +3415,7 @@ elif selected == "Advanced Engineering Copilot":
     st.subheader("🧠 Advanced Engineering Copilot")
     st.caption("Planning layer first: Shoir-IE shows the proposed workflow, asks for approval, then hands execution to the relevant deterministic module.")
     prompt=st.text_area("Engineering request","Import the demand workbook, clean it, forecast 12 weeks, test supplier disruption risk, compare scenarios and prepare an executive report.")
-    if st.button("🧠 Build execution plan",type="primary",use_container_width=True):
+    if st.button("🧠 Build execution plan",type="primary",width="stretch"):
         st.session_state["wb_plan"]=copilot_execution_plan(prompt)
     plan=st.session_state.get("wb_plan")
     if plan:
@@ -3433,9 +3433,9 @@ elif selected == "Industrial Connectivity Hub":
         "Name":["Plant REST","Plant MQTT","Machine OPC-UA","Analytics SQL"],
         "System Type":["REST","MQTT","OPC-UA","SQL"],
         "Endpoint":["https://example.com/api","mqtts://broker.example","opc.tcp://localhost:4840","postgresql://reader@db.example.com:5432/plant"]
-    })),num_rows="dynamic",use_container_width=True,key="wb_conn_editor")
+    })),num_rows="dynamic",width="stretch",key="wb_conn_editor")
     for row in conns.to_dict("records"):
-        if st.button(f"🧪 Validate {row['Name']}",use_container_width=True,key="conn_"+re.sub(r"[^A-Za-z0-9]","_",str(row["Name"]))):
+        if st.button(f"🧪 Validate {row['Name']}",width="stretch",key="conn_"+re.sub(r"[^A-Za-z0-9]","_",str(row["Name"]))):
             render_engineering_result(connector_validation(row["Name"],row["System Type"],row["Endpoint"]),f"Connector validation · {row['Name']}","connector_"+re.sub(r"[^A-Za-z0-9]","_",str(row["Name"])))
     from shoir_enterprise_ops import render_connectivity_extension
     render_connectivity_extension()
@@ -3468,12 +3468,12 @@ for key in ["wb_validation_result","wb_schedule","wb_spc","wb_pareto","wb_robust
 if source_tables:
     manifest=export_manifest_tables(selected,source_tables,USER)
     csv=safe_csv(manifest, index=False).encode()
-    st.download_button("📋 Download audit manifest",csv,release_file_name(f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',selected).lower()}_manifest.csv"),"text/csv",use_container_width=False)
+    st.download_button("📋 Download audit manifest",csv,release_file_name(f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',selected).lower()}_manifest.csv"),"text/csv",width="content")
     # Keep the platform's existing export engine as the canonical workbook/PDF/PPT path.
     from industrial_platform import render_export_bar
     render_export_bar(selected,source_tables,[],RAW_TIER,USER,place="workbench")
 
 with st.expander("🏗️ Tier architecture"):
-    st.dataframe(tier_matrix(),use_container_width=True,hide_index=True)
+    st.dataframe(tier_matrix(),width="stretch",hide_index=True)
 with st.expander("🧩 Complete module map"):
-    st.dataframe(module_availability(RAW_TIER),use_container_width=True,hide_index=True)
+    st.dataframe(module_availability(RAW_TIER),width="stretch",hide_index=True)

@@ -25,4 +25,4 @@ What has caused bugs here:
 - Changing a widget's state after it is drawn raises an error. Set it before, or in a callback.
 - `st.stop()` skips everything below it, including the final save.
 - `st.cache_data` and module variables are shared by all customers. Pass the owner as an argument, or do not cache.
-- `use_container_width` is deprecated in this version but used everywhere. Do not change it in passing.
+- Set widths with `width="stretch"` or `width="content"`. `use_container_width` is deprecated; a test rejects it.

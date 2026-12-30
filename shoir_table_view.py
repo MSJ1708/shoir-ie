@@ -5,7 +5,8 @@ spreadsheet runs a text cell that starts with "=", "+", "-" or "@". Text that ca
 someone registered with) must not reach a person's spreadsheet as a formula, so every table the app shows is made safe first.
 ``install_safe_tables`` does that once for ``st.dataframe``, ``st.table``, ``st.data_editor`` and Streamlit's own charts, so
 a screen cannot forget it. A table that a person edits is shown with the same safe text, and the app gets back the original of
-every cell that the person did not change. What they type is theirs and is kept as typed.
+every cell that the person did not change, also of a marked cell that they copied somewhere else in the table. What they type
+is theirs and is kept, except that an edited text in a column that the app marked loses the apostrophes the app would add.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
-from shoir_safe_export import _holds_text, _inert, _needs_care, _runs, inert_table
+from shoir_safe_export import _holds_text, _inert, _needs_care, _unmark, inert_table
 
 # The methods of Streamlit that show a table, or a chart with a table view. A chart names its columns in ``x`` and ``y``, so
 # its headings stay as they are; the cells and the row labels, which a chart shows on its axis, are made safe.
@@ -95,16 +96,17 @@ def _series(values: list[Any], index: pd.Index, dtype: Any) -> pd.Series:
         return pd.Series(values, index=index, dtype=object)
 
 
-def _original(label: Any, value: Any, marked: Mapping[tuple[Any, str], str], rows: set[Any]) -> Any:
-    """What the app gets for one cell of a column in which the app marked text."""
+def _original(label: Any, value: Any, before: Mapping[tuple[Any, str], str], back: Mapping[str, str], marked: bool) -> Any:
+    """What the app gets for one cell of a text column. ``before`` is what each cell of the column held, by row and shown
+    text. ``back`` is every marked text of the table. ``marked`` says that the app marked text in this column."""
     if not isinstance(value, str):
         return value
-    if (label, value) in marked:  # Unchanged.
-        return marked[label, value]
-    # A marked cell that the person changed keeps their text; only the mark that the app added goes.
-    if label in rows and value.startswith("'") and _runs(value[1:]):
-        return value[1:]
-    return value
+    if (label, value) in before:  # Unchanged.
+        return before[label, value]
+    if value in back:  # A marked cell that the person copied, pasted or dragged to another place.
+        return back[value]
+    # A marked cell that the person changed keeps their text; only the marks that the app added go.
+    return _unmark(value) if marked else value
 
 
 def _mark_for_editing(frame: pd.DataFrame) -> tuple[pd.DataFrame, Callable[[pd.DataFrame], pd.DataFrame], dict[Any, Any]]:
@@ -113,7 +115,8 @@ def _mark_for_editing(frame: pd.DataFrame) -> tuple[pd.DataFrame, Callable[[pd.D
     A column keeps its type, so that a choice column stays one and a number column stays editable.
     """
     shown = frame
-    texts: dict[int, tuple[dict[tuple[Any, str], str], set[Any]]] = {}
+    texts: dict[int, tuple[list[Any], bool]] = {}  # Column position: what it shows, and whether the app marked text in it.
+    back: dict[str, str] = {}  # Every marked text: what was shown, and what it was.
     choices: dict[int, dict[str, str]] = {}
     index_back: dict[str, str] = {}
     labels = frame.index
@@ -130,11 +133,14 @@ def _mark_for_editing(frame: pd.DataFrame) -> tuple[pd.DataFrame, Callable[[pd.D
                 continue
             made = column.cat.rename_categories(marked)
             choices[position] = {new: old for old, new in marked.items()}
-        elif _holds_text(dtype) and _needs_care(column):
-            values = [_inert(value) for value in column]
+            back.update({new: old for old, new in marked.items() if isinstance(old, str) and new != old})
+        elif _holds_text(dtype):
+            values = [_inert(value) for value in column] if _needs_care(column) else None
+            texts[position] = (list(column) if values is None else values, values is not None)
+            if values is None:
+                continue
             made = _series(values, frame.index, dtype)
-            marked_cells = {(label, new): old for label, old, new in zip(labels, column, values) if isinstance(old, str) and new != old}
-            texts[position] = (marked_cells, {label for label, _ in marked_cells})
+            back.update({new: old for old, new in zip(column, values) if isinstance(old, str) and new != old})
         else:
             continue
         if shown is frame:
@@ -154,15 +160,18 @@ def _mark_for_editing(frame: pd.DataFrame) -> tuple[pd.DataFrame, Callable[[pd.D
 
     def restore(result: pd.DataFrame) -> pd.DataFrame:
         out = result.copy()
-        for position, (marked_cells, rows) in texts.items():
-            values = [_original(label, value, marked_cells, rows) for label, value in zip(out.index, out.iloc[:, position])]
-            out.isetitem(position, _series(values, out.index, frame.dtypes.iloc[position]))
-        for position, back in choices.items():
+        for position, (was_shown, marked) in texts.items():
+            before = {(label, new): old for label, new, old in zip(labels, was_shown, frame.iloc[:, position]) if isinstance(new, str)}
+            column = out.iloc[:, position]
+            values = [_original(label, value, before, back, marked) for label, value in zip(out.index, column)]
+            if any(isinstance(old, str) and new != old for new, old in zip(values, column)):
+                out.isetitem(position, _series(values, out.index, frame.dtypes.iloc[position]))
+        for position, category_back in choices.items():
             column = out.iloc[:, position]
             if isinstance(column.dtype, pd.CategoricalDtype):
-                out.isetitem(position, column.cat.rename_categories(lambda category: back.get(category, category)))
+                out.isetitem(position, column.cat.rename_categories(lambda category, was=category_back: was.get(category, category)))
             else:
-                out.isetitem(position, column.map(lambda value: back.get(value, value)))
+                out.isetitem(position, column.map(lambda value, was=category_back: was.get(value, value)))
         if renamed and len(out.columns) == len(frame.columns):
             out.columns = frame.columns
         if index_back:

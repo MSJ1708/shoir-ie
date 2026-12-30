@@ -136,7 +136,7 @@ def choose_forecast_series(df: pd.DataFrame, exclude: Sequence[Any], key: str) -
             from shoir_series_identity import choice_notes, preview  # That module needs this one.
 
             st.caption(f"Groups in '{column}':")
-            show_first(preview(df, [column]), 100, use_container_width=True, hide_index=True)
+            show_first(preview(df, [column]), 100, width="stretch", hide_index=True)
             for note in choice_notes(df, [column]):
                 if "outliers" not in note:
                     st.caption(note)

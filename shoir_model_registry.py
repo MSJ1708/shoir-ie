@@ -259,7 +259,7 @@ def render(username: str, export: Any = None) -> None:
         late = int((table["Review"] == "Review overdue").sum())
         if late:
             st.warning(f"{late} version(s) are past their review date.")
-        st.dataframe(table, use_container_width=True, hide_index=True)
+        st.dataframe(table, width="stretch", hide_index=True)
         labels = {row["model_id"]: f"{row['name']} · {row['version']} · {row['status']}" for row in rows}
         chosen = st.selectbox("Version", list(labels), format_func=labels.get, key="model_reg_pick")
         row = next(row for row in rows if row["model_id"] == chosen)
@@ -273,7 +273,7 @@ def render(username: str, export: Any = None) -> None:
             st.markdown("**Active dataset against the data limits of this version**")
             active = st.session_state.get(SHARED_TABLE_KEYS[0])
             if isinstance(active, pd.DataFrame) and not active.empty:
-                st.dataframe(outside_limits(active, details["value_limits"]), use_container_width=True, hide_index=True)
+                st.dataframe(outside_limits(active, details["value_limits"]), width="stretch", hide_index=True)
                 st.caption("A value outside the limits means that the model is used beyond the data it was made with. It does not say that the result is wrong.")
             else:
                 st.info("No dataset is active, so there is nothing to compare.")
@@ -294,6 +294,6 @@ def render(username: str, export: Any = None) -> None:
                     _say("success", f"{row['name']} {row['version']} is now: {step}.")
                     st.rerun()
         st.markdown("**History**")
-        st.dataframe(history(chosen), use_container_width=True, hide_index=True)
+        st.dataframe(history(chosen), width="stretch", hide_index=True)
         if export is not None:
             export([("Models", table), ("Details", details_table(rows)), ("Data limits", limits_table(rows)), ("History", pd.concat([history(one["model_id"]).assign(Model=one["name"], Version=one["version"]) for one in rows], ignore_index=True))])

@@ -643,7 +643,7 @@ def render_tool_file_intake(tool_id: str) -> None:
             f"{len(file_bytes) / 1024:,.1f} KB"
         )
         with st.expander("Preview uploaded data", expanded=True):
-            show_first(frame, 8, use_container_width=True, hide_index=True)
+            show_first(frame, 8, width="stretch", hide_index=True)
             for note in comma_notes(frame, comma_styles(frame)):
                 st.info(note)
             st.caption("Imported rows are not yet treated as validated operational evidence.")
@@ -701,7 +701,7 @@ def render_tool_file_intake(tool_id: str) -> None:
             apply = st.button(
                 "Apply rows to tool input",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 key=f"shoir_tool_file_apply_{tool_id}",
             )
         with detail_col:

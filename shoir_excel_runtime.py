@@ -501,13 +501,13 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
                     for name, frame in cleaned.items()
                 ]
             ),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
         st.markdown("### Before vs after")
-        st.dataframe(pd.DataFrame(result.get("before_after", [])), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(result.get("before_after", [])), width="stretch", hide_index=True)
         st.markdown("### Source provenance")
-        st.dataframe(pd.DataFrame(_source_metadata(result)), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(_source_metadata(result)), width="stretch", hide_index=True)
         st.info(
             "The cleaned data is ready to use. The Excel report is made only when you ask for it, in the download center."
         )
@@ -520,21 +520,21 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
             f"{selected} · {len(df):,} rows × {len(df.columns):,} fields · "
             f"{profiles.get(selected, {}).get('Readiness', '—')}"
         )
-        show_first(df, 2000, use_container_width=True, hide_index=True)
+        show_first(df, 2000, width="stretch", hide_index=True)
 
     with tabs[2]:
         review_frame = pd.DataFrame(result.get("review_register", []))
         if review_frame.empty:
             st.success("No automated review exceptions detected.")
         else:
-            st.dataframe(review_frame, use_container_width=True, hide_index=True)
+            st.dataframe(review_frame, width="stretch", hide_index=True)
             counts = review_frame["Severity"].value_counts().rename_axis("Severity").reset_index(name="Count")
-            st.dataframe(counts, use_container_width=True, hide_index=True)
+            st.dataframe(counts, width="stretch", hide_index=True)
         st.caption("Potential outliers are flags for review; they are never silently deleted by the interactive upload path.")
 
     with tabs[3]:
         field_frame = pd.DataFrame(result.get("field_intelligence", []))
-        st.dataframe(field_frame, use_container_width=True, hide_index=True)
+        st.dataframe(field_frame, width="stretch", hide_index=True)
 
     with tabs[4]:
         st.markdown("### Download center")
@@ -546,7 +546,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
             if st.button(
                 "⚙️ Prepare Industrial Excel Workbook",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 key="excel_studio_safe_prepare_export",
             ):
                 try:
@@ -572,7 +572,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
                 file_name=f"shoir_ie_industrial_{safe_name}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 key="excel_studio_safe_download_xlsx",
             )
             if files.get("bundle") is not None:
@@ -581,7 +581,7 @@ def render_excel_intelligence_safe(tier: str, username: str) -> None:
                     files["bundle"],
                     file_name=f"shoir_ie_industrial_{safe_name}.zip",
                     mime="application/zip",
-                    use_container_width=True,
+                    width="stretch",
                     key="excel_studio_safe_download_bundle",
                 )
             st.caption(

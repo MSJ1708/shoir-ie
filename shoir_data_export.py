@@ -47,8 +47,8 @@ _README = """Your Shoir-IE data
 
 tables/          Your tables, one CSV file each.
 records/         What you recorded in the modules, one CSV file per kind of record.
-account/         What this server has noted about your account since it last restarted: activity, sign-in attempts,
-                 team roles, referrals and subscription requests.
+account/         What this server has noted about your account since it last restarted: activity, sign-in attempts
+                 with your username (also those that other people made), team roles, referrals and subscription requests.
 earlier_versions/  Other versions of records that were changed in two places.
 workspace.json   The exact stored values, including settings and results.
 account.json     Your account details as this session knows them.
@@ -76,22 +76,34 @@ def _text_length(frame: pd.DataFrame) -> int:
 
 
 # What the server's shared file holds about one account. Only the named columns are read: never a password, the path of a
-# receipt, or the name of another account. A request counts only with the account's own email, and a new-account request
-# that was turned down does not count, because its username can be taken again by someone else.
+# receipt, or the name of another account. Two names are one account when they differ only in case or in space around
+# them, which is what registration compares. A request counts only with the account's own email. A new-account request
+# that was turned down does not count: that username can be taken again, by someone who never signed in as it before.
+# There is no way to remove an account, so no other rows of an earlier holder of a name exist.
 _ADMINISTRATOR = "sho"
 _ADMINISTRATOR_ENTRIES = "Activity, sign-in, team, referral and request entries"
 _ACCOUNT_ENTRIES = (
-    ("activity_log", "audit_trail", ("timestamp", "action"), 'LOWER("user") = :name'),
-    ("security_log", "security_events", ("created_at", "event_type", "details"), "LOWER(username) = :name"),
-    ("sign-in_attempts", "login_attempts", ("attempted_at", "success"), "LOWER(username) = :name"),
-    ("team_roles", "workspace_members", ("workspace", "role", "updated_at"), "LOWER(username) = :name"),
-    ("referrals_with_your_code", "affiliate_referrals", ("timestamp", "referral_code", "status"), "LOWER(referrer) = :name"),
+    ("activity_log", "audit_trail", ("timestamp", "action"), 'folded("user") = :name'),
+    ("security_log", "security_events", ("created_at", "event_type", "details"), "folded(username) = :name"),
+    ("sign-in_attempts", "login_attempts", ("attempted_at", "success"), "folded(sign_in_name(username)) = :name"),
+    ("team_roles", "workspace_members", ("workspace", "role", "updated_at"), "folded(username) = :name"),
+    ("referrals_with_your_code", "affiliate_referrals", ("timestamp", "referral_code", "status"), "folded(referrer) = :name"),
     ("subscription_requests", "pending_payments",
      ("timestamp", "request_type", "tier", "payment_method", "transaction_id", "status", "terms_accepted", "terms_version",
       "privacy_policy_version", "refund_policy_version", "cookie_policy_version", "accepted_at", "referral_code"),
-     "LOWER(username) = :name AND :mail <> '' AND LOWER(COALESCE(email, '')) = :mail"
+     "folded(username) = :name AND :mail <> '' AND folded(email) = :mail"
      " AND NOT (status = 'Declined' AND COALESCE(request_type, 'New') = 'New')"),
 )
+
+
+def _folded(text: Any) -> str:
+    """The form in which two names or addresses are the same. Both sides of every match go through it."""
+    return str(text or "").strip().lower()
+
+
+def _sign_in_name(key: Any) -> str:
+    """The account of a sign-in attempt. The app files an attempt as "name|visitor"."""
+    return str(key or "").rsplit("|", 1)[0]
 
 
 def _account_entries(username: str, email: str) -> list[tuple[str, pd.DataFrame | None]]:
@@ -99,8 +111,10 @@ def _account_entries(username: str, email: str) -> list[tuple[str, pd.DataFrame 
     if not os.path.exists(SHARED_DB):
         return []
     found: list[tuple[str, pd.DataFrame | None]] = []
-    who = {"name": username.strip().lower(), "mail": email.strip().lower()}
+    who = {"name": _folded(username), "mail": _folded(email)}
     with contextlib.closing(connect_shared(timeout=30)) as conn:
+        conn.create_function("folded", 1, _folded, deterministic=True)
+        conn.create_function("sign_in_name", 1, _sign_in_name, deterministic=True)
         for name, table, wanted, where in _ACCOUNT_ENTRIES:
             try:
                 there = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}

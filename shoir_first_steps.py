@@ -66,7 +66,7 @@ def render_first_steps(allowed_modules: Sequence[str]) -> None:
     if using_sample:
         note, remove = st.columns([4, 1])
         note.warning("You are working with sample data. The numbers are invented. Import your own table before you use a result.")
-        if remove.button("Remove sample data", key="first_steps_remove_sample", use_container_width=True):
+        if remove.button("Remove sample data", key="first_steps_remove_sample", width="stretch"):
             _remove_sample()
             st.rerun()
     if stayed := st.session_state.pop(_STAYED, None):
@@ -91,13 +91,13 @@ def render_first_steps(allowed_modules: Sequence[str]) -> None:
         if held and not using_sample:
             st.caption(f"Sample data is not offered now, because there is already a table in {', '.join(_PLACES[key] for key in held)}.")
         bring, sample, skip = st.columns(3)
-        if IMPORT_TOOL in allowed_modules and bring.button("Import a table", type="primary", key="first_steps_import", use_container_width=True):
+        if IMPORT_TOOL in allowed_modules and bring.button("Import a table", type="primary", key="first_steps_import", width="stretch"):
             from shoir_application_shell import open_module
             open_module(IMPORT_TOOL)
-        if sample.button("Try with sample data", key="first_steps_sample", use_container_width=True, disabled=bool(held),
+        if sample.button("Try with sample data", key="first_steps_sample", width="stretch", disabled=bool(held),
                          help="Loads a small table with invented numbers. It never replaces a table of yours."):
             activate_dataset(st.session_state, sample_table(), source=SAMPLE_SOURCE, status="DEMO", source_key="sample")
             st.rerun()
-        if skip.button("Skip these steps", key="first_steps_skip", use_container_width=True):
+        if skip.button("Skip these steps", key="first_steps_skip", width="stretch"):
             st.session_state[_KEPT] = {**st.session_state[_KEPT], "hidden": True}
             st.rerun()

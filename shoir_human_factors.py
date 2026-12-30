@@ -128,7 +128,7 @@ def render_lifting_calculator() -> None:
         st.markdown(f"Source: [{NIOSH_RNLE_METHOD_VERSION}]({NIOSH_RNLE_SOURCE})")
 
     station = st.text_input("Workstation or task name", key="hf_station", max_chars=120)
-    if st.button("📌 Log Assessment to Risk Register", use_container_width=True, key="hf_log"):
+    if st.button("📌 Log Assessment to Risk Register", width="stretch", key="hf_log"):
         task_id = f"T-{uuid.uuid4().hex[:6].upper()}"
         st.session_state.setdefault("ergonomic_tasks", []).append({
             "task_id": task_id,

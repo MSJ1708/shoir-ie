@@ -281,7 +281,7 @@ def render_digital_twin_extension(username: str = "unknown") -> None:
         downtime = w3.slider("Random downtime shock rate", 0.00, 0.50, 0.05, 0.01, key="twin_ext_downtime")
         drain = w4.number_input("AGV battery drain / tick", 0.0, 20.0, 2.0, 0.5, key="twin_ext_battery")
         ticks = st.slider("Replay ticks", 4, 96, 24, 4, key="twin_ext_ticks")
-        if st.button("▶ Run synchronized what-if replay", type="primary", use_container_width=True, key="twin_ext_run"):
+        if st.button("▶ Run synchronized what-if replay", type="primary", width="stretch", key="twin_ext_run"):
             result = run_twin_what_if(_df(queues), _df(buffers), _df(agv), service_multiplier=service, arrival_multiplier=arrival, downtime_rate=downtime, battery_drain=drain, ticks=ticks)
             st.session_state["digital_twin_replay_df"] = result
             st.success("What-if replay completed from the current twin state.")
@@ -300,10 +300,10 @@ def render_digital_twin_extension(username: str = "unknown") -> None:
                     "Utilization is that of the most loaded queue. One tick is one unit of the rates' time, for example one hour. "
                     "A downtime shock stops every queue for that tick. Queue capacity limits are not applied."
                 )
-            st.dataframe(result, use_container_width=True, hide_index=True)
+            st.dataframe(result, width="stretch", hide_index=True)
             fig = px.line(result, x="Tick", y=["WIP", "Utilization %"], title="Digital Twin Scenario Replay")
-            st.plotly_chart(fig, use_container_width=True)
-            st.download_button("📥 Download replay evidence", safe_csv(result, index=False).encode(), release_file_name("shoir_ie_twin_replay.csv"), "text/csv", use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
+            st.download_button("📥 Download replay evidence", safe_csv(result, index=False).encode(), release_file_name("shoir_ie_twin_replay.csv"), "text/csv", width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -518,7 +518,7 @@ def render_control_tower_extension() -> None:
         view=view[view["Operator Status"].isin(status_filter)]
     if not show_no_data:
         view=view[view["Operator Status"].ne("No Data")]
-    st.dataframe(view, use_container_width=True, hide_index=True)
+    st.dataframe(view, width="stretch", hide_index=True)
     st.caption(
         "Health is given only where a condition is recorded or measured. \"No health data\" means that records exist but none says how the area is doing."
         + (f" {len(health)-len(view)} area(s) are hidden by the filters." if len(view)<len(health) else "")
@@ -526,7 +526,7 @@ def render_control_tower_extension() -> None:
 
     if "Health %" in view.columns:
         fig=px.bar(view,x="Area",y="Health %",color="Operator Status",range_y=[0,100],title="Industrial domain health")
-        st.plotly_chart(fig,use_container_width=True)
+        st.plotly_chart(fig,width="stretch")
 
     # Persist an explicit action queue so the tower supports intervention, not only observation.
     try:
@@ -553,7 +553,7 @@ def render_control_tower_extension() -> None:
     with a2:
         action_notes=st.text_area("Action notes / evidence",height=118,key="ct_action_notes")
         action_status=st.selectbox("Status",["Planned","In Progress","Blocked","Done"],key="ct_action_status")
-        if st.button("➕ Create control-tower action",type="primary",use_container_width=True,key="ct_action_create"):
+        if st.button("➕ Create control-tower action",type="primary",width="stretch",key="ct_action_create"):
             import uuid,sqlite3
             action_id="CTA-"+uuid.uuid4().hex[:10].upper()
             with connect_records("enterprise_full_workspace.db") as con:
@@ -569,13 +569,13 @@ def render_control_tower_extension() -> None:
     if not actions.empty:
         st.markdown("#### Open action queue")
         action_view=actions[actions["status"].astype(str).str.lower().ne("done")].copy()
-        st.dataframe(action_view,use_container_width=True,hide_index=True)
+        st.dataframe(action_view,width="stretch",hide_index=True)
         action_ids=action_view["action_id"].astype(str).tolist() if not action_view.empty else []
         if action_ids:
             selected_action=st.selectbox("Action to update",action_ids,key="ct_action_update_id")
             new_status=st.selectbox("Move action to",["Planned","In Progress","Blocked","Done"],key="ct_action_update_status")
             update_note=st.text_input("Update note",key="ct_action_update_note")
-            if st.button("✅ Update selected action",use_container_width=True,key="ct_action_update"):
+            if st.button("✅ Update selected action",width="stretch",key="ct_action_update"):
                 import sqlite3
                 with connect_records("enterprise_full_workspace.db") as con:
                     con.execute("UPDATE control_tower_actions SET status=?,notes=?,updated_at=? WHERE action_id=? AND workspace=?",(new_status,update_note,_now(),selected_action,workspace))
@@ -647,7 +647,7 @@ def render_changes_since_last_read(before: Any, frame: pd.DataFrame, complete: b
         if values:
             st.caption(f"{label}: " + ", ".join(str(value)[:60] for value in values[:20]) + (f" and {len(values) - 20} more" if len(values) > 20 else ""))
     if len(found["changes"]):
-        show_first(found["changes"], 100, use_container_width=True, hide_index=True)
+        show_first(found["changes"], 100, width="stretch", hide_index=True)
 
 
 def render_connectivity_extension() -> None:
@@ -704,7 +704,7 @@ def render_connectivity_extension() -> None:
 
         c1, c2 = st.columns(2)
         with c1:
-            if st.button("🧪 Test connection", type="primary", use_container_width=True, key="conn_wizard_test"):
+            if st.button("🧪 Test connection", type="primary", width="stretch", key="conn_wizard_test"):
                 if not endpoint.strip():
                     st.warning("Enter an endpoint before testing.")
                 else:
@@ -715,7 +715,7 @@ def render_connectivity_extension() -> None:
         with c2:
             interval = st.number_input("Sync interval (minutes)", 1, 10080, 60, 5, key="conn_wizard_interval")
             enabled = st.checkbox("Enable schedule", value=True, key="conn_wizard_enabled")
-            if st.button("⏱️ Save synchronization schedule", use_container_width=True, key="conn_wizard_schedule"):
+            if st.button("⏱️ Save synchronization schedule", width="stretch", key="conn_wizard_schedule"):
                 last = st.session_state.get("connector_last_test") or {}
                 connector_id = str(last.get("connector_id") or "")
                 if not connector_id:
@@ -735,9 +735,9 @@ def render_connectivity_extension() -> None:
     schedules = connector_schedule_frame(username, workspace)
     if not schedules.empty:
         st.markdown("#### ⏱️ Synchronization schedules")
-        st.dataframe(schedules, use_container_width=True, hide_index=True)
+        st.dataframe(schedules, width="stretch", hide_index=True)
         st.caption("These checks do not run by themselves. A check that is due runs when you press the button.")
-        if st.button("▶️ Run due synchronization checks", use_container_width=True, key="conn_run_due"):
+        if st.button("▶️ Run due synchronization checks", width="stretch", key="conn_run_due"):
             try:
                 result = run_due_connector_syncs(username, workspace, max_attempts=3, require_approval=True)
                 st.session_state["connector_due_run_result"] = result
@@ -749,7 +749,7 @@ def render_connectivity_extension() -> None:
     due_result = st.session_state.get("connector_due_run_result")
     if isinstance(due_result, pd.DataFrame) and not due_result.empty:
         st.markdown("#### Latest scheduled synchronization result")
-        st.dataframe(due_result, use_container_width=True, hide_index=True)
+        st.dataframe(due_result, width="stretch", hide_index=True)
 
     last_test = st.session_state.get("connector_last_test") or {}
     if last_test.get("connector_id") and str(last_test.get("status")) == "Healthy" and st.session_state.get("_connector_tested") == [username, protocol, endpoint] and str(protocol).upper() in {"REST","ODATA","HTTPS","SQL","JDBC"}:
@@ -758,7 +758,7 @@ def render_connectivity_extension() -> None:
             if str(protocol).upper() in {"SQL","JDBC"}:
                 sample_query = st.text_area("Read-only SQL query", value="SELECT * FROM your_table", key="conn_sample_query")
             sample_limit = st.number_input("Sample limit", 1, 10000, 1000, 100, key="conn_sample_limit")
-            if st.button("📥 Fetch sample", use_container_width=True, key="conn_sample_fetch"):
+            if st.button("📥 Fetch sample", width="stretch", key="conn_sample_fetch"):
                 with st.spinner("Reading the source. Up to 50 pages can take a minute."):
                     result = fetch_connector_sample(username, str(last_test["connector_id"]), protocol, endpoint, secret_ref, sample_query, workspace, int(sample_limit), float(timeout))
                 # The last read that gave rows, and where it came from. The address can hold a password, so both stay out of the saved workspace.
@@ -774,21 +774,21 @@ def render_connectivity_extension() -> None:
                 (st.caption if sample.get("complete") else st.warning)(str(sample.get("detail", "")))
                 frame = sample.get("frame")
                 if isinstance(frame, pd.DataFrame) and not frame.empty:
-                    show_first(frame, 100, use_container_width=True, hide_index=True)
+                    show_first(frame, 100, width="stretch", hide_index=True)
                     st.json(sample.get("schema_mapping", {}))
                     st.session_state["connector_sample_df"] = frame.copy(deep=True)
                     render_changes_since_last_read(st.session_state.get("_connector_sample_before"), frame, bool(sample.get("complete")))
     if health.empty:
         st.info("Register or test a connector above to begin health monitoring.")
     else:
-        st.dataframe(health, use_container_width=True, hide_index=True)
+        st.dataframe(health, width="stretch", hide_index=True)
         if "Health %" in health.columns:
             fig = px.bar(health, x="Name", y="Health %", color="Protocol", range_y=[0,100], title="Enterprise Connector Health")
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
         runs = connector_run_frame(username, workspace, 100)
         if not runs.empty:
             st.markdown("#### Connector Test / Sync History")
-            st.dataframe(runs, use_container_width=True, hide_index=True)
+            st.dataframe(runs, width="stretch", hide_index=True)
 
 # ---------------------------------------------------------------------------
 # Enterprise Security
@@ -847,17 +847,17 @@ def render_security_extension() -> None:
                     {"Check":"Upload safety","Status":"PASS" if scan_result["safe"] else "FAIL","Evidence":"; ".join(scan_result["reasons"]) or "Extension/container/signature checks passed"},
                 ])
                 st.session_state["security_file_scan_df"] = scan
-                st.dataframe(scan, use_container_width=True, hide_index=True)
+                st.dataframe(scan, width="stretch", hide_index=True)
                 if not scan_result["safe"]:
                     st.error("File rejected by the secure upload gate.")
             except Exception as exc:
                 st.error("Secure upload scan failed: " + str(exc))
 
     st.markdown("### 🔐 Enterprise Security Posture")
-    st.dataframe(posture, use_container_width=True, hide_index=True)
+    st.dataframe(posture, width="stretch", hide_index=True)
     maturity = security_maturity_status(username, workspace)
     st.markdown("### 🛡️ Security Control Maturity")
-    st.dataframe(maturity, use_container_width=True, hide_index=True)
+    st.dataframe(maturity, width="stretch", hide_index=True)
     gate = security_access_check(username, "connector_sync", workspace, require_approval=False)
     message = "Allowed" if gate["allowed"] else "Blocked"
     if gate["reasons"]:
@@ -931,17 +931,17 @@ def render_persistence_extension(username: str, show_controls: bool = True) -> N
     if show_controls:
         save_col, restore_col = st.columns(2)
         with save_col:
-            if st.button("💾 Save workspace now", type="primary", use_container_width=True, key="enterprise_persistence_save"):
+            if st.button("💾 Save workspace now", type="primary", width="stretch", key="enterprise_persistence_save"):
                 if save_user_workspace(username, st.session_state):
                     st.success("Workspace saved." if cloud_ready else "Workspace saved on this server only. It is lost when the app restarts.")
                 else:
                     reason = (st.session_state.get(SAVE_STATUS) or {}).get("message") or "The storage service did not confirm the save."
                     st.error(f"Not saved. {reason}")
         with restore_col:
-            st.button("🔄 Restore saved workspace", use_container_width=True, key="enterprise_persistence_restore",
+            st.button("🔄 Restore saved workspace", width="stretch", key="enterprise_persistence_restore",
                       on_click=reload_saved_workspace, help="Replaces what is on this screen with the last saved version.")
     if catalog:
-        st.dataframe(pd.DataFrame(catalog), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(catalog), width="stretch", hide_index=True)
     st.caption("Workspace state, including module datasets/results and artifact metadata, follows the configured persistence path. Exported binary files are represented by provenance/hash metadata unless separately stored in a connected file/object store.")
 
 
@@ -966,18 +966,18 @@ def render_collaboration_extension(username: str) -> None:
         mention = st.text_input("Mention", placeholder="@Engineer or @Manager", key="collab_mention_text")
         c1, c2, c3, c4 = st.columns(4)
         with c1:
-            if st.button("💬 Add comment", use_container_width=True, key="collab_add_comment"):
+            if st.button("💬 Add comment", width="stretch", key="collab_add_comment"):
                 if comment.strip():
                     iid = add_collaboration_item(username, "Comment", comment.strip(), "Engineering comment", workspace=workspace)
                     st.success(f"Comment saved · {iid}")
         with c2:
-            if st.button("🔔 Add mention", use_container_width=True, key="collab_add_mention"):
+            if st.button("🔔 Add mention", width="stretch", key="collab_add_mention"):
                 if mention.strip():
                     iid = add_collaboration_item(username, "Mention", mention.strip(), "Workspace mention", workspace=workspace)
                     st.success(f"Mention saved · {iid}")
         with c3:
             assignee = st.selectbox("Assignee", users_df.iloc[:, 0].astype(str).tolist(), key="collab_assignee")
-            if st.button("📌 Assign review", use_container_width=True, key="collab_assign"):
+            if st.button("📌 Assign review", width="stretch", key="collab_assign"):
                 iid = add_collaboration_item(
                     username, "Assignment", "Review assigned", "Engineering review",
                     assignee=assignee, status="Pending", workspace=workspace,
@@ -985,7 +985,7 @@ def render_collaboration_extension(username: str) -> None:
                 st.success(f"Assignment saved · {iid}")
         with c4:
             reviewer = st.text_input("Reviewer role", "Engineering Manager", key="collab_reviewer_role")
-            if st.button("🧑‍⚖️ Add reviewer", use_container_width=True, key="collab_reviewer"):
+            if st.button("🧑‍⚖️ Add reviewer", width="stretch", key="collab_reviewer"):
                 iid = add_collaboration_item(
                     username, "Reviewer", "Reviewer role added", "Engineering review",
                     reviewer=reviewer, status="Pending", workspace=workspace,
@@ -995,7 +995,7 @@ def render_collaboration_extension(username: str) -> None:
     persisted = collaboration_frame(username, workspace)
     if not persisted.empty:
         st.markdown("#### Persisted collaboration activity")
-        st.dataframe(persisted, use_container_width=True, hide_index=True)
+        st.dataframe(persisted, width="stretch", hide_index=True)
         st.session_state["collaboration_assignment_df"] = persisted.copy(deep=True)
         _render_universal_viz("Team Workspaces & RBAC", "collaboration_assignment_df")
     else:
@@ -1137,18 +1137,18 @@ def render_research_extension(username: str) -> None:
                 "research_citations_df",
                 pd.DataFrame({"Citation": [""], "Role": ["Background"], "DOI / URL": [""], "Notes": [""]}),
             ),
-            num_rows="dynamic", use_container_width=True, key="research_citations_editor",
+            num_rows="dynamic", width="stretch", key="research_citations_editor",
         )
         files = keeping_editor(
             st.session_state.setdefault(
                 "research_supplementary_df",
                 pd.DataFrame({"File": ["results.csv", "figures/", "protocol.json"], "Purpose": ["Results", "Figures", "Protocol"]}),
             ),
-            num_rows="dynamic", use_container_width=True, key="research_supplementary_editor",
+            num_rows="dynamic", width="stretch", key="research_supplementary_editor",
         )
         st.session_state["research_citations_df"] = citations.copy(deep=True)
         st.session_state["research_supplementary_df"] = files.copy(deep=True)
-        if st.button("🧾 Create manuscript evidence manifest", use_container_width=True, key="research_manifest"):
+        if st.button("🧾 Create manuscript evidence manifest", width="stretch", key="research_manifest"):
             manifest = {
                 "generated_at": _now(),
                 "owner": username,
@@ -1161,7 +1161,7 @@ def render_research_extension(username: str) -> None:
             st.success("Research manuscript evidence manifest staged.")
         manifest = st.session_state.get("research_manuscript_manifest")
         if isinstance(manifest, dict):
-            st.download_button("📥 Download research manifest", json.dumps(manifest, indent=2, default=str).encode(), "shoir_ie_research_manifest.json", "application/json", use_container_width=True)
+            st.download_button("📥 Download research manifest", json.dumps(manifest, indent=2, default=str).encode(), "shoir_ie_research_manifest.json", "application/json", width="stretch")
 
         protocol_for_paper = proto if isinstance(proto, dict) else {}
         result_tables = []
@@ -1177,7 +1177,7 @@ def render_research_extension(username: str) -> None:
                 result_tables.append((key.replace("_", " ").title(), frame))
         st.markdown("#### 📝 Manuscript & Supplementary Package")
         st.caption("Generates a reproducible manuscript scaffold from the recorded protocol and observed result tables. Missing findings stay marked as gaps.")
-        if st.button("✍️ Generate manuscript draft", use_container_width=True, key="research_generate_manuscript"):
+        if st.button("✍️ Generate manuscript draft", width="stretch", key="research_generate_manuscript"):
             md, tex = build_research_manuscript(protocol_for_paper, citations, result_tables, username)
             st.session_state["research_manuscript_md"] = md
             st.session_state["research_manuscript_tex"] = tex
@@ -1185,9 +1185,9 @@ def render_research_extension(username: str) -> None:
         md = st.session_state.get("research_manuscript_md")
         tex = st.session_state.get("research_manuscript_tex")
         if isinstance(md, str) and md:
-            st.download_button("📄 Download manuscript (Markdown)", md.encode("utf-8"), "shoir_ie_manuscript.md", "text/markdown", use_container_width=True, key="research_md_download")
+            st.download_button("📄 Download manuscript (Markdown)", md.encode("utf-8"), "shoir_ie_manuscript.md", "text/markdown", width="stretch", key="research_md_download")
         if isinstance(tex, str) and tex:
-            st.download_button("📐 Download manuscript scaffold (LaTeX)", tex.encode("utf-8"), "shoir_ie_manuscript.tex", "text/x-tex", use_container_width=True, key="research_tex_download")
+            st.download_button("📐 Download manuscript scaffold (LaTeX)", tex.encode("utf-8"), "shoir_ie_manuscript.tex", "text/x-tex", width="stretch", key="research_tex_download")
     _render_universal_viz("Experiment Lab", None)
 
 
@@ -1217,7 +1217,7 @@ def render_reporting_extension(module: str, tables: Sequence[tuple[str, pd.DataF
     with st.expander("📑 Provenance & exact-graph export manifest", expanded=False):
         st.json(manifest)
         st.caption("The existing Excel/PDF/PowerPoint export actions should receive the same figure object used by the module. This manifest records the source hashes and the exact chart configuration used for reconstruction.")
-        st.download_button("📥 Download provenance manifest", json.dumps(manifest, indent=2, default=str).encode(), f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_provenance.json", "application/json", use_container_width=True)
+        st.download_button("📥 Download provenance manifest", json.dumps(manifest, indent=2, default=str).encode(), f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_provenance.json", "application/json", width="stretch")
     _render_universal_viz(module, None)
 
 
@@ -1287,7 +1287,7 @@ def render_data_intelligence_extension(module: str, df: pd.DataFrame, previous: 
     c4.metric("Total outliers", f"{int(intel['Outliers'].sum()):,}" if intel.loc[intel["Numeric"], "Outliers"].notna().any() else "n/a")
     if intel.attrs.get("not_checked"):
         st.warning(intel.attrs["not_checked"])
-    st.dataframe(intel, use_container_width=True, hide_index=True)
+    st.dataframe(intel, width="stretch", hide_index=True)
     _render_universal_viz(module, f"data_intelligence_{hashlib.sha1(str(module).encode()).hexdigest()[:10]}")
 
 
@@ -1390,7 +1390,7 @@ def render_knowledge_extension(username: str = "unknown") -> None:
             "Characters": len(str(x.get("text", ""))),
         } for x in sources])
         st.session_state["knowledge_registry_df"] = table.copy(deep=True)
-        st.dataframe(table, use_container_width=True, hide_index=True)
+        st.dataframe(table, width="stretch", hide_index=True)
         query = st.text_input("Knowledge search", key="knowledge_layer_query")
         if query:
             ctx = knowledge_context(query, 3500)
@@ -1412,7 +1412,7 @@ def render_jobs_extension(username: str = "unknown", module: str = "Industrial S
     with st.expander("Create / control job", expanded=False):
         job_type = st.selectbox("Job type", ["Simulation","Optimization","Forecast","Report","Data profiling","Connector sync"], key=f"job_ext_type_{module}")
         payload_text = st.text_area("Job payload JSON", '{"priority":"standard","requested_by":"operator"}', key=f"job_ext_payload_{module}")
-        if st.button("➕ Queue job", use_container_width=True, key=f"job_ext_queue_{module}"):
+        if st.button("➕ Queue job", width="stretch", key=f"job_ext_queue_{module}"):
             try:
                 payload = json.loads(payload_text)
             except Exception:
@@ -1424,18 +1424,18 @@ def render_jobs_extension(username: str = "unknown", module: str = "Industrial S
         active = st.session_state.get("job_ext_active")
         if active and not jobs.empty and active in set(jobs["job_id"].astype(str)):
             row = jobs.loc[jobs["job_id"].astype(str).eq(str(active))].iloc[0]
-            st.dataframe(pd.DataFrame([row.to_dict()]), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame([row.to_dict()]), width="stretch", hide_index=True)
             a1, a2, a3, a4 = st.columns(4)
-            if a1.button("▶ Run", use_container_width=True, key=f"job_ext_run_{module}"):
+            if a1.button("▶ Run", width="stretch", key=f"job_ext_run_{module}"):
                 update_job_record(username, active, status="Running", progress=max(1.0, float(row["progress"])), message="Operator requested start.", workspace=workspace)
                 st.rerun()
-            if a2.button("⏸ Pause", use_container_width=True, key=f"job_ext_pause_{module}"):
+            if a2.button("⏸ Pause", width="stretch", key=f"job_ext_pause_{module}"):
                 request_job_action(username, active, "pause", workspace)
                 st.rerun()
-            if a3.button("⏹ Cancel", use_container_width=True, key=f"job_ext_cancel_{module}"):
+            if a3.button("⏹ Cancel", width="stretch", key=f"job_ext_cancel_{module}"):
                 request_job_action(username, active, "cancel", workspace)
                 st.rerun()
-            if a4.button("↻ Retry", use_container_width=True, key=f"job_ext_retry_{module}"):
+            if a4.button("↻ Retry", width="stretch", key=f"job_ext_retry_{module}"):
                 request_job_action(username, active, "retry", workspace)
                 st.rerun()
         elif not jobs.empty:
@@ -1446,7 +1446,7 @@ def render_jobs_extension(username: str = "unknown", module: str = "Industrial S
 
     jobs = list_jobs(username, workspace, 200)
     if not jobs.empty:
-        st.dataframe(jobs, use_container_width=True, hide_index=True)
+        st.dataframe(jobs, width="stretch", hide_index=True)
         st.session_state["enterprise_job_history_df"] = jobs.copy(deep=True)
         st.session_state["job_history_df"] = jobs.copy(deep=True)
         _render_universal_viz(module, "enterprise_job_history_df")
@@ -1785,14 +1785,14 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
     measures = [c for c in _reading_columns(source) if not pd.api.types.is_datetime64_any_dtype(monitor[c])]
     if not measures:
         st.warning("The telemetry table has no column of numeric readings, so nothing was checked.")
-        st.dataframe(monitor, use_container_width=True, hide_index=True)
+        st.dataframe(monitor, width="stretch", hide_index=True)
         return
     metric = st.selectbox("Telemetry measure", measures, key=f"rt_metric_{module}")
     threshold = st.number_input(
         "Alert threshold for every row (optional)", value=None, key=f"rt_threshold_{module}",
         help="Leave blank to use each row's own threshold, if the table has one.",
     )
-    if st.button("↻ Refresh persisted telemetry", use_container_width=True, key=f"rt_refresh_{module}"):
+    if st.button("↻ Refresh persisted telemetry", width="stretch", key=f"rt_refresh_{module}"):
         refreshed = _load_persisted_telemetry()
         if not refreshed.empty:
             source = refreshed
@@ -1823,12 +1823,12 @@ def render_realtime_monitoring_extension(sensor_df: Any = None, module: str = "D
         f"A series needs at least {ANOMALY_MIN_READINGS} readings. A reading within range has not been shown to be acceptable for the machine; set a limit for that. "
         + (f"Series are named by: {', '.join(map(str, series_by))}." if series_by else "The whole table is treated as one series.")
     )
-    st.dataframe(updated, use_container_width=True, hide_index=True)
+    st.dataframe(updated, width="stretch", hide_index=True)
     if metric in updated.columns:
         time_col = next((c for c in updated.columns if pd.api.types.is_datetime64_any_dtype(updated[c])), None)
         series = series_label(updated, exclude=[metric], by=series_by)
         fig = px.line(updated, x=time_col if time_col else updated.index, y=metric, color=series, markers=True, title=f"{module} · Telemetry readings")
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     _render_universal_viz(module, f"realtime_monitoring_{hashlib.sha1(module.encode()).hexdigest()[:10]}")
 
 
@@ -1856,8 +1856,8 @@ def render_economics_extension(username: str = "unknown") -> None:
     c1.metric("Nominal TCO", f"{tco_nominal:,.2f}")
     c2.metric("Discounted TCO", f"{tco_discounted:,.2f}")
     c3.metric("Lifecycle", f"{years} yr")
-    st.dataframe(out, use_container_width=True, hide_index=True)
-    st.plotly_chart(px.line(out, x="Year", y=["OPEX", "Discounted OPEX"], title="Lifecycle OPEX Profile"), use_container_width=True)
+    st.dataframe(out, width="stretch", hide_index=True)
+    st.plotly_chart(px.line(out, x="Year", y=["OPEX", "Discounted OPEX"], title="Lifecycle OPEX Profile"), width="stretch")
     record_artifact("Economics", "TCO", out, "Engineering Economics", username, "engineering_economics_tco_df")
 
 
@@ -1884,8 +1884,8 @@ def render_sustainability_extension(username: str = "unknown") -> None:
     if summary.empty:
         st.info("No sustainability source data is currently available.")
         return
-    st.dataframe(summary, use_container_width=True, hide_index=True)
-    st.plotly_chart(px.bar(summary, x="Metric", y="Value", title="Sustainability KPI Bridge"), use_container_width=True)
+    st.dataframe(summary, width="stretch", hide_index=True)
+    st.plotly_chart(px.bar(summary, x="Metric", y="Value", title="Sustainability KPI Bridge"), width="stretch")
     _render_universal_viz("Industrial Sustainability & LCA", "sustainability_decision_bridge_df")
 
 
@@ -1923,7 +1923,7 @@ def render_benchmarking_evidence(username: str = "unknown") -> None:
     m2.metric("Annual labor value", f"{value:,.2f}" if value is not None else "Enter a labor rate")
     m3.metric("Payback", f"{payback:,.1f} months" if payback is not None else ("Not reached" if net is not None else "Enter a rate and a cost"))
     m4.metric("Cycle reduction", f"{reduction:,.1f}%" if reduction is not None else "n/a")
-    st.dataframe(metrics, use_container_width=True, hide_index=True)
+    st.dataframe(metrics, width="stretch", hide_index=True)
     st.caption("Evidence status: " + result["evidence_status"] + ". Every figure comes from the values entered above; none is assumed.")
     st.session_state["benchmark_roi_df"] = metrics.copy(deep=True)
     _render_universal_viz("Benchmarking & Engineering Standards", "benchmark_roi_df")
@@ -1938,7 +1938,7 @@ def render_human_factors_extension(username: str = "unknown") -> None:
         return
     numeric = list(source.select_dtypes(include=np.number).columns)
     if not numeric:
-        st.dataframe(source, use_container_width=True, hide_index=True)
+        st.dataframe(source, width="stretch", hide_index=True)
         return
     metrics = []
     for col in numeric[:6]:
@@ -1954,14 +1954,14 @@ def render_human_factors_extension(username: str = "unknown") -> None:
         })
     result = pd.DataFrame(metrics)
     st.session_state["human_factors_metrics_df"] = result
-    st.dataframe(result, use_container_width=True, hide_index=True)
+    st.dataframe(result, width="stretch", hide_index=True)
     st.plotly_chart(px.bar(
         result,
         x="Measure",
         y="Mean",
         hover_data=["P95", "Spread (P95-Mean)", "CV %"],
         title="Human Factors / Workload Measures",
-    ), use_container_width=True)
+    ), width="stretch")
     st.caption("These outputs are engineering workload measures, not medical or clinical assessments.")
 
 
@@ -2021,10 +2021,10 @@ def render_geospatial_extension(username: str = "unknown") -> None:
     if skipped:
         st.warning("Left out because the latitude or longitude is missing or invalid: " + ", ".join(skipped) + ".")
     st.session_state["geospatial_network_routes_df"] = routes
-    show_first(routes, 100, use_container_width=True, hide_index=True)
+    show_first(routes, 100, width="stretch", hide_index=True)
     st.caption("Cost = straight-line distance × tons per year × rate. Road distance is longer. Each row serves the whole market from one facility, so the rows are alternatives and do not add up to a network cost.")
     if not routes.empty and routes["Scenario Freight Cost"].notna().any():
-        st.plotly_chart(px.scatter(routes.dropna(subset=["Scenario Freight Cost"]), x="Distance km", y="Scenario Freight Cost", size="Demand tons/yr", hover_data=["Origin","Destination"], title="Geospatial Route / Cost Surface"), use_container_width=True)
+        st.plotly_chart(px.scatter(routes.dropna(subset=["Scenario Freight Cost"]), x="Distance km", y="Scenario Freight Cost", size="Demand tons/yr", hover_data=["Origin","Destination"], title="Geospatial Route / Cost Surface"), width="stretch")
 
 
 def render_artifact_journal_for_tables(module: str, tables: Sequence[tuple[str, pd.DataFrame]], username: str) -> None:

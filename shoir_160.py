@@ -926,13 +926,13 @@ def _render_column_meaning(df: pd.DataFrame, name: str, fingerprint: str) -> Non
     if proposal["Original Column"].astype(str).duplicated().any():
         st.warning("Two columns have the same name. Rename one to correct matches by hand.")
         chosen={}
-        st.dataframe(proposal,use_container_width=True,hide_index=True)
+        st.dataframe(proposal,width="stretch",hide_index=True)
     else:
         key=f"os160_fields_{fingerprint[:12]}_{list(PACKS).index(pack) if pack else 'general'}"
         table=st.session_state.get(key+"_table")
         if not isinstance(table,pd.DataFrame) or table["Column"].tolist()!=[str(c) for c in df.columns]:
             table=pd.DataFrame({"Column":[str(c) for c in df.columns],"Field":proposal["Canonical Field"]})
-        table=keeping_editor(table,key=key,use_container_width=True,hide_index=True,disabled=["Column"],num_rows="fixed",
+        table=keeping_editor(table,key=key,width="stretch",hide_index=True,disabled=["Column"],num_rows="fixed",
                              column_config={"Field":st.column_config.SelectboxColumn("Field",options=[UNMAPPED,*fields_of(pack)],required=True)})
         st.session_state[key+"_table"]=table
         proposed=dict(zip(table["Column"],proposal["Canonical Field"]))
@@ -944,16 +944,16 @@ def _render_column_meaning(df: pd.DataFrame, name: str, fingerprint: str) -> Non
                           help="Needed to compare tables of different sites. The normalised column is then in UTC.")
         zone="" if zone==as_given else zone
     canonical,mapping=to_canonical(df,pack,chosen,zone)
-    st.dataframe(mapping.drop(columns=["Dictionary"]),use_container_width=True,hide_index=True)
+    st.dataframe(mapping.drop(columns=["Dictionary"]),width="stretch",hide_index=True)
     if pack:
         missing,measures=pack_report(canonical,pack)
         if missing: st.warning("This pack also needs: "+", ".join(missing)+".")
-        st.dataframe(measures,use_container_width=True,hide_index=True)
+        st.dataframe(measures,width="stretch",hide_index=True)
     a,b=st.columns(2)
     a.download_button("Download the table with normalised columns",data=safe_csv(canonical),file_name=release_file_name("normalised_data.csv"),mime="text/csv",key="os160_canonical_csv")
     b.download_button("Download the column meanings",data=safe_csv(mapping.assign(Dataset=name)),file_name=release_file_name("column_meanings.csv"),mime="text/csv",key="os160_mapping_csv")
     with st.expander(f"Data dictionary, version {DICTIONARY_VERSION}"):
-        st.dataframe(dictionary_frame(pack),use_container_width=True,hide_index=True)
+        st.dataframe(dictionary_frame(pack),width="stretch",hide_index=True)
 
 def render_160_command_center(username: str,tier: str) -> None:
     init_160_platform()
@@ -1028,9 +1028,9 @@ def render_160_command_center(username: str,tier: str) -> None:
         if not cmd_results.empty or not capability_hits.empty:
             st.markdown("**Command results**")
             if not cmd_results.empty:
-                st.dataframe(cmd_results,use_container_width=True,hide_index=True,height=180)
+                st.dataframe(cmd_results,width="stretch",hide_index=True,height=180)
             if not capability_hits.empty:
-                st.dataframe(capability_hits[["id","name","area","coverage","state"]],use_container_width=True,hide_index=True,height=180)
+                st.dataframe(capability_hits[["id","name","area","coverage","state"]],width="stretch",hide_index=True,height=180)
         else:
             st.info("No command or capability match.")
     st.markdown("<div style='height:6px'></div>",unsafe_allow_html=True)
@@ -1063,7 +1063,7 @@ def render_160_command_center(username: str,tier: str) -> None:
         readiness=feature_readiness_by_area()
         fig=px.bar(readiness,x="area",y="Features",color="state",barmode="stack",title="Capabilities by engineering area (product team description)")
         fig.update_layout(height=350,margin=dict(l=8,r=8,t=55,b=8),xaxis_tickangle=-35)
-        st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+        st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
 
     with tabs[1]:
         st.markdown("<div class='os160-section'>Excel → validated engineering dataset</div>",unsafe_allow_html=True)
@@ -1088,7 +1088,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             _render_column_meaning(df,source_label,prof["fingerprint"])
             with st.expander("🔍 Contract & verification",expanded=True):
                 checks=verification_snapshot(df)
-                st.dataframe(pd.DataFrame([{"Check":k.replace("_"," ").title(),"Status":"Pass" if v else "Review"} for k,v in checks["checks"].items()]),use_container_width=True,hide_index=True)
+                st.dataframe(pd.DataFrame([{"Check":k.replace("_"," ").title(),"Status":"Pass" if v else "Review"} for k,v in checks["checks"].items()]),width="stretch",hide_index=True)
                 st.caption(f"Contract status: {contract['contract_status']} · Fingerprint: {prof['fingerprint'][:16]}…")
             x,y,z=st.columns(3)
             with x:
@@ -1105,8 +1105,8 @@ def render_160_command_center(username: str,tier: str) -> None:
             with z:
                 st.download_button("📥 Download CSV",data=safe_csv(df, index=False).encode("utf-8"),file_name=release_file_name("shoir_ie_dataset.csv"),mime="text/csv",key="os160_dataset_dl")
             if "os160_cleaned_df" in st.session_state:
-                st.markdown("**Cleaned preview**"); st.dataframe(st.session_state["os160_cleaned_df"],use_container_width=True,hide_index=True)
-                if st.session_state.get("os160_clean_audit"): st.dataframe(pd.DataFrame(st.session_state["os160_clean_audit"]),use_container_width=True,hide_index=True)
+                st.markdown("**Cleaned preview**"); st.dataframe(st.session_state["os160_cleaned_df"],width="stretch",hide_index=True)
+                if st.session_state.get("os160_clean_audit"): st.dataframe(pd.DataFrame(st.session_state["os160_clean_audit"]),width="stretch",hide_index=True)
 
     with tabs[2]:
         st.markdown("<div class='os160-section'>Canonical entities → relationships → impact trace</div>",unsafe_allow_html=True)
@@ -1116,7 +1116,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             st.info("No entities yet. Use “Seed demo graph”; the graph is additive.")
         else:
             e1,e2=st.columns([1.2,1])
-            with e1: st.dataframe(entities,use_container_width=True,hide_index=True)
+            with e1: st.dataframe(entities,width="stretch",hide_index=True)
             with e2:
                 types=["All"]+sorted(entities["entity_type"].dropna().unique().tolist())
                 typ=st.selectbox("Entity type",types,key="os160_entity_type")
@@ -1125,12 +1125,12 @@ def render_160_command_center(username: str,tier: str) -> None:
                 hops=st.slider("Impact hops",1,6,3,key="os160_hops")
                 if selected:
                     impact=impact_trace(selected,hops)
-                    st.dataframe(impact,use_container_width=True,hide_index=True)
+                    st.dataframe(impact,width="stretch",hide_index=True)
                     if not impact.empty:
                         node_labels=[selected]+impact["Entity"].tolist()
                         fig=go.Figure(go.Sankey(node=dict(label=node_labels),link=dict(source=[0]*len(impact),target=list(range(1,len(impact)+1)),value=[1]*len(impact))))
                         fig.update_layout(height=300,margin=dict(l=5,r=5,t=20,b=5),title="Impact path")
-                        st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+                        st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
 
     with tabs[3]:
         st.markdown("<div class='os160-section'>Baseline → fork → compare → explain delta</div>",unsafe_allow_html=True)
@@ -1154,15 +1154,15 @@ def render_160_command_center(username: str,tier: str) -> None:
                 rows=[]
                 for _,r in scenarios.iterrows():
                     k=json.loads(r["kpis_json"]); rows.append({"Scenario":r["name"],**{str(a):float(b) for a,b in k.items()}})
-                scdf=pd.DataFrame(rows); st.dataframe(scdf,use_container_width=True,hide_index=True)
+                scdf=pd.DataFrame(rows); st.dataframe(scdf,width="stretch",hide_index=True)
                 if not scdf.empty:
                     fig=px.bar(scdf,x="Scenario",y=[c for c in ("Demand","Capacity","Throughput") if c in scdf.columns],barmode="group",title="Scenario comparison (units per period)")
-                    fig.update_layout(height=300,margin=dict(l=8,r=8,t=50,b=8),xaxis_tickangle=-25); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+                    fig.update_layout(height=300,margin=dict(l=8,r=8,t=50,b=8),xaxis_tickangle=-25); st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
                     imp=[]
                     for metric in [c for c in scdf.columns if c!="Scenario"]:
                         s=scdf[metric].astype(float); imp.append({"Metric":metric,"Range":float(s.max()-s.min())})
                     fig2=px.bar(pd.DataFrame(imp),x="Range",y="Metric",orientation="h",title="Spread of each figure across the saved scenarios")
-                    fig2.update_layout(height=260,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig2,use_container_width=True,config={"displayModeBar":False})
+                    fig2.update_layout(height=260,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig2,width="stretch",config={"displayModeBar":False})
 
     with tabs[4]:
         st.markdown("<div class='os160-section'>Engineering Copilot — evidence-first, approval-gated</div>",unsafe_allow_html=True)
@@ -1194,7 +1194,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             st.markdown("🔵 Implemented · 🟡 Foundation · ⚪ Integration-ready")
             if not focus_mode:
                 with st.expander("AI knowledge base preview",expanded=False):
-                    st.dataframe(pd.DataFrame(platform_context["capabilities"])[["id","name","area","coverage","state"]],use_container_width=True,hide_index=True,height=360)
+                    st.dataframe(pd.DataFrame(platform_context["capabilities"])[["id","name","area","coverage","state"]],width="stretch",hide_index=True,height=360)
 
         preview_data=st.session_state.get("os160_cleaned_df",pd.DataFrame())
         preview_of=(prompt,dataframe_fingerprint(preview_data))
@@ -1214,7 +1214,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             for key,value in preview.get("outputs",{}).items():
                 st.markdown(f"**{key.replace('_',' ').title()}**")
                 if isinstance(value,pd.DataFrame):
-                    st.dataframe(value,use_container_width=True,hide_index=True)
+                    st.dataframe(value,width="stretch",hide_index=True)
                 elif isinstance(value,dict):
                     st.json(value)
                 else:
@@ -1243,9 +1243,9 @@ def render_160_command_center(username: str,tier: str) -> None:
             with _db() as conn: decisions=pd.read_sql_query("SELECT decision_id,title,module,status,metrics_json,owner,updated_at FROM os160_decisions ORDER BY updated_at DESC LIMIT 50",conn)
             if decisions.empty: st.info("No decision records yet.")
             else:
-                st.dataframe(decisions,use_container_width=True,hide_index=True)
+                st.dataframe(decisions,width="stretch",hide_index=True)
                 sc=decisions["status"].value_counts().rename_axis("Status").reset_index(name="Decisions")
-                fig=px.bar(sc,x="Status",y="Decisions",title="Decision lifecycle"); fig.update_layout(height=280,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+                fig=px.bar(sc,x="Status",y="Decisions",title="Decision lifecycle"); fig.update_layout(height=280,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
 
     with tabs[6]:
         st.markdown("<div class='os160-section'>Jobs & runs — history, result and duration</div>",unsafe_allow_html=True)
@@ -1254,8 +1254,8 @@ def render_160_command_center(username: str,tier: str) -> None:
         with _db() as conn: runs=pd.read_sql_query("SELECT run_id,module,job_type,status,progress,message,duration_ms,owner,created_at FROM os160_runs ORDER BY created_at DESC LIMIT 100",conn)
         if runs.empty: st.info("No run history yet.")
         else:
-            st.dataframe(runs,use_container_width=True,hide_index=True)
-            fig=px.line(runs.sort_values("created_at"),x="created_at",y="duration_ms",markers=True,title="Run duration trend"); fig.update_layout(height=280,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+            st.dataframe(runs,width="stretch",hide_index=True)
+            fig=px.line(runs.sort_values("created_at"),x="created_at",y="duration_ms",markers=True,title="Run duration trend"); fig.update_layout(height=280,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
 
     with tabs[7]:
         st.markdown("<div class='os160-section'>Connectivity — validate adapters, monitor health, never persist secrets</div>",unsafe_allow_html=True)
@@ -1272,7 +1272,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             with _db() as conn: cons=pd.read_sql_query("SELECT name,system_type,endpoint,status,latency_ms,error_rate,data_freshness_sec,last_checked FROM os160_connectors ORDER BY last_checked DESC",conn)
             if cons.empty: st.info("No connector profiles saved.")
             else:
-                st.dataframe(cons,use_container_width=True,hide_index=True)
+                st.dataframe(cons,width="stretch",hide_index=True)
                 st.caption("Latency and error rate are blank because this layer does not contact the endpoint; use the Industrial Connectivity Hub to test a live connection.")
         st.caption("External credentials, certificates and network permissions remain deployment-owned; this layer stores only safe references.")
 
@@ -1293,11 +1293,11 @@ def render_160_command_center(username: str,tier: str) -> None:
                     grouped=active.groupby(group,as_index=False,dropna=False)[measure].mean()
                     fig=px.bar(grouped,x=group,y=measure,title=f"Mean {measure} by {group}")
                 else: fig=px.histogram(active,x=measure,title=f"Distribution of {measure}")
-                fig.update_layout(height=320,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+                fig.update_layout(height=320,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
             with r:
                 if len(numbers)>1:
                     heat=px.imshow(active[numbers[:12]].corr(min_periods=3).round(2),text_auto=True,aspect="auto",zmin=-1,zmax=1,color_continuous_scale="RdBu",title="Correlation between the number columns")
-                    heat.update_layout(height=320,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(heat,use_container_width=True,config={"displayModeBar":False})
+                    heat.update_layout(height=320,margin=dict(l=8,r=8,t=50,b=8)); st.plotly_chart(heat,width="stretch",config={"displayModeBar":False})
                 else: st.info("A correlation chart needs two or more columns of numbers.")
         st.markdown("<div class='os160-section'>Recorded readings and drift</div>",unsafe_allow_html=True)
         i1,i2=st.columns(2)
@@ -1306,7 +1306,7 @@ def render_160_command_center(username: str,tier: str) -> None:
             if tdf.empty:
                 st.info("No telemetry captured yet. Telemetry records are only created from explicit writes or connected deployments.")
             else:
-                st.dataframe(tdf,use_container_width=True,hide_index=True)
+                st.dataframe(tdf,width="stretch",hide_index=True)
         with i2:
             st.caption("Model drift uses aligned actual-vs-baseline observations; no live feed is connected.")
             actual_text=st.text_input("Actual values (comma-separated)",value="100,101,99,104",key="os160_actual")
@@ -1332,5 +1332,5 @@ def render_160_command_center(username: str,tier: str) -> None:
         m3.metric("Foundation",stats["foundation"])
         m4.metric("Integration-ready",stats["coverage_integration_ready"])
         m5.metric("Not available",stats["not_available"])
-        st.dataframe(matrix.assign(Status=matrix["state"].map({"Operational":"In the app","Integration-ready":"Needs an outside system","Not available":"Not in the app"})).drop(columns=["state"]),use_container_width=True,hide_index=True,height=520)
+        st.dataframe(matrix.assign(Status=matrix["state"].map({"Operational":"In the app","Integration-ready":"Needs an outside system","Not available":"Not in the app"})).drop(columns=["state"]),width="stretch",hide_index=True,height=520)
         st.caption("This table is the product team's own description of the app. It is not a test result or a certificate. Foundation: only a basic form exists. Integration-ready: needs an outside system. Not available: not in the app.")

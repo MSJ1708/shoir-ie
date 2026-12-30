@@ -25,12 +25,16 @@ def excel_writer(target: Any, **options: Any) -> pd.ExcelWriter:
     ``worksheet.write_formula`` and ``worksheet.write_url`` still work: they are for formulas and
     links that the code itself decides on.
     """
-    return pd.ExcelWriter(
+    writer = pd.ExcelWriter(
         target,
         engine="xlsxwriter",
         engine_kwargs={"options": {"strings_to_formulas": False, "strings_to_urls": False}},
         **options,
     )
+    writer.book.set_properties(
+        {"author": "Shoir-IE", "comments": f"Made with Shoir-IE release {shoir_lineage.release()}. Not certified or approved by a person."}
+    )
+    return writer
 
 
 def chart_text(text: Any) -> str:
@@ -130,6 +134,14 @@ def _inert(value: Any) -> Any:
     parts[2::2] = ["'" + part if _runs(part) else part for part in parts[2::2]]
     text = "".join(parts)
     return "'" + text if _runs(value) else text
+
+
+def _unmark(text: str) -> str:
+    """``text`` without the apostrophes that ``_inert`` adds: one before the text and one after each ";" or tab."""
+    parts = re.split(r"([;\t])", text)
+    parts[2::2] = [part[1:] if part.startswith("'") and _runs(part[1:]) else part for part in parts[2::2]]
+    text = "".join(parts)
+    return text[1:] if text.startswith("'") and _runs(text[1:]) else text
 
 
 def _inert_labels(labels: pd.Index) -> pd.Index:

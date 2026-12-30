@@ -1,5 +1,5 @@
 # Streamlit removes deprecated options in minor releases, so it is held to the tested minor (D-06, V11A-12.35).
-streamlit<1.70
+streamlit>=1.69,<1.70
 pulp[cbc]==3.3.2
 folium<2
 streamlit-folium<0.30

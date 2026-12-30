@@ -162,3 +162,17 @@ def test_nothing_the_customer_holds_or_types_reaches_the_copilots_instructions(s
     assert [(m["role"], hostile in m["content"]) for m in request["messages"]] == [("user", False), ("assistant", True), ("user", True)]
     assert "tools" not in request
 
+
+def test_the_chat_marks_the_reply_an_ai_wrote_and_no_built_in_reply(service, edge, monkeypatch):  # noqa: F811
+    """V7-127: a reply of the model carries the AI label. A reply that the app builds itself does not, and asks no model."""
+    at = open_module(sign_in("tenant-a"), "AI Copilot")
+    at.chat_input[0].set_value("Which chart?").run()
+    reply = at.session_state["copilot_messages"][-1]["content"]
+    assert reply == "Use a Pareto chart.\n\n" + AI_LABEL
+
+    monkeypatch.setattr(shoir_ai_client, "_api_key", lambda: "")
+    asked = len(service.requests)
+    at.chat_input[0].set_value("Which chart?").run()
+    reply = at.session_state["copilot_messages"][-1]["content"]
+    assert not at.exception and len(service.requests) == asked
+    assert reply and AI_LABEL not in reply and "Use a Pareto chart." not in reply

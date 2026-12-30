@@ -57,6 +57,9 @@ The `Dockerfile` builds the app and runs its tests while building. It does not r
 
 ## Decision records
 
+This section is the index of engineering decisions. Decisions that only the owner can make, and what was applied from them, are in
+`OWNER_DECISIONS.md`; what changed in each release is in `RELEASE_AND_CHANGE_LOG.md`.
+
 - **ADR-1 (made):** customer records are separated by file, not by an owner filter alone. Reason: one missed filter must not cross customers. Cost: records must travel in the snapshot to survive a redeploy.
 - **ADR-2 (made):** an unresolved merge keeps both sides (earlier versions) rather than choosing silently.
 - **ADR-3 (proposed, needs owner):** replace the production-default backend with an explicit setting.
