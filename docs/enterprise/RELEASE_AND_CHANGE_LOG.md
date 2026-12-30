@@ -423,11 +423,11 @@ No status was changed. Each of these rows still waits for a person outside the p
 Staging was read, not changed. Production was not read.
 
 - `docs/enterprise/proposed_functions/REVIEW_ONLY_staging_96029ce3_security_fixes.patch`: the eight account-service
-  fixes put onto the code staging runs, with two defects found while testing it (R2-39 record-key check, R2-40 refusals
-  answered as 500). Staging's function is from an unmerged branch (R2-41); dossier section 12 asks the owner which
+  fixes put onto the code staging runs, with three defects fixed (R2-39 record-key check, R2-40 refusals answered as
+  500, R2-42 a label with the Research Pack read as the pack alone). Staging's function is from an unmerged branch (R2-41); dossier section 12 asks the owner which
   function to keep.
-- Register R2-39 to R2-41 added, R2-38 updated with where pgcrypto is on staging. Map 617 rows, matrix 363.
-- Checks: patch applies cleanly to `96029ce3`; `deno check` and 67 Deno tests pass on the result (in-memory stand-in,
+- Register R2-39 to R2-42 added, R2-38 updated with where pgcrypto is on staging. Map 618 rows, matrix 364.
+- Checks: patch applies cleanly to `96029ce3`; `deno check` and 69 Deno tests pass on the result (in-memory stand-in,
   no live service). Full Python suite 6,274 passed, 56 skipped, 0 failed. The 56 were then run on a temporary local
   PostgreSQL 16: 56 passed. The document tests run again after the records: see the evidence index. `ruff check .` clean.
 

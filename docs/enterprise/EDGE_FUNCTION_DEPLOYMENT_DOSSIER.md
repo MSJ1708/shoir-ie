@@ -236,12 +236,31 @@ Staging (`hfhrosthswcybccepmak`) was read and not changed. Production was not re
   `feat/shoir-ie-release-hardening-20261105` and is not in this branch or in `main`.
 - That code has organisation, platform-record and dataset actions that the function in this branch lacks. **Deploying
   this branch's function to staging would remove them.** Nothing in this branch's application calls them.
-- That code has none of the eight fixes in section 3.
+- That code lacks most of the fixes in section 3. What it already has:
 
-`proposed_functions/REVIEW_ONLY_staging_96029ce3_security_fixes.patch` puts the eight fixes onto the staging code. It
-also fixes two defects found while testing it: the record-key check refused ordinary keys and accepted control
-characters (R2-39), and plan and membership refusals answered 500 (R2-40). It adds `security_test.ts` cases and a
-`handler_test.ts`. It is not deployed. To build and test it:
+  | Fix | Already on staging |
+  |---|---|
+  | SEC-15 | An account limit (8), an address limit (30) and a 503 when the limiter is down. No visitor naming. |
+  | SEC-23 | Plan and payment-method checks at registration. No registration or renewal limit; a renewal takes any plan text. |
+  | SEC-36 | A list of allowed web sites for each project. The patch keeps that list; this branch sends no cross-origin header. |
+  | R2-16 | The address limit is 30. |
+  | SEC-20, SEC-35, SEC-37, SEC-41 | Nothing. |
+
+`proposed_functions/REVIEW_ONLY_staging_96029ce3_security_fixes.patch` adds what is missing to the staging code. It
+also fixes three defects: the record-key check refused ordinary keys and accepted control characters (R2-39), plan and
+membership refusals answered 500 (R2-40), and a plan label with the Research Pack opened what only higher plans may
+(R2-42). It adds `security_test.ts` cases and a `handler_test.ts`. It is not deployed.
+
+**Before deploying it**
+
+- The November app (on the feature branch) offers "Research Pack" on its own at registration and at renewal. The
+  patched function refuses both. Deploy it only with an app that sells the pack as an add-on to a base plan, as this
+  branch's app does.
+- Set `SHOIR_APP_SERVER_SECRET` in the function and the app (section 5), with an app that sends the visitor header.
+  Without both, all sign-ins through one app server still share the address limit, so SEC-15 is not closed.
+- Look at the plan labels stored on staging accounts (section 6). A renewal that names no plan takes the stored one.
+
+To build and test it:
 
 ```bash
 git fetch origin feat/shoir-ie-release-hardening-20261105

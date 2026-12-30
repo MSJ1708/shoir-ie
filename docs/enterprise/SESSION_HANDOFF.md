@@ -2,10 +2,10 @@
 
 ## Checkpoint 2026-12-30 (after fae7cf1d; screens, studies, user guide, staging candidate). Read this first
 
-- **Done since `0fc9f44c`.** Screen fixes (page titles in links, developer controls hidden, header plan and dataset labels, plain upload limit), `shoir_studies.py`, `docs/USER_GUIDE.md`, a design-partner kit, and a review-only patch for the function staging runs (dossier section 12, R2-39 to R2-41).
-- **Numbers.** Full suite 6,274 passed, 56 skipped, 0 failed; PostgreSQL 56 passed; Deno 67 passed on the patched staging function; `ruff check .` clean.
+- **Done since `0fc9f44c`.** Screen fixes (page titles in links, developer controls hidden, header plan and dataset labels, plain upload limit), `shoir_studies.py`, `docs/USER_GUIDE.md`, a design-partner kit, and a review-only patch for the function staging runs (dossier section 12, R2-39 to R2-42).
+- **Numbers.** Full suite 6,274 passed, 56 skipped, 0 failed; PostgreSQL 56 passed; Deno 69 passed on the patched staging function; `ruff check .` clean.
 - **Not done.** The remote branch is at `fae7cf1d`; what follows it is local. Nothing is merged, deployed or applied. The patch is not deployed and has had no independent review. The owner must choose which line of the account function to keep.
-- **Next.** The owner's "remaining work" prompt: implementation baseline first, then its phases, under the limits of no push, merge, deploy, migration or live change without approval; staging read-only.
+- **Next.** The owner's "remaining work" prompt: `IMPLEMENTATION_BASELINE.md` and the two reconciliation files are written; then its phases, under the limits of no push, merge, deploy, migration or live change without approval; staging read-only.
 
 ## Checkpoint 2026-12-30 (after 0fc9f44c; Category D and F work). Read this first
 

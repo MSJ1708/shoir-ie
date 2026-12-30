@@ -1,9 +1,9 @@
 diff --git a/supabase/functions/shoir-persistence/handler_test.ts b/supabase/functions/shoir-persistence/handler_test.ts
 new file mode 100644
-index 0000000..f945e06
+index 0000000..df6166e
 --- /dev/null
 +++ b/supabase/functions/shoir-persistence/handler_test.ts
-@@ -0,0 +1,1219 @@
+@@ -0,0 +1,1234 @@
 +// Runs the real request handler in index.ts against an in-memory stand-in for
 +// the database service. Nothing here opens a network connection, and the
 +// project address is a name that cannot resolve.
@@ -1223,6 +1223,21 @@ index 0000000..f945e06
 +    same(sent("POST", "rpc/shoir_platform_upsert_record").length, 0, "stored");
 +  },
 +);
++
++scenario(
++  "organisations: the Research Pack does not raise a Starter plan to Enterprise",
++  [
++    accountsRule(tier("Starter Tier ($29) + Research Pack ($30 add-on)")),
++    sessionRule(),
++  ],
++  async () => {
++    const answer = await call(
++      asAlice("org_create_session", { display_name: "Synthetic Works" }),
++    );
++    same(answer.status, 403, "status");
++    same(sent("POST", "rpc/shoir_org_create").length, 0, "organisations made");
++  },
++);
 diff --git a/supabase/functions/shoir-persistence/index.ts b/supabase/functions/shoir-persistence/index.ts
 index c0343a8..97740ef 100644
 --- a/supabase/functions/shoir-persistence/index.ts
@@ -1603,7 +1618,7 @@ index c0343a8..97740ef 100644
            screenshot_path: proofPath,
            status: "Pending",
 diff --git a/supabase/functions/shoir-persistence/security.ts b/supabase/functions/shoir-persistence/security.ts
-index 931077a..eb070a8 100644
+index 931077a..f148fea 100644
 --- a/supabase/functions/shoir-persistence/security.ts
 +++ b/supabase/functions/shoir-persistence/security.ts
 @@ -92,6 +92,99 @@ export async function readBoundedJsonObject(
@@ -1706,6 +1721,43 @@ index 931077a..eb070a8 100644
  /** Validate saved workspace JSON before replacing the prior persisted state. */
  export function normalizeWorkspaceStateJson(
    value: unknown,
+@@ -307,8 +400,14 @@ export function platformTierAllows(
+   currentValue: unknown,
+   requiredValue: string,
+ ): boolean {
+-  const current = normalizePlatformTier(currentValue);
++  // A label can name a base plan and the add-on: "Starter Tier ($29) + Research
++  // Pack ($30 add-on)". The add-on must not change what the base plan opens.
++  const parts = String(currentValue || "").split("+").map((part) => part.trim())
++    .filter(Boolean);
++  const basePart = parts.find((part) => !/research/i.test(part));
++  const hasPack = parts.some((part) => /research/i.test(part));
+   const required = normalizePlatformTier(requiredValue);
++  if (required === "Research Pack") return hasPack;
+   const order = [
+     "Starter",
+     "Mid-Tier Pro",
+@@ -316,16 +415,10 @@ export function platformTierAllows(
+     "Enterprise",
+     "Enterprise Plus",
+   ];
+-  if (current === "Research Pack") {
+-    return [
+-      "Starter",
+-      "Mid-Tier Pro",
+-      "Professional",
+-      "Enterprise",
+-      "Research Pack",
+-    ].includes(required);
+-  }
+-  if (required === "Research Pack") return current === "Research Pack";
++  // The pack with no base plan keeps what it opened before (owner decision).
++  const current = basePart === undefined && hasPack
++    ? "Enterprise"
++    : normalizePlatformTier(basePart);
+   return order.indexOf(current) >= order.indexOf(required);
+ }
+ 
 @@ -461,6 +554,21 @@ export function isAllowedApiMethod(method: string): boolean {
    return method.toUpperCase() === "POST";
  }
@@ -1761,7 +1813,7 @@ index 931077a..eb070a8 100644
      "Payment proof is not valid base64 data.",
      "Payment proof exceeds the 512 KiB limit.",
 diff --git a/supabase/functions/shoir-persistence/security_test.ts b/supabase/functions/shoir-persistence/security_test.ts
-index 8d1f5aa..f375a6d 100644
+index 8d1f5aa..11690d4 100644
 --- a/supabase/functions/shoir-persistence/security_test.ts
 +++ b/supabase/functions/shoir-persistence/security_test.ts
 @@ -1,13 +1,17 @@
@@ -1782,7 +1834,7 @@ index 8d1f5aa..f375a6d 100644
    platformTierAllows,
    publicErrorFor,
    PublicRequestError,
-@@ -446,3 +450,119 @@ Deno.test("CORS origins are isolated by the exact Supabase project", () => {
+@@ -446,3 +450,145 @@ Deno.test("CORS origins are isolated by the exact Supabase project", () => {
      "Denied origin must not receive Access-Control-Allow-Origin.",
    );
  });
@@ -1901,4 +1953,30 @@ index 8d1f5aa..f375a6d 100644
 +      renew[0].maxAttempts <= 10,
 +    "By account.",
 +  );
++});
++
++Deno.test("the Research Pack add-on neither raises nor lowers a base plan", () => {
++  const pack = " + Research Pack ($30 add-on)";
++  for (
++    const [label, required, allowed] of [
++      ["Starter Tier ($29)" + pack, "Starter", true],
++      ["Starter Tier ($29)" + pack, "Professional", false],
++      ["Starter Tier ($29)" + pack, "Enterprise", false],
++      ["Mid-Tier Pro ($79)" + pack, "Professional", false],
++      ["Professional Tier ($129)" + pack, "Professional", true],
++      ["Professional Tier ($129)" + pack, "Enterprise", false],
++      ["Enterprise Tier ($199)" + pack, "Enterprise", true],
++      ["Enterprise Plus Tier ($399)" + pack, "Enterprise Plus", true],
++      ["Starter Tier ($29)" + pack, "Research Pack", true],
++      ["Enterprise Plus Tier ($399)" + pack, "Research Pack", true],
++      // The pack on its own keeps what it opened before this change (owner decision D-03).
++      ["Research Pack ($30 add-on)", "Enterprise", true],
++      ["Research Pack ($30 add-on)", "Enterprise Plus", false],
++    ] as const
++  ) {
++    assert(
++      platformTierAllows(label, required) === allowed,
++      `${label} and ${required}: expected ${allowed}.`,
++    );
++  }
 +});

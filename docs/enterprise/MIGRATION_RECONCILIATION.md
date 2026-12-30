@@ -1,0 +1,20 @@
+# Migrations: repository against staging (2026-12-30)
+
+Staging was read, not changed. Production was not read. Comparison ignores comments, spacing, `BEGIN` and `COMMIT`.
+
+| Group | Count | Which |
+|---|---|---|
+| Applied on staging and the same as a file in this branch | 17 | Applied versions up to `20261025164602`; the last is this branch's `20261023130000` under another version number |
+| Applied on staging, matching a file only on the November feature branch | 4 | `20261104192857`, `20261105101231`, `20261105111832`, `20261107120637` |
+| Applied on staging, text differs from the feature branch's file | 3 | `20261104183132`, `20261104184453`, `20261104192112` |
+| In this branch and not applied on staging | 1 | `20261215182750_registration_approval_workflow_parity.sql` |
+
+**Before any migration is applied**
+
+- Applying this branch's `20261215182750` to staging needs a check that it agrees with the seven staging-only
+  migrations, which this branch does not hold.
+- A rebuild from this branch alone does not make staging's database: the dataset, record-API and organisation objects
+  would be missing.
+- The `20261023130000` version difference would make a tool that compares version numbers apply it again.
+
+**Decision needed:** with D-02 and dossier section 12, which line is the source of truth. Until then apply nothing.
