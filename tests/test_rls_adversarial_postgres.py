@@ -641,3 +641,55 @@ def test_the_check_above_sees_a_create_grant_on_the_schema_and_what_it_allows(db
         cur.execute("CREATE FUNCTION public.synthetic_made_by_anon() RETURNS integer LANGUAGE sql AS 'SELECT 1'")
         cur.execute("SELECT public.synthetic_made_by_anon()")
         assert cur.fetchone()[0] == 1
+
+
+# The statements of migration 20261104192857 for this rule, as staging has applied them (R2-43).
+NOVEMBER_STORAGE_RULE = """
+DROP POLICY IF EXISTS private_subscription_payment_proofs_only_server ON storage.objects;
+CREATE POLICY private_subscription_payment_proofs_only_server ON storage.objects FOR ALL TO anon, authenticated
+  USING (bucket_id <> 'subscription-payment-proofs' AND bucket_id <> 'shoir-industrial-datasets')
+  WITH CHECK (bucket_id <> 'subscription-payment-proofs' AND bucket_id <> 'shoir-industrial-datasets');
+"""
+STORAGE_RULE = PROPOSED.with_name("REVIEW_ONLY_restrictive_storage_policy.sql")
+STORAGE_RULE_ROLLBACK = PROPOSED.with_name("REVIEW_ONLY_restrictive_storage_policy_ROLLBACK.sql")
+
+
+def _files_seen_by(cur, role):
+    cur.execute(f"SET LOCAL ROLE {role}")
+    cur.execute("SELECT name FROM storage.objects ORDER BY name")
+    names = [row[0] for row in cur.fetchall()]
+    cur.execute("RESET ROLE")
+    return names
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_the_november_storage_rule_opens_every_other_bucket_and_the_proposal_closes_it(db, role):
+    with rolled_back(db) as cur:
+        cur.execute("GRANT USAGE ON SCHEMA storage TO anon, authenticated")  # Supabase gives its API roles this
+        cur.execute("GRANT ALL ON storage.objects TO anon, authenticated")
+        cur.execute(NOVEMBER_STORAGE_RULE)
+        assert _files_seen_by(cur, role) == ["other.png"]  # the fault: nothing was meant to open this bucket
+        cur.execute("SAVEPOINT attack")
+        cur.execute(f"SET LOCAL ROLE {role}")
+        cur.execute("DELETE FROM storage.objects WHERE bucket_id='other-bucket'")
+        assert cur.rowcount == 1
+        cur.execute("ROLLBACK TO SAVEPOINT attack")
+
+        cur.execute(STORAGE_RULE.read_text(encoding="utf-8"))
+        assert _files_seen_by(cur, role) == []
+        cur.execute(f"SET LOCAL ROLE {role}")
+        cur.execute("DELETE FROM storage.objects WHERE bucket_id='other-bucket'")
+        assert cur.rowcount == 0
+        cur.execute("SAVEPOINT attack")
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            cur.execute("INSERT INTO storage.objects (bucket_id, name) VALUES ('other-bucket', 'forged.png')")
+        cur.execute("ROLLBACK TO SAVEPOINT attack")
+
+
+def test_the_storage_rollback_puts_the_november_rule_back(db):
+    with rolled_back(db) as cur:
+        cur.execute("GRANT USAGE ON SCHEMA storage TO anon, authenticated")
+        cur.execute("GRANT ALL ON storage.objects TO anon, authenticated")
+        cur.execute(STORAGE_RULE.read_text(encoding="utf-8"))
+        cur.execute(STORAGE_RULE_ROLLBACK.read_text(encoding="utf-8"))
+        assert _files_seen_by(cur, "anon") == ["other.png"]

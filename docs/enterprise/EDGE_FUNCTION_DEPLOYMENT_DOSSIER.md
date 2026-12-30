@@ -281,8 +281,11 @@ dataset actions), or retire those actions on staging and deploy this branch's fu
   the two functions the checks by pattern, length and size are the same; the statement text differs in error messages,
   comments, spacing and one variable declaration. The `183132` record holds only the twelve
   `ENABLE ROW LEVEL SECURITY` statements and the schema comment, not the table and grant statements of the file.
-- Role `shoir_staging_backup_reader` can sign in and has a read rule with `USING (true)` on `storage.buckets` and
-  `storage.objects`, so it sees the listing of every customer file. It is named as a backup reader; the owner should
-  confirm that it is still needed and who holds its password.
+- The storage rule `private_subscription_payment_proofs_only_server` is permissive on staging: migration
+  `20261104192857` recreated it without `AS RESTRICTIVE` (R2-43). Only the two private buckets exist, so no file is
+  reachable that way today. A review-only fix is in `proposed_migrations/`.
+- Role `shoir_staging_backup_reader` can sign in, has no expiry, and reads all 29 application tables, including
+  password hashes and session token hashes (R2-44). It sees no stored file: no storage rule names it. The runbook
+  holds a proposal to narrow it.
 - The security advisor reports nothing. The performance advisor reports six foreign keys without an index
   (information level).

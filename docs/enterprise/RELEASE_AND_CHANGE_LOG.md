@@ -430,4 +430,8 @@ Staging was read, not changed. Production was not read.
 - Checks: patch applies cleanly to `96029ce3`; `deno check` and 69 Deno tests pass on the result (in-memory stand-in,
   no live service). Full Python suite 6,274 passed, 56 skipped, 0 failed. The 56 were then run on a temporary local
   PostgreSQL 16: 56 passed. The document tests run again after the records: see the evidence index. `ruff check .` clean.
+- Two more staging findings: R2-43, a storage rule that lost `AS RESTRICTIVE` (review-only SQL and rollback in
+  `proposed_migrations/`, three new tests; 44 tests of the file pass on a local PostgreSQL 16), and R2-44, the backup
+  reader's read access to every table (proposal in the runbook). An earlier line of the dossier said that role could
+  list stored files; it cannot. Map 620 rows, matrix 366.
 

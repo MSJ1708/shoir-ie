@@ -46,7 +46,8 @@ Not run for this commit: a real-browser journey, any call to a hosted service, a
 Several Medium rows have an applied part and a part only the owner can finish; the register text says which.
 
 Found after this measurement: R2-42 (Medium), a plan label with the Research Pack passes higher-plan checks on
-staging's function.
+staging's function; R2-43 (Medium), a storage rule on staging that lost `AS RESTRICTIVE`; R2-44 (Low), the backup
+reader's wide read access.
 
 ## What differs from the earlier handoff and from the assignment's text
 
@@ -65,8 +66,7 @@ staging's function.
 
 ## Safe to do without approval
 
-1. A design, not applied, for a least-privilege backup reader in place of `shoir_staging_backup_reader`'s
-   `USING (true)` storage rules.
+1. A design, not applied, to narrow `shoir_staging_backup_reader` (now in the runbook).
 2. The category A rows of the completion matrix (103), by risk.
 3. A real-browser run of the current commit against the local stand-in account service.
 

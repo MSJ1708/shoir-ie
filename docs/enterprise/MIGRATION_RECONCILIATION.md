@@ -9,6 +9,9 @@ Staging was read, not changed. Production was not read. Comparison ignores comme
 | Applied on staging, text differs from the feature branch's file | 3 | `20261104183132`, `20261104184453`, `20261104192112` |
 | In this branch and not applied on staging | 1 | `20261215182750_registration_approval_workflow_parity.sql` |
 
+**One difference is a fault:** `20261104192857` recreates a storage rule without `AS RESTRICTIVE`, undoing the point
+of this branch's `20261018204857` (R2-43). Review-only fix: `proposed_migrations/REVIEW_ONLY_restrictive_storage_policy.sql`.
+
 **Before any migration is applied**
 
 - Applying this branch's `20261215182750` to staging needs a check that it agrees with the seven staging-only

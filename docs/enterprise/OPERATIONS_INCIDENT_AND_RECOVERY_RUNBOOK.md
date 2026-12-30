@@ -87,3 +87,24 @@ The class of each module is in the column `criticality` of `MODULE_REGISTRY_AND_
 | AI replies | Advice, optional | Built-in replies | Yes | No |
 
 A plant must keep its own alarms, interlocks and safety systems. They must never depend on this app. How long an outage or a data loss is tolerable is a business decision that the owner has not made.
+
+## Backup reader account on staging (read on 2026-12-30; nothing was changed)
+
+`shoir_staging_backup_reader` is a sign-in role with no expiry date and at most two connections. It owns nothing, is in
+no other role and cannot change a row. It can read every one of the 29 application tables in `public` and
+`shoir_internal`, so anyone with its password reads all accounts, password hashes, session token hashes, pending
+registrations and saved workspaces. It has a table grant on `storage.objects` and `storage.buckets` but no storage rule
+names it, so it sees no stored file and no file listing.
+
+Proposal, for the owner. None of it is applied, and whether a backup job uses the role today is not known.
+
+1. Ask whether a backup job still signs in with it. If none does, remove its sign-in (`ALTER ROLE ... NOLOGIN`).
+2. If one does, give the password an end date (`VALID UNTIL`) and change it on a schedule. Record who holds it.
+3. Take away reading of `shoir_sessions` and `shoir_login_throttle`. A restore must not bring sign-ins back. A full
+   `pg_dump` then needs `--exclude-table-data` for both, or it stops with "permission denied".
+4. Keep the dump encrypted, and write down where it is kept and when it is deleted.
+5. A table dump does not hold stored files. Payment proofs and datasets need their own copy through the storage service.
+
+Check after any change: sign in as the role, run the backup, and restore it into an empty database (see "Backup and
+restore" above).
+
