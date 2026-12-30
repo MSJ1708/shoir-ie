@@ -351,7 +351,7 @@ def _render_post_module_layers(module: str) -> None:
 # PAGE CONFIGURATION & CUSTOM CSS (Professional Styling & Hover Zoom)
 # =====================================================================
 st.set_page_config(
-    page_title="shoir",
+    page_title="Shoir-IE",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="auto"

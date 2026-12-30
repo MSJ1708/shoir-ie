@@ -20,6 +20,24 @@ install_safe_tables()
 install_upload_checks()  # Also checks that an upload is what its name says (V7-123).
 
 
+# Every screen with its own address, and the name it is linked by. Streamlit's own page list is off.
+PAGES = (
+    ("app.py", "Main workspace"),
+    ("pages/Industrial_Engineering_Workbench.py", "Engineering Workbench"),
+    ("pages/Industrial_Platform_Command_Center.py", "Command Center"),
+    ("pages/Research_Quality_Center.py", "Research Quality Center"),
+)
+
+
+def page_links() -> None:
+    """Links to the app's screens in the sidebar. Each screen still checks for itself who may open it."""
+    try:
+        for path, title in PAGES:
+            st.sidebar.page_link(path, label=title)
+    except Exception:  # The script was started on its own, so there are no other screens to link to.
+        pass
+
+
 def require_sign_in() -> str:
     """Return the signed-in user, or show a sign-in message and stop the page."""
     state = st.session_state
@@ -31,6 +49,7 @@ def require_sign_in() -> str:
         _stop(no_end_date_message())
     if access == "ended":
         _stop("Your subscription has ended. Sign in again to renew it.")
+    page_links()
     shoir_notices.show()
     return user
 

@@ -11,3 +11,10 @@ headless = true
 # With CORS off, Streamlit accepts WebSocket connections from any website.
 enableCORS = true
 enableXsrfProtection = true
+
+[client]
+# Streamlit's page list names the main screen "app", after its file. The sidebar links to each page by its title instead
+# (shoir_page_access.page_links).
+showSidebarNavigation = false
+# No "Deploy" button or developer menu for the people who use the app.
+toolbarMode = "viewer"

@@ -599,7 +599,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
         str(st.session_state.get("current_user", "unknown")),
     )
     display_name = html.escape(profile["display_name"])
-    st.markdown(f"**Active module:** {display_name}  ·  **Workspace contract:** PARITY-{token.upper()}")
+    st.markdown(f"**Active module:** {display_name}")
     if profile["display_name"] != module:
         st.caption(f"Internal module identity: {html.escape(module)} · Subscription access and calculations remain unchanged.")
     context = [x for x in (profile["project_name"], profile["site_name"], profile["owner_team"]) if x]

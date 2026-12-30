@@ -21,6 +21,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import shoir_notices
+from shoir_page_access import page_links
 from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_checks import table_quality
 from shoir_lineage import NOT_RECORDED, activate_dataset
@@ -1125,6 +1126,7 @@ def render_application_shell(
         st.markdown("## SHOIR-IE")
         st.caption("Industrial Engineering Decision Platform")
         st.markdown(f"{_badge('SIGNED IN', 'good')} {_badge(str(tier), 'info')}", unsafe_allow_html=True)
+        page_links()
         st.markdown("---")
 
         section = st.radio(
