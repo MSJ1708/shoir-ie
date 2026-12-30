@@ -27,6 +27,16 @@ def test_an_approved_copilot_workflow_runs_and_its_result_stays(edge):  # noqa: 
     assert not at.exception and "Engineering Decision Package" in text(at)
 
 
+def test_a_copilot_workflow_waits_for_the_persons_approval(edge):  # noqa: F811
+    """V7-127: nothing runs until the person ticks the approval."""
+    at = open_module(sign_in("tenant-a"), "AI Copilot")
+    at.session_state["customers_list"] = [{"Customer": "C1", "lat": 24.7, "lon": 46.7, "Demand": 10}]
+    at.text_area(key="copilot_orchestrator_goal").input("Summarise the downtime by machine").run()
+    assert at.button(key="copilot_orchestrator_run_button").disabled
+    assert not at.exception and "Workflow completed" not in text(at)
+    assert "copilot_orchestrator_run" not in at.session_state
+
+
 def test_a_module_opened_from_the_copilot_stays_open(edge):  # noqa: F811
     at = open_module(sign_in("tenant-a"), "AI Copilot")
     at.text_input(key="copilot_chat_module_search").input("machine downtime").run()
