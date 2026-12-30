@@ -28,7 +28,10 @@ advises, a person does it by hand, with a second look before the delete.
 ## 3. Export request
 
 The customer can do this alone: **Download my data (.zip)** in the app (module `shoir_data_export`). Each table is a CSV
-file. Tables too large for the export are named in the file with the module to download them from. Reply with these
+file. Tables too large for the export are named in the file with the module to download them from. The `account/`
+folder holds only what the app server has noted since it last restarted: the account's activity log, security log,
+sign-in attempts, team roles, referrals and subscription requests. It does not hold what Supabase keeps (section 4) or
+receipt files, so for a full answer also send those. Reply with these
 steps. If the customer cannot sign in, the owner reads the account's rows in Supabase (section 5b) and sends them from
 the registered address only after the check in section 2.
 

@@ -96,14 +96,16 @@ def test_a_verdict_outside_the_three_is_seen():
 
 
 def test_a_missing_playbook_that_names_a_procedure_is_seen():
-    text = real().replace("| Missing | - |", "| Missing | `docs/enterprise/PLAYBOOK_INVENTORY.md` |", 1)
+    cell = "| Written | `docs/enterprise/playbooks/search-synonyms.md` |"
+    assert cell in real()
+    text = real().replace(cell, "| Missing | `docs/enterprise/playbooks/search-synonyms.md` |")
     assert any("verdict Missing with procedure cell" in found for found in problems(text))
 
 
 def test_a_playbook_that_is_not_missing_and_names_no_procedure_is_seen():
-    cell = "| Partly | `docs/enterprise/DATA_REQUESTS_PROCEDURE.md`, `docs/enterprise/LIVE_CHECKS_FOR_THE_OWNER.md` |"
+    cell = "| Written | `docs/enterprise/playbooks/search-synonyms.md` |"
     assert cell in real()
-    assert any("row 1" in found and "procedure cell '-'" in found for found in problems(real().replace(cell, "| Partly | - |")))
+    assert any("row 6" in found and "procedure cell '-'" in found for found in problems(real().replace(cell, "| Partly | - |")))
 
 
 def test_a_file_that_does_not_exist_is_seen():
@@ -125,5 +127,28 @@ def test_a_file_without_steps_is_not_a_procedure(tmp_path):
 
 
 def test_counts_that_do_not_match_the_table_are_seen():
-    text = real().replace("**Written 3, Partly 13, Missing 6 of 22.**", "**Written 4, Partly 12, Missing 6 of 22.**")
+    assert "**Written 11, Partly 11, Missing 0 of 22.**" in real()
+    text = real().replace("**Written 11, Partly 11, Missing 0 of 22.**", "**Written 12, Partly 10, Missing 0 of 22.**")
     assert any("counts in the text" in found for found in problems(text))
+
+
+PLAYBOOKS = sorted((DOCS / "playbooks").glob("*.md"))
+
+
+def missing_from_the_code(text: str) -> list[str]:
+    """Bold screen words and file paths of a playbook that the repository does not hold."""
+    source = "".join(path.read_text(encoding="utf-8") for path in sorted(ROOT.glob("*.py")))
+    absent = [label for label in re.findall(r"\*\*([^*]+)\*\*", text) if label not in source]
+    cited = re.findall(r"`((?:docs|tests|scripts|\.claude)/[^` ]+)`", text) + re.findall(r"(?<![\w/])(tests/test_\w+\.py)", text)
+    return absent + [path for path in cited if not (ROOT / path).exists()]
+
+
+def test_the_playbooks_name_screen_words_and_files_that_exist():
+    assert len(PLAYBOOKS) == 8
+    assert {path.name: missing_from_the_code(path.read_text(encoding="utf-8")) for path in PLAYBOOKS} == {
+        path.name: [] for path in PLAYBOOKS}
+
+
+def test_a_screen_word_or_a_file_that_does_not_exist_is_seen():
+    text = "Press **Approve and post a letter** and run `tests/test_no_such_thing.py`."
+    assert missing_from_the_code(text) == ["Approve and post a letter", "tests/test_no_such_thing.py", "tests/test_no_such_thing.py"]

@@ -17,12 +17,12 @@ copied columns are out of date.
 |---|---|
 | BLOCKED | 8 |
 | CLOSED | 2 |
-| DEFERRED | 5 |
+| DEFERRED | 4 |
 | IMPLEMENTED | 8 |
 | INDEPENDENTLY_VALIDATED | 2 |
 | ISSUE_IDENTIFIED | 2 |
 | OPEN | 1 |
-| TEST_PASSED | 247 |
+| TEST_PASSED | 248 |
 
 Total: 275
 
@@ -32,8 +32,8 @@ Total: 275
 |---|---|
 | BLOCKED | 14 |
 | DEFERRED | 2 |
-| IMPLEMENTED | 20 |
-| IN_PROGRESS | 237 |
+| IMPLEMENTED | 25 |
+| IN_PROGRESS | 232 |
 | NOT_STARTED | 9 |
 | PROCESS_RULE | 46 |
 | VERIFIED | 1 |
@@ -44,25 +44,25 @@ Total: 329
 
 | Category | Meaning | Rows |
 |---|---|---|
-| A | Claude can implement and verify within the current environment | 106 |
+| A | Claude can implement and verify within the current environment | 103 |
 | B | Implemented; deployment or infrastructure activation is required | 13 |
-| C | Requires a decision or authorization from the owner | 91 |
+| C | Requires a decision or authorization from the owner | 93 |
 | D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 61 |
 | E | Intentionally deferred; awaiting an explicit scope decision | 17 |
 | F | Process rule; needs evidence that the process was followed | 73 |
 
-Matrix rows: 361 (defects 32, requirements 329).
+Matrix rows: 360 (defects 31, requirements 329).
 
 ## Matrix rows by status in the words of the directive
 
 | Status | Rows |
 |---|---|
 | BLOCKED — EXTERNAL | 61 |
-| BLOCKED — USER | 91 |
+| BLOCKED — USER | 93 |
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
-| IMPLEMENTED | 11 |
+| IMPLEMENTED | 16 |
 | IMPLEMENTED — AWAITING DEPLOYMENT | 13 |
-| IN PROGRESS | 95 |
+| IN PROGRESS | 87 |
 | PROCESS RULE — EVIDENCE OF FOLLOWING | 73 |
 
 A row in category A has work Claude can still do here. It may also need something from outside to close;

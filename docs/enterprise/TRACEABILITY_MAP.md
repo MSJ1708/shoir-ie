@@ -10,11 +10,11 @@ Rows: 329 requirements and 275 defects.
 
 | Trace level | Requirements | Defects |
 |---|---:|---:|
-| NAMED_TEST | 110 | 262 |
+| NAMED_TEST | 115 | 263 |
 | NAMED_SCRIPT_ONLY | 0 | 1 |
-| DERIVED_ONLY | 69 | 7 |
-| NO_TEST_LINK | 45 | 1 |
-| NO_IMPLEMENTATION_POINTER | 59 | 4 |
+| DERIVED_ONLY | 68 | 7 |
+| NO_TEST_LINK | 44 | 1 |
+| NO_IMPLEMENTATION_POINTER | 56 | 3 |
 | PROCESS_RULE | 46 | 0 |
 
 - `NAMED_TEST`: the row names a test file that exists.
@@ -28,13 +28,13 @@ Rows: 329 requirements and 275 defects.
 
 | Claim check | Requirements | Defects |
 |---|---:|---:|
-| OK | 21 | 258 |
+| OK | 26 | 259 |
 | DOCUMENT_ONLY | 0 | 1 |
 | NO_NAMED_TEST | 0 | 0 |
 | TEXT_DENIES_TEST | 0 | 0 |
 | SCRIPT_WITHOUT_CHECK_MODE | 0 | 0 |
 | UNRESOLVED_REFERENCE | 0 | 0 |
-| NOT_CLAIMED | 308 | 16 |
+| NOT_CLAIMED | 303 | 15 |
 
 - `OK`: finished, and a named test or script exists. It does not say that the test is the right one for the row: whether it proves the requirement is a person's judgement.
 - `DOCUMENT_ONLY`: finished, and the row names documents and no code and no test. Whether a test applies is not decided here; each row is listed below.

@@ -6,7 +6,8 @@ compared with the typed value and with the product. A typing error in the data o
 
 What this does not show: that the data are the published data (the NIST and AIAG documents were not available, only the
 agreement of two separately typed sets of numbers), and the NIOSH frequency table, which is a lookup and has nothing to
-recompute: it is still typed and not compared with the NIOSH document.
+recompute: it is still typed and not compared with the NIOSH document. For Longley there is one more check: the data and the
+certified values are also compared with the copy that statsmodels publishes, which is closer to NIST but is not NIST.
 """
 from __future__ import annotations
 
@@ -105,6 +106,36 @@ def test_the_product_regression_agrees_with_the_exact_solution_of_longley(longle
     assert fit["residual_sd"] == pytest.approx(longley["residual_sd"], rel=1e-9)
     assert fit["r_squared"] == pytest.approx(longley["r_squared"], rel=1e-11)
     assert fit["f_statistic"] == pytest.approx(longley["f"], rel=1e-8)
+
+
+# A second copy of the same data and certified values, typed by other people: statsmodels 0.15.0 (BSD-3-Clause), the file
+# statsmodels/datasets/longley/longley.csv (its data.py says "This is public domain.") and class Longley in
+# statsmodels/regression/tests/results/results_regression.py, which says its values were obtained from NIST. Read out of the
+# published wheel on 2026-12-30. It is a second-hand copy, not the NIST page.
+# Columns: total employed, deflator, GNP, unemployed, armed forces, population, year.
+SECOND_COPY_ROWS = """
+60323,83,234289,2356,1590,107608,1947     61122,88.5,259426,2325,1456,108632,1948   60171,88.2,258054,3682,1616,109773,1949
+61187,89.5,284599,3351,1650,110929,1950   63221,96.2,328975,2099,3099,112075,1951   63639,98.1,346999,1932,3594,113270,1952
+64989,99,365385,1870,3547,115094,1953     63761,100,363112,3578,3350,116219,1954    66019,101.2,397469,2904,3048,117388,1955
+67857,104.6,419180,2822,2857,118734,1956  68169,108.4,442769,2936,2798,120445,1957  66513,110.8,444546,4681,2637,121950,1958
+68655,112.6,482704,3813,2552,123366,1959  69564,114.2,502601,3931,2514,125368,1960  69331,115.7,518173,4806,2572,127852,1961
+70551,116.9,554894,4007,2827,130081,1962
+"""
+# In the order of that file the constant comes last.
+SECOND_COPY_BETA = (15.0618722713733, -0.358191792925910e-01, -2.02022980381683, -1.03322686717359, -0.511041056535807e-01,
+                    1829.15146461355, -3482258.63459582)
+SECOND_COPY_SE = (84.9149257747669, 0.334910077722432e-01, 0.488399681651699, 0.214274163161675, 0.226073200069370,
+                  455.478499142212, 890420.383607373)
+
+
+def test_the_typed_longley_data_and_certified_values_match_a_second_copy():
+    rows = [[float(v) for v in line.split(",")] for line in SECOND_COPY_ROWS.split()]
+    assert [row[0] for row in rows] == LONGLEY_Y
+    assert [row[1:] for row in rows] == LONGLEY_X.astype(float).to_numpy().tolist()
+    assert TYPED_LONGLEY["beta"] == [SECOND_COPY_BETA[-1], *SECOND_COPY_BETA[:-1]]
+    assert TYPED_LONGLEY["se"] == [SECOND_COPY_SE[-1], *SECOND_COPY_SE[:-1]]
+    assert (TYPED_LONGLEY["r_squared"], TYPED_LONGLEY["f"]) == (0.995479004577296, 330.285339234588)
+    assert math.sqrt(92936.0061673238) == pytest.approx(TYPED_LONGLEY["residual_sd"], rel=1e-12)  # its residual variance
 
 
 def test_one_typing_error_in_the_data_would_be_seen(longley):

@@ -68,11 +68,9 @@ def test_another_customer_is_never_in_it(folder):
             build_export(nobody, session(nobody))
 
 
-def test_the_logs_and_approvals_of_the_account_come_out_and_the_shared_account_file_does_not(folder):
+def test_the_logs_and_approvals_in_the_account_file_come_out_and_rebuilt_counters_do_not(folder):
     """CUSTOMER_TRUST_AND_LIFECYCLE.md: every table of the account's own file is exported, a module's own log and approval
-    tables among them. The shared file holds the activity log, receipts and requests of every account: the customer gets
-    those from the administrator (DATA_REQUESTS_PROCEDURE.md), so nothing of it is read into the export. A counter that
-    the app rebuilds from its own code (``NOT_KEPT``) is not customer data and stays out."""
+    tables among them. A counter that the app rebuilds from its own code (``NOT_KEPT``) is not customer data and stays out."""
     with acting_for("tenant-a"), connect_records() as conn:
         conn.execute("CREATE TABLE change_approvals (item TEXT, approver TEXT)")
         conn.execute("INSERT INTO change_approvals VALUES ('Die 7 change', 'Planner P')")
@@ -80,11 +78,6 @@ def test_the_logs_and_approvals_of_the_account_come_out_and_the_shared_account_f
         conn.execute("INSERT INTO run_log VALUES ('Line 3 stopped 06:12')")
         conn.execute("CREATE TABLE platform_usage_events (event TEXT)")
         conn.execute("INSERT INTO platform_usage_events VALUES ('rebuilt-counter-marker')")
-    shared = connect_shared()
-    with shared:
-        shared.execute("CREATE TABLE audit_trail (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, user TEXT, action TEXT)")
-        shared.execute("INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-05 08:00:00', 'tenant-a', 'shared-log-marker')")
-    shared.close()
 
     content, manifest = build_export("tenant-a", session())
     archive, _ = opened(content)
@@ -93,9 +86,92 @@ def test_the_logs_and_approvals_of_the_account_come_out_and_the_shared_account_f
     assert from_records == {"records/change_approvals.csv", "records/run_log.csv"}
     assert archive.read("records/change_approvals.csv").decode().splitlines() == ["item,approver", "Die 7 change,Planner P"]
     assert archive.read("records/run_log.csv").decode().splitlines() == ["event", "Line 3 stopped 06:12"]
-    for marker in (b"shared-log-marker", b"rebuilt-counter-marker"):
-        assert not any(marker in archive.read(name) for name in archive.namelist()), marker
+    assert not any(b"rebuilt-counter-marker" in archive.read(name) for name in archive.namelist())
     assert check_export(content) == []
+
+
+def shared_rows() -> None:
+    """The server's shared file with rows about two accounts. Everything about the second one carries the word "stranger"."""
+    shared = connect_shared()
+    with shared:
+        shared.executescript("""
+            CREATE TABLE audit_trail (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, user TEXT, action TEXT);
+            CREATE TABLE security_events (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, event_type TEXT, details TEXT, created_at TEXT);
+            CREATE TABLE login_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, success INTEGER, attempted_at TEXT);
+            CREATE TABLE workspace_members (workspace TEXT, username TEXT, role TEXT, updated_at TEXT);
+            CREATE TABLE affiliate_referrals (id INTEGER PRIMARY KEY AUTOINCREMENT, referrer TEXT, referred_user TEXT,
+                discount_applied INTEGER, timestamp TEXT, referral_code TEXT, status TEXT);
+            CREATE TABLE pending_payments (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, password TEXT, email TEXT, tier TEXT,
+                payment_method TEXT, transaction_id TEXT, screenshot_path TEXT, status TEXT, timestamp TEXT, request_type TEXT);
+            INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-05 08:00', 'Tenant-A', 'Calculated safety stock');
+            INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-05 08:01', 'tenant-b', 'stranger action');
+            INSERT INTO security_events (username, event_type, details, created_at) VALUES ('tenant-a', 'report_export', 'OEE|pdf', '2026-01-05');
+            INSERT INTO security_events (username, event_type, details, created_at) VALUES ('tenant-b', 'report_export', 'stranger|pdf', '2026-01-05');
+            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('TENANT-A', 0, '2026-01-04 10:00');
+            INSERT INTO login_attempts (username, success, attempted_at) VALUES ('tenant-b', 1, '2026-01-04 11:00');
+            INSERT INTO workspace_members VALUES ('Plant North', 'tenant-a', 'Engineer', '2026-01-03');
+            INSERT INTO workspace_members VALUES ('Plant North', 'stranger-colleague', 'Owner', '2026-01-03');
+            INSERT INTO affiliate_referrals (referrer, referred_user, discount_applied, timestamp, referral_code, status)
+                VALUES ('tenant-a', 'stranger-friend', 0, '2026-01-02', 'SHR-AAAA', 'Pending');
+            INSERT INTO affiliate_referrals (referrer, referred_user, discount_applied, timestamp, referral_code, status)
+                VALUES ('tenant-b', 'tenant-a', 0, '2026-01-02', 'SHR-stranger', 'Pending');
+            INSERT INTO pending_payments (username, password, email, tier, payment_method, transaction_id, screenshot_path, status, timestamp, request_type)
+                VALUES ('tenant-a', 'hash-secret', 'Tenant-A@example.test', 'Professional', 'STC Pay', 'TX-100', 'payment_proofs/own.pdf', 'Approved', '2026-01-01', 'New');
+            INSERT INTO pending_payments (username, password, email, tier, payment_method, transaction_id, screenshot_path, status, timestamp, request_type)
+                VALUES ('tenant-a', '', 'stranger@example.test', 'Starter', 'STC Pay', 'TX-stranger-1', '', 'Declined', '2025-12-01', 'New');
+            INSERT INTO pending_payments (username, password, email, tier, payment_method, transaction_id, screenshot_path, status, timestamp, request_type)
+                VALUES ('tenant-a', '', 'tenant-a@example.test', 'Starter', 'STC Pay', 'TX-turned-down', '', 'Declined', '2025-11-01', 'New');
+            INSERT INTO pending_payments (username, password, email, tier, payment_method, transaction_id, screenshot_path, status, timestamp, request_type)
+                VALUES ('tenant-b', '', 'tenant-a@example.test', 'Starter', 'STC Pay', 'TX-stranger-2', '', 'Approved', '2025-12-01', 'New');
+        """)
+    shared.close()
+
+
+def account_files(archive: zipfile.ZipFile) -> dict[str, list[list[str]]]:
+    return {name: list(csv.reader(io.StringIO(archive.read(name).decode()))) for name in archive.namelist() if name.startswith("account/")}
+
+
+def test_what_the_shared_file_holds_about_the_account_comes_out_and_nothing_about_another(folder):
+    shared_rows()
+    content, manifest = build_export("tenant-a", session())
+    archive, _ = opened(content)
+
+    assert account_files(archive) == {
+        "account/activity_log.csv": [["timestamp", "action"], ["2026-01-05 08:00", "Calculated safety stock"]],
+        "account/security_log.csv": [["created_at", "event_type", "details"], ["2026-01-05", "report_export", "OEE|pdf"]],
+        "account/sign-in_attempts.csv": [["attempted_at", "success"], ["2026-01-04 10:00", "0"]],
+        "account/team_roles.csv": [["workspace", "role", "updated_at"], ["Plant North", "Engineer", "2026-01-03"]],
+        "account/referrals_with_your_code.csv": [["timestamp", "referral_code", "status"], ["2026-01-02", "SHR-AAAA", "Pending"]],
+        "account/subscription_requests.csv": [
+            ["timestamp", "request_type", "tier", "payment_method", "transaction_id", "status"],
+            ["2026-01-01", "New", "Professional", "STC Pay", "TX-100", "Approved"],
+        ],
+    }
+    everything = b"".join(archive.read(name) for name in archive.namelist())
+    for word in (b"stranger", b"tenant-b", b"hash-secret", b"payment_proofs", b"TX-turned-down"):
+        assert word not in everything, word
+    assert not manifest["left_out"] and check_export(content) == []
+
+
+def test_the_administrators_export_leaves_the_shared_entries_out_and_says_so(folder):
+    shared_rows()
+    shared = connect_shared()
+    with shared:
+        shared.execute("INSERT INTO audit_trail (timestamp, user, action) VALUES ('2026-01-06', 'sho', 'Approved renewal for tenant-b')")
+    shared.close()
+
+    content, manifest = build_export("sho", session("sho"))
+    archive, _ = opened(content)
+
+    assert account_files(archive) == {}
+    assert not any(b"tenant-b" in archive.read(name) for name in archive.namelist())
+    assert [(entry["kind"], entry["item"]) for entry in manifest["left_out"]] == [("account", "Activity, sign-in, team, referral and request entries")]
+
+
+def test_an_export_does_not_make_a_shared_file(folder):
+    content, manifest = build_export("tenant-a", session())
+    assert account_files(opened(content)[0]) == {} and not manifest["left_out"]
+    assert not Path("enterprise_full_workspace.db").exists()
 
 
 def test_secrets_stay_out_and_are_named(folder):

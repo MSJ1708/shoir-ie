@@ -6,11 +6,13 @@ Read ``check_export`` to see how the file proves that it is complete.
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import hmac
 import io
 import json
+import os
 import re
 import secrets
 import zipfile
@@ -22,7 +24,7 @@ import streamlit as st
 import workspace_persistence as store
 from shoir_safe_archive import SafeZipFile
 from shoir_lineage import release
-from shoir_records import SNAPSHOT_PREFIX, export_records, read_table
+from shoir_records import SHARED_DB, SNAPSHOT_PREFIX, connect_shared, export_records, read_table
 from shoir_safe_export import safe_csv
 from workspace_persistence import SEAL_KEY, seal_values
 from workspace_snapshot import build_snapshot, is_secret, is_widget_event
@@ -37,13 +39,16 @@ NEVER_INCLUDED = (
     "Sign-in sessions, and the tokens and secrets that the app itself uses.",
     "The state of buttons and form fields that the app does not save.",
     "The original files you uploaded. The app keeps the tables it read from them, not the files.",
-    "Payment receipts, subscription requests, your activity log, team members and referrals. Ask the administrator for these.",
+    "Payment receipt files, and what the account service keeps or this server held before it last restarted. Ask the administrator for these.",
+    "The names of other accounts, such as the members of your team or the people who used your referral code.",
 )
 _README = """Your Shoir-IE data
 ==================
 
 tables/          Your tables, one CSV file each.
 records/         What you recorded in the modules, one CSV file per kind of record.
+account/         What this server has noted about your account since it last restarted: activity, sign-in attempts,
+                 team roles, referrals and subscription requests.
 earlier_versions/  Other versions of records that were changed in two places.
 workspace.json   The exact stored values, including settings and results.
 account.json     Your account details as this session knows them.
@@ -68,6 +73,48 @@ _TOO_LARGE = "Larger than the export limit. Download it from its own module."
 def _text_length(frame: pd.DataFrame) -> int:
     """The characters in the text columns. Their memory size counts only a pointer for each cell."""
     return sum(int(frame.iloc[:, place].astype(str).str.len().sum()) for place, dtype in enumerate(frame.dtypes) if dtype.kind == "O")
+
+
+# What the server's shared file holds about one account. Only the named columns are read: never a password, the path of a
+# receipt, or the name of another account. A request counts only with the account's own email, and a new-account request
+# that was turned down does not count, because its username can be taken again by someone else.
+_ADMINISTRATOR = "sho"
+_ADMINISTRATOR_ENTRIES = "Activity, sign-in, team, referral and request entries"
+_ACCOUNT_ENTRIES = (
+    ("activity_log", "audit_trail", ("timestamp", "action"), 'LOWER("user") = :name'),
+    ("security_log", "security_events", ("created_at", "event_type", "details"), "LOWER(username) = :name"),
+    ("sign-in_attempts", "login_attempts", ("attempted_at", "success"), "LOWER(username) = :name"),
+    ("team_roles", "workspace_members", ("workspace", "role", "updated_at"), "LOWER(username) = :name"),
+    ("referrals_with_your_code", "affiliate_referrals", ("timestamp", "referral_code", "status"), "LOWER(referrer) = :name"),
+    ("subscription_requests", "pending_payments",
+     ("timestamp", "request_type", "tier", "payment_method", "transaction_id", "status", "terms_accepted", "terms_version",
+      "privacy_policy_version", "refund_policy_version", "cookie_policy_version", "accepted_at", "referral_code"),
+     "LOWER(username) = :name AND :mail <> '' AND LOWER(COALESCE(email, '')) = :mail"
+     " AND NOT (status = 'Declined' AND COALESCE(request_type, 'New') = 'New')"),
+)
+
+
+def _account_entries(username: str, email: str) -> list[tuple[str, pd.DataFrame | None]]:
+    """``(name, rows)`` for each kind of entry that the shared file holds about the account. None when it cannot be read."""
+    if not os.path.exists(SHARED_DB):
+        return []
+    found: list[tuple[str, pd.DataFrame | None]] = []
+    who = {"name": username.strip().lower(), "mail": email.strip().lower()}
+    with contextlib.closing(connect_shared(timeout=30)) as conn:
+        for name, table, wanted, where in _ACCOUNT_ENTRIES:
+            try:
+                there = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if not there:
+                    continue  # This server never wrote such an entry.
+                columns = [column for column in wanted if column in there]
+                # The table, column and condition texts are the constants above; the account is always a parameter.
+                rows = conn.execute(f"SELECT {', '.join(columns)} FROM {table} WHERE {where} ORDER BY rowid", who).fetchall()
+            except Exception:
+                found.append((name, None))
+                continue
+            if rows:
+                found.append((name, pd.DataFrame(rows, columns=columns, dtype=object)))
+    return found
 
 
 def _csv_bytes(frame: pd.DataFrame, limit: int) -> bytes:
@@ -189,6 +236,14 @@ def build_export(username: str, session_state: MutableMapping[str, Any], max_byt
                 left_out["records", table] = "Larger than the export limit, or damaged."
             else:
                 add_table("records", table, pd.DataFrame(rows, columns=columns, dtype=object))
+        if username.strip().lower() == _ADMINISTRATOR:
+            left_out["account", _ADMINISTRATOR_ENTRIES] = "The administrator's entries name other accounts. Read them in the Admin Panel."
+        else:
+            for name, frame in _account_entries(username, str(session_state.get("user_email") or "")):
+                if frame is None:
+                    left_out["account", name] = "Could not be read. Ask the administrator for it."
+                else:
+                    add_table("account", name, frame)
         for key in store.earlier_version_names(session_state):
             try:
                 table, frame, _ = store.open_earlier_version(session_state, key)

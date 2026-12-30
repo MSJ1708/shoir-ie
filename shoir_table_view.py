@@ -3,23 +3,26 @@
 Streamlit lets a person download a table from the toolbar over it and copy its cells. Both take what the table holds, and a
 spreadsheet runs a text cell that starts with "=", "+", "-" or "@". Text that came from data (an imported file, a name that
 someone registered with) must not reach a person's spreadsheet as a formula, so every table the app shows is made safe first.
-``install_safe_tables`` does that once for ``st.dataframe``, ``st.table`` and Streamlit's own charts, so a screen cannot
-forget it. A table that a person edits (``st.data_editor``) is not changed: what they type is theirs, and an apostrophe would
-become part of it.
+``install_safe_tables`` does that once for ``st.dataframe``, ``st.table``, ``st.data_editor`` and Streamlit's own charts, so
+a screen cannot forget it. A table that a person edits is shown with the same safe text, and the app gets back the original of
+every cell that the person did not change. What they type is theirs and is kept as typed.
 """
 from __future__ import annotations
 
 import functools
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import pandas as pd
 import streamlit as st
 
-from shoir_safe_export import inert_table
+from shoir_safe_export import _holds_text, _inert, _needs_care, _runs, inert_table
 
 # The methods of Streamlit that show a table, or a chart with a table view. A chart names its columns in ``x`` and ``y``, so
 # its headings stay as they are; the cells and the row labels, which a chart shows on its axis, are made safe.
-_GUARDED = {"dataframe": True, "table": True, "line_chart": False, "bar_chart": False, "area_chart": False, "scatter_chart": False}
+_EDITOR = "data_editor"
+_GUARDED = {"dataframe": True, "table": True, _EDITOR: True,
+            "line_chart": False, "bar_chart": False, "area_chart": False, "scatter_chart": False}
 _MARK = "_shoir_inert_tables"
 
 
@@ -47,7 +50,8 @@ def inert_data(data: Any, *, column_labels: bool = True) -> Any:
 
 
 def install_safe_tables() -> None:
-    """Make the tables that ``st.dataframe``, ``st.write`` and Streamlit's own charts show safe to download and copy.
+    """Make the tables that ``st.dataframe``, ``st.write``, ``st.data_editor`` and Streamlit's own charts show safe to
+    download and copy.
 
     It is the method of the delta generator that changes, so ``st.dataframe(...)``, ``column.dataframe(...)`` and
     ``st.write(frame)`` are all covered, and so is a table that a later change adds. It holds no state: one process serves
@@ -58,7 +62,7 @@ def install_safe_tables() -> None:
     for name, column_labels in _GUARDED.items():
         method = getattr(DeltaGenerator, name)
         if not getattr(method, _MARK, False):
-            method = _guard(method, column_labels)
+            method = _guard_editor(method) if name == _EDITOR else _guard(method, column_labels)
             setattr(DeltaGenerator, name, method)
         # ``st.dataframe`` is Streamlit's own bound method, made when Streamlit loads, so it has to be checked on its own
         # every time: something may have put the original back (the tests do, after each test). A function that a test
@@ -79,6 +83,132 @@ def _guard(original: Any, column_labels: bool) -> Any:
     @functools.wraps(original)
     def guarded(self: Any, data: Any = None, *args: Any, **options: Any) -> Any:
         return original(self, inert_data(data, column_labels=column_labels), *args, **options)
+
+    setattr(guarded, _MARK, True)
+    return guarded
+
+
+def _series(values: list[Any], index: pd.Index, dtype: Any) -> pd.Series:
+    try:
+        return pd.Series(values, index=index, dtype=dtype)
+    except (TypeError, ValueError):
+        return pd.Series(values, index=index, dtype=object)
+
+
+def _original(label: Any, value: Any, marked: Mapping[tuple[Any, str], str], rows: set[Any]) -> Any:
+    """What the app gets for one cell of a column in which the app marked text."""
+    if not isinstance(value, str):
+        return value
+    if (label, value) in marked:  # Unchanged.
+        return marked[label, value]
+    # A marked cell that the person changed keeps their text; only the mark that the app added goes.
+    if label in rows and value.startswith("'") and _runs(value[1:]):
+        return value[1:]
+    return value
+
+
+def _mark_for_editing(frame: pd.DataFrame) -> tuple[pd.DataFrame, Callable[[pd.DataFrame], pd.DataFrame], dict[Any, Any]]:
+    """``(shown, restore, renamed_columns)`` for a table that a person edits. ``shown`` is ``frame`` when nothing runs.
+
+    A column keeps its type, so that a choice column stays one and a number column stays editable.
+    """
+    shown = frame
+    texts: dict[int, tuple[dict[tuple[Any, str], str], set[Any]]] = {}
+    choices: dict[int, dict[str, str]] = {}
+    index_back: dict[str, str] = {}
+    labels = frame.index
+    if not isinstance(frame.index, pd.MultiIndex) and _holds_text(frame.index.dtype) and _needs_care(frame.index):
+        made_labels = [_inert(label) for label in frame.index]
+        if len(set(made_labels)) == len(set(frame.index)):
+            index_back = {new: old for old, new in zip(frame.index, made_labels) if new != old}
+            labels = pd.Index(made_labels, name=frame.index.name)
+    for position, dtype in enumerate(frame.dtypes):
+        column = frame.iloc[:, position]
+        if isinstance(dtype, pd.CategoricalDtype):
+            marked = {category: _inert(category) for category in dtype.categories}
+            if all(new == old for old, new in marked.items()) or len(set(marked.values())) != len(marked):
+                continue
+            made = column.cat.rename_categories(marked)
+            choices[position] = {new: old for old, new in marked.items()}
+        elif _holds_text(dtype) and _needs_care(column):
+            values = [_inert(value) for value in column]
+            made = _series(values, frame.index, dtype)
+            marked_cells = {(label, new): old for label, old, new in zip(labels, column, values) if isinstance(old, str) and new != old}
+            texts[position] = (marked_cells, {label for label, _ in marked_cells})
+        else:
+            continue
+        if shown is frame:
+            shown = frame.copy(deep=False)
+        shown.isetitem(position, made)
+
+    columns = [_inert(label) for label in frame.columns]
+    renamed = {old: new for old, new in zip(frame.columns, columns) if isinstance(old, str) and new != old}
+    if renamed and len(set(columns)) != len(columns):
+        renamed = {}
+    if shown is frame and (renamed or index_back):
+        shown = frame.copy(deep=False)
+    if renamed:
+        shown.columns = columns
+    if index_back:
+        shown.index = labels
+
+    def restore(result: pd.DataFrame) -> pd.DataFrame:
+        out = result.copy()
+        for position, (marked_cells, rows) in texts.items():
+            values = [_original(label, value, marked_cells, rows) for label, value in zip(out.index, out.iloc[:, position])]
+            out.isetitem(position, _series(values, out.index, frame.dtypes.iloc[position]))
+        for position, back in choices.items():
+            column = out.iloc[:, position]
+            if isinstance(column.dtype, pd.CategoricalDtype):
+                out.isetitem(position, column.cat.rename_categories(lambda category: back.get(category, category)))
+            else:
+                out.isetitem(position, column.map(lambda value: back.get(value, value)))
+        if renamed and len(out.columns) == len(frame.columns):
+            out.columns = frame.columns
+        if index_back:
+            out.index = pd.Index([index_back.get(label, label) for label in out.index], name=out.index.name)
+        return out
+
+    return shown, restore, renamed
+
+
+def _renamed_options(options: dict[str, Any], renamed: Mapping[Any, Any]) -> dict[str, Any]:
+    """The options of an editor that name columns, with the marked names."""
+    if not renamed:
+        return options
+    options = dict(options)
+    if isinstance(options.get("column_config"), Mapping):
+        options["column_config"] = {renamed.get(key, key): value for key, value in options["column_config"].items()}
+    for name in ("column_order", "disabled"):
+        if isinstance(options.get(name), (list, tuple, set)):
+            options[name] = [renamed.get(key, key) for key in options[name]]
+    return options
+
+
+def _guard_editor(original: Any) -> Any:
+    @functools.wraps(original)
+    def guarded(self: Any, data: Any = None, *args: Any, **options: Any) -> Any:
+        frame, data_format = data, None
+        if data is not None and not isinstance(data, pd.DataFrame):
+            try:
+                from streamlit import dataframe_util
+
+                if type(data).__name__ == "Styler":
+                    frame = data.data
+                else:
+                    frame = dataframe_util.convert_anything_to_pandas_df(data)
+                    data_format = dataframe_util.determine_data_format(data)
+            except Exception:  # Something that Streamlit cannot turn into a table either: it refuses it as before.
+                return original(self, data, *args, **options)
+        if not isinstance(frame, pd.DataFrame):
+            return original(self, data, *args, **options)
+        shown, restore, renamed = _mark_for_editing(frame)
+        if shown is frame:
+            return original(self, data, *args, **options)
+        result = restore(original(self, shown, *args, **_renamed_options(options, renamed)))
+        if data_format is None:
+            return result
+        return dataframe_util.convert_pandas_df_to_data_format(result, data_format)
 
     setattr(guarded, _MARK, True)
     return guarded

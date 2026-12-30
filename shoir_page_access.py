@@ -13,9 +13,11 @@ import shoir_safe_archive  # noqa: F401  (Excel files are then read with limits)
 from durable_account_store import no_end_date_message, subscription_state
 from shoir_table_view import install_safe_tables
 from shoir_tier_capabilities import tier_allows
+from shoir_upload_checks import install_upload_checks
 
 # A page can be the first script that a visitor opens, so it makes its tables safe to download and copy by itself (REQ-040).
 install_safe_tables()
+install_upload_checks()  # Also checks that an upload is what its name says (V7-123).
 
 
 def require_sign_in() -> str:

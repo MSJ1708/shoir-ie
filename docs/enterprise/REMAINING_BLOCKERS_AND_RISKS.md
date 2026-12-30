@@ -26,7 +26,7 @@
 
 ## Open engineering items
 
-- Known and not fixed, from the review rounds on the third portion: R2-05 (late arrival can bring back a reverted value; low), R2-33 (a hand-made 19,000-column table takes up to 12 s to open; low), R2-35 (payback slack when flows differ by 1e9 times; low), R2-20 (the reviews ran at medium effort, below the v7 floor).
+- Known and not fixed, from the review rounds on the third portion: R2-05 (late arrival can bring back a reverted value; low), R2-33 (a hand-made 19,000-column table takes up to 12 s to open; low), R2-20 (the reviews ran at medium effort, below the v7 floor).
 - Final review notes: writing a multi-index workspace does not charge the 20,000-column allowance that reading does, so a workspace very near the limit could save and come back partly unread (set aside, not lost); old-format frames with a MultiIndex row index are refused and kept aside (not checked against pandas).
 - R2-28: the IRR is now checked against exact arithmetic for series of up to 8 flows (0 wrong of 1,200); roots below -99% or above 100,000% are reported as outside the range by design.
 - DEP-01 Pillow advisory with no fixed release; uploaded payment proofs are shown to the administrator.

@@ -1,13 +1,17 @@
 from shoir_plain_errors import plain_reason
 from shoir_table_view import install_safe_tables, show_first
 import streamlit as st
+from shoir_upload_checks import install_upload_checks
 import shoir_notices
+from shoir_payment_receipts import is_receipt_file, render_receipts_panel
 from shoir_first_steps import render_first_steps
 from shoir_table_editor import keeping_editor
 
 # Streamlit's own download and copy of a table take what the table holds, so text that a spreadsheet would run as a formula
 # is made inert before any table is shown (REQ-040). It changes the tables of this process once and keeps no state.
 install_safe_tables()
+# Streamlit filters an upload by its name only, so its content is checked before any screen reads it (V7-123).
+install_upload_checks()
 
 # Session keys owned by widgets must be cleared only before those widgets are
 # instantiated in a rerun. Logout handlers mark the reset and rerun to this point.
@@ -238,15 +242,6 @@ def _encode_renewal_proof(uploaded_file):
     if not content.startswith(starts[content_type]):
         raise ValueError("This file is not a real PNG, JPG or PDF. Choose the receipt again.")
     return base64.b64encode(content).decode("ascii"), content_type
-
-
-def _local_receipt_file(path: str) -> bool:
-    """Whether ``path`` is a file inside ``payment_proofs/``, the one folder in which this app saves a receipt.
-
-    The path comes from a stored request, so the administrator's screen must not open any other file with it.
-    """
-    folder, target = os.path.realpath("payment_proofs"), os.path.realpath(path)
-    return os.path.isfile(target) and os.path.commonpath([folder, target]) == folder
 
 
 # Central result-action timer: every result-generating button starts a run clock.
@@ -10481,7 +10476,7 @@ if mod == "Admin Panel":
                             except Exception as _proof_exc:
                                 st.warning("Private payment receipt could not be loaded for review.")
                                 st.caption(f"Receipt access diagnostic: {type(_proof_exc).__name__}: {_proof_exc}")
-                        elif _proof_location and _local_receipt_file(_proof_location):
+                        elif _proof_location and is_receipt_file(_proof_location):
                             if os.path.splitext(_proof_location)[1].lower() == ".pdf":
                                 try:
                                     with open(_proof_location, "rb") as _local_proof_file:
@@ -10698,6 +10693,23 @@ if mod == "Admin Panel":
                             conn.close()
                             shoir_notices.warning(f"Request from **{row['username']}** has been declined.")
                             st.rerun()
+
+        def _record_receipt_action(action: str) -> None:
+            conn = sqlite3.connect("enterprise_full_workspace.db")
+            with conn:
+                conn.execute(
+                    "INSERT INTO audit_trail (timestamp, user, action) VALUES (datetime('now'), ?, ?)",
+                    (str(st.session_state.get("current_user", "")), action),
+                )
+            conn.close()
+
+        conn = sqlite3.connect("enterprise_full_workspace.db")
+        _receipt_requests = [
+            dict(zip(("id", "username", "status", "screenshot_path"), _request_row))
+            for _request_row in conn.execute("SELECT id, username, status, screenshot_path FROM pending_payments")
+        ]
+        conn.close()
+        render_receipts_panel(_receipt_requests, _record_receipt_action)
 
         st.markdown("---")
         st.subheader("📈 Owner Usage & Module Trends")

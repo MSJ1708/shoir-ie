@@ -204,7 +204,7 @@ no second register was made. Where the two disagree, the CSV files win.
 - **Owner decisions:** REQ-038 (legal and privacy texts), V11A-6.4, V11A-12.33 (company facts), V11A-10.3 (prices), V11A-9.1 and ARC-07 (the app falls back to the live service), QA-N7 (accounts with no end date), R2-14 (bare Research Pack record), MOD-20 (prototype files), R2-25 (restore button), SEC-33, FU-30 (licence).
 - **Deployment of the edge function (nothing is active until then):** SEC-15, SEC-20, SEC-23, SEC-35, SEC-36, SEC-37, SEC-41, R2-16, and the pinning of package versions (ARC-09).
 - **Customers, test accounts or specialists:** V11A-7.1, V11A-7.2, V11A-10.1, V11A-10.2, V11A-11.1, V11A-11.2, V11E-H10, V11F-I11, V11F-I22 (outside assurance), V11F-I23 (go-live), FU-12.A.9 (plant gateway), FU-12.A.11 (ERP sandbox account), FU-14.B (identity provider), FU-20 (outside penetration test), FU-29 and FU-28 (pilot), V7-128 and FU-10-language (Arabic needs a qualified reviewer).
-- **Accepted limits:** QA-N9, R2-05, R2-29, R2-33, R2-35, FU-12.A.6 (no writing to other systems), FU-12.A.8 (no public API).
+- **Accepted limits:** QA-N9, R2-05, R2-29, R2-33, FU-12.A.6 (no writing to other systems), FU-12.A.8 (no public API).
 
 ### What can still be done without anyone else (next actions, in this order)
 
@@ -370,7 +370,7 @@ table yet, and a future reader that ignores the helper would show 0.0. The real 
 migration for the owner to review. Register status: DEFERRED.
 
 **Known and recorded, not fixed:** R2-05 (late arrival can bring back a reverted value, low), R2-33 (a 19,000-column
-table takes up to 12 s to open), R2-35 (payback slack at flows 1e9 times apart), R2-25 (the "Keep what is on this screen"
+table takes up to 12 s to open), R2-35 (payback slack at flows 1e9 times apart; fixed on 2026-12-29), R2-25 (the "Keep what is on this screen"
 button's effect on the version in use is an owner decision; only its help text was corrected), R2-20 (reviews ran at
 medium effort), R2-14 (blocked, below).
 

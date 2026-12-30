@@ -267,12 +267,111 @@ def _show_static_tables():
     st.table({"Factor": ["@SUM(A1)", "ok"], "Value": ["0.500", "1.000"]})
 
 
-def test_a_static_table_is_made_safe_too_and_an_edited_table_is_left_as_typed():
+def test_a_static_table_is_made_safe_too():
     at = AppTest.from_function(_show_static_tables, default_timeout=60).run()
     assert not at.exception and len(at.table) == 2
     first, second = at.table[0].value, at.table[1].value
     assert first["Part"].tolist() == ["'=1+1", "Plain"] and first["Qty"].tolist() == [-5, 2]
     assert first.index.tolist() == ["'+row", "r2"]
     assert second["Factor"].tolist() == ["'@SUM(A1)", "ok"] and second["Value"].tolist() == ["0.500", "1.000"]
-    # What a person types into a table is theirs: an apostrophe would become part of it.
-    assert "data_editor" not in shoir_table_view._GUARDED and "table" in shoir_table_view._GUARDED
+
+
+# --------------------------------------------------------------------------------- tables that a person edits
+
+def _show_an_editor():
+    import pandas as pd
+    import streamlit as st
+
+    import shoir_table_view
+
+    shoir_table_view.install_safe_tables()
+    given = pd.DataFrame({"Part": ["=1+1", "Plain"], "Qty": [-5, 2]})
+    returned = st.data_editor(given, key="parts")
+    st.session_state["unchanged"] = bool(returned.equals(given)) and list(returned.dtypes) == list(given.dtypes)
+
+
+def test_an_editable_table_sends_the_browser_safe_text_and_gives_the_app_the_original():
+    at = AppTest.from_function(_show_an_editor, default_timeout=60).run()
+    assert not at.exception
+    assert what_the_browser_gets(at)["Part"].tolist() == ["'=1+1", "Plain"]
+    assert at.session_state["unchanged"] is True
+
+
+def edited(data: object, change, **options):
+    """Call a guarded editor whose Streamlit original applies ``change`` to what was shown, as a person's typing does."""
+    seen = {}
+
+    def original(self, data, *args, **kwargs):
+        seen["shown"], seen["options"] = data, kwargs
+        return change(data.copy(deep=True) if hasattr(data, "copy") else data)
+
+    result = shoir_table_view._guard_editor(original)(None, data, **options)
+    return result, seen
+
+
+def test_what_a_person_types_is_kept_and_untouched_cells_keep_their_first_text():
+    given = imported()
+
+    def person(shown: pd.DataFrame) -> pd.DataFrame:
+        assert shown["Part"].tolist() == ["'" + LINK, "'" + COMMAND, "Plain", "-5"]
+        shown.iloc[2, 0] = "=typed by me"  # A cell that the app did not mark: kept as typed.
+        shown.iloc[1, 0] = "'=changed"  # A marked cell that the person changed: their text, without the app's mark.
+        shown = shown.drop(shown.index[3])  # A deleted row does not move the originals onto other rows.
+        shown.loc["new row"] = ["=new", 7, "'as typed"]
+        return shown
+
+    result, _ = edited(given, person)
+    assert result.iloc[:, 0].tolist() == [LINK, "=changed", "=typed by me", "=new"]
+    assert result["=1+1"].tolist() == ["@SUM(A1)", "ok", "", "'as typed"]
+    assert result.index.tolist() == ["+row", "r2", "r3", "new row"]
+    assert result["Qty"].tolist() == [-5, 2, 3, 7]
+    pd.testing.assert_frame_equal(given, imported())
+
+
+def test_the_options_that_name_columns_follow_a_marked_heading_and_the_answer_has_the_first_heading():
+    given = imported()
+    options = {"column_config": {"=1+1": "settings", "Qty": "other"}, "column_order": ["=1+1", "Part"],
+               "disabled": ["=1+1"], "hide_index": True}
+    result, seen = edited(given, lambda shown: shown, **options)
+    assert seen["options"] == {"column_config": {"'=1+1": "settings", "Qty": "other"}, "column_order": ["'=1+1", "Part"],
+                               "disabled": ["'=1+1"], "hide_index": True}
+    assert list(result.columns) == ["Part", "Qty", "=1+1"]
+    pd.testing.assert_frame_equal(result, given, check_index_type=False)
+
+
+def test_a_choice_column_stays_a_choice_column():
+    given = pd.DataFrame({"Mode": pd.Categorical(["=a", "b"], categories=["=a", "b", "c"])})
+
+    def person(shown: pd.DataFrame) -> pd.DataFrame:
+        assert isinstance(shown["Mode"].dtype, pd.CategoricalDtype)
+        assert list(shown["Mode"].cat.categories) == ["'=a", "b", "c"]
+        shown.loc[1, "Mode"] = "'=a"
+        return shown
+
+    result, _ = edited(given, person)
+    assert result["Mode"].tolist() == ["=a", "=a"] and list(result["Mode"].cat.categories) == ["=a", "b", "c"]
+
+
+def test_an_original_that_already_carries_an_apostrophe_is_not_taken_for_the_mark():
+    given = pd.DataFrame({"Note": ["=x", "'=x", "'+kept"]})
+    result, _ = edited(given, lambda shown: shown)
+    assert result["Note"].tolist() == ["=x", "'=x", "'+kept"]
+
+
+def test_an_editor_with_nothing_to_change_is_given_the_table_itself():
+    plain = pd.DataFrame({"Part": ["a"], "Qty": [-5]})
+    _, seen = edited(plain, lambda shown: shown)
+    assert seen["shown"] is plain
+
+
+def test_rows_given_as_a_list_are_made_safe_and_come_back_as_a_list():
+    rows = [{"Part": "=1+1", "Qty": 1}]
+    seen = []
+
+    def original(self, data, *args, **options):
+        seen.append(data)
+        return data.copy()
+
+    result = shoir_table_view._guard_editor(original)(None, rows)
+    assert seen[0]["Part"].tolist() == ["'=1+1"]
+    assert result == [{"Part": "=1+1", "Qty": 1}]
