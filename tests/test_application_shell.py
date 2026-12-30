@@ -214,3 +214,10 @@ def test_a_file_that_fails_the_upload_check_is_not_recorded(name, content):
     state = {"widget": Upload()}
     take_upload(state, "widget", "study_workspace")
     assert list(state) == ["widget"]
+
+
+def test_a_typed_scenario_table_is_not_called_simulated():
+    at = AppTest.from_function(_header, default_timeout=60)
+    at.session_state["unified_scenarios"] = pd.DataFrame([{"Scenario": "Today", "Cost": 5.0}])  # Typed, not computed.
+    strip = _strip(at.run())
+    assert ">DEMO<" in strip and "SIMULATED" not in strip

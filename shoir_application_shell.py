@@ -278,6 +278,8 @@ def infer_provenance(default: str = "DEMO") -> str:
         return "SIMULATED"
 
     _, discovered_key = _first_dataframe()
+    if discovered_key == "unified_scenarios":  # The study's own table of typed figures: a name, not a simulation.
+        discovered_key = ""
     joined = f"{key} {discovered_key}".lower()
     if any(token in joined for token in ("scenario", "simulation", "forecast", "monte", "experiment")):
         return "SIMULATED"
