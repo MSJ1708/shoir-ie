@@ -394,3 +394,13 @@ Cause found, not fixed. The tests in `tests/test_chart_export_offline.py` that d
 | REQ-040 and V7-030 rows reworded to what was done and what is left; matrix and traceability map regenerated | `scripts/build_completion_matrix.py --check`, `scripts/build_traceability_map.py --check` |
 
 Module names were not changed (D-18). Nothing was deployed and no migration was applied.
+
+## Process-rule check and outside-party kits (2026-12-30, after 0fc9f44c; documents only, no code)
+
+| Change | Verification |
+|---|---|
+| `PROCESS_RULES_CHECK.md`: the rules of CLAUDE.md checked one by one, with the command or test for each and the rules a command cannot check | The commands were run on `0fc9f44c`; two fixes of the previous commit were removed and restored to show that their tests fail without them |
+| `OUTSIDE_PARTY_KITS.md`: usability session script, assistive-technology review kit, SSO/SCIM/MFA test plan, questions and missing facts for counsel, vendor sandbox access list. Prepared, not used; no result in any of them | File references checked to exist; the product facts quoted (SSO and MFA are a configuration surface, no SAML or SCIM code, the accessibility gaps, the connector levels) were read from the repository |
+| 12 Category D rows now name the kit that serves them instead of "Usability script." or "Test plan." | `build_completion_matrix.py --check`, `build_traceability_map.py --check`: 0 problems |
+
+No status was changed. Each of these rows still waits for a person outside the product.

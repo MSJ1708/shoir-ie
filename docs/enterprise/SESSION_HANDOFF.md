@@ -1,5 +1,12 @@
 # Session handoff
 
+## Checkpoint 2026-12-30 (after 0fc9f44c; Category D and F work). Read this first
+
+- **Done.** `0fc9f44c` (pushed to `claude/friendly-ritchie-2x5tdv`): twin state from stored readings with a source for every value, investor demo with no fixed time saving, `st.table` made safe, the module scan script. Full suite 6,155 passed, 56 skipped, 0 failed; `ruff check .` clean; the scan found 96 of 96 modules clean (AppTest, not a browser). After it, documents only: `PROCESS_RULES_CHECK.md` and `OUTSIDE_PARTY_KITS.md`, and 12 Category D rows that now name their kit.
+- **Reviews.** Two internal reviews of the batch were partial (each stopped at a tool budget); the first found a blocker (sample rows covering stored readings, fixed), the second said APPROVE WITH FIXES (answered). No clean APPROVE exists. What they did not read is listed in `TEST_EVIDENCE_INDEX.md`.
+- **Not done.** Every Category D row still needs a person outside the product; no kit has been used. Category F rows stay "evidence of following": `PROCESS_RULES_CHECK.md` is the check, and the final review has to repeat it. No real-browser run (task 43). D-18 (names that say Live or Real-Time) waits for the owner. Above 2,000 twin assets every update press adds a snapshot.
+- **Rules held.** Nothing deployed, merged or migrated; no live service called; no dependency added.
+
 ## Checkpoint 2026-12-29 (answer to the review of d96ae3e8: APPROVED WITH NOTES, provisional; the commit after d96ae3e8, local). Read this first
 
 - **Review.** An internal agent, started at high effort, reviewed `d96ae3e8` after the owner asked for it. It could run no code, so it returned **APPROVED WITH NOTES (provisional)** (no must-fix, one should-fix, six notes). The answers are in the commit after `d96ae3e8` (table in RELEASE_AND_CHANGE_LOG.md). No review has seen that commit. R2-20 stays open: no review has yet run the tests itself at high effort. Nothing is called independently reviewed.
