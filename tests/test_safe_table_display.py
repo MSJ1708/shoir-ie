@@ -358,6 +358,48 @@ def test_a_marked_cell_copied_to_another_place_brings_its_first_text():
     assert result["Other"].tolist() == ["a", "'- see page 2", "- see page 2", "d"]
 
 
+def test_an_edited_copy_of_a_marked_cell_loses_the_mark_in_a_column_that_had_none():
+    given = pd.DataFrame({"Note": ["- see page 2", "plain"], "Other": ["a", "b"]})
+
+    def person(shown: pd.DataFrame) -> pd.DataFrame:
+        shown.loc[1, "Other"] = "'- see page 3"  # Copied from "Note", then 2 changed to 3.
+        shown.loc[2] = ["new", "'- see page 4"]
+        return shown
+
+    result, _ = edited(given, person)
+    assert result["Other"].tolist() == ["a", "- see page 3", "- see page 4"]
+
+
+def test_rows_that_share_a_label_keep_their_own_text():
+    given = pd.DataFrame({"Note": ["=x", "'=x"]}, index=[0, 0])  # Both are shown as "'=x".
+    result, _ = edited(given, lambda shown: shown)
+    assert result["Note"].tolist() == ["=x", "'=x"]
+
+
+def test_a_renamed_row_keeps_the_apostrophe_that_the_person_had_typed():
+    given = pd.DataFrame({"Note": ["=x", "x;'=typed before"]}, index=["a", "b"])
+
+    def person(shown: pd.DataFrame) -> pd.DataFrame:
+        shown.index = ["a", "c"]
+        return shown
+
+    result, _ = edited(given, person)
+    assert result["Note"].tolist() == ["=x", "x;'=typed before"] and result.index.tolist() == ["a", "c"]
+
+
+def test_a_marked_heading_or_row_label_copied_into_a_cell_brings_its_first_text():
+    given = pd.DataFrame({"=1+1": ["x"], "Free": ["y"], "More": ["z"]}, index=["+row"])
+
+    def person(shown: pd.DataFrame) -> pd.DataFrame:
+        assert list(shown.columns) == ["'=1+1", "Free", "More"] and shown.index.tolist() == ["'+row"]
+        shown.iloc[0, 1] = "'=1+1"
+        shown.iloc[0, 2] = "'+row"
+        return shown
+
+    result, _ = edited(given, person)
+    assert result.iloc[0].tolist() == ["x", "=1+1", "+row"]
+
+
 def test_the_options_that_name_columns_follow_a_marked_heading_and_the_answer_has_the_first_heading():
     given = imported()
     options = {"column_config": {"=1+1": "settings", "Qty": "other"}, "column_order": ["=1+1", "Part"],
