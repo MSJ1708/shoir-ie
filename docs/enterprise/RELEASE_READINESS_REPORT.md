@@ -33,7 +33,9 @@ release, each in `OWNER_DECISIONS.md` or the register:
 - R2-14: a bare Research Pack record opens Enterprise (D-03).
 - R2-42, R2-43, R2-44: three findings on staging, read and not changed.
 - Documents about fixes that are not deployed are in a repository that may be public (D-16).
-- V11-125: example rows are no longer recognised once a template column is removed or renamed to a different word.
+- V11-125: example rows are no longer recognised once a template column is removed or renamed to a different word, and an
+  example row with a changed value counts as the user's own. The owner has to accept this or ask for another rule.
+- Text typed and not saved is cleared when another module is opened.
 
 ## E. Calculations
 

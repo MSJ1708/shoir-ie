@@ -64,6 +64,8 @@ def activate_dataset(
     for key in SHARED_TABLE_KEYS:
         state[key] = active
     state["shoir_data_status"] = status
+    # Says that this record was made with the sample check. A workspace of an earlier release has no such mark.
+    state["shoir_data_checked"] = True
     state["shoir_data_source_key"] = source_key
     state["shoir_data_source"] = f"{source} · {sheet}" if sheet else str(source)
     state["shoir_data_hash"] = str(file_hash or "")

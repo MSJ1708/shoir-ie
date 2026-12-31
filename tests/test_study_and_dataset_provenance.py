@@ -766,3 +766,27 @@ def test_a_deletion_that_fails_leaves_the_screen_as_it_was(edge, monkeypatch):
     at.button(key="shoir_studies_delete").click().run()
     assert any("Nothing was changed" in str(item.value) for item in at.error)
     assert "unified_data" in at.session_state and at.session_state["unified_study_id"] == first
+
+
+ONE_EXAMPLE_ROW = b"SKU,DailyDemand,LeadTimeDays,SafetyStock\nSKU-001,120,5,150\nMINE,7,2,9\n"
+
+
+def test_template_rows_that_the_earlier_release_put_under_a_file_name_are_sample_data():
+    state = as_the_earlier_release_saved_it(template().sort_values("DailyDemand").reset_index(drop=True),
+                                            shoir_data_source="orders.csv · Sheet1", unified_source="orders.csv · Sheet1",
+                                            unified_is_sample=False)
+    assert unified.own_inputs(state)[0].empty
+
+
+def test_a_file_of_the_user_that_holds_an_example_row_stays_theirs_after_a_study_is_opened(edge):
+    at = workspace(sign_in("tenant-a"))
+    at.button(key="ui_save_study").click().run()
+    upload_on_home(home(at), "orders.csv", ONE_EXAMPLE_ROW)
+    recorded = [at.session_state[key] for key in ("shoir_data_source", "shoir_data_hash", "shoir_data_status")]
+    assert recorded[2] == "IMPORTED" and recorded[1]
+    at.session_state["shoir_new_study_requested"] = True
+    at.run()
+    at.button(key="shoir_studies_open").click().run()
+    for screen in (at, sign_in("tenant-a")):
+        screen.run()
+        assert [screen.session_state[key] for key in ("shoir_data_source", "shoir_data_hash", "shoir_data_status")] == recorded

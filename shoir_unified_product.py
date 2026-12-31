@@ -272,7 +272,7 @@ def dataset_is_sample(state: Mapping[str, Any]) -> bool:
 _PROVENANCE_KEYS = (
     "unified_data", "unified_source", "unified_is_sample", "unified_scenarios", "universal_active_dataset",
     "shoir_data_status", "shoir_data_source", "shoir_data_source_key", "shoir_data_hash", "shoir_data_version",
-    "shoir_active_workbook_sheet",
+    "shoir_active_workbook_sheet", "shoir_data_checked",
 )
 
 
@@ -297,17 +297,17 @@ def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
     opened, also after they were sorted or given a column. Its workspaces have no ``unified_is_sample``.
     """
     data, shared = state.get("unified_data"), state.get("universal_active_dataset")
-    unmarked = "unified_is_sample" not in state
+    unchecked = not state.get("shoir_data_checked")  # ``activate_dataset`` sets the mark, and nothing removes it.
 
-    def examples(table: Any, source: Any) -> str | None:
-        """The name for a table that is built-in, or that was recorded without a check and still holds example rows."""
+    def examples(table: Any) -> str | None:
+        """The name for a table that is built-in, or that was recorded without the check and still holds example rows."""
         if exact := built_in_source(table):
             return exact
-        if (unmarked or str(source or "").startswith("Industrial Workbook")) and built_in_rows(table):
+        if unchecked and built_in_rows(table):
             return "Industrial Workbook sheet with example rows"
         return None
 
-    built_in = examples(shared, state.get("shoir_data_source"))
+    built_in = examples(shared)
     if built_in and state.get("shoir_data_status") not in ("DEMO", "SIMULATED"):
         file_hash = str(state.get("shoir_data_hash") or "")
         if file_hash and state.get("shoir_data_version") == file_hash[:12]:
@@ -316,7 +316,7 @@ def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
         state["shoir_data_source"] = built_in
         state["shoir_data_source_key"] = "sample"
         state["shoir_data_hash"] = ""
-    built_in = examples(data, state.get("unified_source")) or _supplied_source(data)
+    built_in = examples(data) or _supplied_source(data)
     if built_in:
         if not state.get("unified_is_sample"):
             state["unified_source"] = built_in

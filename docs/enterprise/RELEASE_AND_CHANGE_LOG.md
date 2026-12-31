@@ -520,3 +520,8 @@ keeps the dataset on screen and records it for the new study.
 **Known limit, not fixed:** a sheet counts as the user's own once a template column is removed or renamed to a different
 word. An origin mark on the sheet would have to be removed again when the user types their own data over the examples, and
 there is no reliable sign of that. The section menu was checked in Chromium across a page change and stayed where it was.
+
+The re-check of `201455e0` returned "approve with notes" (read only, no test run). Its two code notes are answered in the
+next commit, which **no review has seen**: template rows that an earlier commit put under a file name are sample data, and a
+file of the user that holds an example row is no longer relabelled after a study is opened (V11-125). The current code now
+marks each dataset record it makes; a record without the mark is checked for example rows.
