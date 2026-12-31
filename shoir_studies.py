@@ -121,7 +121,8 @@ def leave_study(state: MutableMapping[str, Any], study_id: str) -> None:
     the sample figures.
     """
     for key in ("unified_data", "unified_source", "unified_is_sample", "unified_readiness_score",
-                "unified_decision_id", "unified_decision_status", "ui_decision_title"):
+                "unified_decision_id", "unified_decision_status", "ui_decision_title", "ui_chosen_scenario",
+                "ui_decision_rationale"):
         state.pop(key, None)
     table = state.get("unified_scenarios")
     if not isinstance(table, pd.DataFrame):
@@ -140,7 +141,7 @@ def _put_on_screen(study_id: str, inputs: dict) -> None:
     state = st.session_state
     for key in ("unified_objective", "unified_scenarios", "unified_decision_id", "unified_decision_status",
                 "unified_data", "unified_source", "unified_is_sample", "unified_readiness_score", "unified_scenario_count",
-                "ui_study_title", "ui_study_objective", "ui_decision_title"):
+                "ui_study_title", "ui_study_objective", "ui_decision_title", "ui_chosen_scenario", "ui_decision_rationale"):
         state.pop(key, None)
     state["unified_study_id"] = study_id
     state["unified_title"] = state["shoir_project_name"] = inputs["title"]
@@ -186,8 +187,11 @@ def render_studies(username: str, show_study: Callable[[str], None]) -> None:
         else:
             sure = st.checkbox("Delete this study with its saved versions. This cannot be undone.", key=f"shoir_studies_sure_{chosen}")
             if st.button("Delete study", key="shoir_studies_delete", disabled=not sure):
+                was_open = st.session_state.get("unified_study_id") == chosen
+                if was_open:
+                    leave_study(st.session_state, chosen)  # Before the deletion: it compares with what the study saved.
                 delete_study(chosen, username)
-                if st.session_state.get("unified_study_id") == chosen:
+                if was_open:
                     st.session_state.pop("unified_study_id", None)
                 done = f"Deleted “{study['name']}”."
     except Exception as exc:

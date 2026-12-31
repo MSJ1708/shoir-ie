@@ -25,7 +25,8 @@ from shoir_page_access import page_links
 from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_checks import table_quality
 from shoir_unified_product import adopt_saved_provenance
-from shoir_industrial_workbook import built_in_source, remember_workbook_file, workbook_file_of
+from shoir_industrial_workbook import (built_in_rows, built_in_source, example_rows_note, remember_workbook_file,
+                                       workbook_file_of)
 from shoir_lineage import NOT_RECORDED, activate_dataset
 from shoir_records import connect_records
 from shoir_search import find_modules, method_note
@@ -935,10 +936,13 @@ def _use_hub_sheet() -> None:
     table = next((frame for name, frame in sheets.items() if str(name) == choice), None)
     if table is None:
         return
-    if built_in := built_in_source(table):
+    name, file_hash = workbook_file_of(state, choice, table)
+    built_in = built_in_source(table)
+    if not built_in and not file_hash and built_in_rows(table):  # A sheet as the user's own file gave it stays theirs.
+        built_in = "Industrial Workbook sheet with example rows"
+    if built_in:
         activate_dataset(state, table, source=built_in, sheet=choice, status="DEMO", source_key="sample")
         return
-    name, file_hash = workbook_file_of(state, choice, table)
     _activate_shared_dataset(table, filename=name, sheet=choice, signature=file_hash)
 
 
@@ -1030,6 +1034,8 @@ def render_data_hub(username: str, tier: str) -> None:
             key="shoir_data_hub_sheet",
             on_change=_use_hub_sheet,
         )
+        if (note := example_rows_note(sheets[choice])) and not workbook_file_of(st.session_state, choice, sheets[choice])[1]:
+            st.caption(f"{note} The tools treat this sheet as sample data. Delete those rows to use it as your own.")
         # Drawing this page never replaces the shared dataset: the user may have loaded another one since.
         shared = st.session_state.get("universal_active_dataset")
         if not (isinstance(shared, pd.DataFrame) and shared.equals(sheets[choice])):
@@ -1159,9 +1165,6 @@ def render_application_shell(
     # entitlement check whenever an app module is opened.
     st.session_state["shoir_shell_module_metadata"] = module_metadata
     nav_labels = [key for key in NAV_GROUPS.keys() if is_admin or key != "ADMIN"]
-    # A deep link must take control of the navigation widget before st.radio mounts.
-    if st.session_state.get("_shoir_requested_module"):
-        st.session_state.pop("shoir_shell_section_radio", None)
     current_section = str(st.session_state.get("shoir_shell_section", "HOME"))
     if not is_admin and current_section == "ADMIN":
         current_section = "HOME"
@@ -1173,6 +1176,10 @@ def render_application_shell(
     # was left at its first click. Home lists every module and keeps it.
     if explicit_module_request and current_section == "WORKBENCH":
         current_section = st.session_state["shoir_shell_section"] = "HOME"
+    # A deep link takes control of the navigation widget before it is drawn. A value set here is sent to the browser;
+    # without it the browser keeps its own section and sends that back with the next click, which left the module.
+    if st.session_state.get("_shoir_requested_module"):
+        st.session_state["shoir_shell_section_radio"] = current_section if current_section in nav_labels else "HOME"
     try:
         current_index = nav_labels.index(current_section)
     except ValueError:
@@ -1191,7 +1198,8 @@ def render_application_shell(
         section = st.radio(
             "Primary navigation",
             nav_labels,
-            index=current_index,
+            # An index beside a value that is already held would raise a warning on the screen.
+            **({} if "shoir_shell_section_radio" in st.session_state else {"index": current_index}),
             format_func=lambda x: NAV_GROUPS[x],
             key="shoir_shell_section_radio",
             label_visibility="collapsed",

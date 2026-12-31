@@ -981,6 +981,32 @@ def built_in_source(table: Any) -> str | None:
     return None
 
 
+def built_in_rows(table: Any) -> int:
+    """How many rows of a sheet are still example rows of the workbook, whatever was sorted, deleted or added around them."""
+    if not isinstance(table, pd.DataFrame):
+        return 0
+    table = table.loc[:, ~table.columns.duplicated()]
+    found: set[int] = set()
+    for _, rows in _built_in_tables():
+        columns = list(rows.columns)
+        if not set(columns) <= set(table.columns):
+            continue
+        examples = set(rows.itertuples(index=False, name=None))
+        for position, row in enumerate(table[columns].itertuples(index=False, name=None)):
+            try:
+                if row in examples:
+                    found.add(position)
+            except TypeError:  # A cell that holds a list is nobody's example row.
+                continue
+    return len(found)
+
+
+def example_rows_note(table: Any) -> str:
+    """What to say beside a sheet that still holds example rows, or an empty text."""
+    count = built_in_rows(table)
+    return f"{count} example row(s) of the workbook are in this sheet. Their numbers are invented." if count else ""
+
+
 _FILE_OF_WORKBOOK = "_shoir_workbook_file"
 
 
@@ -1198,7 +1224,8 @@ def _serialize_workbook(
             safe.to_excel(writer,index=False,sheet_name=sheet,startrow=2)
             ws=writer.sheets[sheet]
             ws.write(0,0,str(raw_sheet),title_fmt)
-            ws.write(1,0,f"{len(safe):,} rows × {len(safe.columns):,} columns",meta_fmt)
+            note=example_rows_note(safe)
+            ws.write(1,0,f"{len(safe):,} rows × {len(safe.columns):,} columns"+(f" · {note}" if note else ""),meta_fmt)
             for j,col in enumerate(safe.columns):
                 ws.write(2,j,str(col),header_fmt)
                 series=safe.iloc[:,j] if len(safe) else pd.Series(dtype=object)
@@ -1248,6 +1275,7 @@ def _build_workbook_evidence_bundle(
             "generated_utc":_now(),"health":validation["health"],"sheets":validation["sheets"],
             "rows":validation["rows"],"cells":validation["cells"],"missing_cells":validation["missing_cells"],
             "duplicate_rows":validation["duplicate_rows"],"duplicate_columns":validation["duplicate_columns"],
+            "example_rows_with_invented_numbers":{str(name):built_in_rows(table) for name,table in workbook.items() if built_in_rows(table)},
         },indent=2,default=str))
         archive.writestr("formula_register.csv",safe_csv(pd.DataFrame([
             {"Sheet":sh,"Cell":cell,"Formula":formula} for sh,entries in formulas.items() for cell,formula in entries.items()
@@ -1622,6 +1650,8 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     </style><div class="iw-hero"><div class="iw-chip">INDUSTRIAL WORKBOOK</div><div class="iw-chip">EXCEL INTEROPERABLE</div><div class="iw-chip">DIGITAL THREAD AWARE</div><div class="iw-title">Work the way engineers already work.</div><div class="iw-copy">Editable sheets → formulas → data preparation → instant analysis → engineering workflows → governed evidence.</div></div>""",unsafe_allow_html=True)
 
     current_sheet=st.selectbox("Sheet",list(wb.keys()),key="industrial_workbook_sheet")
+    if note:=example_rows_note(wb.get(current_sheet)):
+        st.warning(f"Sample data: {note} Replace them before you use a result.")
     st.caption("Excel/CSV import is optional — the workbook tools are available immediately with the built-in workspace.")
     c1,c2,c3,c4,c5,c6=st.columns(6)
     uploaded=c1.file_uploader(

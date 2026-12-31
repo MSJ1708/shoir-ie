@@ -5,6 +5,7 @@ import io
 import json
 
 import numpy as np
+import openpyxl
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -14,9 +15,10 @@ import shoir_studies as studies
 import shoir_unified_product as unified
 from industrial_experience import _db, ensure_experience_db, save_project
 from shoir_first_steps import SAMPLE_SOURCE, sample_table
-from shoir_industrial_workbook import STARTER_WORKBOOK_SOURCE, _starter_templates, starter_rows
+from shoir_industrial_workbook import STARTER_WORKBOOK_SOURCE, _serialize_workbook, _starter_templates, starter_rows
 from shoir_lineage import activate_dataset
 from shoir_records import acting_for
+from shoir_unified_product import _starter_for_module
 from test_customer_records import edge, open_module, sign_in  # noqa: F401  (edge is a fixture)
 
 USER = "study-owner"
@@ -604,3 +606,102 @@ def test_a_module_that_only_the_workbench_section_would_take_opens_in_home(edge)
     assert not at.exception
     assert at.session_state["selected_module"] == "Core IE Tools"
     assert at.session_state["shoir_shell_section"] == "HOME"
+
+
+# --- review of dec02cc1: rows the application supplied, and what moves between studies -----------------
+
+@pytest.mark.parametrize("table", [_starter_for_module(name) for name in
+                                   ("Quality Control", "Maintenance", "Carbon", "Warehouse", "Core IE Tools")] + [sample_table()],
+                         ids=["quality", "maintenance", "carbon", "warehouse", "other", "first steps sample"])
+def test_supplied_rows_saved_as_the_users_own_are_read_back_as_sample_data(table):
+    """An earlier commit could leave these rows with no source and the flag off."""
+    state = {"unified_data": table, "unified_source": "", "unified_is_sample": False}
+    assert unified.own_inputs(state)[0].empty
+
+
+def template(name="Inventory Reorder"):
+    return _starter_templates()[name]["data"].copy()
+
+
+@pytest.mark.parametrize("change", [
+    lambda t: t.sort_values("DailyDemand"), lambda t: t.head(2), lambda t: t.assign(ReorderPoint=t.DailyDemand * t.LeadTimeDays),
+    lambda t: pd.concat([t.head(1), pd.DataFrame([{"SKU": "MINE", "DailyDemand": 7, "LeadTimeDays": 2, "SafetyStock": 9}])])],
+    ids=["sorted", "rows deleted", "column added", "one example row left"])
+def test_a_changed_template_that_still_holds_example_rows_is_shared_as_sample_data(edge, change):
+    at = home(sign_in("tenant-a"))
+    at.session_state["industrial_workbook"] = {"Sheet1": change(template()).reset_index(drop=True)}
+    at.run()
+    assert any("example row" in str(item.value) for item in at.caption)
+    at.button(key="shoir_data_hub_use_sheet").click().run()
+    assert at.session_state["shoir_data_status"] == "DEMO"
+    workspace(at)
+    assert exported(at).empty
+
+
+def test_rows_typed_over_every_example_row_are_the_users_own(edge):
+    at = home(sign_in("tenant-a"))
+    at.session_state["industrial_workbook"] = {"Sheet1": template().assign(SafetyStock=[1, 2, 3])}
+    at.run()
+    assert not any("example row" in str(item.value) for item in at.caption)
+    at.button(key="shoir_data_hub_use_sheet").click().run()
+    assert at.session_state["shoir_data_status"] == "IMPORTED"
+
+
+def test_the_workbook_and_its_downloads_say_which_rows_are_examples(edge):
+    at = open_module(sign_in("tenant-a"), "Industrial Workbook")
+    assert any("example row" in str(item.value) for item in at.warning)
+    book = openpyxl.load_workbook(io.BytesIO(_serialize_workbook({"Sheet1": starter_rows()})))
+    assert "example row" in book["Sheet1"]["A2"].value
+    own = openpyxl.load_workbook(io.BytesIO(_serialize_workbook({"Sheet1": MINE})))
+    assert "example row" not in own["Sheet1"]["A2"].value
+
+
+TYPED_DECISION = ("ui_chosen_scenario", "ui_decision_rationale")
+
+
+def decided_study(at):
+    at = workspace(at)
+    at.button(key="ui_save_study").click().run()
+    at.text_input(key="ui_chosen_scenario").set_value("Chosen in A").run()
+    at.text_area(key="ui_decision_rationale").set_value("Because of A").run()
+    at.button(key="ui_create_decision").click().run()
+    return at
+
+
+def test_saving_as_a_new_study_takes_no_decision_of_the_open_one(edge):
+    at = decided_study(sign_in("tenant-a"))
+    first = at.session_state["unified_study_id"]
+    at.button(key="ui_save_study_new").click().run()
+    assert at.session_state["unified_study_id"] != first
+    assert "unified_decision_id" not in at.session_state
+
+
+def test_a_new_study_has_no_chosen_scenario_or_reason_of_the_open_one(edge):
+    at = new_study(decided_study(sign_in("tenant-a")), "Study B")
+    workspace(at)
+    assert [at.text_input(key="ui_chosen_scenario").value, at.text_area(key="ui_decision_rationale").value] == ["", ""]
+
+
+def test_after_the_open_study_is_deleted_the_next_one_takes_nothing_of_it(edge):
+    at = decided_study(sign_in("tenant-a"))
+    at.button(key="ui_load_starter").click().run()
+    first = at.session_state["unified_study_id"]
+    at.session_state["shoir_new_study_requested"] = True
+    at.run()
+    at.checkbox(key=f"shoir_studies_sure_{first}").check().run()
+    at.button(key="shoir_studies_delete").click().run()
+    new_study(at, "Study B")
+    assert [key for key in OF_THE_OTHER_STUDY + TYPED_DECISION if key in at.session_state] == []
+
+
+@pytest.mark.parametrize("name", ["Core IE Tools", "Industrial Workbook"])
+def test_the_section_menu_is_sent_to_the_browser_when_a_module_of_another_section_opens(edge, name):
+    """A browser keeps showing, and sends back, its own choice unless the application sends a new value."""
+    at = sign_in("tenant-a")
+    at.radio(key="shoir_shell_section_radio").set_value("OPERATIONS").run()
+    open_module(at, name)
+    menu = at.radio(key="shoir_shell_section_radio")
+    assert menu.proto.set_value is True
+    assert menu.value == at.session_state["shoir_shell_section"] != "OPERATIONS"
+    at.run()
+    assert at.session_state["selected_module"] == name

@@ -28,6 +28,7 @@ from shoir_table_view import show_first
 from shoir_records import connect_records
 
 from shoir_industrial_workbook import built_in_source
+from shoir_first_steps import SAMPLE_SOURCE, is_sample
 from shoir_lineage import take_upload
 from industrial_experience import (
     autosave_project,
@@ -275,6 +276,19 @@ _PROVENANCE_KEYS = (
 )
 
 
+# One module name for each table that ``_starter_for_module`` can give.
+_STARTER_MODULES = ("Quality", "Maintenance", "Carbon", "Warehouse", "Other")
+
+
+def _supplied_source(table: Any) -> str:
+    """The source to record when the table is exactly a starter or the sample of the application, or an empty text."""
+    if not isinstance(table, pd.DataFrame):
+        return ""
+    if any(table.equals(_starter_for_module(module)) for module in _STARTER_MODULES):
+        return STARTER_SOURCE
+    return SAMPLE_SOURCE if is_sample(table) else ""
+
+
 def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
     """Correct the record of a dataset from a workspace of an earlier release. A second call changes nothing.
 
@@ -292,7 +306,7 @@ def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
         state["shoir_data_source"] = built_in
         state["shoir_data_source_key"] = "sample"
         state["shoir_data_hash"] = ""
-    built_in = built_in_source(data)
+    built_in = built_in_source(data) or _supplied_source(data)
     if built_in:
         if not state.get("unified_is_sample"):
             state["unified_source"] = built_in
@@ -609,6 +623,9 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
                     pid = active
                 else:
                     pid = create_unified_study(title, module, username, objective)
+                if active and pid != active:  # A decision belongs to the study it was made in.
+                    for key in ("unified_decision_id", "unified_decision_status"):
+                        st.session_state.pop(key, None)
                 st.session_state["unified_study_id"] = pid
                 st.session_state["unified_title"] = title
                 st.session_state["unified_objective"] = objective

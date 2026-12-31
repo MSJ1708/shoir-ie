@@ -59,13 +59,17 @@ creates one and lists the ones you have. There you can use **Open study**, **Dup
 In an open study, **Save changes to this study** updates its title and objective, **Save as a new study** leaves it as it is,
 and **Save Scenario Set** keeps the whole scenario table, text columns included. A dataset is not stored with a study:
 load the file again after you open one.
-Creating or opening another study takes its dataset off the screen, so load the data for the study you are in.
+A study that you create or open does not show the dataset of the study before it. The shared table named at the top of
+the page stays until you load another one, so check that name before you use a result.
 
 ### Which table the tools use
 
 A file that you upload on Home, in Excel Data Cleaning or in the Operating System becomes the shared table, and the top of
-the page names it. Opening Home does not change the shared table. In the workbook, choose **Use this sheet in the tools** to
-share a sheet. Built-in starter rows and templates are sample data, and are labelled as sample data.
+the page names it. Opening Home does not change the shared table. To share a sheet of the workbook, pick it on Home and
+choose **Use this sheet in the tools**. The rows of the built-in starter and templates are invented. A sheet that still holds
+one of them is shared as sample data, and the workbook and its downloads say how many example rows it holds.
+
+**Save as a new study** starts with no decision card. The dataset on screen stays and is recorded for the new study.
 
 ## 3. Know whether your work is saved
 

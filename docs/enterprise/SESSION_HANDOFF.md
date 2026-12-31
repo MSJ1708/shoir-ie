@@ -4,8 +4,9 @@
 
 - **Done since `0c8badb4`.** Uploads are recorded before the page is drawn (`e1ebde66`), a broken register field is fixed (`d654a96c`), a typed scenario table is not called simulated (`2cd1d005`). The findings of a second internal review and three problems that a browser run found are fixed in the commit after `2cd1d005` (V11-109 to V11-118; table in `RELEASE_AND_CHANGE_LOG.md`).
 - **Third review.** A third internal agent review, of the working tree with those fixes, returned "changes required". It ran nothing. Its findings are fixed in the same commit (V11-119 to V11-122 and corrections to V11-109, V11-111, V11-112, V11-114) and have **not** been re-reviewed.
-- **Also fixed after that review.** V11-123: a module opened from the Workbench section was left at its first click (checked with AppTest, not in a browser).
-- **Open.** The command dock is imported by `app.py` and never drawn. The second review's probe that expects a study with a protocol record to be deletable is refused by design.
+- **Also fixed after that review.** V11-123: a module opened from the Workbench section was left at its first click (checked with AppTest and in Chromium with a fake account service).
+- **Fourth review** (of `dec02cc1`, "changes required", read the code only). Answered in the commit after `dec02cc1`: V11-124 to V11-126 and a correction to V11-110.
+- **Open.** Text typed and not saved is cleared when another module is opened. The command dock is imported by `app.py` and never drawn. The second review's probe that expects a study with a protocol record to be deletable is refused by design.
 - **Not done.** Local only: the remote branch is at `fae7cf1d`. Nothing is merged, deployed or applied. A new independent review of the whole range is needed before these changes are called reviewed.
 - **Next.** The owner's "remaining work" prompt, under the same limits (no push, merge, deploy, migration or live change without approval; staging read-only).
 

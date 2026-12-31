@@ -7,7 +7,7 @@ copied columns are out of date.
 
 ## Reconciled totals
 
-- Defects: 312 rows, 312 unique IDs.
+- Defects: 315 rows, 315 unique IDs.
 - Requirements: 329 rows, 329 unique IDs.
 - Each row has exactly one status. The counts below add up to the row totals.
 
@@ -22,9 +22,9 @@ copied columns are out of date.
 | INDEPENDENTLY_VALIDATED | 2 |
 | ISSUE_IDENTIFIED | 2 |
 | OPEN | 1 |
-| TEST_PASSED | 279 |
+| TEST_PASSED | 282 |
 
-Total: 312
+Total: 315
 
 ### Requirements by register status
 
@@ -44,14 +44,14 @@ Total: 329
 
 | Category | Meaning | Rows |
 |---|---|---|
-| A | Claude can implement and verify within the current environment | 104 |
+| A | Claude can implement and verify within the current environment | 103 |
 | B | Implemented; deployment or infrastructure activation is required | 13 |
 | C | Requires a decision or authorization from the owner | 99 |
 | D | Requires a customer, external reviewer, supplier, identity provider or other outside party | 61 |
 | E | Intentionally deferred; awaiting an explicit scope decision | 17 |
 | F | Process rule; needs evidence that the process was followed | 73 |
 
-Matrix rows: 367 (defects 38, requirements 329).
+Matrix rows: 366 (defects 37, requirements 329).
 
 ## Matrix rows by status in the words of the directive
 
@@ -62,7 +62,7 @@ Matrix rows: 367 (defects 38, requirements 329).
 | DEFERRED — AWAITING SCOPE DECISION | 17 |
 | IMPLEMENTED | 28 |
 | IMPLEMENTED — AWAITING DEPLOYMENT | 13 |
-| IN PROGRESS | 76 |
+| IN PROGRESS | 75 |
 | PROCESS RULE — EVIDENCE OF FOLLOWING | 73 |
 
 A row in category A has work Claude can still do here. It may also need something from outside to close;

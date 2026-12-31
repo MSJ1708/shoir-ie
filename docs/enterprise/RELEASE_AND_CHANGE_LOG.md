@@ -490,3 +490,20 @@ external review. The fixes below are in the same commit as the section above. **
 
 Found while fixing, **not fixed**: the command dock (`render_global_product_dock`) is imported by `app.py` and never drawn,
 and its **Open** button would not register a click.
+
+## Fixes from the fourth review, of dec02cc1 (2026-12-31; nothing pushed, deployed or applied)
+
+A fourth internal agent review, of `dec02cc1`, returned "changes required". It could run no test, only read the code. It is
+not an external review. The full suite on a copy of `dec02cc1` ended with exit code 0.
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** A sheet of the workbook that still holds an example row, after sorting, deleting rows or adding columns, is shared as sample data; the workbook screen, the XLSX and the ZIP say how many it holds (V11-125) | `tests/test_study_and_dataset_provenance.py` |
+| **Customer-visible.** Save as a new study starts with no decision; a chosen scenario and its reason do not move to another study; after the open study is deleted the next one takes nothing of it (V11-126) | the same file |
+| **Customer-visible.** The exact starter and sample tables saved by an earlier commit with no mark are read back as sample data (V11-110) | the same file |
+| **Customer-visible.** A module opened by search or Recent modules from another section stays open at the next click (V11-124). The reviewer foresaw it; a browser run showed it on `2cd1d005` too | the same file, and a Chromium run |
+
+The sentence above that a new study takes no dataset of the open one is about the **New study** page. **Save as a new study**
+keeps the dataset on screen and records it for the new study.
+
+**Known and not changed:** text typed and not saved is cleared when another module is opened in the same session.
