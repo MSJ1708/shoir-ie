@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Callable, Sequence
+from typing import Any, Callable, MutableMapping, Sequence
 
+import pandas as pd
 import streamlit as st
 
 from industrial_experience import _db, _now, ensure_experience_db, save_project
 from shoir_plain_errors import plain_reason
-from shoir_unified_product import ensure_unified_db, load_saved_scenarios
+from shoir_table_editor import same_values
+from shoir_unified_product import ensure_unified_db, is_sample_scenarios, load_saved_scenarios
 
 ARCHIVED = "Archived"
 # Tables whose rows belong to one study. ``_ENTRIES`` are the user's own and go into a copy; ``_HISTORY`` stays behind.
@@ -110,6 +112,24 @@ def delete_study(study_id: str, owner: str) -> None:
         if _owned(conn, study_id, owner)[3]:
             raise ValueError("This study holds a research protocol, so it is not deleted here. You can archive it.")
         _remove(conn, study_id, owner)
+
+
+def leave_study(state: MutableMapping[str, Any], study_id: str) -> None:
+    """Take what belongs to the open study out of the workspace, before a new study becomes the active one.
+
+    Scenario figures that were typed and never saved stay: the table goes only when it holds what the study has saved, or
+    the sample figures.
+    """
+    for key in ("unified_data", "unified_source", "unified_is_sample", "unified_readiness_score",
+                "unified_decision_id", "unified_decision_status", "ui_decision_title"):
+        state.pop(key, None)
+    table = state.get("unified_scenarios")
+    if not isinstance(table, pd.DataFrame):
+        return
+    saved = load_saved_scenarios(study_id)
+    if is_sample_scenarios(table) or (saved is not None and same_values(table, saved)):
+        state.pop("unified_scenarios")
+        state.pop("unified_scenario_count", None)
 
 
 def _put_on_screen(study_id: str, inputs: dict) -> None:

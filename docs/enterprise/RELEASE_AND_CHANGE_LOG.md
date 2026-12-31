@@ -456,3 +456,37 @@ Two edits of the earlier commit in `shoir_excel_studio.py` are in a screen that 
 Excel screen is `shoir_excel_runtime.py`, which already recorded its imports. They change nothing that a customer sees.
 
 **What this needs to deploy:** the app only. It adds one table to each account's record file.
+
+## Fixes from the second review of the study screens (2026-12-30, after 2cd1d005; nothing pushed, deployed or applied)
+
+A second internal agent review, of `0c8badb4`, returned "changes required". It is not an external review. It refuted two
+claims of that commit: sample figures could still be taken for the customer's, and a study could take another study's title.
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** A study keeps its own title and objective (V11-109); removing the sample keeps the starter rows marked as sample (V11-110); a workspace saved by the earlier release takes the source recorded for its shared table (V11-111) | `tests/test_study_and_dataset_provenance.py` |
+| **Customer-visible.** Opening Home never replaces the shared dataset; **Use this sheet in the tools** does it on request, and the built-in workbook rows are recorded as sample data (V11-112); an empty first sheet is passed over (V11-113) | the same file |
+| **Customer-visible.** Two stored versions of a scenario table are not mixed and values keep their type (V11-114); the save buttons are right at once (V11-115) | the same file |
+| **Customer-visible, found by a browser run after the review.** The study just created is the one chosen in the list (V11-116); after a change of section the module list no longer sends the old module back, which lost an upload on Home (V11-117) | the same file, and a Chromium run |
+| **Customer-visible.** A file uploaded in the Operating System is the shared dataset (V11-118) | the same file |
+
+The browser run used Chromium, a fake account service and 127.0.0.1 only: two studies, an upload in each place, Home before
+and after. No page error or exception. The table of saved scenarios now has its own row number; it exists only in commits that
+were never deployed, so no migration is needed.
+
+## Fixes from the third review, of the working tree (2026-12-31, same commit as the section above; not re-reviewed)
+
+A third internal agent review read the uncommitted change and returned "changes required". It ran nothing and it is not an
+external review. The fixes below are in the same commit as the section above. **No review has seen them.**
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** The rule for a workspace of the earlier release now also applies to an export made before the Study Center was opened, and unchanged built-in workbook rows that that release recorded as imported are corrected to sample data on every page (V11-111, V11-112) | `tests/test_study_and_dataset_provenance.py` |
+| **Customer-visible.** A file's name and SHA-256 are used only for a sheet that still holds what the file gave (V11-119); unchanged built-in templates are recorded as sample data, and **Remove sample data** also takes built-in rows out (V11-112) | the same file |
+| **Customer-visible.** A title or objective typed and not saved stays after the next sign-in (V11-109); a file without data rows is no longer reported as loaded (V11-122); a new study takes no dataset or decision of the study that was open (V11-121) | the same file |
+| **Customer-visible.** Picking a module in **Recent modules** opens it (V11-120). It did nothing before this change and also in `0da3c42a` | the same file |
+| A record file made by `0c8badb4` to `2cd1d005` has no row number in the table of saved scenarios and could not be read; it is now ordered by SQLite's own row number (V11-114) | the same file |
+| **Customer-visible.** A module opened from the Workbench section, such as the workbook from Home's **Open Industrial Workbook** button, stays open at the next click (V11-123). It left for the tool directory before this change and also in `0da3c42a` | the same file |
+
+Found while fixing, **not fixed**: the command dock (`render_global_product_dock`) is imported by `app.py` and never drawn,
+and its **Open** button would not register a click.

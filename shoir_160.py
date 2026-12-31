@@ -36,7 +36,7 @@ from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
 from shoir_table_checks import duplicated_rows
 from shoir_enterprise_layer import ADDRESS_NOT_KEPT, redact_connector_endpoint
 from shoir_records import connect_records
-from shoir_lineage import data_context
+from shoir_lineage import data_context, take_upload
 
 from industrial_experience import (
     ensure_experience_db,
@@ -1067,7 +1067,8 @@ def render_160_command_center(username: str,tier: str) -> None:
 
     with tabs[1]:
         st.markdown("<div class='os160-section'>Excel → validated engineering dataset</div>",unsafe_allow_html=True)
-        uploaded=st.file_uploader("Upload .xlsx / .xls / .csv",type=["xlsx","xls","csv"],key="os160_uploader")
+        uploaded=st.file_uploader("Upload .xlsx / .xls / .csv",type=["xlsx","xls","csv"],key="os160_uploader",
+                                  on_change=take_upload,args=(st.session_state,"os160_uploader","command_center"))
         if uploaded is None:
             df=pd.DataFrame({"Customer_ID":["C-001","C-002","C-003","C-003"],"SKU":["P-100","P-100","P-220","P-220"],
                              "Qty":["1,200","950","1,100","1,100"],"Required Date":["2026-09-20","2026-09-21","2026-09-20","2026-09-20"],

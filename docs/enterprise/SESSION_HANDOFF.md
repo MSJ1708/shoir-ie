@@ -1,6 +1,15 @@
 # Session handoff
 
-## Checkpoint 2026-12-30 (after 0c8badb4; review fixes on the study screens). Read this first
+## Checkpoint 2026-12-31 (after 2cd1d005; second and third review of the study screens). Read this first
+
+- **Done since `0c8badb4`.** Uploads are recorded before the page is drawn (`e1ebde66`), a broken register field is fixed (`d654a96c`), a typed scenario table is not called simulated (`2cd1d005`). The findings of a second internal review and three problems that a browser run found are fixed in the commit after `2cd1d005` (V11-109 to V11-118; table in `RELEASE_AND_CHANGE_LOG.md`).
+- **Third review.** A third internal agent review, of the working tree with those fixes, returned "changes required". It ran nothing. Its findings are fixed in the same commit (V11-119 to V11-122 and corrections to V11-109, V11-111, V11-112, V11-114) and have **not** been re-reviewed.
+- **Also fixed after that review.** V11-123: a module opened from the Workbench section was left at its first click (checked with AppTest, not in a browser).
+- **Open.** The command dock is imported by `app.py` and never drawn. The second review's probe that expects a study with a protocol record to be deletable is refused by design.
+- **Not done.** Local only: the remote branch is at `fae7cf1d`. Nothing is merged, deployed or applied. A new independent review of the whole range is needed before these changes are called reviewed.
+- **Next.** The owner's "remaining work" prompt, under the same limits (no push, merge, deploy, migration or live change without approval; staging read-only).
+
+## Checkpoint 2026-12-30 (after 0c8badb4; review fixes on the study screens)
 
 - **Done since `0da3c42a`.** The seven findings of an internal agent review of the study screens are answered in `0c8badb4` (V11-103 to V11-108; table in `RELEASE_AND_CHANGE_LOG.md`). Four stale register rows corrected (REQ-008, REQ-045, V11.4-2.1, V7-125).
 - **Not done.** Local only: the remote branch is at `fae7cf1d`. Nothing is merged, deployed or applied. The owner must choose which line of the account function to keep (dossier section 12) and decide the review-only SQL.

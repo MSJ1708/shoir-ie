@@ -7,6 +7,7 @@ from typing import Any
 import pandas as pd
 import streamlit as st
 
+from shoir_industrial_workbook import built_in_source
 from shoir_lineage import SHARED_TABLE_KEYS, activate_dataset
 
 SAMPLE_SOURCE = "Sample data (invented numbers)"
@@ -30,6 +31,11 @@ def is_sample(table: Any) -> bool:
     return isinstance(table, pd.DataFrame) and table.reset_index(drop=True).equals(sample_table())
 
 
+def _invented(table: Any) -> bool:
+    """Whether this is the sample or the built-in rows of the workbook (starter rows or a template), unchanged."""
+    return is_sample(table) or built_in_source(table) is not None
+
+
 def shared_table_source(state: Mapping[str, Any], name: str) -> str:
     """The name of the shared table for a copy of it. A copy of the sample says so."""
     return f"{name} · {SAMPLE_SOURCE}" if state.get("shoir_data_source") == SAMPLE_SOURCE else name
@@ -43,10 +49,15 @@ def _remove_sample() -> None:
     """Take the sample out of the shared tables. A table that is not known to be the sample stays, and the user is told."""
     held = _held(st.session_state)
     shared = held.pop(SHARED_TABLE_KEYS[0], None)  # Its source is recorded as the sample, so it goes also when it was changed.
-    kept = {key: table for key, table in held.items() if not is_sample(table) and (shared is None or not table.equals(shared))}
+    kept = {key: table for key, table in held.items() if not _invented(table) and (shared is None or not table.equals(shared))}
+    workspace_record = {key: st.session_state[key] for key in ("unified_source", "unified_is_sample") if key in st.session_state}
     activate_dataset(st.session_state, pd.DataFrame(), source="", status="")
     for key, table in kept.items():
         st.session_state[key] = table
+    if "unified_data" in kept:  # A table that stays keeps its own record: the starter stays a sample.
+        for key in ("unified_source", "unified_is_sample"):
+            st.session_state.pop(key, None)
+        st.session_state.update(workspace_record)
     st.session_state[_STAYED] = [_PLACES[key] for key in kept]
 
 
@@ -62,7 +73,8 @@ def steps_done(state: Mapping[str, Any]) -> dict[str, bool]:
 def render_first_steps(allowed_modules: Sequence[str]) -> None:
     kept = st.session_state.get(_KEPT)
     kept = kept if isinstance(kept, dict) else {}
-    using_sample = st.session_state.get("shoir_data_source") == SAMPLE_SOURCE
+    using_sample = (st.session_state.get("shoir_data_source") == SAMPLE_SOURCE
+                    or built_in_source(st.session_state.get(SHARED_TABLE_KEYS[0])) is not None)
     if using_sample:
         note, remove = st.columns([4, 1])
         note.warning("You are working with sample data. The numbers are invented. Import your own table before you use a result.")

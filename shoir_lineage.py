@@ -90,18 +90,19 @@ def activate_upload(
 def take_upload(state: MutableMapping[str, Any], widget_key: str, source_key: str) -> None:
     """``on_change`` of a data uploader: record the file before the page is drawn, so that the header above the tool names it.
 
-    Only the first sheet is taken. A file that fails the upload check, or cannot be read, is left for the screen to report.
+    Only the first sheet that holds data is taken. A file that fails the upload check, cannot be read or holds no data is
+    left for the screen to report, and the shared dataset stays as it was.
     """
     upload = state.get(widget_key)
     if upload is None or upload_problem(upload.name, upload.getbuffer()):
         return
     try:
         raw = io.BytesIO(upload.getvalue())
-        if upload.name.lower().endswith("csv"):
-            table, sheet = pd.read_csv(raw), ""
-        else:
-            sheet, table = next(iter(pd.read_excel(raw, sheet_name=None).items()))
+        sheets = {"": pd.read_csv(raw)} if upload.name.lower().endswith("csv") else pd.read_excel(raw, sheet_name=None)
     except Exception:
+        return
+    sheet, table = next(((name, frame) for name, frame in sheets.items() if not frame.empty), ("", None))
+    if table is None:
         return
     activate_upload(state, table, upload, source_key=source_key, sheet=str(sheet))
 

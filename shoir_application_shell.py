@@ -24,6 +24,8 @@ import shoir_notices
 from shoir_page_access import page_links
 from shoir_safe_export import release_file_name, safe_csv
 from shoir_table_checks import table_quality
+from shoir_unified_product import adopt_saved_provenance
+from shoir_industrial_workbook import built_in_source, remember_workbook_file, workbook_file_of
 from shoir_lineage import NOT_RECORDED, activate_dataset
 from shoir_records import connect_records
 from shoir_search import find_modules, method_note
@@ -369,6 +371,25 @@ def remember_module(module: str) -> None:
     module = str(module)
     recent = [module] + [str(x) for x in st.session_state.get("shoir_recent_modules", []) if str(x) != module]
     st.session_state["shoir_recent_modules"] = recent[:8]
+
+
+def _open_recent(
+    recent_key: str, section: str, allowed_modules: Sequence[str], module_metadata: Mapping[str, Any]
+) -> None:
+    """``on_change`` of the recent list: open the module that was picked, in this section if the section lists it.
+
+    Never in the Workbench section: its next run shows the tool directory in place of the module.
+    """
+    name = str(st.session_state.get(recent_key) or "")
+    st.session_state[recent_key] = "—"  # So that the same module can be picked again.
+    if name not in allowed_modules:
+        return
+    st.session_state["_shoir_requested_module"] = name
+    st.session_state["selected_module"] = name
+    st.session_state["_shoir_clear_module_search_before_render"] = True
+    if section == "WORKBENCH" or name not in _module_choices(allowed_modules, section, "", module_metadata):
+        target = _module_target_section(name, module_metadata)
+        st.session_state["shoir_shell_section"] = "HOME" if target == "WORKBENCH" else target
 
 
 def _preferred_module(choices: Sequence[str], current_module: str | None = None, recent_choice: str | None = None) -> str | None:
@@ -906,6 +927,21 @@ def _activate_shared_dataset(df: pd.DataFrame, *, filename: str, sheet: str, sig
     activate_dataset(st.session_state, df, source=filename, sheet=sheet, file_hash=signature)
 
 
+def _use_hub_sheet() -> None:
+    """Make the sheet chosen on the data hub the shared dataset. The built-in rows of the workbook are recorded as sample data."""
+    state = st.session_state
+    sheets = state.get("industrial_workbook") or {}
+    choice = str(state.get("shoir_data_hub_sheet") or "")
+    table = next((frame for name, frame in sheets.items() if str(name) == choice), None)
+    if table is None:
+        return
+    if built_in := built_in_source(table):
+        activate_dataset(state, table, source=built_in, sheet=choice, status="DEMO", source_key="sample")
+        return
+    name, file_hash = workbook_file_of(state, choice, table)
+    _activate_shared_dataset(table, filename=name, sheet=choice, signature=file_hash)
+
+
 def _process_home_upload(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str]:
     """Use the safe/lazy ingestion path for the shared Data Hub.
 
@@ -964,7 +1000,7 @@ def render_data_hub(username: str, tier: str) -> None:
             st.session_state["industrial_workbook_variables"] = {}
             st.session_state["industrial_workbook_id"] = None
             st.session_state["_shoir_data_hub_signature"] = signature
-            st.session_state["_shoir_data_hub_filename"] = str(upload.name)
+            remember_workbook_file(st.session_state, str(upload.name), processed_signature or signature, sheets)
             first_sheet = next(iter(sheets))
             _activate_shared_dataset(
                 sheets[first_sheet],
@@ -992,15 +1028,13 @@ def render_data_hub(username: str, tier: str) -> None:
             names,
             index=names.index(active),
             key="shoir_data_hub_sheet",
+            on_change=_use_hub_sheet,
         )
-        if choice != st.session_state.get("shoir_active_workbook_sheet"):
-            _activate_shared_dataset(
-                sheets[choice],
-                filename=str(st.session_state.get("_shoir_data_hub_filename") or "Industrial Workbook"),
-                sheet=choice,
-                signature=str(st.session_state.get("shoir_data_hash") or ""),
-            )
-            st.rerun()
+        # Drawing this page never replaces the shared dataset: the user may have loaded another one since.
+        shared = st.session_state.get("universal_active_dataset")
+        if not (isinstance(shared, pd.DataFrame) and shared.equals(sheets[choice])):
+            st.caption("The tools do not use this sheet at the moment.")
+            st.button("Use this sheet in the tools", key="shoir_data_hub_use_sheet", on_click=_use_hub_sheet)
         active_df = st.session_state.get("universal_active_dataset", pd.DataFrame())
         if isinstance(active_df, pd.DataFrame) and not active_df.empty:
             ready = data_readiness(active_df)
@@ -1099,6 +1133,7 @@ def render_application_shell(
 ) -> tuple[str, str | None]:
     ensure_shell_schema()
     render_shell_css()
+    adopt_saved_provenance(st.session_state)  # Before the header reads where the data came from.
 
     # Defense in depth: the admin navigation and module cannot enter a non-admin session,
     # even if an older session contains stale allowed_modules state.
@@ -1132,6 +1167,12 @@ def render_application_shell(
         current_section = "HOME"
         st.session_state["shoir_shell_section"] = "HOME"
         st.session_state.pop("shoir_shell_section_radio", None)
+    requested_module = str(st.session_state.get("_shoir_requested_module") or "").strip()
+    explicit_module_request = bool(requested_module and requested_module in allowed_modules)
+    # The Workbench section shows its tool directory on every run that asks for no module, so a module opened there
+    # was left at its first click. Home lists every module and keeps it.
+    if explicit_module_request and current_section == "WORKBENCH":
+        current_section = st.session_state["shoir_shell_section"] = "HOME"
     try:
         current_index = nav_labels.index(current_section)
     except ValueError:
@@ -1139,8 +1180,6 @@ def render_application_shell(
 
     previous_section = st.session_state.get("_shoir_shell_previous_section")
     section_changed = previous_section != current_section
-    requested_module = str(st.session_state.get("_shoir_requested_module") or "").strip()
-    explicit_module_request = bool(requested_module and requested_module in allowed_modules)
 
     with st.sidebar:
         st.markdown("## SHOIR-IE")
@@ -1237,6 +1276,8 @@ def render_application_shell(
                 ["—"] + recent,
                 key=recent_key,
                 label_visibility="collapsed",
+                on_change=_open_recent,
+                args=(recent_key, section, allowed_modules, module_metadata),
             )
 
         choices = _module_choices(allowed_modules, section, search, module_metadata)
@@ -1244,7 +1285,6 @@ def render_application_shell(
             choices = _ensure_requested_module_choice(choices, requested_module, allowed_modules)
         default_module = _preferred_module(choices, current_module, recent_choice)
 
-        default_index = choices.index(default_module) if default_module in choices else 0
         labels = {str(module): f"{module_group(str(module), module_metadata)} · {str(module)}" for module in choices}
         selector_key = f"shoir_shell_module_selector_{section}"
         if st.session_state.get(selector_key) not in choices:
@@ -1253,11 +1293,15 @@ def render_application_shell(
         # widget is created so an explicit navigation request cannot be ignored.
         if explicit_module_request and requested_module in choices:
             st.session_state[selector_key] = requested_module
+        # After a change of section the browser can go on showing the choice of the section before, and it sends that
+        # choice back with the next click. The page then changed under the user, and a file being uploaded was lost.
+        # A value set here is sent to the browser, so the list and the application hold the same module.
+        elif choices and (section_changed or selector_key not in st.session_state):
+            st.session_state[selector_key] = default_module if default_module in choices else choices[0]
         if choices:
             selected_label = st.selectbox(
                 "Select module",
                 list(choices),
-                index=default_index,
                 format_func=lambda x: labels.get(str(x), str(x)),
                 key=selector_key,
                 label_visibility="collapsed",
@@ -1854,14 +1898,21 @@ def render_new_study(username: str, tier: str, current_module: str) -> None:
     objective = st.text_area("Decision objective", placeholder="What operational or research decision are you trying to support?", height=110, key="shoir_new_study_objective")
     if st.button("Create study workspace", type="primary", width="stretch", key="shoir_create_study"):
         try:
+            from shoir_studies import leave_study
             from shoir_unified_product import create_unified_study
+            previous = st.session_state.get("unified_study_id")
             sid = create_unified_study(title, current_module, username, objective or "Engineering decision support")
+            if previous and previous != sid:
+                leave_study(st.session_state, previous)
             st.session_state["unified_study_id"] = sid
             st.session_state["shoir_project_name"] = title
+            st.session_state["shoir_studies_pick"] = sid  # The list below is drawn next, with the new study chosen.
             st.success(f"Study {sid} created.")
         except Exception as exc:
             st.error(f"Study could not be created: {plain_reason(exc)}")
-    st.info("Existing module data is preserved; this action creates a governed study container rather than replacing your current workspace.")
+    st.info("Your module data is kept. If another study was open, its dataset and decision are taken out of the study "
+            "workspace, so that they do not go into the new one. Scenario figures that you typed and did not save stay until "
+            "you open a study from the list below.")
     from shoir_studies import open_workspace, render_studies
     render_studies(username, lambda module: open_workspace(module, st.session_state.get("shoir_shell_allowed_modules") or []))
 

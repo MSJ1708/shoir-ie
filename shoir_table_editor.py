@@ -15,7 +15,7 @@ import pandas as pd
 import streamlit as st
 
 
-def _same(a: pd.DataFrame, b: pd.DataFrame) -> bool:
+def same_values(a: pd.DataFrame, b: pd.DataFrame) -> bool:
     """Whether two tables show the same values. Row labels and number types may differ: tables are also stored as records."""
     if a is b:
         return True
@@ -44,7 +44,7 @@ def has_typed_changes(key: str) -> bool:
 def keeping_editor(table: pd.DataFrame, *, key: str, **options: Any) -> pd.DataFrame:
     """Show ``table`` for editing and return it with the user's changes. Store the result as the next ``table``."""
     memo = _memo(key)
-    if memo and memo["widget"] in st.session_state and _same(table, memo["shown"]):
+    if memo and memo["widget"] in st.session_state and same_values(table, memo["shown"]):
         base, widget, number = memo["base"], memo["widget"], memo["number"]
     else:
         # Another table: a new name, or changes typed into the old one would be applied to a table with equal contents.

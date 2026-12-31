@@ -1819,7 +1819,6 @@ def render_module(module: str, tier: str, username: str):
                 st.write({"file":up.name,"sheets":list(sheets),"bytes":len(raw),"sha256":hashlib.sha256(raw).hexdigest()})
                 for name,df in sheets.items():
                     did=register_dataset(name,up.name,df)
-                    st.session_state["data_platform_latest_df"] = df.copy(deep=True)
                     st.subheader(name); st.write(data_quality_report(df)); show_first(df, 25,width="stretch")
                     st.success(f"Registered dataset {did}")
                 with connect_records("enterprise_full_workspace.db") as c: cat=pd.read_sql("SELECT * FROM platform_datasets ORDER BY created_at DESC",c)

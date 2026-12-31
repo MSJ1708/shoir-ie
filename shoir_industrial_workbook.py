@@ -27,7 +27,8 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Callable, Mapping, Sequence
+from functools import lru_cache
+from typing import Any, Callable, Mapping, MutableMapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -38,7 +39,7 @@ from shoir_records import connect_records
 from shoir_safe_export import excel_writer, safe_csv
 from shoir_table_editor import keeping_editor
 import shoir_notices
-from shoir_lineage import activate_dataset
+from shoir_lineage import activate_dataset, table_fingerprint
 
 DB_PATH = "enterprise_full_workspace.db"
 WORKBOOK_STATE_KEY = "industrial_workbook"
@@ -953,6 +954,52 @@ def _starter_templates()->dict[str,dict[str,Any]]:
                          "data":pd.DataFrame({"Run":[1,2,3,4],"Condition":["Baseline","A","B","A+B"],"Response":[0.12,0.14,0.18,0.21],"Replicate":[1,1,1,1]})},
     }
 
+STARTER_WORKBOOK_SOURCE = "Industrial Workbook starter rows"
+
+
+def starter_rows() -> pd.DataFrame:
+    """The four invented rows that a new workbook shows."""
+    return pd.DataFrame({"Item": ["A", "B", "C", "D"], "Quantity": [10, 14, 8, 16], "Unit Cost": [12.5, 9.5, 14.0, 11.0],
+                         "Total Cost": [125.0, 133.0, 112.0, 176.0]})
+
+
+@lru_cache(maxsize=1)
+def _built_in_tables() -> tuple[tuple[str, pd.DataFrame], ...]:
+    """The tables that come with the workbook, each with the name to record for it. They are read and never changed."""
+    return ((STARTER_WORKBOOK_SOURCE, starter_rows()),
+            *((f"Industrial Workbook template: {name}", template["data"]) for name, template in _starter_templates().items()))
+
+
+def built_in_source(table: Any) -> str | None:
+    """The name to record for a sheet that holds only invented rows of the workbook (starter rows or a template), or None."""
+    if not isinstance(table, pd.DataFrame):
+        return None
+    for source, rows in _built_in_tables():
+        # Shape and columns first: a customer's large table is not turned into lists to compare it with a few rows.
+        if table.shape == rows.shape and list(table.columns) == list(rows.columns) and table.to_dict("list") == rows.to_dict("list"):
+            return source
+    return None
+
+
+_FILE_OF_WORKBOOK = "_shoir_workbook_file"
+
+
+def remember_workbook_file(state: MutableMapping[str, Any], name: str, file_hash: str, sheets: Mapping[str, pd.DataFrame]) -> None:
+    """Record which file the sheets of the workbook came from, and how each of them looked then."""
+    state[_FILE_OF_WORKBOOK] = (name, file_hash, {str(sheet): table_fingerprint(table) for sheet, table in sheets.items()})
+
+
+def workbook_file_of(state: Mapping[str, Any], sheet: str, table: pd.DataFrame) -> tuple[str, str]:
+    """The name and hash of the file behind a sheet. A sheet that no longer holds what the file gave names no file.
+
+    A template, a saved workbook, an earlier version, undo or an edit can put other rows under the same sheet name.
+    """
+    name, file_hash, marks = state.get(_FILE_OF_WORKBOOK) or ("", "", {})
+    if sheet in marks and marks[sheet] == table_fingerprint(table):
+        return name, file_hash
+    return "Industrial Workbook", ""
+
+
 def ensure_workbook_db(path:str=DB_PATH)->None:
     with connect_records(path,timeout=30) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS industrial_workbooks(
@@ -1554,7 +1601,7 @@ def _copilot_edit(prompt:str,workbook:dict[str,pd.DataFrame],sheet:str)->tuple[d
 def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     import streamlit as st
     ensure_workbook_db()
-    st.session_state.setdefault(WORKBOOK_STATE_KEY,{"Sheet1":pd.DataFrame({"Item":["A","B","C","D"],"Quantity":[10,14,8,16],"Unit Cost":[12.5,9.5,14.0,11.0],"Total Cost":[125.0,133.0,112.0,176.0]})})
+    st.session_state.setdefault(WORKBOOK_STATE_KEY,{"Sheet1":starter_rows()})
     st.session_state.setdefault(FORMULA_STATE_KEY,{"Sheet1":{}})
     st.session_state.setdefault("industrial_workbook_id",None)
     st.session_state.setdefault("industrial_workbook_undo",[])
@@ -1611,7 +1658,8 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 st.session_state["industrial_workbook_undo"].append({k: v.copy(deep=True) for k,v in wb.items()})
                 st.session_state["industrial_workbook_undo"]=st.session_state["industrial_workbook_undo"][-20:]
                 wb.clear(); wb.update({k: v.copy(deep=True) for k,v in loaded.items()})
-                first_sheet=next(iter(wb))
+                first_sheet=next((name for name,frame in wb.items() if not frame.empty),next(iter(wb)))
+                remember_workbook_file(st.session_state,str(uploaded.name),upload_sig,wb)
                 activate_dataset(st.session_state,wb[first_sheet],source=str(uploaded.name),sheet=str(first_sheet),file_hash=upload_sig,source_key="upload")
                 st.session_state[FORMULA_STATE_KEY]={k:{} for k in wb}
                 st.session_state["industrial_workbook_redo"].clear()
