@@ -51,16 +51,18 @@ for review only. Production was not read.
 
 | Check | Result |
 |---|---|
-| Full Python suite on `19a327d8` | PENDING |
+| Full Python suite on `c738a114` | 6,369 passed, 59 skipped, 1 failed: a test that pins the number of register rows |
+| That test and the document tests, after the pinned numbers were updated | passed; no product code changed after `c738a114` |
 | Full Python suite on `dec02cc1` | 6,342 passed, 59 skipped, 0 failed |
-| `ruff check .` on `19a327d8` | passed |
+| `ruff check .` | passed |
 | Browser journey (Chromium, stand-in account service, 127.0.0.1) | no page error or exception |
 
 The skipped tests include those that need a disposable PostgreSQL. Not run for these commits: the PostgreSQL files, the
 account-function tests, a call to any hosted service, a hosted load test. None of these commits changes SQL or the
 account function.
 
-Reviews were by agents of the same toolchain. They are not external reviews. PENDING
+Reviews were by agents of the same toolchain. They are not external reviews, and they read the code without running it. The
+last one, of `201455e0`, returned "approve with notes". **No review has seen the changes after `201455e0`.**
 
 ## H. Open items
 
