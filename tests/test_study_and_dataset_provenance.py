@@ -15,7 +15,8 @@ import shoir_studies as studies
 import shoir_unified_product as unified
 from industrial_experience import _db, ensure_experience_db, save_project
 from shoir_first_steps import SAMPLE_SOURCE, sample_table
-from shoir_industrial_workbook import STARTER_WORKBOOK_SOURCE, _serialize_workbook, _starter_templates, starter_rows
+from shoir_industrial_workbook import (STARTER_WORKBOOK_SOURCE, _serialize_workbook, _starter_templates, built_in_rows,
+                                       starter_rows)
 from shoir_lineage import activate_dataset
 from shoir_records import acting_for
 from shoir_unified_product import _starter_for_module
@@ -705,3 +706,63 @@ def test_the_section_menu_is_sent_to_the_browser_when_a_module_of_another_sectio
     assert menu.value == at.session_state["shoir_shell_section"] != "OPERATIONS"
     at.run()
     assert at.session_state["selected_module"] == name
+
+
+# --- second look of the same review, at 19a327d8 --------------------------------------------------
+
+def as_the_earlier_release_saved_it(table, **extra):
+    """A shared table that the earlier release published from a workbook sheet, as imported data."""
+    return {"universal_active_dataset": table, "unified_data": table, "shoir_data_status": "IMPORTED",
+            "shoir_data_source": "Industrial Workbook · Sheet1", "shoir_data_hash": "", **extra}
+
+
+@pytest.mark.parametrize("flag", [{}, {"unified_is_sample": False, "unified_source": "Industrial Workbook · Sheet1"}],
+                         ids=["no flag", "flag off"])
+@pytest.mark.parametrize("change", [
+    lambda t: t.sort_values("DailyDemand"), lambda t: t.assign(Extra=1)], ids=["sorted", "column added"])
+def test_a_changed_template_saved_by_the_earlier_release_is_not_the_users_own(change, flag):
+    state = as_the_earlier_release_saved_it(change(template()).reset_index(drop=True), **flag)
+    assert unified.own_inputs(state)[0].empty
+
+
+def test_the_users_own_workbook_rows_saved_by_the_earlier_release_stay_theirs():
+    table = pd.DataFrame({"SKU": ["MINE"], "DailyDemand": [7], "LeadTimeDays": [2], "SafetyStock": [9]})
+    assert unified.own_inputs(as_the_earlier_release_saved_it(table))[0].to_dict("records") == table.to_dict("records")
+
+
+def test_a_renamed_column_does_not_hide_example_rows():
+    assert built_in_rows(starter_rows().rename(columns={"Unit Cost": "UnitCost", "Total Cost": "total_cost"})) == 4
+
+
+def test_the_warning_is_about_the_sheet_that_is_shown(edge):
+    at = open_module(sign_in("tenant-a"), "Industrial Workbook")
+    sheets = dict(at.session_state["industrial_workbook"])
+    at.session_state["industrial_workbook"] = {**sheets, "Mine": MINE.copy()}
+    at.run()
+    at.selectbox(key="industrial_workbook_sheet").set_value("Mine").run()
+    shown = at.selectbox(key="industrial_workbook_active_sheet").value
+    warned = any("example row" in str(item.value) for item in at.warning)
+    assert warned is (shown != "Mine")
+
+
+def test_saving_as_a_new_study_takes_no_decision_text_of_the_open_one(edge):
+    at = decided_study(sign_in("tenant-a"))
+    at.button(key="ui_save_study_new").click().run()
+    assert [at.text_input(key="ui_chosen_scenario").value, at.text_area(key="ui_decision_rationale").value] == ["", ""]
+
+
+def test_a_deletion_that_fails_leaves_the_screen_as_it_was(edge, monkeypatch):
+    at = decided_study(sign_in("tenant-a"))
+    at.button(key="ui_load_starter").click().run()
+    first = at.session_state["unified_study_id"]
+    at.session_state["shoir_new_study_requested"] = True
+    at.run()
+
+    def fails(*args):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(studies, "delete_study", fails)
+    at.checkbox(key=f"shoir_studies_sure_{first}").check().run()
+    at.button(key="shoir_studies_delete").click().run()
+    assert any("Nothing was changed" in str(item.value) for item in at.error)
+    assert "unified_data" in at.session_state and at.session_state["unified_study_id"] == first

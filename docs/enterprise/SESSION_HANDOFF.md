@@ -8,6 +8,7 @@
 - **Fourth review** (of `dec02cc1`, "changes required", read the code only). Answered in the commit after `dec02cc1`: V11-124 to V11-126 and a correction to V11-110.
 - **Open.** Text typed and not saved is cleared when another module is opened. The command dock is imported by `app.py` and never drawn. The second review's probe that expects a study with a protocol record to be deletable is refused by design.
 - **Not done.** Local only: the remote branch is at `fae7cf1d`. Nothing is merged, deployed or applied. A new independent review of the whole range is needed before these changes are called reviewed.
+- **Release position.** `RELEASE_READINESS_REPORT.md`.
 - **Next.** The owner's "remaining work" prompt, under the same limits (no push, merge, deploy, migration or live change without approval; staging read-only).
 
 ## Checkpoint 2026-12-30 (after 0c8badb4; review fixes on the study screens)

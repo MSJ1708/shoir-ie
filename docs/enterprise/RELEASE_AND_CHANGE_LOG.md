@@ -507,3 +507,16 @@ The sentence above that a new study takes no dataset of the open one is about th
 keeps the dataset on screen and records it for the new study.
 
 **Known and not changed:** text typed and not saved is cleared when another module is opened in the same session.
+
+### The same review, second look, at 19a327d8 (answered in the next commit)
+
+"Changes required": one blocker and four smaller points.
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** A workspace of the earlier release that shared a sorted or extended template as imported data is corrected to sample data (V11-125) | `tests/test_study_and_dataset_provenance.py` |
+| **Customer-visible.** A column renamed only in case, spaces or punctuation still matches; the workbook warning is about the sheet shown; Save as a new study takes no decision text; a deletion that fails leaves the screen as it was (V11-125, V11-126) | the same file |
+
+**Known limit, not fixed:** a sheet counts as the user's own once a template column is removed or renamed to a different
+word. An origin mark on the sheet would have to be removed again when the user types their own data over the examples, and
+there is no reliable sign of that. The section menu was checked in Chromium across a page change and stayed where it was.

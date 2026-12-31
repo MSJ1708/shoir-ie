@@ -27,7 +27,7 @@ from shoir_table_checks import duplicated_rows
 from shoir_table_view import show_first
 from shoir_records import connect_records
 
-from shoir_industrial_workbook import built_in_source
+from shoir_industrial_workbook import built_in_rows, built_in_source
 from shoir_first_steps import SAMPLE_SOURCE, is_sample
 from shoir_lineage import take_upload
 from industrial_experience import (
@@ -294,10 +294,20 @@ def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
 
     That release named the workspace source on its own, so it could name the starter or an older file. It kept the record
     of the shared table right, except for the built-in rows of the workbook: it recorded those as imported when Home was
-    opened. Its workspaces have no ``unified_is_sample``.
+    opened, also after they were sorted or given a column. Its workspaces have no ``unified_is_sample``.
     """
     data, shared = state.get("unified_data"), state.get("universal_active_dataset")
-    built_in = built_in_source(shared)
+    unmarked = "unified_is_sample" not in state
+
+    def examples(table: Any, source: Any) -> str | None:
+        """The name for a table that is built-in, or that was recorded without a check and still holds example rows."""
+        if exact := built_in_source(table):
+            return exact
+        if (unmarked or str(source or "").startswith("Industrial Workbook")) and built_in_rows(table):
+            return "Industrial Workbook sheet with example rows"
+        return None
+
+    built_in = examples(shared, state.get("shoir_data_source"))
     if built_in and state.get("shoir_data_status") not in ("DEMO", "SIMULATED"):
         file_hash = str(state.get("shoir_data_hash") or "")
         if file_hash and state.get("shoir_data_version") == file_hash[:12]:
@@ -306,7 +316,7 @@ def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
         state["shoir_data_source"] = built_in
         state["shoir_data_source_key"] = "sample"
         state["shoir_data_hash"] = ""
-    built_in = built_in_source(data) or _supplied_source(data)
+    built_in = examples(data, state.get("unified_source")) or _supplied_source(data)
     if built_in:
         if not state.get("unified_is_sample"):
             state["unified_source"] = built_in
@@ -624,7 +634,8 @@ def render_unified_workspace(module: str, tier: str, username: str) -> None:
                 else:
                     pid = create_unified_study(title, module, username, objective)
                 if active and pid != active:  # A decision belongs to the study it was made in.
-                    for key in ("unified_decision_id", "unified_decision_status"):
+                    for key in ("unified_decision_id", "unified_decision_status", "ui_decision_title",
+                                "ui_chosen_scenario", "ui_decision_rationale"):
                         st.session_state.pop(key, None)
                 st.session_state["unified_study_id"] = pid
                 st.session_state["unified_title"] = title

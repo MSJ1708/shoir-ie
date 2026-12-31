@@ -114,7 +114,7 @@ def delete_study(study_id: str, owner: str) -> None:
         _remove(conn, study_id, owner)
 
 
-def leave_study(state: MutableMapping[str, Any], study_id: str) -> None:
+def leave_study(state: MutableMapping[str, Any], study_id: str, saved: pd.DataFrame | None = None) -> None:
     """Take what belongs to the open study out of the workspace, before a new study becomes the active one.
 
     Scenario figures that were typed and never saved stay: the table goes only when it holds what the study has saved, or
@@ -127,7 +127,7 @@ def leave_study(state: MutableMapping[str, Any], study_id: str) -> None:
     table = state.get("unified_scenarios")
     if not isinstance(table, pd.DataFrame):
         return
-    saved = load_saved_scenarios(study_id)
+    saved = load_saved_scenarios(study_id) if saved is None else saved
     if is_sample_scenarios(table) or (saved is not None and same_values(table, saved)):
         state.pop("unified_scenarios")
         state.pop("unified_scenario_count", None)
@@ -188,10 +188,10 @@ def render_studies(username: str, show_study: Callable[[str], None]) -> None:
             sure = st.checkbox("Delete this study with its saved versions. This cannot be undone.", key=f"shoir_studies_sure_{chosen}")
             if st.button("Delete study", key="shoir_studies_delete", disabled=not sure):
                 was_open = st.session_state.get("unified_study_id") == chosen
-                if was_open:
-                    leave_study(st.session_state, chosen)  # Before the deletion: it compares with what the study saved.
+                saved = load_saved_scenarios(chosen) if was_open else None  # Read while the study still exists.
                 delete_study(chosen, username)
                 if was_open:
+                    leave_study(st.session_state, chosen, saved)
                     st.session_state.pop("unified_study_id", None)
                 done = f"Deleted “{study['name']}”."
     except Exception as exc:

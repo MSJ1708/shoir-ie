@@ -985,11 +985,17 @@ def built_in_rows(table: Any) -> int:
     """How many rows of a sheet are still example rows of the workbook, whatever was sorted, deleted or added around them."""
     if not isinstance(table, pd.DataFrame):
         return 0
+    def plain(name: Any) -> str:  # "Unit Cost", "unit_cost" and "UnitCost" name one column.
+        return "".join(ch for ch in str(name).casefold() if ch.isalnum())
+
+    held: dict[str, Any] = {}
+    for name in table.columns:
+        held.setdefault(plain(name), name)
     table = table.loc[:, ~table.columns.duplicated()]
     found: set[int] = set()
     for _, rows in _built_in_tables():
-        columns = list(rows.columns)
-        if not set(columns) <= set(table.columns):
+        columns = [held.get(plain(name)) for name in rows.columns]
+        if None in columns or len(set(columns)) != len(columns):
             continue
         examples = set(rows.itertuples(index=False, name=None))
         for position, row in enumerate(table[columns].itertuples(index=False, name=None)):
@@ -1650,8 +1656,6 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     </style><div class="iw-hero"><div class="iw-chip">INDUSTRIAL WORKBOOK</div><div class="iw-chip">EXCEL INTEROPERABLE</div><div class="iw-chip">DIGITAL THREAD AWARE</div><div class="iw-title">Work the way engineers already work.</div><div class="iw-copy">Editable sheets → formulas → data preparation → instant analysis → engineering workflows → governed evidence.</div></div>""",unsafe_allow_html=True)
 
     current_sheet=st.selectbox("Sheet",list(wb.keys()),key="industrial_workbook_sheet")
-    if note:=example_rows_note(wb.get(current_sheet)):
-        st.warning(f"Sample data: {note} Replace them before you use a result.")
     st.caption("Excel/CSV import is optional — the workbook tools are available immediately with the built-in workspace.")
     c1,c2,c3,c4,c5,c6=st.columns(6)
     uploaded=c1.file_uploader(
@@ -1713,6 +1717,8 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     wb=st.session_state[WORKBOOK_STATE_KEY]; formulas=st.session_state[FORMULA_STATE_KEY]
     current_sheet=st.selectbox("Active sheet",list(wb.keys()),index=min(list(wb.keys()).index(current_sheet),len(wb)-1),key="industrial_workbook_active_sheet")
     current=wb[current_sheet]
+    if note:=example_rows_note(current):
+        st.warning(f"Sample data: {note} Replace them before you use a result.")
     workbook_health=validate_workbook(wb)
     formula_count=sum(len(v) for v in formulas.values())
     semantic_count=sum(len(v) for v in st.session_state.get("industrial_workbook_semantic_map",{}).values() if isinstance(v,dict))
