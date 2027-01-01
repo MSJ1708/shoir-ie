@@ -26,6 +26,9 @@ set. That setting also removes all rights of `anon` and `authenticated` on those
 
 **To roll back**, revert the merge commit on `main`. A revert does not undo row security or removed rights in a database.
 
+**Accepted for this release.** Pillow CVE-2026-137940 has no fixed release. The owner accepted it on 2027-01-01, and the
+dependency audit ignores it until the exception is removed, which should be done when Pillow releases a fix.
+
 ## C. What was implemented
 
 The change log lists each change and its test. In short: the screen, study, dataset, upload and navigation fixes of
@@ -93,7 +96,9 @@ remain.
 
 In the order of `OWNER_DECISIONS.md`:
 
-1. Open the live app after it rebuilds: sign in, open a saved workspace, open one tool.
+1. Open the live app after it rebuilds: sign in, open a saved workspace, open one tool. If its secrets give a direct
+   database address, check that nothing else reads the app's tables with a public key, then set
+   `SHOIR_LOCK_DIRECT_TABLES=1`. Until then, older tables keep their permissions, including `shoir_accounts`.
 2. D-16: decide whether the repository should be private.
 3. D-01 and D-02: the administrator password and the account-function deployment. Choose which line of the account
    function to keep first (deployment dossier, section 12).

@@ -575,7 +575,7 @@ already there. A merge into `main` must not change who may use live tables.
 |---|---|
 | `durable_account_store.py` closes the tables it has just created. Older tables are closed only with `SHOIR_LOCK_DIRECT_TABLES=1` or `lock_tables = true` | `tests/test_direct_postgres_tables.py` on a local PostgreSQL 16, with and without the switch |
 | The blank studio labels its own example rows as sample data, also unchanged rows that an earlier release saved without a source | `tests/test_first_steps.py`, which failed before the change |
-| A change to `tests/conftest.py`, `tests/disposable_postgres.py` or `tests/migration_replay.py` now starts the PostgreSQL jobs | the workflow files |
+| A change to `tests/conftest.py` or `tests/disposable_postgres.py` now starts both PostgreSQL workflows. A change to `tests/migration_replay.py` starts the migration replay | the workflow files |
 
 ## The full suite outgrew the GitHub time limit (2027-01-01)
 
@@ -584,3 +584,12 @@ Two jobs with a 15 minute limit were cancelled after 30 % of the tests, which ra
 | Change | Verification |
 |---|---|
 | The four workflows that run the whole suite run it on four workers with `pytest-xdist` 3.9.0, as `requirements-tested.txt` pins it. Six files with time limits run afterwards on one process, because a limit failed on GitHub when workers shared a core. The two 15 minute limits are 60 | `tests/test_ci_runs_every_test.py`: a file left out of the parallel step is run in the other. Locally the two steps collect 6,149 and 294 tests, together all 6,443 |
+
+## One dependency advisory accepted (2027-01-01)
+
+CVE-2026-137940 in Pillow was published with no fixed release. An `ImageMath` divide or modulo on a crafted image can
+crash the process. The owner chose to accept it for this release.
+
+| Change | Verification |
+|---|---|
+| The dependency audit ignores this advisory and no other. Remove the exception when Pillow releases a fix | `tests/test_accepted_advisory.py` fails if the app's code names `ImageMath` or the audit ignores anything else. No installed library other than Pillow referred to `ImageMath` in the local environment |
