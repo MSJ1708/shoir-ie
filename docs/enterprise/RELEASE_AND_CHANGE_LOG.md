@@ -555,3 +555,13 @@ rows that an older release puts under the same file version after a rollback.
 
 **Still true:** such an older record loses the file's hash and is not exported as the customer's data until the file is
 loaded again.
+
+## Two GitHub checks on the pull request into main (2027-01-01)
+
+The two PostgreSQL jobs install no app packages and had not run on this branch. `tests/conftest.py` loaded Streamlit
+before every test, so both failed before the first assertion.
+
+| Change | Verification |
+|---|---|
+| `tests/conftest.py` puts page replacements back only where Streamlit is installed | the replay job's test on a local PostgreSQL 16 with only `pytest` and `psycopg2-binary`: 1 passed |
+| The transaction job installs `requirements.txt`, because `test_direct_postgres_tables.py` runs the app's own modules. No check was removed or skipped | the job's four files on a local PostgreSQL 16: 12 passed |
