@@ -15,14 +15,16 @@ is not ready to be called complete: the items in section H are open, and no pers
 |---|---|
 | Branch | `claude/friendly-ritchie-2x5tdv`, merged into `main` by pull request; the pull request records the checks of the merged commit |
 | `main` before the merge | `e253c678` |
-| What the merge changes in the app | `streamlit` is held to 1.69 and other packages have upper bounds; the account service and database keep their versions |
+| What the merge changes in the app | The screens and calculations listed in section C. An account with no end date gets no access (D-05). `streamlit` is held to 1.69 and other packages have upper bounds. The account service and database keep their versions |
 
 **What is not live after the merge.** The account service is not redeployed, so its December fixes stay inactive
 (`EDGE_FUNCTION_DEPLOYMENT_DOSSIER.md`, section 4): there is no save-conflict check, password change answers "Unknown
 action.", and the visitor limits for sign-in are not applied. No migration was applied. If the live app is configured with
-a direct database address, it switches row security on for its own tables when it starts.
+a direct database address, tables that it creates are closed to the public database roles. Tables that were already there
+keep their permissions until `SHOIR_LOCK_DIRECT_TABLES=1` (or `lock_tables = true` under `[database]` in the secrets) is
+set. That setting also removes all rights of `anon` and `authenticated` on those tables.
 
-**To roll back**, revert the merge commit on `main`.
+**To roll back**, revert the merge commit on `main`. A revert does not undo row security or removed rights in a database.
 
 ## C. What was implemented
 

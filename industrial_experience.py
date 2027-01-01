@@ -3493,6 +3493,9 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
         else:
             st.session_state[data_key] = _starter_data(module)
             st.session_state[data_key + "_source"] = SAMPLE_SOURCE  # The example rows of this screen are invented.
+    # A table saved by an earlier release has no source. Unchanged example rows are still invented.
+    if not st.session_state.get(data_key + "_source") and st.session_state[data_key].equals(_starter_data(module)):
+        st.session_state[data_key + "_source"] = SAMPLE_SOURCE
 
     if SAMPLE_SOURCE in str(st.session_state.get(data_key + "_source") or "") or is_invented(st.session_state[data_key]):
         st.warning(SAMPLE_WARNING)

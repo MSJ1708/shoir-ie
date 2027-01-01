@@ -191,6 +191,19 @@ def test_a_blank_studio_says_that_its_own_example_rows_are_sample_data():
     assert SAMPLE_WARNING in [w.value for w in at.warning]
 
 
+def test_a_blank_studio_marks_example_rows_that_an_earlier_release_saved_without_a_source():
+    from shoir_first_steps import SAMPLE_WARNING
+
+    def page():
+        import streamlit as st
+        from industrial_experience import _safe_key, _starter_data, render_blank_module_studio
+        st.session_state.setdefault("sx_blank_data_" + _safe_key("Any tool"), _starter_data("Any tool"))
+        render_blank_module_studio("Any tool", "Enterprise Plus Tier", "tester")
+
+    at = AppTest.from_function(page, default_timeout=60).run()
+    assert SAMPLE_WARNING in [w.value for w in at.warning]
+
+
 def test_the_sample_is_not_copied_into_a_tools_own_tables():
     from shoir_first_steps import SAMPLE_SOURCE, sample_table
     from shoir_module_parity import _store_copy, parity_keys

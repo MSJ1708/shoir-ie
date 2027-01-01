@@ -565,3 +565,14 @@ before every test, so both failed before the first assertion.
 |---|---|
 | `tests/conftest.py` puts page replacements back only where Streamlit is installed | the replay job's test on a local PostgreSQL 16 with only `pytest` and `psycopg2-binary`: 1 passed |
 | The transaction job installs `requirements.txt`, because `test_direct_postgres_tables.py` runs the app's own modules. No check was removed or skipped | the job's four files on a local PostgreSQL 16: 12 passed |
+
+## Before the merge: existing tables keep their permissions (2027-01-01)
+
+The direct PostgreSQL route closed its six tables to Supabase's public roles at every start, including tables that were
+already there. A merge into `main` must not change who may use live tables.
+
+| Change | Verification |
+|---|---|
+| `durable_account_store.py` closes the tables it has just created. Older tables are closed only with `SHOIR_LOCK_DIRECT_TABLES=1` or `lock_tables = true` | `tests/test_direct_postgres_tables.py` on a local PostgreSQL 16, with and without the switch |
+| The blank studio labels its own example rows as sample data, also unchanged rows that an earlier release saved without a source | `tests/test_first_steps.py`, which failed before the change |
+| A change to `tests/conftest.py`, `tests/disposable_postgres.py` or `tests/migration_replay.py` now starts the PostgreSQL jobs | the workflow files |
