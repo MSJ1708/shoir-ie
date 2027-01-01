@@ -583,4 +583,4 @@ Two jobs with a 15 minute limit were cancelled after 30 % of the tests, which ra
 
 | Change | Verification |
 |---|---|
-| The four workflows that run the whole suite run it in parallel with `pytest-xdist` 3.9.0, as `requirements-tested.txt` pins it. The two 15 minute limits are 30. No test is skipped | local full suite on 7ca9d175 with four processes: 6,378 passed, 61 skipped, 0 failed in 12 minutes |
+| The four workflows that run the whole suite run it on four workers with `pytest-xdist` 3.9.0, as `requirements-tested.txt` pins it. Six files with time limits run afterwards on one process, because a limit failed on GitHub when workers shared a core. The two 15 minute limits are 60 | `tests/test_ci_runs_every_test.py`: a file left out of the parallel step is run in the other. Locally the two steps collect 6,149 and 294 tests, together all 6,443 |
