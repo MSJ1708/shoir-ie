@@ -41,17 +41,43 @@ def database(monkeypatch):
     admin.close()
 
 
-def test_public_api_roles_cannot_read_or_change_the_tables(database):
-    store.ensure_remote_schema()
-    store.ensure_remote_research_schema()
+def _closed(database) -> dict[tuple[str, str], bool]:
+    """For every table and public role: row security is on and the role has no right at all."""
+    found = {}
     with database.cursor() as cur:
         for table in TABLES:
             cur.execute("SELECT relrowsecurity FROM pg_class WHERE oid = %s::regclass", (f"direct_test.{table}",))
-            assert cur.fetchone() == (True,), table
+            secured = cur.fetchone()[0]
             for role in ("anon", "authenticated"):
+                rights = []
                 for right in ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"):
                     cur.execute("SELECT has_table_privilege(%s, %s, %s)", (role, f"direct_test.{table}", right))
-                    assert cur.fetchone() == (False,), (table, role, right)
+                    rights.append(cur.fetchone()[0])
+                assert secured == (not any(rights)), (table, role)  # Never half done.
+                found[table, role] = secured
+    return found
+
+
+def test_public_api_roles_cannot_read_or_change_the_tables(database):
+    store.ensure_remote_schema()
+    store.ensure_remote_research_schema()
+    assert all(_closed(database).values())
+
+
+@pytest.mark.parametrize("switch", ["", "1"], ids=["not asked", "asked"])
+def test_the_permissions_of_tables_that_were_there_change_only_when_asked(database, monkeypatch, switch):
+    """They may belong to a live database. Starting a new release of the app must not change who may use them."""
+    monkeypatch.delenv("SHOIR_LOCK_DIRECT_TABLES", raising=False)
+    store.ensure_remote_schema()
+    store.ensure_remote_research_schema()
+    with database.cursor() as cur:  # As an earlier release left them.
+        for table in TABLES:
+            cur.execute(f"ALTER TABLE direct_test.{table} DISABLE ROW LEVEL SECURITY")
+            cur.execute(f"GRANT ALL ON TABLE direct_test.{table} TO anon, authenticated")
+    monkeypatch.setenv("SHOIR_LOCK_DIRECT_TABLES", switch)
+    store.ensure_remote_schema()
+    store.ensure_remote_research_schema()
+    assert set(_closed(database).values()) == {bool(switch)}
 
 
 def test_a_research_run_can_be_changed_only_by_its_owner(database):

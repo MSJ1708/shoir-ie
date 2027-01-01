@@ -316,16 +316,17 @@ def _pg_connect():
 
 # Supabase gives its public API roles access to new tables. These tables are for this process only, so row security is
 # switched on without a policy; the owner of a table is not affected by it.
+_PRIVATE_TABLE_NAMES = (
+    "shoir_accounts", "shoir_subscription_requests", "shoir_referrals", "shoir_workspace_states",
+    "shoir_research_studies", "shoir_research_runs",
+)
 _PRIVATE_TABLES = """
 DO $private$
 DECLARE item record;
 BEGIN
     FOR item IN
         SELECT c.oid::regclass AS name, c.relrowsecurity FROM pg_class c
-        WHERE c.oid IN (SELECT to_regclass(t) FROM unnest(ARRAY[
-            'shoir_accounts', 'shoir_subscription_requests', 'shoir_referrals', 'shoir_workspace_states',
-            'shoir_research_studies', 'shoir_research_runs'
-        ]) AS t) AND pg_has_role(current_user, c.relowner, 'USAGE')
+        WHERE c.oid IN (SELECT to_regclass(t) FROM unnest(ARRAY[__TABLES__]) AS t) AND pg_has_role(current_user, c.relowner, 'USAGE')
     LOOP
         IF NOT item.relrowsecurity THEN
             EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', item.name);
@@ -415,11 +416,29 @@ def ensure_remote_schema() -> None:
     """
     with _pg_connect() as conn:
         with conn.cursor() as cur:
+            existed = _existing_private_tables(cur)
             cur.execute(schema)
-            cur.execute(_PRIVATE_TABLES)
+            _lock_private_tables(cur, existed)
         conn.commit()
 
 
+
+
+def _existing_private_tables(cur: Any) -> set[str]:
+    cur.execute("SELECT t FROM unnest(%s::text[]) AS t WHERE to_regclass(t) IS NOT NULL", (list(_PRIVATE_TABLE_NAMES),))
+    return {row[0] for row in cur.fetchall()}
+
+
+def _lock_private_tables(cur: Any, existed: set[str]) -> None:
+    """Close the app's tables to Supabase's public roles: the ones just created, and older ones only when asked.
+
+    A table that was there before may hold live data, so a new release of the app does not change its permissions by
+    itself. Set ``SHOIR_LOCK_DIRECT_TABLES=1``, or ``lock_tables = true`` under ``[database]`` in the Streamlit secrets.
+    """
+    wanted = os.getenv("SHOIR_LOCK_DIRECT_TABLES", "").strip() or _streamlit_secret("database", "lock_tables")
+    names = [name for name in _PRIVATE_TABLE_NAMES if wanted.lower() in {"1", "true", "yes"} or name not in existed]
+    if names:
+        cur.execute(_PRIVATE_TABLES.replace("__TABLES__", ", ".join(f"'{name}'" for name in names)))
 
 
 def ensure_remote_research_schema() -> None:
@@ -456,8 +475,9 @@ def ensure_remote_research_schema() -> None:
     """
     with _pg_connect() as conn:
         with conn.cursor() as cur:
+            existed = _existing_private_tables(cur)
             cur.execute(schema)
-            cur.execute(_PRIVATE_TABLES)
+            _lock_private_tables(cur, existed)
         conn.commit()
 
 
