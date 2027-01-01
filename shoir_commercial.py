@@ -11,6 +11,7 @@ claims.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import io
 import json
@@ -20,12 +21,14 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 
 from industrial_experience import (
     add_comment,
@@ -38,6 +41,8 @@ from industrial_experience import (
     update_job,
     verification_snapshot,
 )
+from shoir_safe_export import safe_csv
+from shoir_table_editor import keeping_editor
 
 LIFECYCLE = ["Draft", "Data Validated", "Analysis", "Peer Review", "Decision", "Approved", "Implemented", "Verified", "Closed"]
 MARKET_READINESS_40 = [
@@ -81,7 +86,7 @@ UNIT_MAP = {
 
 def _db():
     ensure_experience_db()
-    return sqlite3.connect("enterprise_full_workspace.db", timeout=30)
+    return connect_records("enterprise_full_workspace.db", timeout=30)
 
 
 def _now():
@@ -126,7 +131,19 @@ def _canonical_field(column: str) -> str:
         "measurement": "Measurement", "value": "Value", "carbon": "Carbon",
         "co2": "Carbon", "energy": "Energy", "risk": "Risk",
     }
-    return aliases.get(s, "Unmapped")
+    if s in aliases:
+        return aliases[s]
+    from shoir_data_dictionary import match_column
+    field = match_column(column).field
+    if field == "demand_qty":
+        return "Demand" if "demand" in s else "Quantity"
+    if field == "cost" and "cost" not in s:
+        return "Unmapped"  # The dictionary has one field for all money. Revenue is not a cost here.
+    return {
+        "sku": "SKU", "timestamp": "Date", "due_date": "Required Date", "machine": "Machine", "supplier": "Supplier",
+        "facility": "Facility", "cost": "Cost", "unit_cost": "Unit Cost", "lead_time": "Lead Time", "cycle_time": "Cycle Time",
+        "operator": "Operator", "energy": "Energy", "risk": "Risk",
+    }.get(field, "Unmapped")
 
 
 def data_contract(df: pd.DataFrame) -> dict[str, Any]:
@@ -204,9 +221,9 @@ def _tornado(summary: pd.DataFrame, baseline_name: str, numeric_cols: list[str])
 def _download_bundle(module: str, df: pd.DataFrame, contract: dict[str, Any], assumptions: pd.DataFrame, summary: pd.DataFrame) -> bytes:
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
-        z.writestr("data.csv",df.to_csv(index=False).encode())
-        z.writestr("assumptions.csv",assumptions.to_csv(index=False).encode())
-        z.writestr("scenario_summary.csv",summary.to_csv(index=False).encode())
+        z.writestr("data.csv",safe_csv(df, index=False).encode())
+        z.writestr("assumptions.csv",safe_csv(assumptions, index=False).encode())
+        z.writestr("scenario_summary.csv",safe_csv(summary, index=False).encode())
         z.writestr("contract.json",json.dumps(contract,indent=2,default=str).encode())
         z.writestr("manifest.json",json.dumps({"module":module,"generated_at":_now(),"evidence_mode":"computed_from_current_workspace"},indent=2).encode())
     return buf.getvalue()
@@ -259,15 +276,15 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                 c1,c2,c3=st.columns(3)
                 c1.metric("Contract",contract["status"])
                 c2.metric("Quality",f'{contract["verification"]["score"]:.0f}%')
-                c3.metric("Mapped",f'{len(frame.columns)-len(contract["missing_required"])} cols')
-                st.dataframe(pd.DataFrame(contract["columns"]),use_container_width=True,hide_index=True)
+                c3.metric("Mapped",f'{sum(row["Canonical field"]!="Unmapped" for row in contract["columns"])} of {len(frame.columns)} columns')
+                st.dataframe(pd.DataFrame(contract["columns"]),width="stretch",hide_index=True)
                 if contract["missing_required"]:
                     st.warning("Missing canonical fields: " + ", ".join(contract["missing_required"]))
         with tabs[1]:
             akey="ce_assumptions_"+slug
             if akey not in st.session_state:
                 st.session_state[akey]=pd.DataFrame(DEFAULT_ASSUMPTIONS)
-            assumptions=st.data_editor(st.session_state[akey],num_rows="dynamic",use_container_width=True,hide_index=True,key="ce_assumptions_editor_"+slug)
+            assumptions=keeping_editor(st.session_state[akey],num_rows="dynamic",width="stretch",hide_index=True,key="ce_assumptions_editor_"+slug)
             st.session_state[akey]=assumptions
             st.markdown("**Unit compatibility check**")
             unit = st.selectbox("Select displayed unit", list(UNIT_MAP.keys()), key="ce_unit_"+slug)
@@ -283,20 +300,20 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                 s1=a.slider("Scenario A (%)",-50.0,100.0,10.0,1.0,key="ce_s1_"+slug)
                 s2=b.slider("Scenario B (%)",-50.0,100.0,20.0,1.0,key="ce_s2_"+slug)
                 use=c.multiselect("Metrics",numeric,default=numeric[:min(4,len(numeric))],key="ce_metrics_"+slug)
-                if st.button("🧪 Fork & compare scenarios",type="primary",use_container_width=True,key="ce_run_scen_"+slug):
+                if st.button("🧪 Fork & compare scenarios",type="primary",width="stretch",key="ce_run_scen_"+slug):
                     frames=[scenario_frame(frame,base_name,0,numeric),scenario_frame(frame,"Scenario A",s1,numeric),scenario_frame(frame,"Scenario B",s2,numeric)]
                     st.session_state["ce_summary_"+slug]=scenario_summary(frames,use or numeric[:1])
                     st.success("Scenarios recalculated from current module data.")
                 summary=st.session_state.get("ce_summary_"+slug,pd.DataFrame())
                 if isinstance(summary,pd.DataFrame) and not summary.empty:
-                    st.dataframe(summary,use_container_width=True,hide_index=True)
+                    st.dataframe(summary,width="stretch",hide_index=True)
                     c1,c2=st.columns(2)
                     with c1:
                         radar=_radar(summary,use[:4] if use else list(summary.columns[1:4]))
-                        if radar: st.plotly_chart(radar,use_container_width=True,config={"displayModeBar":False})
+                        if radar: st.plotly_chart(radar,width="stretch",config={"displayModeBar":False})
                     with c2:
                         tor=_tornado(summary,base_name,use or list(summary.columns[1:]))
-                        if tor: st.plotly_chart(tor,use_container_width=True,config={"displayModeBar":False})
+                        if tor: st.plotly_chart(tor,width="stretch",config={"displayModeBar":False})
         with tabs[3]:
             if frame.empty:
                 st.info("Import or create data to activate the visual studio.")
@@ -328,9 +345,9 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                         else:
                             fig=px.bar(frame,x=x,y=y,title=f"{module} · {y}") if x else px.bar(frame,y=y,title=f"{module} · {y}")
                         fig.update_layout(height=360,margin=dict(l=10,r=10,t=50,b=10))
-                        st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+                        st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
                     except Exception as exc:
-                        st.error(f"Chart could not be rendered safely: {exc}")
+                        st.error(f"Chart could not be rendered: {plain_reason(exc)}")
         with tabs[4]:
             study_key="ce_study_"+slug
             c1,c2,c3=st.columns(3)
@@ -338,31 +355,30 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
             lifecycle=c2.selectbox("Lifecycle",LIFECYCLE,index=0,key="ce_lifecycle_"+slug)
             c3.metric("Verification",f'{contract["verification"]["score"]:.0f}%')
             b1,b2,b3,b4=st.columns(4)
-            if b1.button("💾 Save study",use_container_width=True,key="ce_save_"+slug):
+            if b1.button("💾 Save study",width="stretch",key="ce_save_"+slug):
                 pid=save_project(name,module,username,{"lifecycle":lifecycle,"contract":contract,"rows":len(frame)})
                 st.session_state[study_key]=pid
                 st.success("Study saved · "+pid)
-            if b2.button("♻️ Autosave snapshot",use_container_width=True,key="ce_auto_"+slug):
+            if b2.button("♻️ Save snapshot",width="stretch",key="ce_auto_"+slug):
                 pid=st.session_state.get(study_key)
                 if pid:
-                    n=autosave_project(pid,{"lifecycle":lifecycle,"rows":len(frame),"contract":contract})
+                    n=autosave_project(pid,{"lifecycle":lifecycle,"rows":len(frame),"contract":contract},username)
                     st.success(f"Snapshot {n} saved.")
                 else:
                     st.info("Save the study once to enable snapshots.")
-            if b3.button("▶ Queue run",use_container_width=True,key="ce_job_"+slug):
+            if b3.button("🗒️ Log a run",width="stretch",key="ce_job_"+slug,help="Adds an entry to the run list. It does not start a calculation."):
                 jid=create_job(module,"commercial-workspace-run",username,{"rows":len(frame),"lifecycle":lifecycle})
-                update_job(jid,"Running",15,"Prepared")
-                update_job(jid,"Completed",100,"Recorded")
-                st.success("Run recorded · "+jid)
-            if b4.button("📝 Create decision",use_container_width=True,key="ce_dec_"+slug):
+                update_job(jid,"Logged",0,"Entered by hand. Nothing was calculated.",actor=username)
+                st.success("Run logged · "+jid)
+            if b4.button("📝 Create decision",width="stretch",key="ce_dec_"+slug):
                 did=create_decision(f"{name} decision",module,{"verification":contract["verification"]["score"],"rows":len(frame)},{"lifecycle":lifecycle},{"data_contract":contract["status"]},username)
                 st.success("Decision created · "+did)
             with _db() as conn:
                 recent=pd.read_sql("SELECT job_id,module,job_type,status,progress,message,finished_at FROM experience_jobs ORDER BY rowid DESC LIMIT 8",conn)
-            st.dataframe(recent,use_container_width=True,hide_index=True)
+            st.dataframe(recent,width="stretch",hide_index=True)
             qcol,qcol2=st.columns(2)
             with qcol:
-                if st.button("🔄 Refresh run list",use_container_width=True,key="ce_refresh_"+slug): st.rerun()
+                if st.button("🔄 Refresh run list",width="stretch",key="ce_refresh_"+slug): st.rerun()
             with qcol2:
                 st.caption("Background queue integration is represented by durable run records; long-running workers can attach to the same job IDs.")
         with tabs[5]:
@@ -371,7 +387,7 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
             if study_id:
                 with _db() as conn:
                     tasks=pd.read_sql("SELECT task_id,task,owner,status,due_date FROM commercial_tasks WHERE study_id=? ORDER BY created_at DESC",(conn),params=(study_id,))
-                st.dataframe(tasks,use_container_width=True,hide_index=True)
+                st.dataframe(tasks,width="stretch",hide_index=True)
                 with st.form("ce_task_form_"+slug):
                     task=st.text_input("Implementation task")
                     owner=st.text_input("Owner",value=username)
@@ -382,11 +398,11 @@ def render_module_enrichment(module: str, tier: str, username: str, df: pd.DataF
                             with _db() as conn:
                                 conn.execute("INSERT INTO commercial_tasks VALUES(?,?,?,?,?,?,?)",(tid,study_id,task.strip(),owner,status,"",_now()))
                                 conn.commit()
-                            st.success("Task added · "+tid)
+                            shoir_notices.success("Task added · "+tid)
                             st.rerun()
             else:
                 st.info("Save the study in Study Control first.")
             assumptions=st.session_state.get("ce_assumptions_"+slug,pd.DataFrame(DEFAULT_ASSUMPTIONS))
             summary=st.session_state.get("ce_summary_"+slug,pd.DataFrame())
             bundle=_download_bundle(module,frame,contract,assumptions,summary)
-            st.download_button("📦 Download complete study evidence bundle",bundle,file_name=f"shoir_ie_{slug}_study_bundle.zip",mime="application/zip",type="primary",use_container_width=True)
+            st.download_button("📦 Download complete study evidence bundle",bundle,file_name=f"shoir_ie_{slug}_study_bundle.zip",mime="application/zip",type="primary",width="stretch")

@@ -6,17 +6,22 @@ immediately drive every visual and analysis surface.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import math
 import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
+from shoir_records import connect_records
 
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
+from shoir_safe_export import excel_writer, release_file_name, safe_csv
+from shoir_numbers import plain_number
 
 
 DB_PATH = "enterprise_full_workspace.db"
@@ -36,7 +41,7 @@ def _workspace(owner: str) -> str:
 
 
 def _db() -> sqlite3.Connection:
-    return sqlite3.connect(DB_PATH, timeout=30)
+    return connect_records(DB_PATH, timeout=30)
 
 
 def _key(value: str) -> str:
@@ -65,6 +70,26 @@ def _default_flows() -> list[dict[str, Any]]:
         {"flow_id": "F007", "from_id": "D4", "to_id": "D6", "loads_day": 30, "distance_m": 48.0, "relationship": "O", "reason": "Direct staging"},
         {"flow_id": "F008", "from_id": "D5", "to_id": "D6", "loads_day": 170, "distance_m": 22.0, "relationship": "E", "reason": "Finished goods release"},
     ]
+
+
+def _is_untouched_sample(departments: Any, flows: Any) -> bool:
+    """Whether these are the sample departments and connections as they were put there, with nothing added, changed or removed."""
+    def rows(records: Any, fields: tuple[str, ...]) -> set[tuple[Any, ...]]:
+        return {tuple(float(r[f]) if isinstance(r[f], (int, float)) else str(r[f]) for f in fields) for r in records}
+    place, link = ("id", "name", "x", "y", "area_sqm"), ("flow_id", "from_id", "to_id", "loads_day", "distance_m", "relationship", "reason", "transport")
+    sample = [{**r, "transport": "Forklift"} for r in _default_flows()]
+    return rows(departments, place) == rows(_default_departments(), place) and rows(flows, link) == rows(sample, link)
+
+
+def _stored_site(conn: sqlite3.Connection, owner: str, workspace: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The active departments and the connections of a workspace."""
+    found = []
+    for table, fields in (("facility_departments", ("dept_id", "name", "x", "y", "area_sqm")),
+                          ("facility_flows", ("flow_id", "from_id", "to_id", "loads_day", "distance_m", "relationship", "reason", "transport"))):
+        active = " AND active=1" if table == "facility_departments" else ""
+        rows = conn.execute(f"SELECT {','.join(fields)} FROM {table} WHERE owner=? AND workspace=?{active}", (owner, workspace)).fetchall()
+        found.append([dict(zip(("id", *fields[1:]) if active else fields, row)) for row in rows])
+    return found[0], found[1]
 
 
 def ensure_facility_schema() -> None:
@@ -161,17 +186,18 @@ def _save_departments(owner: str, workspace: str, rows: list[dict[str, Any]]) ->
 def _seed_or_migrate(owner: str, workspace: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     depts = _load_departments(owner, workspace)
     flows = _load_flows(owner, workspace)
-    if depts.empty:
+    with _db() as conn:  # Removed departments count too: someone who removed them all does not want the sample back.
+        started = conn.execute("SELECT 1 FROM facility_departments WHERE owner=? AND workspace=? LIMIT 1", (owner, workspace)).fetchone()
+    if not started:
         legacy = st.session_state.get("facility_depts")
-        rows = legacy if isinstance(legacy, list) and legacy else _default_departments()
-        _save_departments(owner, workspace, rows)
+        # Departments shown for another account or workspace belong there.
+        own = isinstance(legacy, list) and bool(legacy) and st.session_state.get("facility_depts_of") in (None, [owner, workspace])
+        _save_departments(owner, workspace, legacy if own else _default_departments())
         depts = _load_departments(owner, workspace)
-    if flows.empty and len(depts) >= 2:
-        ids = set(depts["id"].astype(str))
-        defaults = [r for r in _default_flows() if r["from_id"] in ids and r["to_id"] in ids]
-        if defaults:
+        # Sample connections belong to the sample departments only, never to the user's own.
+        if not own:
             with _db() as conn:
-                for r in defaults:
+                for r in _default_flows():
                     conn.execute(
                         """
                         INSERT OR REPLACE INTO facility_flows
@@ -187,6 +213,7 @@ def _seed_or_migrate(owner: str, workspace: str) -> tuple[pd.DataFrame, pd.DataF
                 conn.commit()
             flows = _load_flows(owner, workspace)
     st.session_state["facility_depts"] = depts.to_dict("records")
+    st.session_state["facility_depts_of"] = [owner, workspace]
     st.session_state["facility_flows_df"] = flows.copy(deep=True)
     return depts, flows
 
@@ -438,7 +465,7 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
     raw = upload.getvalue()
     name = str(upload.name)
     try:
-        from shoir_excel_studio import process_uploaded_workbook
+        from shoir_excel_studio import COMMAS_READ, VALUES_NOT_READ, process_uploaded_workbook
     except ModuleNotFoundError as exc:
         # Fall back only when the optional processor module itself is absent.
         # A broken processor or missing transitive dependency must be visible.
@@ -447,7 +474,12 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
         process_uploaded_workbook = None
 
     if process_uploaded_workbook is not None:
-        result = process_uploaded_workbook(raw, name)
+        result = process_uploaded_workbook(raw, name, make_files=False)
+        for sheet, steps in (result.get("audits") or {}).items():
+            for step in steps:
+                if step.get("Action") == VALUES_NOT_READ:
+                    raise ValueError(f"{sheet}, {step['Details']} Correct the file and import it again.")
+        notes = {str(sheet): [step["Details"] for step in steps if step.get("Action") == COMMAS_READ] for sheet, steps in (result.get("audits") or {}).items()}
         sheets = result.get("cleaned_sheets") or result.get("raw_sheets") or {}
         frames = {
             str(k): v.copy(deep=True)
@@ -459,6 +491,8 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
                 f"The workbook processor returned no non-empty worksheets for {name!r}. "
                 "Check the file's sheets and headers, then try importing it again."
             )
+        for sheet, frame in frames.items():
+            frame.attrs["notes"] = notes.get(sheet, [])
         return frames
 
     lower = name.lower()
@@ -466,7 +500,7 @@ def _file_to_frames(upload: Any) -> dict[str, pd.DataFrame]:
         return {"Data": pd.read_csv(io.BytesIO(raw))}
     if lower.endswith(".tsv") or lower.endswith(".txt"):
         return {"Data": pd.read_csv(io.BytesIO(raw), sep="\t")}
-    return {str(s): pd.read_excel(io.BytesIO(raw), sheet_name=s) for s in pd.ExcelFile(io.BytesIO(raw)).sheet_names}
+    return {str(s): df for s, df in pd.read_excel(io.BytesIO(raw), sheet_name=None).items()}
 
 
 _DEPARTMENT_IMPORT_ALIASES = {
@@ -548,9 +582,12 @@ def _import_number(
         if default is None:
             raise ValueError(f"{field} is required.")
         return float(default)
-    raw = str(value).strip().replace(",", "")
     try:
-        number = float(raw)
+        written = plain_number(value)
+    except ValueError as exc:
+        raise ValueError(f"{field}: {exc}") from exc
+    try:
+        number = float(written)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{field} must be a valid number; received {value!r}.") from exc
     if not math.isfinite(number):
@@ -737,6 +774,13 @@ def _import_data(
             (owner, workspace),
         ).fetchall()
 
+    # The user's own site takes the place of the sample. A sample that was changed, or that the file refers to, is kept.
+    incoming = {row["id"] for row in department_rows}
+    drop_sample = bool(incoming) and all({row["from_id"], row["to_id"]} <= incoming for row in raw_flow_rows) and _is_untouched_sample(
+        _load_departments(owner, workspace).to_dict("records"), _load_flows(owner, workspace).to_dict("records"))
+    if drop_sample:
+        existing_departments, existing_flows = [], []
+
     incoming_department_ids = {row["id"].casefold(): row["id"] for row in department_rows}
     existing_id_lookup = {str(row[0]).casefold(): str(row[0]) for row in existing_departments}
     for department_id in incoming_department_ids.values():
@@ -821,6 +865,13 @@ def _import_data(
             )
 
     with _db() as conn:
+        if drop_sample:
+            # Looked at again with the file locked: another tab may have changed the site since.
+            conn.execute("BEGIN IMMEDIATE")
+            if not _is_untouched_sample(*_stored_site(conn, owner, workspace)):
+                raise ValueError("The site was changed while the file was being read. Nothing was imported. Import it again.")
+            conn.execute("DELETE FROM facility_flows WHERE owner=? AND workspace=?", (owner, workspace))
+            conn.execute("DELETE FROM facility_departments WHERE owner=? AND workspace=?", (owner, workspace))
         for row in department_rows:
             conn.execute(
                 """
@@ -853,7 +904,7 @@ def _import_data(
 
 def _export_workbook(depts: pd.DataFrame, flows: pd.DataFrame, slp: pd.DataFrame) -> bytes:
     out = io.BytesIO()
-    with pd.ExcelWriter(out, engine="openpyxl") as writer:
+    with excel_writer(out) as writer:
         depts.to_excel(writer, index=False, sheet_name="Departments")
         flows.to_excel(writer, index=False, sheet_name="From_To_Flows")
         slp.to_excel(writer, index=False, sheet_name="SLP_Relationships")
@@ -887,6 +938,8 @@ def render_facility_layout(tier: str, username: str) -> None:
 
     if depts.empty:
         st.warning("No departments are registered. Add the first department in Block Layout & CRUD.")
+    elif _is_untouched_sample(depts.to_dict("records"), flows.to_dict("records")):
+        st.info("This is a sample site. Change it, or import your own departments: they then take its place.")
     slp = _slp_frame(depts, flows)
 
     c1,c2,c3,c4,c5 = st.columns(5)
@@ -901,9 +954,9 @@ def render_facility_layout(tier: str, username: str) -> None:
     with tabs[0]:
         left,right=st.columns([1.8,1])
         with left:
-            st.plotly_chart(_layout_figure(depts,flows),use_container_width=True,config={"displayModeBar":False})
+            st.plotly_chart(_layout_figure(depts,flows),width="stretch",config={"displayModeBar":False})
             st.markdown("#### Department register")
-            st.dataframe(depts.rename(columns={"id":"Dept ID","name":"Department","x":"X","y":"Y","area_sqm":"Area (m²)"}),use_container_width=True,hide_index=True)
+            st.dataframe(depts.rename(columns={"id":"Dept ID","name":"Department","x":"X","y":"Y","area_sqm":"Area (m²)"}),width="stretch",hide_index=True)
         with right:
             action=st.radio("Layout action",["Add","Edit","Remove"],horizontal=True,key="fl_crud_action")
             if action=="Add":
@@ -913,14 +966,14 @@ def render_facility_layout(tier: str, username: str) -> None:
                     x=st.number_input("X coordinate",0.0,100.0,50.0,1.0,key="fl_add_x")
                     y=st.number_input("Y coordinate",0.0,100.0,50.0,1.0,key="fl_add_y")
                     area=st.number_input("Footprint (m²)",25.0,10000.0,400.0,25.0,key="fl_add_area")
-                    submit=st.form_submit_button("➕ Add department",type="primary",use_container_width=True)
+                    submit=st.form_submit_button("➕ Add department",type="primary",width="stretch")
                 if submit:
                     did=did.strip()
                     if not did or not name.strip(): st.error("Department ID and name are required.")
                     elif did in set(depts["id"].astype(str)): st.error(f"Department ID {did} already exists.")
                     else:
                         _save_departments(owner,workspace,[{"id":did,"name":name,"x":x,"y":y,"area_sqm":area}])
-                        st.success(f"{name} ({did}) is now part of the live department registry. It will appear in From-To and SLP immediately.")
+                        shoir_notices.success(f"{name} ({did}) is now part of the live department registry. It will appear in From-To and SLP immediately.")
                         st.rerun()
             elif action=="Edit":
                 ids=depts["id"].astype(str).tolist()
@@ -932,22 +985,22 @@ def render_facility_layout(tier: str, username: str) -> None:
                         x=st.number_input("X coordinate",0.0,100.0,float(row["x"]),1.0,key="fl_edit_x")
                         y=st.number_input("Y coordinate",0.0,100.0,float(row["y"]),1.0,key="fl_edit_y")
                         area=st.number_input("Footprint (m²)",25.0,10000.0,float(row["area_sqm"]),25.0,key="fl_edit_area")
-                        save=st.form_submit_button("💾 Save department",type="primary",use_container_width=True)
+                        save=st.form_submit_button("💾 Save department",type="primary",width="stretch")
                     if save:
                         _save_departments(owner,workspace,[{"id":selected,"name":name,"x":x,"y":y,"area_sqm":area}])
-                        st.success("Department updated. Connected flows and SLP read the same persistent registry.")
+                        shoir_notices.success("Department updated. Connected flows and SLP read the same persistent registry.")
                         st.rerun()
                 else: st.info("Add a department first.")
             else:
                 ids=depts["id"].astype(str).tolist()
                 target=st.selectbox("Department to remove",ids if ids else ["None"],key="fl_del_dept")
                 confirm=st.checkbox("I understand that its connections will also be removed.",key="fl_del_confirm")
-                if st.button("🗑️ Remove department",type="primary",disabled=target=="None" or not confirm,use_container_width=True,key="fl_del_btn"):
+                if st.button("🗑️ Remove department",type="primary",disabled=target=="None" or not confirm,width="stretch",key="fl_del_btn"):
                     with _db() as conn:
                         conn.execute("UPDATE facility_departments SET active=0,updated_at=? WHERE owner=? AND workspace=? AND dept_id=?",( _now(),owner,workspace,target))
                         conn.execute("DELETE FROM facility_flows WHERE owner=? AND workspace=? AND (from_id=? OR to_id=?)",(owner,workspace,target,target))
                         conn.commit()
-                    st.success("Department and dependent connections removed from the active process model.")
+                    shoir_notices.success("Department and dependent connections removed from the active process model.")
                     st.rerun()
 
     with tabs[1]:
@@ -955,7 +1008,7 @@ def render_facility_layout(tier: str, username: str) -> None:
         st.markdown("#### From-To load matrix")
         st.dataframe(
             _flow_matrix(depts, flows),
-            use_container_width=True,
+            width="stretch",
         )
         st.caption("Every connection below feeds the From-To table, process map, SLP relationship matrix, and what-if routing. Direction matters; the route model also uses the connection as a navigable edge.")
         a,b=st.columns([1.1,1.4])
@@ -969,7 +1022,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                 rel=st.selectbox("SLP relationship",["A","E","I","O","U","X"],index=0,key="fl_flow_rel")
                 transport=st.selectbox("Handling mode",["Forklift","AMR / AGV","Conveyor","Pallet Jack","Manual"],key="fl_flow_transport")
                 reason=st.text_input("Reason / process step","Material transfer",key="fl_flow_reason")
-                add=st.form_submit_button("🔗 Create connection",type="primary",use_container_width=True)
+                add=st.form_submit_button("🔗 Create connection",type="primary",width="stretch")
             if add:
                 if not frm or not to or frm==to:
                     st.error("Choose two different departments.")
@@ -985,10 +1038,10 @@ def render_facility_layout(tier: str, username: str) -> None:
                             (owner,workspace,flow_id,frm,to,loads,distance,rel,reason,transport,_now()),
                         )
                         conn.commit()
-                    st.success(f"Connected {frm} → {to}. The live From-To and SLP surfaces are updated.")
+                    shoir_notices.success(f"Connected {frm} → {to}. The live From-To and SLP surfaces are updated.")
                     st.rerun()
         with b:
-            st.plotly_chart(_flow_process_figure(depts,flows),use_container_width=True,config={"displayModeBar":False})
+            st.plotly_chart(_flow_process_figure(depts,flows),width="stretch",config={"displayModeBar":False})
             connected = flows[flows["from_id"].isin(ids) & flows["to_id"].isin(ids)].copy()
             if not connected.empty:
                 node_ids = ids
@@ -1007,7 +1060,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                     title="Material-flow volume by department",
                     margin=dict(l=8,r=8,t=50,b=8),
                 )
-                st.plotly_chart(fig_sankey,use_container_width=True,config={"displayModeBar":False})
+                st.plotly_chart(fig_sankey,width="stretch",config={"displayModeBar":False})
         st.markdown("#### Edit or remove an existing connection")
         if not flows.empty:
             labels={str(r.flow_id):f"{r.flow_id} · {r.from_id} → {r.to_id}" for r in flows.itertuples()}
@@ -1025,7 +1078,7 @@ def render_facility_layout(tier: str, username: str) -> None:
                     mode2=st.selectbox("Handling mode",["Forklift","AMR / AGV","Conveyor","Pallet Jack","Manual"],index=["Forklift","AMR / AGV","Conveyor","Pallet Jack","Manual"].index(str(current["transport"])) if str(current["transport"]) in ["Forklift","AMR / AGV","Conveyor","Pallet Jack","Manual"] else 0,key="fl_e_mode")
                 with e3:
                     reason2=st.text_input("Reason / process step",str(current["reason"] or ""))
-                    up=st.form_submit_button("💾 Update connection",type="primary",use_container_width=True)
+                    up=st.form_submit_button("💾 Update connection",type="primary",width="stretch")
                 if up:
                     if frm2==to2:
                         st.error("From and To departments must be different.")
@@ -1038,33 +1091,33 @@ def render_facility_layout(tier: str, username: str) -> None:
                                 (frm2,to2,loads2,dist2,rel2,reason2,mode2,_now(),owner,workspace,fid),
                             )
                             conn.commit()
-                        st.success("Connection updated; all dependent views use the new edge.")
+                        shoir_notices.success("Connection updated; all dependent views use the new edge.")
                         st.rerun()
-            if st.button("🗑️ Remove connection",use_container_width=True,key="fl_delete_flow"):
+            if st.button("🗑️ Remove connection",width="stretch",key="fl_delete_flow"):
                 with _db() as conn:
                     conn.execute("DELETE FROM facility_flows WHERE owner=? AND workspace=? AND flow_id=?",(owner,workspace,fid))
                     conn.commit()
-                st.success("Connection removed.")
+                shoir_notices.success("Connection removed.")
                 st.rerun()
             flow_view=flows.copy()
-            st.dataframe(flow_view.rename(columns={"flow_id":"Flow ID","from_id":"From","to_id":"To","loads_day":"Loads/day","distance_m":"Distance (m)","relationship":"REL","reason":"Reason","transport":"Handling"}),use_container_width=True,hide_index=True)
+            st.dataframe(flow_view.rename(columns={"flow_id":"Flow ID","from_id":"From","to_id":"To","loads_day":"Loads/day","distance_m":"Distance (m)","relationship":"REL","reason":"Reason","transport":"Handling"}),width="stretch",hide_index=True)
         else:
             st.info("No process connections yet. Create the first connection from the form above.")
 
     with tabs[2]:
         st.markdown("### Systematic Layout Planning")
         st.caption("SLP reads the same persistent connections used by the From-To process model. Every department pair is shown; unconnected pairs are explicitly marked so new departments never disappear from the SLP model.")
-        st.dataframe(slp,use_container_width=True,hide_index=True)
+        st.dataframe(slp,width="stretch",hide_index=True)
         if not depts.empty:
             matrix=_matrix(depts,slp)
             st.markdown("#### Relationship matrix")
-            st.dataframe(matrix,use_container_width=True)
+            st.dataframe(matrix,width="stretch")
             numeric=slp.groupby("REL",as_index=False).agg(Connections=("REL","size"),Daily_Loads=("Daily Loads","sum")) if not slp.empty else pd.DataFrame()
             if not numeric.empty:
-                st.plotly_chart(px.bar(numeric,x="REL",y="Connections",text="Connections",title="SLP relationship mix"),use_container_width=True,config={"displayModeBar":False})
+                st.plotly_chart(px.bar(numeric,x="REL",y="Connections",text="Connections",title="SLP relationship mix"),width="stretch",config={"displayModeBar":False})
             if not slp.empty:
                 heat = _slp_heatmap_values(matrix)
-                st.plotly_chart(px.imshow(heat,text_auto=True,aspect="auto",title="SLP closeness heatmap · A=4 … X=-1"),use_container_width=True,config={"displayModeBar":False})
+                st.plotly_chart(px.imshow(heat,text_auto=True,aspect="auto",title="SLP closeness heatmap · A=4 … X=-1"),width="stretch",config={"displayModeBar":False})
 
     with tabs[3]:
          st.markdown("### Process scenario laboratory")
@@ -1106,29 +1159,40 @@ def render_facility_layout(tier: str, username: str) -> None:
                      {"Scenario":"Baseline","Path":" → ".join(base_path) if base_path else "No route","Distance (m)":base_dist if math.isfinite(base_dist) else None,"Daily Loads on Path":base_vol if base_path else None},
                      {"Scenario":scenario_label,"Path":" → ".join(alt_path) if alt_path else "No route","Distance (m)":alt_dist if math.isfinite(alt_dist) else None,"Daily Loads on Path":alt_vol if alt_path else None},
                  ])
-                 st.dataframe(comparison,use_container_width=True,hide_index=True)
+                 st.dataframe(comparison,width="stretch",hide_index=True)
                  if comparison["Distance (m)"].notna().any():
-                     st.plotly_chart(px.bar(comparison.dropna(subset=["Distance (m)"]),x="Scenario",y="Distance (m)",text="Distance (m)",title="Routing distance impact"),use_container_width=True,config={"displayModeBar":False})
+                     st.plotly_chart(px.bar(comparison.dropna(subset=["Distance (m)"]),x="Scenario",y="Distance (m)",text="Distance (m)",title="Routing distance impact"),width="stretch",config={"displayModeBar":False})
          else:
              st.info("Create at least two departments and one connection to activate path scenarios.")
 
     with tabs[4]:
         st.markdown("### Move layouts between Shoir-IE workspaces")
         upload=st.file_uploader("📥 Import Departments / From-To workbook",type=["xlsx","xlsm","xls","csv","tsv","txt"],key="fl_import")
-        if upload is not None:
+        imported=st.session_state.get("facility_import_done")
+        # The file stays selected after an import. It is brought in once, not on every run.
+        this_file=None if upload is None else hashlib.sha256(upload.getvalue()).hexdigest()
+        if upload is None: st.session_state.pop("facility_import_done",None)
+        if imported and imported.get("file")==this_file:
+            if imported.get("place")==[owner,workspace]:
+                st.success(imported["message"])
+                for note in imported.get("notes",[]): st.info(note)
+            else: st.info("The selected file was imported in another workspace. To import it here too, remove it from the box and choose it again.")
+        if upload is not None and not (imported and imported.get("file")==this_file):
             try:
                 frames=_file_to_frames(upload)
+                was_sample=_is_untouched_sample(depts.to_dict("records"),flows.to_dict("records"))
                 dep_count,flow_count=_import_data(frames,owner,workspace)
+                replaced=" The sample site was replaced." if was_sample and not ({d["id"] for d in _default_departments()}<=set(_load_departments(owner,workspace)["id"]) and {f["flow_id"] for f in _default_flows()}<=set(_load_flows(owner,workspace)["flow_id"])) else ""
                 if dep_count or flow_count:
-                    st.success(f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace.")
+                    st.session_state["facility_import_done"]={"notes":[n for f in frames.values() for n in f.attrs.get("notes",[])],"file":this_file,"place":[owner,workspace],"message":f"Imported {dep_count:,} department(s) and {flow_count:,} connection(s). They are now live in this workspace.{replaced} To import the same file again, remove it from the box first."}
                     st.rerun()
                 st.error("No recognizable department or flow table was found. Use Department columns ID, Name, X, Y, Area and flow columns From_ID, To_ID, Loads_Day, Distance_M, Relationship.")
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         st.markdown("#### Export current facility model")
         export=_export_workbook(depts,flows,slp)
-        st.download_button("📥 Download Facility Model Workbook",data=export,file_name="shoir_ie_facility_layout.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="fl_export_workbook")
-        st.download_button("📄 Download From-To CSV",data=flows.to_csv(index=False).encode("utf-8"),file_name="facility_from_to.csv",mime="text/csv",use_container_width=True,key="fl_export_fromto")
+        st.download_button("📥 Download Facility Model Workbook",data=export,file_name="shoir_ie_facility_layout.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",width="stretch",key="fl_export_workbook")
+        st.download_button("📄 Download From-To CSV",data=safe_csv(flows, index=False).encode("utf-8"),file_name=release_file_name("facility_from_to.csv"),mime="text/csv",width="stretch",key="fl_export_fromto")
         st.caption("The workbook contains Departments, From_To_Flows, SLP_Relationships and SLP_Matrix sheets.")
 
     # Keep the legacy state contract synchronized for older modules that read it.

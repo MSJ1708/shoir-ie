@@ -60,6 +60,7 @@ def test_workbench_shows_all_100_tools_in_the_open_directory_by_default():
     at = AppTest.from_file(page, default_timeout=90)
     at.session_state["current_user"] = "all-tools-directory-checker"
     at.session_state["authenticated"] = True
+    at.session_state["subscription_expires_at"] = "2099-01-01T00:00:00+00:00"
     at.session_state["user_tier"] = "Enterprise Plus Tier"
     at.run(timeout=90)
     assert not at.exception, "\\n".join(str(error.value) for error in at.exception)
@@ -134,7 +135,7 @@ def test_global_search_does_not_hide_registry_failures_as_zero_matches():
 
 
 def test_app_module_search_matches_multiword_terms_and_catalog_metadata():
-    from shoir_application_shell import _module_search_matches
+    from shoir_search import find_modules
 
     metadata = {
         "Supplier Operations Workspace": {
@@ -145,11 +146,9 @@ def test_app_module_search_matches_multiword_terms_and_catalog_metadata():
         }
     }
     name = "Supplier Operations Workspace"
-    assert _module_search_matches("supplier scorecard", name, metadata)
-    assert _module_search_matches("inventory visibility", name, metadata)
-    assert _module_search_matches("supply chain supplier", name, metadata)
-    assert _module_search_matches("logistics risk", name, metadata)
-    assert not _module_search_matches("unrelated chemistry lab", name, metadata)
+    for query in ("supplier scorecard", "inventory visibility", "supply chain supplier", "logistics risk"):
+        assert find_modules(query, [name], metadata) == [name]
+    assert find_modules("unrelated chemistry lab", [name], metadata) == []
 
 
 def test_tool_only_module_launcher_search_routes_to_specialist_workbench():

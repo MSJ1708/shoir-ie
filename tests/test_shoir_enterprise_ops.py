@@ -79,7 +79,9 @@ def test_data_intelligence_detects_units_ids_dates_outliers_and_drift():
     asset = info.loc[info["Column"] == "Asset_ID"].iloc[0]
     date = info.loc[info["Column"] == "Date"].iloc[0]
     assert mass["Inferred Unit"].lower() == "kg"
-    assert mass["Outliers"] >= 1
+    assert pd.isna(mass["Outliers"])  # Twelve assets with one reading each: none can be compared with itself.
+    one_asset = infer_data_intelligence(current.assign(Asset_ID="B1"), base).set_index("Column")
+    assert one_asset.loc["Mass (kg)", "Outliers"] >= 1
     assert abs(float(mass["Drift % vs prior"])) > 0
     assert bool(asset["ID-like"])
     assert bool(date["Date-like"])

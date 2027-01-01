@@ -2,7 +2,7 @@
 
 This module deliberately keeps the incubator story in one place:
 Plant Risk -> Digital Thread -> Predictive Maintenance -> Simulation
--> Multi-Objective Optimization -> Decision -> ROI -> Verification.
+-> Multi-Objective Optimization -> Decision -> ROI -> Simulated outcome.
 
 The scenario is synthetic/demo data. It is designed to demonstrate workflow,
 evidence traceability and business impact without pretending that live plant
@@ -11,14 +11,16 @@ data exists when it does not.
 from __future__ import annotations
 
 import hashlib
+import math
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 
 from shoir_enterprise_layer import (
     build_control_tower_health,
@@ -40,8 +42,11 @@ STAGES = [
     ("optimization", "⚖️", "Optimization"),
     ("decision", "🎯", "Decision"),
     ("impact", "💰", "ROI / Impact"),
-    ("verification", "✅", "Verified Result"),
+    ("verification", "🔎", "Simulated Outcome"),
 ]
+# The cost, actions and benefits of the demo story belong to this plan, whatever the optimizer picks.
+DEMO_PLAN = "Preventive Rescue"
+SERVICE_TARGET_PCT = 95.0
 
 
 def _state(key: str, default: Any = None) -> Any:
@@ -260,7 +265,7 @@ def _thread_figure() -> go.Figure:
     labels = [
         "Facility", "Line 2", "Compressor C-204", "Bearing Material",
         "72h Order", "Quality Signal", "Supplier", "Workforce",
-        "Energy", "Production Plan", "Decision", "Verified Outcome"
+        "Energy", "Production Plan", "Decision", "Simulated Outcome"
     ]
     source = [0, 1, 2, 3, 4, 5, 6, 7, 2, 1, 9]
     target = [1, 2, 10, 2, 10, 10, 4, 10, 8, 9, 11]
@@ -429,7 +434,7 @@ def _optimization(inputs: dict[str, float] | None = None) -> Dict[str, Any]:
         ],
         columns=["Alternative", "Cost SAR", "Carbon kg", "Risk", "Service %", "Intervention"],
     )
-    feasible = alternatives[alternatives["Service %"] >= 95].copy()
+    feasible = alternatives[alternatives["Service %"] >= SERVICE_TARGET_PCT].copy()
     if feasible.empty:
         feasible = alternatives.sort_values("Service %", ascending=False).head(1).copy()
     # The optimization layer is intentionally fail-safe: a numerical/solver/
@@ -474,7 +479,9 @@ def _decision() -> Dict[str, Any]:
     rescue = _state("rescue_case", _rescue_case())
     decision = {
         "title": "72-Hour Factory Rescue",
-        "recommendation": "Preventive Rescue" if str(_state("active_preset", "")) == "Flagship 72-hour crisis" else str(choice["Alternative"]),
+        "recommendation": DEMO_PLAN,
+        "recommendation_basis": "Scripted demo plan",
+        "optimizer_choice": str(choice["Alternative"]),
         "why": "Protect the customer order while reducing maintenance risk, quality loss, overtime and energy exposure without buying permanent capacity.",
         "baseline_otif": float(base["OTIF %"]),
         "expected_otif": float(inter["OTIF %"]),
@@ -489,29 +496,46 @@ def _decision() -> Dict[str, Any]:
     return decision
 
 
-def _impact(decision: Dict[str, Any]) -> Dict[str, float]:
+def _impact(decision: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    """The modelled value of the demo plan. The exposure, the cost and the benefit are set by the scenario script.
+
+    ROI is the net value as a share of the cost, so with no cost there is none: it is ``None``, not a ratio on an invented 1.
+    No time saving is held here. Nobody has measured one, and the screen asks the visitor for their own two times.
+    """
     rescue = decision.get("rescue_case") or _rescue_case()
     baseline_exposure = float(rescue["baseline"]["Financial exposure SAR"])
     avoided_exposure = float(rescue["avoided_exposure"])
     intervention_cost = float(rescue["intervention_cost"])
     net_value = avoided_exposure - intervention_cost
-    roi = net_value / max(intervention_cost, 1.0) * 100.0
-    time_manual_hours = 7.0
-    time_shoir_minutes = 8.0
+    roi = net_value / intervention_cost * 100.0 if intervention_cost > 0 else None
     return {
         "baseline_exposure": baseline_exposure,
         "avoided_exposure": avoided_exposure,
         "net_value": net_value,
         "roi": roi,
-        "manual_hours": time_manual_hours,
-        "shoir_minutes": time_shoir_minutes,
-        "time_saved_hours": time_manual_hours - time_shoir_minutes / 60.0,
     }
 
 
-def _verify(decision: Dict[str, Any]) -> pd.DataFrame:
-    # A deterministic post-decision verification realization, not a claim of
-    # real plant performance.
+def _time_difference(manual_hours: Any, platform_minutes: Any) -> Optional[Dict[str, float]]:
+    """The time between two times that the visitor typed in, or ``None`` until both are usable.
+
+    Worked by hand: 2.0 h is 120 min, so 30 min on the platform leaves 90 min, which is 1.5 h and 90 / 120 = 75% of the
+    analyst's time. A time that is missing, zero, negative or not finite gives ``None`` and never zero: a missing time is not
+    a short one.
+    """
+    try:
+        manual_min = float(manual_hours) * 60.0
+        platform_min = float(platform_minutes)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(manual_min) and math.isfinite(platform_min)) or manual_min <= 0 or platform_min <= 0:
+        return None
+    saved_min = manual_min - platform_min
+    return {"saved_hours": saved_min / 60.0, "share": saved_min / manual_min}
+
+
+def _simulated_outcome(decision: Dict[str, Any]) -> pd.DataFrame:
+    """Expected values with fixed demo offsets. Nothing here was measured, so it verifies nothing."""
     expected = {
         "Throughput": decision["expected_throughput"],
         "OTIF %": decision["expected_otif"],
@@ -541,13 +565,17 @@ def _verify(decision: Dict[str, Any]) -> pd.DataFrame:
                 value,
                 target,
                 direction,
-                "PASS" if passed else "REVIEW",
+                tolerance,
+                "Within tolerance" if passed else "Outside tolerance",
             ]
         )
     return pd.DataFrame(
         rows,
-        columns=["KPI", "Expected", "Verified", "Target", "Rule", "Status"],
+        columns=["KPI", "Expected", "Simulated outcome", "Target", "Rule", "Tolerance", "Against target"],
     )
+
+
+DEMO_TWIN_WORKSPACE = "investor-demo"  # the demo's made-up assets stay out of the twin state of the visitor's own workspace
 
 
 def _persist_twin(username: str) -> None:
@@ -560,6 +588,7 @@ def _persist_twin(username: str) -> None:
             twin[["Asset", "Type", "Name", "Value", "Scenario"]],
             source="investor-demo",
             scenario_name="Investor Demo · Live",
+            workspace=DEMO_TWIN_WORKSPACE,
         )
         save_twin_scenario(
             username,
@@ -572,7 +601,9 @@ def _persist_twin(username: str) -> None:
             },
             parent_name="Live",
             notes="Investor demo scenario; synthetic data only.",
+            workspace=DEMO_TWIN_WORKSPACE,
         )
+        _set("twin_persistence_warning", None)
     except Exception as exc:
         _set("twin_persistence_warning", f"{type(exc).__name__}: {exc}")
 
@@ -582,6 +613,8 @@ def _persist_decision(username: str, decision: Dict[str, Any]) -> None:
         payload = {
             "title": decision["title"],
             "recommendation": decision["recommendation"],
+            "recommendation_basis": decision["recommendation_basis"],
+            "optimizer_choice": decision["optimizer_choice"],
             "expected_otif": round(decision["expected_otif"], 2),
             "expected_throughput": round(decision["expected_throughput"], 1),
             "intervention_cost": round(decision["intervention_cost"], 2),
@@ -603,7 +636,9 @@ def _persist_decision(username: str, decision: Dict[str, Any]) -> None:
             notes="Decision record created by the investor demonstration flow.",
         )
         _set("decision_persisted", True)
+        _set("decision_persistence_warning", None)
     except Exception as exc:
+        _set("decision_persisted", False)
         _set("decision_persistence_warning", f"{type(exc).__name__}: {exc}")
 
 
@@ -641,7 +676,7 @@ def _run_all(username: str) -> None:
     _mark("decision")
     _set("impact", _impact(_state("decision")))
     _mark("impact")
-    _set("verification", _verify(_state("decision")))
+    _set("verification", _simulated_outcome(_state("decision")))
     _mark("verification")
 
 
@@ -650,7 +685,7 @@ def _button(stage: str, label: str) -> None:
     if stage != "risk":
         previous = STAGES[[x[0] for x in STAGES].index(stage) - 1][0]
         disabled = not _is_done(previous)
-    if st.button(label, type="primary", use_container_width=True, disabled=disabled, key=f"{DEMO_KEY}_btn_{stage}"):
+    if st.button(label, type="primary", width="stretch", disabled=disabled, key=f"{DEMO_KEY}_btn_{stage}"):
         _run_single(stage)
 
 
@@ -687,7 +722,7 @@ def _run_single(stage: str) -> None:
         _set("impact", _impact(_state("decision")))
         _mark("impact")
     elif stage == "verification":
-        _set("verification", _verify(_state("decision")))
+        _set("verification", _simulated_outcome(_state("decision")))
         _mark("verification")
 
 
@@ -713,7 +748,7 @@ def _render_plant_controls(username: str) -> None:
     st.markdown("### 🎛️ Change Plant Situation")
     st.caption(
         "Edit the synthetic operating conditions below. Shoir-IE will recalculate risk, "
-        "maintenance, simulation, optimization, ROI and verification from the new state."
+        "maintenance, simulation, optimization, ROI and the simulated outcome from the new state."
     )
 
     p1, p2, p3 = st.columns(3)
@@ -770,7 +805,7 @@ def _render_plant_controls(username: str) -> None:
     if st.button(
         "🚨 LOAD FLAGSHIP 72-HOUR FACTORY CRISIS",
         type="primary",
-        use_container_width=True,
+        width="stretch",
         key=f"{DEMO_KEY}_preset_flagship",
     ):
         _apply_inputs(_preset("Flagship 72-hour crisis"), username, "Flagship 72-hour crisis")
@@ -781,7 +816,7 @@ def _render_plant_controls(username: str) -> None:
         if st.button(
             "▶ Apply Plant Changes",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             key=f"{DEMO_KEY}_apply_inputs",
         ):
             _apply_inputs(
@@ -800,18 +835,18 @@ def _render_plant_controls(username: str) -> None:
                 },
                 username,
             )
-            st.success("Plant state updated. Downstream results have been cleared for re-analysis.")
+            shoir_notices.success("Plant state updated. Downstream results have been cleared for re-analysis.")
             st.rerun()
     with b:
-        if st.button("⚠️ Compressor deterioration", use_container_width=True, key=f"{DEMO_KEY}_preset_bad"):
+        if st.button("⚠️ Compressor deterioration", width="stretch", key=f"{DEMO_KEY}_preset_bad"):
             _apply_inputs(_preset("Compressor deterioration"), username, "Compressor deterioration")
             st.rerun()
     with c:
-        if st.button("📈 Demand surge", use_container_width=True, key=f"{DEMO_KEY}_preset_surge"):
+        if st.button("📈 Demand surge", width="stretch", key=f"{DEMO_KEY}_preset_surge"):
             _apply_inputs(_preset("Demand surge"), username, "Demand surge")
             st.rerun()
     with d:
-        if st.button("🟢 Stable recovery", use_container_width=True, key=f"{DEMO_KEY}_preset_good"):
+        if st.button("🟢 Stable recovery", width="stretch", key=f"{DEMO_KEY}_preset_good"):
             _apply_inputs(_preset("Stable recovery"), username, "Stable recovery")
             st.rerun()
 
@@ -830,7 +865,7 @@ def _render_plant_controls(username: str) -> None:
             "overtime_sar": float(overtime),
         }
     )
-    st.dataframe(current, use_container_width=True, hide_index=True)
+    st.dataframe(current, width="stretch", hide_index=True)
     st.caption(
         "Demo safety: these controls change only the synthetic investor scenario. "
         "They do not modify a connected plant."
@@ -851,7 +886,7 @@ def _render_header() -> None:
           </div>
           <div style="font-size:15px;opacity:.82;margin-top:8px;max-width:900px;">
             Give Shoir-IE an industrial situation. It finds the risk, connects the evidence,
-            tests the future, selects the intervention, quantifies impact and verifies the outcome.
+            tests the future, selects the intervention, estimates the impact and simulates the outcome.
           </div>
           <div style="font-size:12px;opacity:.6;margin-top:9px;">
             DEMO SCENARIO · Al Noor Advanced Manufacturing · Synthetic data · Seed 2026-10-04
@@ -875,7 +910,7 @@ def _render_landing() -> None:
     st.markdown("### 🚨 What the Command Center sees")
     left, right = st.columns([1.2, 1])
     with left:
-        st.dataframe(plant, use_container_width=True, hide_index=True)
+        st.dataframe(plant, width="stretch", hide_index=True)
     with right:
         fig = px.bar(
             plant.sort_values("Health %"),
@@ -885,18 +920,18 @@ def _render_landing() -> None:
             range_x=[0, 100],
             title="Operational health map",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     st.info(
         "This is the investor demo entry point. Nothing here is represented as a live plant connection; "
         "the point is to demonstrate the complete industrial decision loop."
     )
     c1, c2 = st.columns([2, 1])
     with c1:
-        if st.button("🚨 ANALYZE PLANT RISK", type="primary", use_container_width=True, key=f"{DEMO_KEY}_start"):
+        if st.button("🚨 ANALYZE PLANT RISK", type="primary", width="stretch", key=f"{DEMO_KEY}_start"):
             _run_all(str(st.session_state.get("current_user") or "demo_user"))
             st.rerun()
     with c2:
-        if st.button("↺ Reset Demo", use_container_width=True, key=f"{DEMO_KEY}_reset_landing"):
+        if st.button("↺ Reset Demo", width="stretch", key=f"{DEMO_KEY}_reset_landing"):
             _reset()
             st.rerun()
 
@@ -912,9 +947,9 @@ def _render_risk() -> None:
     c1.metric("Highest-risk asset", str(top["Asset"]), f"{float(top['Risk %']):.0f}% risk")
     c2.metric("Risk signals", f"{len(risk)}", "cross-domain")
     c3.metric("Customer order", f"{order_protection:.0f}%", "protected" if order_protection >= 90 else "at risk")
-    st.dataframe(risk, use_container_width=True, hide_index=True)
+    st.dataframe(risk, width="stretch", hide_index=True)
     fig = px.bar(risk.sort_values("Risk %"), x="Risk %", y="Asset", orientation="h", title="Risk ranking · traceable signals")
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
 
 
 def _render_thread() -> None:
@@ -924,12 +959,12 @@ def _render_thread() -> None:
     c1, c2, c3 = st.columns(3)
     c1.metric("Entities connected", "12", "facility → outcome")
     c2.metric("Relationships", "11", "explicit links")
-    c3.metric("Twin snapshot", "Saved", "replayable")
+    c3.metric("Twin snapshot", "Not recorded" if _state("twin_persistence_warning") else "Recorded")
     a, b = st.columns([1, 1.2])
     with a:
-        st.dataframe(_state("thread"), use_container_width=True, hide_index=True)
+        st.dataframe(_state("thread"), width="stretch", hide_index=True)
     with b:
-        st.plotly_chart(_thread_figure(), use_container_width=True)
+        st.plotly_chart(_thread_figure(), width="stretch")
     if _state("twin_persistence_warning"):
         st.caption(f"Local persistence note: {_state('twin_persistence_warning')}")
     try:
@@ -952,8 +987,8 @@ def _render_maintenance() -> None:
     c3.metric("Signals combined", "3", "trend + condition + context")
     fig = px.line(df, x="Hour", y="Risk %", color="Asset", markers=True, title="Maintenance risk trajectory · 72 hours")
     fig.add_hline(y=70, line_dash="dash", annotation_text="High-risk threshold")
-    st.plotly_chart(fig, use_container_width=True)
-    st.dataframe(latest.rename(columns={"Hour": "Horizon h"}), use_container_width=True, hide_index=True)
+    st.plotly_chart(fig, width="stretch")
+    st.dataframe(latest.rename(columns={"Hour": "Horizon h"}), width="stretch", hide_index=True)
     st.caption("Risk is a deterministic demo score from synthetic telemetry-style signals; it is not a live failure prediction.")
 
 
@@ -970,7 +1005,7 @@ def _render_simulation() -> None:
     c2.metric("OTIF", f"{intervention['OTIF %']:.1f}%", f"{intervention['OTIF %']-baseline['OTIF %']:+.1f} pp")
     c3.metric("Downtime", f"{intervention['Downtime h']:.1f} h", f"{intervention['Downtime h']-baseline['Downtime h']:+.1f} h")
     c4.metric("Replications", f"{sim['reps']:,}", "72h horizon")
-    st.dataframe(s.round(2), use_container_width=True, hide_index=True)
+    st.dataframe(s.round(2), width="stretch", hide_index=True)
     rescue = _state("rescue_case", _rescue_case())
     comparison = pd.DataFrame({
         "Metric": list(rescue["baseline"].keys()),
@@ -978,7 +1013,7 @@ def _render_simulation() -> None:
         "Shoir-IE Rescue": list(rescue["intervention"].values()),
     })
     st.markdown("#### 🆚 What happens if we do nothing?")
-    st.dataframe(comparison, use_container_width=True, hide_index=True)
+    st.dataframe(comparison, width="stretch", hide_index=True)
     st.caption("Rescue-case economics are synthetic demonstration assumptions; simulation outputs remain reproducible.")
     # Plotly is a presentation layer only; if a chart-specific edge case occurs,
     # keep the numeric simulation and downstream decision stages intact.
@@ -999,7 +1034,7 @@ def _render_simulation() -> None:
             points=False,
             title="Simulated throughput distribution · baseline vs intervention",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
     except Exception as exc:
         _set("simulation_chart_warning", f"{type(exc).__name__}: {exc}")
         st.info("Simulation distribution chart is temporarily unavailable; the numeric simulation results above remain valid.")
@@ -1012,13 +1047,13 @@ def _render_optimization() -> None:
     opt = _state("optimization")
     choice = opt["choice"]
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Recommended", choice["Alternative"])
+    c1.metric("Optimizer's choice", choice["Alternative"])
     c2.metric("Service", f"{choice['Service %']:.0f}%")
     c3.metric("Risk", f"{choice['Risk']:.0f}", "index")
     c4.metric("Intervention", _format_sar(choice["Cost SAR"]))
     if _state("optimization_warning"):
         st.info("The optimization fallback selected the best available candidate; the remaining risk, simulation, decision and ROI evidence is unaffected.")
-    st.dataframe(opt["scored"].round(2), use_container_width=True, hide_index=True)
+    st.dataframe(opt["scored"].round(2), width="stretch", hide_index=True)
     fig = px.scatter(
         opt["alternatives"],
         x="Cost SAR",
@@ -1028,11 +1063,19 @@ def _render_optimization() -> None:
         color="Service %",
         title="Trade-off surface · cost × risk × service",
     )
-    st.plotly_chart(fig, use_container_width=True)
-    if str(_state("active_preset", "")) == "Flagship 72-hour crisis":
-        st.success("Optimizer recommendation: **Preventive Rescue** — protects the 72-hour customer order while reducing downtime, scrap, overtime and energy exposure.")
+    st.plotly_chart(fig, width="stretch")
+    if float(choice["Service %"]) >= SERVICE_TARGET_PCT:
+        st.success(
+            f"Optimizer's choice: **{choice['Alternative']}**. It has the best weighted score for cost, risk and carbon "
+            f"among the alternatives with at least {SERVICE_TARGET_PCT:.0f}% modelled service."
+        )
     else:
-        st.success(f"Optimizer recommendation: **{choice['Alternative']}** — best feasible composite under the demo policy weights.")
+        st.warning(
+            f"No alternative reaches {SERVICE_TARGET_PCT:.0f}% modelled service. The optimizer's choice, **{choice['Alternative']}**, "
+            f"has the highest: {float(choice['Service %']):.1f}%."
+        )
+    if choice["Alternative"] != DEMO_PLAN:
+        st.info(f"The demo continues with its scripted plan, **{DEMO_PLAN}**. The optimizer did not choose that plan.")
 
 
 def _render_decision() -> None:
@@ -1047,7 +1090,8 @@ def _render_decision() -> None:
     c4.metric("Risk reduction", f"{d['risk_before']-d['risk_after']:.0f} pts")
     st.markdown(
         f"""
-        **Recommendation:** {d['recommendation']}  
+        **Demo plan (scripted):** {d['recommendation']}  
+        **Optimizer's choice:** {_state('optimization')['choice']['Alternative']}  
         **Why:** {d['why']}  
         **Intervention cost:** {_format_sar(d['intervention_cost'])}
         """
@@ -1055,22 +1099,24 @@ def _render_decision() -> None:
     evidence = pd.DataFrame(
         [
             ["Plant risk", f"{len(_state('risk', pd.DataFrame()))} cross-domain risk signals", "Traceable"],
-            ["Digital Thread", "12 entities / 11 links", "Persisted"],
+            ["Digital Thread", "12 entities / 11 links", "Not recorded" if _state("twin_persistence_warning") else "Recorded"],
             ["Simulation", f"{_state('simulation')['reps']:,} replications", "Reproducible"],
-            ["Optimization", d["recommendation"], "Governed"],
+            ["Optimization", str(_state("optimization")["choice"]["Alternative"]), "Calculated"],
         ],
         columns=["Evidence", "Result", "State"],
     )
-    st.dataframe(evidence, use_container_width=True, hide_index=True)
+    st.dataframe(evidence, width="stretch", hide_index=True)
     rescue = d.get("rescue_case") or _rescue_case()
     st.markdown("#### 🛠️ Shoir-IE intervention plan")
     action_df = pd.DataFrame(
         [(i + 1, action, "Recommended") for i, action in enumerate(rescue["action_plan"])],
         columns=["Step", "Action", "State"],
     )
-    st.dataframe(action_df, use_container_width=True, hide_index=True)
+    st.dataframe(action_df, width="stretch", hide_index=True)
     if _state("decision_persisted"):
-        st.success("Decision artifact persisted to the enterprise workspace.")
+        st.success("The demo decision was recorded in the enterprise workspace.")
+    elif _state("decision_persistence_warning"):
+        st.warning("The demo decision was not recorded.")
 
 
 def _render_impact() -> None:
@@ -1085,8 +1131,9 @@ def _render_impact() -> None:
     c1.metric("Avoided exposure", _format_sar(rescue["avoided_exposure"]))
     c2.metric("Intervention cost", _format_sar(rescue["intervention_cost"]))
     c3.metric("Net modelled value", _format_sar(impact["net_value"]))
-    c4.metric("Modelled ROI", f"{impact['roi']:.0f}%")
-    st.markdown("#### 🆚 Business result")
+    c4.metric("Modelled ROI", f"{impact['roi']:.0f}%" if impact["roi"] is not None else "n/a")
+    st.caption(f"Demo figures for the {DEMO_PLAN} plan. They are set by the scenario script and were not measured in a plant.")
+    st.markdown("#### 🆚 Modelled business effect")
     result_df = pd.DataFrame({
         "Metric": [
             "Customer delivery", "Production shortfall", "Unplanned downtime",
@@ -1105,50 +1152,60 @@ def _render_impact() -> None:
             _format_sar(intervention["Financial exposure SAR"]),
         ],
     })
-    st.dataframe(result_df, use_container_width=True, hide_index=True)
-    st.markdown("#### ⏱️ Workflow time compression")
-    t1, t2 = st.columns(2)
-    with t1:
-        st.metric("Manual analyst estimate", "7.0 h")
-        st.progress(1.0)
-    with t2:
-        st.metric("Shoir-IE demo workflow", "8 min")
-        st.progress(8 / 420)
-    st.success(
-        f"**Estimated time saved:** {impact['time_saved_hours']:.1f} hours "
-        f"({impact['time_saved_hours']/impact['manual_hours']*100:.0f}%). "
-        "These are demonstration assumptions, not customer claims."
+    st.dataframe(result_df, width="stretch", hide_index=True)
+    st.markdown("#### ⏱️ Time to a decision: your own two times")
+    st.caption(
+        "Shoir-IE has no measured time saving to quote, so none is shown. Type how long your own team needs and how long the "
+        "same analysis takes in Shoir-IE; the difference is worked out from those two numbers and nothing else."
     )
+    t1, t2 = st.columns(2)
+    manual_hours = t1.number_input(
+        "Hours your analyst needs for this analysis today", min_value=0.0, max_value=1000.0, value=0.0, step=0.5,
+        key=f"{DEMO_KEY}_input_manual_hours",
+    )
+    platform_minutes = t2.number_input(
+        "Minutes the same analysis takes in Shoir-IE", min_value=0.0, max_value=60000.0, value=0.0, step=5.0,
+        key=f"{DEMO_KEY}_input_platform_minutes",
+    )
+    difference = _time_difference(manual_hours, platform_minutes)
+    if difference is None:
+        st.info("Enter both times to see the difference. Until then nothing is shown, because nothing was measured.")
+    elif difference["saved_hours"] <= 0:
+        st.warning("With these two times Shoir-IE is not faster than your analyst, so there is no time saving to show.")
+    else:
+        m1, m2 = st.columns(2)
+        m1.metric("Time saved with your figures", f"{difference['saved_hours']:.1f} h")
+        m2.metric("Share of your analyst time", f"{difference['share'] * 100:.0f}%")
+        st.caption("Worked out from the two times you typed in. It is not a measurement of Shoir-IE.")
 
 
-def _render_verification() -> None:
+def _render_simulated_outcome() -> None:
     if not _is_done("verification"):
         return
-    st.markdown("### ✅ 08 · Verified Result")
-    ver = _state("verification")
-    pass_count = int(ver["Status"].eq("PASS").sum())
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Verification", "PASS" if pass_count == len(ver) else "REVIEW")
-    c2.metric("KPIs checked", f"{len(ver)}")
-    c3.metric("Passed", f"{pass_count}/{len(ver)}")
-    st.dataframe(ver.round(2), use_container_width=True, hide_index=True)
-    st.success(
-        "The demonstration closes the loop: the chosen intervention has explicit targets, "
-        "a verification record and a traceable outcome."
+    st.markdown("### 🔎 08 · Simulated Outcome")
+    outcome = _simulated_outcome(_state("decision"))
+    met = int(outcome["Against target"].eq("Within tolerance").sum())
+    c1, c2 = st.columns(2)
+    c1.metric("Simulated KPIs within tolerance of target", f"{met} of {len(outcome)}")
+    c2.metric("Measured KPIs", "None")
+    st.dataframe(outcome.round(2), width="stretch", hide_index=True)
+    st.info(
+        "Nothing was measured or verified. These are the expected values with fixed demo offsets: throughput × 0.998, "
+        "OTIF − 0.25 points, downtime + 0.18 h and maintenance risk + 0.8 points. In a real project, this step compares the plan with plant measurements."
     )
     try:
         username = str(st.session_state.get("current_user") or "demo_user")
-        digest = hashlib.sha256(ver.to_csv(index=False).encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(outcome.to_csv(index=False).encode("utf-8")).hexdigest()
         save_twin_scenario(
             username,
-            "72-Hour Factory Rescue · Verified",
-            {"verification_sha256": digest, "status": "PASS" if pass_count == len(ver) else "REVIEW"},
+            "72-Hour Factory Rescue · Simulated outcome",
+            {"outcome_sha256": digest, "kpis_within_tolerance": met, "kpis": len(outcome), "measured": False},
             parent_name="72-Hour Factory Rescue · Approved",
-            notes="Verification record generated by investor demo.",
+            notes="Simulated outcome from the investor demo. No plant measurement.",
         )
-        st.caption(f"Verification evidence hash: {digest[:16]}…")
+        st.caption(f"Hash of this table: {digest[:16]}…")
     except Exception as exc:
-        st.caption(f"Verification persistence note: {type(exc).__name__}")
+        st.caption(f"The simulated outcome was not recorded: {type(exc).__name__}")
 
 
 def render_investor_control_center(tier: str, username: str) -> None:
@@ -1165,11 +1222,11 @@ def render_investor_control_center(tier: str, username: str) -> None:
                 "Recommended live presentation: press ANALYZE PLANT RISK once. "
                 "The flow populates the same evidence that can also be run one stage at a time."
             )
-            if st.button("🚀 RUN FULL RESCUE FLOW", type="primary", use_container_width=True, key=f"{DEMO_KEY}_full"):
+            if st.button("🚀 RUN FULL RESCUE FLOW", type="primary", width="stretch", key=f"{DEMO_KEY}_full"):
                 _run_all(username)
                 st.rerun()
         with c2:
-            if st.button("↺ Reset", use_container_width=True, key=f"{DEMO_KEY}_reset"):
+            if st.button("↺ Reset", width="stretch", key=f"{DEMO_KEY}_reset"):
                 _reset()
                 st.rerun()
 
@@ -1184,7 +1241,7 @@ def render_investor_control_center(tier: str, username: str) -> None:
     _render_optimization()
     _render_decision()
     _render_impact()
-    _render_verification()
+    _render_simulated_outcome()
 
     if not _is_done("verification"):
         current = next((x for x, _, _ in STAGES if not _is_done(x)), "risk")
@@ -1198,8 +1255,8 @@ def render_investor_control_center(tier: str, username: str) -> None:
             "optimization": "⚖️ Optimize intervention",
             "decision": "🎯 Create decision",
             "impact": "💰 Quantify ROI",
-            "verification": "✅ Verify outcome",
+            "verification": "🔎 Simulate outcome",
         }
-        if st.button(labels[current], type="primary", use_container_width=True, key=f"{DEMO_KEY}_next"):
+        if st.button(labels[current], type="primary", width="stretch", key=f"{DEMO_KEY}_next"):
             _run_single(current)
             st.rerun()

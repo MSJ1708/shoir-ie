@@ -1,0 +1,13 @@
+framework,area,evidence_in_repository,gaps,external_assessment,status_claim
+ISO/IEC 27001 (information security management),Controls A.5 to A.8 in part,"Per-customer files, page gate, secrets handling, tests","No ISMS, risk register process or audit; admin credential rotation open (SEC-33)",Not assessed by an auditor,Not certified
+ISO/IEC 27701 (privacy information management),"Data inventory, retention",docs/PRIVACY_POLICY.md names providers,"No deletion feature, no retention schedule, no data inventory beyond CUSTOMER_TRUST_AND_LIFECYCLE.md",Not assessed,Not certified
+ISO/IEC 25010 (software quality),"Reliability, security, maintainability","2,248 tests pass; gap register","app.py size, duplicated engines (ARC-05, 08)",Own assessment only,Not certified
+ISO/IEC 42001 (AI management),"Governance, transparency",AI_GOVERNANCE_AND_EVALUATION.md; labelled output; no tools,No evaluation set; no live-model test,Own assessment only,Not certified
+NIST CSF 2.0,"Identify, protect, detect, respond, recover",Tenant report; threat model; tests,No detection or alerting; no restore drill; runbook is a proposal,Own assessment only,Not assessed
+NIST SSDF (SP 800-218),Secure development practices,"ruff, bandit, pip-audit run; tests; review by separate agents","Bandit findings (46 B608, 45 B324) not triaged; requirements unpinned; no SBOM",Own assessment only,Not assessed
+OWASP ASVS 4,"Authentication, access control, input, crypto","Sign-in limit (edge, not deployed); owner scoping; SQL guard; export neutralising",No ASVS checklist run item by item; independent security review under way,Own assessment only,Not assessed
+OWASP Top 10,"A01 access control, A03 injection, A10 SSRF",Negative tests in connector and customer-record tests,A06 vulnerable components: DEP-01,Own assessment only,Not assessed
+OWASP LLM Top 10,"Prompt injection, output handling, excessive agency",Model gets no tools; images in answers blocked,No injection test via uploads,Own assessment only,Not assessed
+WCAG 2.2 AA,"Keyboard, contrast, labels, reflow",Streamlit defaults,"No audit, no browser or screen-reader test (INTERNATIONALISATION_ACCESSIBILITY_REPORT.md)",None,Not assessed
+Saudi PDPL (personal data protection law),"Notice, rights, transfer, retention",docs/PRIVACY_POLICY.md,No legal review in this programme; no data-subject request process; legal texts unchanged,None,Not assessed; needs counsel
+"SOC 2 (security, availability, confidentiality)",Trust criteria,None,No controls evidence or audit,None,Not assessed

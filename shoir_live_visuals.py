@@ -11,6 +11,8 @@ import io
 import hashlib
 import json
 import re
+import html
+import warnings
 from typing import Any
 
 import numpy as np
@@ -19,10 +21,14 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from shoir_enterprise_ops import series_label
+from shoir_series_identity import choose_split, identify
+from shoir_target_engines import analyze_spc_individuals
 from shoir_performance import (
     DEFAULT_PLOT_POINTS,
     DEFAULT_PREVIEW_ROWS,
     as_frame as _perf_as_frame,
+    evenly_spaced_indices,
     fast_datetime_like_columns,
     limit_categories,
     sample_for_plot,
@@ -33,6 +39,8 @@ from shoir_module_customization import (
     evaluate_kpi_target,
     get_module_profile,
 )
+from shoir_safe_export import release_file_name, safe_csv
+from shoir_chart_image import chart_html
 
 
 def _module_widget_token(module: str) -> str:
@@ -54,7 +62,7 @@ _MODULE_KEYS = {
     "Industrial Data Model & Digital Thread": ["thread_df", "thread_rel"],
     "Advanced Planning & Scheduling": ["aps_demand", "aps_bom", "aps_orders", "aps_schedule_result"],
     "Manufacturing Execution System": ["mes_wo_df", "mes_events_df", "mes_oee_df", "mes_oee_result"],
-    "Quality Engineering & Reliability": ["quality_df", "quality_spc_result", "quality_limits_result", "msa_df", "anova_df", "fmea_df", "fmea_result"],
+    "Quality Engineering & Reliability": ["quality_df", "quality_spc_result", "msa_df", "anova_df", "fmea_df", "fmea_result"],
     "Industrial Simulation Lab": ["sim_des_result", "sim_agent_result", "sd"],
     "3D Factory Designer": ["factory3d_df", "factory3d_dist_result"],
     "Multi-Objective Optimization": ["multiobj_df", "multiobj_result", "pareto", "optimization_pareto_df", "optimization_result_df"],
@@ -183,6 +191,11 @@ def _is_candidate_key(key: str) -> bool:
     return not k.startswith(("_", "signin_", "reg_"))
 
 
+def _stored_values() -> list[tuple[Any, Any]]:
+    """The session's values by name. Streamlit gives them in a random order, so "the first table" would keep changing."""
+    return sorted(st.session_state.items(), key=lambda item: str(item[0]))
+
+
 def discover_visual_tables(module: str, preferred_key: str | None = None, *, allow_global_fallback: bool = True) -> list[tuple[str, str, pd.DataFrame]]:
     """Discover safe, non-secret tables relevant to the active module.
 
@@ -190,6 +203,8 @@ def discover_visual_tables(module: str, preferred_key: str | None = None, *, all
     lets Universal Module Parity focus the same chart studio on its canonical
     module dataset while retaining the module-specific result tables.
     """
+    if not module:  # no module matched the request
+        return []
     result: list[tuple[str, str, pd.DataFrame]] = []
     seen: set[str] = set()
 
@@ -209,7 +224,7 @@ def discover_visual_tables(module: str, preferred_key: str | None = None, *, all
     # Prefer keys whose names overlap the module name, so a newly added module
     # benefits automatically without another hard-coded registry entry.
     words = [w for w in re.findall(r"[a-z0-9]+", module.lower()) if len(w) >= 4]
-    for key, value in list(st.session_state.items()):
+    for key, value in _stored_values():
         if key in seen or not _is_candidate_key(str(key)):
             continue
         if not isinstance(value, (pd.DataFrame, list, dict)):
@@ -224,7 +239,7 @@ def discover_visual_tables(module: str, preferred_key: str | None = None, *, all
     # Optional final fallback for interactive use. Audits disable this path
     # so one module can never inherit another module's unrelated table.
     if allow_global_fallback and not result:
-        for key, value in list(st.session_state.items()):
+        for key, value in _stored_values():
             if key in seen or not _is_candidate_key(str(key)):
                 continue
             if not isinstance(value, (pd.DataFrame, list, dict)):
@@ -407,34 +422,6 @@ def _make_figure(df: pd.DataFrame, chart: str, x: str | None, y: str | None, z: 
             return None
         return px.box(df, y=metric, points="outliers", title=title or f"Distribution · {metric}")
 
-    if chart == "Control Chart" or chart == "SPC":
-        metric = y or (numeric[0] if numeric else None)
-        if metric is None:
-            return None
-        work = df.copy()
-        if x and x in work.columns:
-            work = work[[x, metric]].copy()
-        else:
-            work = work[[metric]].copy()
-            work["__observation"] = np.arange(1, len(work) + 1)
-            x = "__observation"
-        work[metric] = pd.to_numeric(work[metric], errors="coerce")
-        work = work.dropna(subset=[metric])
-        if work.empty:
-            return None
-        x_values = work[x]
-        values = work[metric]
-        mean = float(values.mean())
-        sigma = float(values.std(ddof=1)) if len(values) > 1 else 0.0
-        ucl, lcl = mean + 3 * sigma, mean - 3 * sigma
-        fig = go.Figure()
-        fig.add_scatter(x=x_values, y=values, mode="lines+markers", name=metric)
-        fig.add_scatter(x=x_values, y=[mean] * len(values), mode="lines", name="Center line")
-        fig.add_scatter(x=x_values, y=[ucl] * len(values), mode="lines", name="UCL")
-        fig.add_scatter(x=x_values, y=[lcl] * len(values), mode="lines", name="LCL")
-        fig.update_layout(title=title or f"SPC Control Chart · {metric}", xaxis_title=x or "Observation", yaxis_title=metric)
-        return fig
-
     if chart == "Pareto":
         metric = y or (numeric[0] if numeric else None)
         if metric is None:
@@ -546,7 +533,10 @@ def _make_figure(df: pd.DataFrame, chart: str, x: str | None, y: str | None, z: 
             hovertext=nodes, hoverinfo="text", name="Nodes",
             marker=dict(size=16),
         )
-        fig.update_layout(title=title or "Engineering Network Map", xaxis=dict(showgrid=False, showticklabels=False), yaxis=dict(showgrid=False, showticklabels=False))
+        shown = title or "Engineering Network Map"
+        if len(edges) > 500:
+            shown += f" (first 500 of {len(edges):,} links)"
+        fig.update_layout(title=shown, xaxis=dict(showgrid=False, showticklabels=False), yaxis=dict(showgrid=False, showticklabels=False))
         return fig
 
     if chart == "3D Scatter" and len(numeric) >= 3:
@@ -623,7 +613,7 @@ def _render_auto_kpi_dashboard(module: str, df: pd.DataFrame, chart_token: str) 
     fig = _make_figure(df, auto_chart, x, y, z, f"{module} · Auto view")
     if fig is not None:
         st.caption(f"Auto-selected visualization: **{auto_chart}**")
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "displaylogo": False, "responsive": True})
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": True, "displaylogo": False, "responsive": True})
         try:
             token = hashlib.sha1(str(module).encode("utf-8")).hexdigest()[:12]
             st.session_state[f"liveviz_last_figure_json_{token}"] = fig.to_json()
@@ -674,7 +664,7 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
             )
             st.plotly_chart(
                 workflow_fig,
-                use_container_width=True,
+                width="stretch",
                 config={"displayModeBar": True, "displaylogo": False, "responsive": True},
             )
             return
@@ -761,7 +751,11 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
 
         actual_chart = _suggest_chart(df, x, y) if chart_choice == "Auto" else chart_choice
         prepared = _prepare(df, x, y, aggregation, None if filter_col == "(none)" else filter_col, filter_value)
-        fig = _make_figure(prepared, actual_chart, x, y, z, title)
+        split = None
+        if actual_chart in {"Control Chart", "SPC"} and y in prepared.columns and _plain_name(y) not in _ORDER_COLUMNS and not _limits_in_table(prepared)[0]:
+            order = [c for c in prepared.columns if _plain_name(c) in _ORDER_COLUMNS]
+            split = choose_split(prepared, f"liveviz_series_{_module_widget_token(module)}", reading=y, skip=order)
+        fig = _make_figure(prepared, actual_chart, x, y, z, title, split)
 
         if fig is None:
             fig = guaranteed_figure(prepared, title)
@@ -792,7 +786,7 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
         q3.metric("Numeric measures", f"{len(nums):,}")
         q4.metric("View", actual_chart)
 
-        st.plotly_chart(fig, use_container_width=True, config={
+        st.plotly_chart(fig, width="stretch", config={
             "displayModeBar": True,
             "displaylogo": False,
             "scrollZoom": True,
@@ -824,9 +818,9 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
         csv_key = f"liveviz_csv_bytes_{chart_token}"
         with left:
             if len(prepared) >= 50_000:
-                if st.button("📦 Prepare interactive chart (HTML)", use_container_width=True, key=f"liveviz_prepare_html_{chart_token}"):
+                if st.button("📦 Prepare interactive chart (HTML)", width="stretch", key=f"liveviz_prepare_html_{chart_token}"):
                     try:
-                        st.session_state[html_key] = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
+                        st.session_state[html_key] = chart_html(fig).encode("utf-8")
                     except Exception as exc:
                         st.error(f"Interactive export unavailable: {exc}")
                 if isinstance(st.session_state.get(html_key), (bytes, bytearray)):
@@ -835,34 +829,34 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
                         data=st.session_state[html_key],
                         file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart.html",
                         mime="text/html",
-                        use_container_width=True,
+                        width="stretch",
                         key=f"liveviz_html_{chart_token}",
                     )
             else:
                 try:
-                    html_bytes = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
+                    # Made when the button is clicked: the page carries plotly.js, about 4.7 MB.
                     st.download_button(
-                        "📥 Download interactive chart (HTML)", data=html_bytes,
+                        "📥 Download interactive chart (HTML)", data=lambda: chart_html(fig).encode("utf-8"),
                         file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart.html",
-                        mime="text/html", use_container_width=True, key=f"liveviz_html_{chart_token}",
+                        mime="text/html", width="stretch", key=f"liveviz_html_{chart_token}",
                     )
                 except Exception as exc:
                     st.caption(f"Interactive export unavailable: {exc}")
         with right:
             if len(prepared) >= 50_000:
-                if st.button("📄 Prepare chart data (CSV)", use_container_width=True, key=f"liveviz_prepare_csv_{chart_token}"):
-                    st.session_state[csv_key] = prepared.to_csv(index=False).encode("utf-8")
+                if st.button("📄 Prepare chart data (CSV)", width="stretch", key=f"liveviz_prepare_csv_{chart_token}"):
+                    st.session_state[csv_key] = safe_csv(prepared, index=False).encode("utf-8")
                 if isinstance(st.session_state.get(csv_key), (bytes, bytearray)):
                     st.download_button(
                         "📄 Download chart data (CSV)", data=st.session_state[csv_key],
-                        file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv",
-                        mime="text/csv", use_container_width=True, key=f"liveviz_csv_{chart_token}",
+                        file_name=release_file_name(f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv"),
+                        mime="text/csv", width="stretch", key=f"liveviz_csv_{chart_token}",
                     )
             else:
                 st.download_button(
-                    "📄 Download chart data (CSV)", data=prepared.to_csv(index=False).encode("utf-8"),
-                    file_name=f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv",
-                    mime="text/csv", use_container_width=True, key=f"liveviz_csv_{chart_token}",
+                    "📄 Download chart data (CSV)", data=safe_csv(prepared, index=False).encode("utf-8"),
+                    file_name=release_file_name(f"shoir_ie_{re.sub(r'[^A-Za-z0-9]+','_',module).lower()}_chart_data.csv"),
+                    mime="text/csv", width="stretch", key=f"liveviz_csv_{chart_token}",
                 )
 
 
@@ -875,6 +869,183 @@ def render_live_visualization_studio(module: str, *, expanded: bool = False, pre
 
 _BASE_AUTO_CHART_CHOICE = _auto_chart_choice
 _BASE_MAKE_FIGURE = _make_figure
+
+CONTROL_CHART_MAX_SERIES = 6
+_ORDER_COLUMNS = {"sample", "observation", "sequence", "run", "run order", "order", "index", "no", "no.", "#"}
+
+
+_DERIVED_COLUMNS = {"z", "z score", "zscore", "mr", "moving range", "movingrange"}  # On another scale than the limits of the readings.
+
+
+def _plain_name(column: Any) -> str:
+    return " ".join(str(column).replace("_", " ").split()).casefold()
+
+
+_DATE_TEXT = r"\s*(?:\d{4}[-/.]\d{1,2}|\d{1,2}[-/. ](?:\d{1,2}|[A-Za-z]{3,9})[-/. ,]+\d{2,4}|[A-Za-z]{3,9} \d{1,2},? \d{4})"
+
+
+def _holds_dates(values: pd.Series) -> bool:
+    """Whether a column holds dates. Codes such as "M12" or "1201" do not, although pandas would read them as dates."""
+    if pd.api.types.is_datetime64_any_dtype(values):
+        return True
+    if pd.api.types.is_numeric_dtype(values):
+        return False
+    return bool(values.dropna().head(30).astype(str).str.match(_DATE_TEXT).astype(bool).mean() >= 0.5)
+
+
+def _read_dates(text: pd.Series, day_first: bool) -> pd.Series:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return pd.to_datetime(text, errors="coerce", dayfirst=day_first)
+        except ValueError:  # Mixed time zones, for example on both sides of a clock change.
+            return pd.to_datetime(text, errors="coerce", dayfirst=day_first, utc=True)
+
+
+def _in_time_order(work: pd.DataFrame, x: str) -> tuple[pd.DataFrame, str]:
+    """Sort by the date or sample number in ``x``. When it cannot be read, keep the order of the table and say so."""
+    values, note = work[x], ""
+    if pd.api.types.is_numeric_dtype(values):
+        return (work.sort_values(x, kind="stable"), "") if _plain_name(x) in _ORDER_COLUMNS else (work, "")
+    if not pd.api.types.is_datetime64_any_dtype(values):
+        if not _holds_dates(values):
+            return work, ""
+        text = values.astype(object).where(values.notna(), None)
+        month_first = _read_dates(text, False)
+        year_first = text.dropna().head(30).astype(str).str.match(r"\s*\d{4}").mean() >= 0.5
+        day_first = month_first if year_first else _read_dates(text, True)
+        values = month_first if month_first.notna().sum() >= day_first.notna().sum() else day_first
+        if month_first.notna().all() and day_first.notna().all() and not month_first.equals(day_first):
+            if day_first.is_monotonic_increasing and not month_first.is_monotonic_increasing:
+                values = day_first
+            elif not month_first.is_monotonic_increasing:
+                note = "dates read as month/day/year"
+    if values.notna().all():
+        return work.assign(**{x: values}).sort_values(x, kind="stable"), note
+    return work, f"{int(values.isna().sum())} date(s) could not be read, so the readings are in table order"
+
+
+def _limits_in_table(df: pd.DataFrame) -> tuple[dict[str, pd.Series], str]:
+    """The one UCL and the one LCL column of a table. With two of a kind it is not known which one applies."""
+    found: dict[str, pd.Series] = {}
+    for limit in ("UCL", "LCL"):
+        pattern = rf"(?:i )?{limit}(?: ?[(\[].*[)\]]| \S{{1,4}})?"
+        positions = [
+            i for i, column in enumerate(df.columns)
+            if re.fullmatch(pattern, _plain_name(column), re.IGNORECASE)
+            and not pd.api.types.is_bool_dtype(df.iloc[:, i])
+            and not pd.api.types.is_datetime64_any_dtype(df.iloc[:, i])
+            and not pd.api.types.is_timedelta64_dtype(df.iloc[:, i])
+        ]
+        if len(positions) > 1:
+            return {}, f"the table has several {limit} columns, so the limits are calculated from the readings"
+        if positions:
+            values = pd.to_numeric(df.iloc[:, positions[0]], errors="coerce")
+            if values.notna().any():
+                found[limit] = values.rename(df.columns[positions[0]])
+            elif df.iloc[:, positions[0]].notna().any():
+                return {}, f"the {limit} column holds no numbers, so the limits are calculated from the readings"
+    return found, ""
+
+
+def _fits_limits(values: pd.Series, limits: dict[str, pd.Series]) -> bool:
+    """Whether most readings lie between the limits: a column on another scale does not belong to them."""
+    inside = pd.Series(True, index=values.index)
+    if "UCL" in limits:
+        inside &= ~(values > limits["UCL"])
+    if "LCL" in limits:
+        inside &= ~(values < limits["LCL"])
+    return bool(inside.mean() >= 0.5)
+
+
+def _control_chart_figure(df: pd.DataFrame, x: str | None, y: str | None, title: str, split: Any = None) -> go.Figure | None:
+    """Individuals chart. Every asset and metric gets its own limits, from its moving ranges in time order.
+
+    Limits that the table already holds (one UCL, one LCL, with or without a unit) are drawn as they are. Without
+    usable limits only the readings are drawn, and the chart says why. ``split`` is the user's decision on what separates
+    the assets; when that is not known and a column holds the readings apart, no limits are calculated.
+    """
+    df = df.reset_index(drop=True)
+    limits, limits_note = _limits_in_table(df)
+    limit_names = {series.name for series in limits.values()}
+    numeric = [c for c in _numeric_columns(df) if c not in limit_names]
+    metric = y if y in df.columns else None
+    if metric is None or (limits and _plain_name(metric) in _ORDER_COLUMNS):
+        # Sample numbers are not measurements. The readings are the column on the scale of the limits.
+        x = x or metric
+        numeric = [c for c in numeric if _plain_name(c) not in _ORDER_COLUMNS] or numeric
+        fitting = [c for c in numeric if _fits_limits(pd.to_numeric(df.loc[:, [c]].iloc[:, 0], errors="coerce"), limits)] if limits else numeric
+        metric = next(iter(fitting or numeric), None)
+    if metric is None:
+        return None
+    split = split if split is not None else identify(df, reading=metric, skip=[c for c in df.columns if _plain_name(c) in _ORDER_COLUMNS])
+    label = split.label
+    work = df.loc[:, ~df.columns.duplicated()].copy()
+    work["__series"] = label if label is not None else ""
+    for limit, values in limits.items():
+        work[f"__{limit}"] = values
+    work[metric] = pd.to_numeric(work[metric], errors="coerce").astype(float).replace([np.inf, -np.inf], np.nan)
+    rows_before = len(work)
+    work = work.dropna(subset=[metric])
+    if work.empty:
+        return None
+    notes = [limits_note] if limits_note else []
+    if len(work) < rows_before:
+        notes.append(f"{rows_before - len(work)} blank or non-numeric reading(s) left out")
+    # Readings outside their limits are what the chart is for. The limits belong to another column only when the
+    # readings do not fit them and another column does.
+    others = [c for c in numeric if c != metric and _plain_name(c) not in _ORDER_COLUMNS | _DERIVED_COLUMNS | {"center", "center line", "mean"}]
+    fits = not limits or _plain_name(metric) not in _DERIVED_COLUMNS and (
+        _fits_limits(pd.to_numeric(df.loc[:, [metric]].iloc[:, 0], errors="coerce"), limits)
+        or not any(_fits_limits(df.loc[:, [c]].iloc[:, 0], limits) for c in others)
+    )
+    if not fits:
+        notes.append(f"the UCL and LCL of the table do not fit {metric}, so no limits are drawn")
+    if x not in work.columns or x == metric:
+        x = None
+    # The moving range needs the readings in the order they were taken, whatever the x-axis shows.
+    order = x if x and (_plain_name(x) in _ORDER_COLUMNS or _holds_dates(work[x])) else next((c for c in work.columns if _holds_dates(work[c])), x)
+    if order:
+        work, note = _in_time_order(work, order)
+        notes += [note] if note else []
+        if order != x:
+            notes.append(f"readings in order of {order}")
+    if x:
+        if x in split.columns or label is not None and series_label(work[[x]]) is not None:
+            x = None  # The machine name is the series, not the position of a reading.
+    groups = list(work.groupby("__series", sort=False))
+    if len(groups) > CONTROL_CHART_MAX_SERIES:
+        notes.append(f"first {CONTROL_CHART_MAX_SERIES} of {len(groups)} series shown")
+    if not limits and metric in split.unsure:
+        notes.append(f"no limits: the readings differ by {'; '.join(split.unsure[metric])}, and it is not known whether that column names machines or products")
+    if not limits and metric in split.flags:
+        notes.append(f"{'; '.join(split.flags[metric])} taken as a mark on a few readings, not as the name of a machine")
+    fig = go.Figure()
+    for name, rows in groups[:CONTROL_CHART_MAX_SERIES]:
+        prefix = f"{name} · " if len(groups) > 1 else ""
+        lines: dict[str, Any] = {}
+        if limits:
+            lines = {limit: rows[f"__{limit}"] for limit in limits} if fits else {}
+        elif metric not in split.unsure:
+            try:
+                result = analyze_spc_individuals(rows[metric].tolist())
+                lines = {"Center line": result["mean"], "UCL": result["individuals_ucl"], "LCL": result["individuals_lcl"]}
+            except ValueError as exc:
+                notes.append(f"{prefix}no limits: {exc}")
+        shown = pd.DataFrame({"x": rows[x] if x else np.arange(1, len(rows) + 1), "y": rows[metric], **lines}, index=rows.index)
+        # A large table is thinned for drawing, but a reading outside the limits is always drawn.
+        outside = (shown["y"] > shown.get("UCL", np.inf)) | (shown["y"] < shown.get("LCL", -np.inf))
+        keep = outside.to_numpy() & (outside.cumsum().to_numpy() <= DEFAULT_PLOT_POINTS)
+        keep[evenly_spaced_indices(len(shown), min(len(shown), DEFAULT_PLOT_POINTS))] = True
+        shown = shown[keep]
+        fig.add_scatter(x=shown["x"], y=shown["y"], mode="lines+markers", name=f"{prefix}{metric}")
+        for line in lines:
+            fig.add_scatter(x=shown["x"], y=shown[line], mode="lines", line={"dash": "dash"}, name=f"{prefix}{line}")
+    heading = html.escape(title or f"Individuals control chart · {metric}")
+    if notes:
+        heading += "<br><sup>" + html.escape("; ".join(notes)) + "</sup>"
+    fig.update_layout(title=heading, xaxis_title=x or "Observation", yaxis_title=metric)
+    return fig
 
 
 def _auto_chart_choice(df: pd.DataFrame) -> str:
@@ -913,9 +1084,12 @@ def _make_figure(
     y: str | None,
     z: str | None,
     title: str,
+    split: Any = None,
 ) -> go.Figure | None:
     if df.empty:
         return None
+    if chart in {"Control Chart", "SPC"}:
+        return _control_chart_figure(df, x, y, title, split)  # Limits need every reading, so nothing is sampled first.
     df = sample_for_plot(df, max_points=DEFAULT_PLOT_POINTS, chart=chart)
 
     numeric = _numeric_columns(df)
@@ -1377,7 +1551,7 @@ def _render_auto_kpi_dashboard(module: str, df: pd.DataFrame, chart_token: str) 
     for idx, (title, fig) in enumerate(suite):
         st.plotly_chart(
             fig,
-            use_container_width=True,
+            width="stretch",
             config={
                 "displayModeBar": True,
                 "displaylogo": False,

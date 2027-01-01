@@ -9,14 +9,16 @@ The master admin sho is exempt from the paid subscription expiry rule.
 
 Accounts that were already lost from a previous non-persistent deployment cannot be reconstructed by code alone unless a backup exists.
 
-## Important production safeguard
+## When the account service is not connected
 
-The application no longer silently accepts production account creation when the managed database is missing. Without PostgreSQL/Supabase, production account creation and approval are blocked so users cannot create accounts that later disappear after a platform restart.
+Registration is closed. The registration screen says that the account service is not connected and that nothing was stored. A request kept only in this server's own file would be lost when the server restarts, and nobody would know.
 
-For local-only development, you may explicitly enable the SQLite fallback with:
+For local development only, switch the local file on explicitly, with the environment variable `SHOIR_ALLOW_EPHEMERAL_LOCAL_STORAGE=1` or this setting in the Streamlit secrets:
 
 ```toml
 allow_ephemeral_local_storage = true
 ```
 
-Do not enable that setting for the production deployment.
+Registration then works, and the screen warns that the request is kept only on this server and can be lost when it restarts. Do not enable that setting for the production deployment.
+
+Renewal requests always go to the account service and are not stored locally.

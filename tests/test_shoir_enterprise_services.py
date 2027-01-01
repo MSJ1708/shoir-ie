@@ -22,8 +22,11 @@ def test_data_intelligence_detects_ids_units_and_outliers():
     profile = data_intelligence_profile(df)
     assert "Asset ID" in profile["id_like_columns"]
     assert any(x["Column"] == "Temperature (C)" for x in profile["unit_hints"])
-    assert profile["outlier_counts"]["Temperature (C)"] >= 1
-    assert profile["quality_score"] < 100
+    # Nine assets with one reading each: none can be compared with itself, and that is said.
+    assert "Temperature (C)" in profile["outliers_not_checked"] and "Temperature (C)" not in profile["outlier_counts"]
+    one_asset = data_intelligence_profile(df.assign(**{"Asset ID": "A"}))
+    assert one_asset["outlier_counts"]["Temperature (C)"] == 1
+    assert one_asset["quality_score"] < 100
 
 
 def test_drift_reports_numeric_shift():
@@ -37,9 +40,9 @@ def test_drift_reports_numeric_shift():
 
 def test_twin_what_if_and_anomaly_detection():
     twin = pd.DataFrame({
-        "Asset": ["CNC-01"] * 5,
-        "Metric": ["Temperature"] * 5,
-        "Value": [50.0, 51.0, 49.0, 50.5, 90.0],
+        "Asset": ["CNC-01"] * 10,
+        "Metric": ["Temperature"] * 10,
+        "Value": [50.0, 51.0, 49.0, 50.5, 49.5, 50.0, 51.0, 49.0, 50.5, 90.0],
     })
     result = replay_twin_what_if(twin, "Temperature", 10)
     assert np.isclose(result.loc[0, "Baseline Value"], 50.0)

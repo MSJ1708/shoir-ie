@@ -40,6 +40,7 @@ _BLOCKED_IPS = {
     ipaddress.ip_address("169.254.169.254"),
     ipaddress.ip_address("100.100.100.200"),
     ipaddress.ip_address("169.254.170.2"),
+    ipaddress.ip_address("168.63.129.16"),  # Azure platform services, on a public address.
     ipaddress.ip_address("fd00:ec2::254"),
 }
 _BLOCKED_NETWORKS = tuple(
@@ -170,7 +171,20 @@ def _parse_approved_private_cidrs(raw: str) -> tuple[Any, ...]:
     return tuple(networks)
 
 
+_NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _embedded_ipv4(address: Any) -> Any:
+    """Return the IPv4 address carried inside an IPv6 one, so it cannot hide an internal host."""
+    if address.version == 6:
+        if address in _NAT64_PREFIX:
+            return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+        return address.ipv4_mapped or address.sixtofour or address
+    return address
+
+
 def _ip_permitted(address: Any, approved_private_networks: tuple[Any, ...]) -> bool:
+    address = _embedded_ipv4(address)
     if address in _BLOCKED_IPS:
         return False
     if (
@@ -179,6 +193,7 @@ def _ip_permitted(address: Any, approved_private_networks: tuple[Any, ...]) -> b
         or address.is_link_local
         or address.is_multicast
         or address.is_reserved
+        or (address.version == 6 and address.is_site_local)
     ):
         return False
     if address.is_global:

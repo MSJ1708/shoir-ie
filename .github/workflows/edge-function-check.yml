@@ -56,8 +56,10 @@ jobs:
         with:
           deno-version: v2.x
       - name: Check Edge Function and security helper formatting
-        run: deno fmt --check supabase/functions/shoir-persistence/index.ts supabase/functions/shoir-persistence/security.ts supabase/functions/shoir-persistence/security_test.ts
-      - name: Type-check Edge Function and security helper tests
-        run: deno check supabase/functions/shoir-persistence/index.ts supabase/functions/shoir-persistence/security_test.ts
+        run: deno fmt --check supabase/functions/shoir-persistence/index.ts supabase/functions/shoir-persistence/security.ts supabase/functions/shoir-persistence/security_test.ts supabase/functions/shoir-persistence/handler_test.ts
+      - name: Type-check Edge Function and its tests
+        run: deno check supabase/functions/shoir-persistence/index.ts supabase/functions/shoir-persistence/security_test.ts supabase/functions/shoir-persistence/handler_test.ts
       - name: Test bounded request parsing and safe error mapping
         run: deno test supabase/functions/shoir-persistence/security_test.ts
+      - name: Test the request handler against an in-memory stand-in for the database
+        run: deno test --allow-env=SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,SHOIR_APP_SERVER_SECRET supabase/functions/shoir-persistence/handler_test.ts

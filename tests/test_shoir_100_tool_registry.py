@@ -30,10 +30,9 @@ ALL_STATES = (*BASE_TIERS, "Research Pack")
 
 
 def _expected(current: str, required: str) -> bool:
-    # Independent truth table: Research Pack is Enterprise inheritance plus
-    # its add-on features, and is intentionally not Enterprise Plus.
+    # Independent truth table: the Research Pack on its own adds research tools to Starter.
     if current == "Research Pack":
-        return required in {"Starter", "Mid-Tier Pro", "Professional", "Enterprise", "Research Pack"}
+        return required in {"Starter", "Research Pack"}
     if required == "Research Pack":
         return False
     return BASE_TIERS.index(current) >= BASE_TIERS.index(required)
@@ -119,10 +118,10 @@ def test_unknown_or_display_name_ids_fail_closed_and_cannot_authorize_by_alias()
 def test_status_summary_counts_all_targets_and_never_infers_verified_from_presence():
     counts = tool_status_counts()
     assert sum(counts.values()) == 100
-    # All formerly FOUNDATION_ONLY rows must now have a mapped, guarded handler.
+    # No screen does the work of these six: T001, T008, T012, T057, T064 and T093.
     # External service configuration remains a distinct status, not a fake PASS.
-    assert counts["FOUNDATION_ONLY"] == 0
-    assert counts["IMPLEMENTED_NEEDS_VALIDATION"] == 98
+    assert counts["FOUNDATION_ONLY"] == 6
+    assert counts["IMPLEMENTED_NEEDS_VALIDATION"] == 92
     assert counts["EXTERNAL_CONFIGURATION_REQUIRED"] == 2
     # No authenticated browser matrix or independent reference validation has yet
     # run for every target on this branch, so source mapping cannot create "verified".
@@ -146,9 +145,9 @@ def test_workbench_tier_gate_keeps_research_pack_separate_from_enterprise_plus()
     from industrial_platform_excellence import module_availability, tier_allows as workbench_tier_allows
 
     assert workbench_tier_allows("Research Pack", "Starter")
-    assert workbench_tier_allows("Research Pack", "Professional")
-    assert workbench_tier_allows("Research Pack", "Operations")
-    assert workbench_tier_allows("Research Pack", "Enterprise")
+    assert not workbench_tier_allows("Research Pack", "Professional")
+    assert not workbench_tier_allows("Research Pack", "Enterprise")
+    assert workbench_tier_allows("Enterprise + Research Pack", "Enterprise")
     assert workbench_tier_allows("Research Pack", "Research")
     assert not workbench_tier_allows("Research Pack", "Enterprise Plus")
     assert not workbench_tier_allows("Enterprise Plus", "Research")

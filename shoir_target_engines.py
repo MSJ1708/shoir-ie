@@ -34,8 +34,10 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from shoir_numbers import negligible as _negligible
 import pulp
 from scipy.stats import f, nct, norm, t
+from shoir_safe_export import safe_csv
 
 
 def _finite_number(value: Any, field: str) -> float:
@@ -46,6 +48,58 @@ def _finite_number(value: Any, field: str) -> float:
     if not math.isfinite(result):
         raise ValueError(f"{field} must be a finite number.")
     return result
+
+
+def _is_missing(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _text(record: Mapping[str, Any], *names: str) -> str:
+    """The first of these fields that holds something. An empty cell of a file is no name "None"."""
+    return next((str(record[name]).strip() for name in names if not _is_missing(record.get(name))), "")
+
+
+def _count_up(quantity: float) -> int:
+    """Round up to whole pieces. 0.1 + 0.2 is slightly more than 0.3 in a computer, and must not cost a whole piece."""
+    return math.ceil(quantity - 1e-12 * max(1.0, abs(quantity)))
+
+
+def _names(found: Sequence[str], most: int = 10) -> str:
+    return ", ".join(found[:most]) + (f" and {len(found) - most} more" if len(found) > most else "")
+
+
+def _given(record: Mapping[str, Any], key: str, standard: float, words: str, name: str, assumed: list[str]) -> float:
+    """An optional number. When it is not given, the standard value is used and noted in ``assumed`` for the reader."""
+    if _is_missing(record.get(key)):
+        assumed.append(f"{name}: {words} {standard:g}")
+        return float(standard)
+    return _finite_number(record[key], f"{words[:1].upper()}{words[1:]} for {name}")
+
+
+def _with_assumed(assumed: Sequence[str], warning: str) -> str:
+    if not assumed:
+        return warning
+    rest = f"; and {len(assumed) - 10} more" if len(assumed) > 10 else ""
+    return f"Not entered, so these values were assumed: {'; '.join(assumed[:10])}{rest}. {warning}"
+
+
+def _solver_outcome(model: pulp.LpProblem) -> str:
+    """Say what the solver proved about the answer that PuLP returned.
+
+    PuLP sets ``status`` to "Optimal" even when CBC stops at its time limit with a
+    usable answer. Only ``sol_status`` separates a proven optimum from the best
+    answer found so far.
+    """
+    if model.status == pulp.LpStatusInfeasible:
+        return "INFEASIBLE"
+    if model.status == pulp.LpStatusUnbounded:
+        return "UNBOUNDED"
+    if model.status == pulp.LpStatusOptimal:
+        if model.sol_status == pulp.LpSolutionOptimal:
+            return "PROVEN_OPTIMAL"
+        if model.sol_status == pulp.LpSolutionIntegerFeasible:
+            return "BEST_FOUND"
+    return "NO_SOLUTION"
 
 
 def solve_cutting_stock(
@@ -81,7 +135,7 @@ def solve_cutting_stock(
     for idx, raw in enumerate(parts, start=1):
         if not isinstance(raw, Mapping):
             raise ValueError(f"Part row {idx} must be an object with name, length and quantity.")
-        name = str(raw.get("name", "")).strip()
+        name = _text(raw, "name")
         if not name:
             raise ValueError(f"Part row {idx} needs a non-empty name.")
         if name in seen_names:
@@ -173,7 +227,26 @@ def solve_cutting_stock(
         raise RuntimeError(f"Cutting-stock solver failed to execute: {type(exc).__name__}.") from exc
 
     solver_status = str(pulp.LpStatus.get(model.status, "Undefined")).upper().replace(" ", "_")
-    if solver_status != "OPTIMAL":
+    outcome = _solver_outcome(model)
+    # No plan can use fewer stocks than the total length needed divided by one stock.
+    stock_lower_bound = max(1, math.ceil((physical_total + kerf_total) / stock - 1e-9))
+
+    bin_patterns = [
+        tuple(int(round(pulp.value(allocation[(i, b)]) or 0)) for i in choices)
+        for b in bins
+        if (pulp.value(used[b]) or 0) >= 0.5
+    ] if outcome in {"PROVEN_OPTIMAL", "BEST_FOUND"} else []
+    plan_checked = bool(bin_patterns) and all(
+        sum(pattern[i] for pattern in bin_patterns) == normalized[i]["quantity"] for i in choices
+    ) and all(
+        sum(normalized[i]["effective_length"] * qty for i, qty in enumerate(pattern)) <= stock * (1 + 1e-6)
+        for pattern in bin_patterns
+    )
+    if not plan_checked:
+        if outcome in {"PROVEN_OPTIMAL", "BEST_FOUND"}:
+            solver_status = "NO_VERIFIED_FEASIBLE_SOLUTION"
+        elif solver_status == "OPTIMAL":
+            solver_status = "NOT_SOLVED"
         return {
             "status": solver_status,
             "method": "1-D integer bin-packing MILP; kerf is charged per produced piece",
@@ -181,6 +254,9 @@ def solve_cutting_stock(
             "kerf_per_piece": kerf_value,
             "total_items": total_items,
             "stock_count": None,
+            "stock_count_lower_bound": stock_lower_bound,
+            "optimality_proven": False,
+            "time_limit_seconds": time_limit_seconds,
             "physical_length_total": physical_total,
             "kerf_allowance_total": kerf_total,
             "total_stock_length": None,
@@ -188,17 +264,12 @@ def solve_cutting_stock(
             "waste_length": None,
             "issues": [],
             "cut_plan": pd.DataFrame(),
-            "message": "No proven optimal cutting plan was returned; inspect solver status before acting.",
+            "message": "The solver returned no cutting plan that passes the length and quantity checks. Raise the time limit or reduce the problem.",
         }
 
+    proven = outcome == "PROVEN_OPTIMAL"
     patterns: dict[tuple[int, ...], int] = {}
-    for b in bins:
-        if (pulp.value(used[b]) or 0) < 0.5:
-            continue
-        pattern = tuple(
-            int(round(pulp.value(allocation[(i, b)]) or 0))
-            for i in choices
-        )
+    for pattern in bin_patterns:
         if sum(pattern) > 0:
             patterns[pattern] = patterns.get(pattern, 0) + 1
 
@@ -227,7 +298,11 @@ def solve_cutting_stock(
         })
 
     return {
-        "status": "OPTIMAL",
+        "status": "OPTIMAL" if proven else "FEASIBLE_NOT_PROVEN_OPTIMAL",
+        "solution_status": str(pulp.LpSolution.get(model.sol_status, "Unknown")),
+        "optimality_proven": proven,
+        "time_limit_seconds": time_limit_seconds,
+        "stock_count_lower_bound": stock_lower_bound,
         "method": "1-D integer bin-packing MILP; kerf is charged per produced piece",
         "stock_length": stock,
         "kerf_per_piece": kerf_value,
@@ -240,7 +315,13 @@ def solve_cutting_stock(
         "waste_length": max(0.0, waste),
         "issues": [],
         "cut_plan": pd.DataFrame(plan_rows),
-        "message": "Optimality was reported by the configured CBC solver; validate material and saw conventions before production use.",
+        "message": (
+            "Optimality was reported by the configured CBC solver; validate material and saw conventions before production use."
+            if proven else
+            f"Best plan found within the {time_limit_seconds}-second time limit: {int(stock_count)} stock pieces. "
+            f"It is not proven optimal. At least {stock_lower_bound} are needed, so a better plan may exist. "
+            "The plan meets every quantity and stock length."
+        ),
     }
 
 
@@ -1073,17 +1154,20 @@ def analyze_process_capability(
 def plan_inventory_policy(
     mean_daily_demand: float, daily_demand_stddev: float, lead_time_days: float,
     order_cost_per_order: float, annual_holding_cost_per_unit: float, *,
-    operating_days_per_year: int = 365, service_factor_z: float = 1.645,
+    operating_days_per_year: int = 365, service_factor_z: float = 1.645, lead_time_stddev_days: float = 0.0,
 ) -> dict[str, Any]:
-    """Classical EOQ, safety stock and reorder point with explicit assumptions."""
+    """Classical EOQ, safety stock and reorder point with explicit assumptions. The lead time is fixed unless its spread is given."""
     demand = _finite_number(mean_daily_demand, "Mean daily demand")
     sigma = _finite_number(daily_demand_stddev, "Daily demand standard deviation")
     lead = _finite_number(lead_time_days, "Lead time")
     order_cost = _finite_number(order_cost_per_order, "Order cost")
     holding = _finite_number(annual_holding_cost_per_unit, "Annual holding cost")
     z = _finite_number(service_factor_z, "Service factor z")
+    lead_sigma = _finite_number(lead_time_stddev_days, "Lead time standard deviation")
     if demand <= 0:
         raise ValueError("Mean daily demand must be greater than zero.")
+    if lead_sigma < 0:
+        raise ValueError("Lead time standard deviation cannot be negative.")
     if sigma < 0 or lead < 0:
         raise ValueError("Demand standard deviation and lead time cannot be negative.")
     if order_cost <= 0 or holding <= 0:
@@ -1095,19 +1179,25 @@ def plan_inventory_policy(
     annual_demand = demand * operating_days_per_year
     eoq = math.sqrt(2.0 * annual_demand * order_cost / holding)
     safety_stock = z * sigma * math.sqrt(lead)
+    formula, method, moving = "z×daily demand SD×sqrt(lead days)", "deterministic lead time", "deterministic lead time"
+    warning = "Adjust for intermittent/correlated demand, variable lead time, minimum order quantities, perishability and multi-echelon effects."
+    if lead_sigma:
+        safety_stock = z * math.hypot(sigma * math.sqrt(lead), demand * lead_sigma)
+        formula, method, moving = "z×sqrt(lead days×daily demand SD²+mean daily demand²×lead time SD²)", "a varying lead time", "lead time varies independently of demand, both close to a normal distribution"
+        warning = "A few very late deliveries need more stock than this formula gives. Adjust for intermittent/correlated demand, minimum order quantities, perishability and multi-echelon effects."
     reorder_point = demand * lead + safety_stock
     return {
         "status": "CALCULATED",
-        "method": "Classical EOQ with safety stock under independent daily demand and deterministic lead time.",
+        "method": f"Classical EOQ with safety stock under independent daily demand and {method}.",
         "annual_demand_units": annual_demand, "economic_order_quantity_units": eoq,
         "safety_stock_units": safety_stock, "reorder_point_units": reorder_point,
         "mean_daily_demand_units": demand, "daily_demand_stddev_units": sigma,
-        "lead_time_days": lead, "service_factor_z": z,
+        "lead_time_days": lead, "lead_time_stddev_days": lead_sigma, "service_factor_z": z,
         "operating_days_per_year": operating_days_per_year,
         "order_cost_per_order": order_cost, "annual_holding_cost_per_unit": holding,
-        "formula": "EOQ=sqrt(2×annual demand×order cost/annual holding cost); safety stock=z×daily demand SD×sqrt(lead days); reorder point=mean daily demand×lead days+safety stock.",
-        "assumptions": "Demand/lead time are in days; stable independent daily demand; deterministic lead time; consistent annual holding-cost/currency basis.",
-        "warning": "Adjust for intermittent/correlated demand, variable lead time, minimum order quantities, perishability and multi-echelon effects.",
+        "formula": f"EOQ=sqrt(2×annual demand×order cost/annual holding cost); safety stock={formula}; reorder point=mean daily demand×lead days+safety stock.",
+        "assumptions": f"Demand/lead time are in days; stable independent daily demand; {moving}; consistent annual holding-cost/currency basis.",
+        "warning": warning,
     }
 
 
@@ -1143,6 +1233,28 @@ def calculate_carbon_emissions(
     }
 
 
+# The IRR is searched between these rates, in percent. A one-sign-change flow always has a root, but a rate above
+# the top cannot be told from float overflow at 100 periods, so it is reported as outside the range.
+IRR_SEARCH_PCT = (-99.0, 100_000.0)
+
+# R2-35. Payback compares a running balance with a slack that stands for rounding in the sums. When the flows are so
+# much larger than the investment that this slack is more than a billionth of it, a balance close to the slack cannot be
+# told from a real shortfall, so no payback is given. Balances far from the slack are still decided as before.
+PAYBACK_PRECISION_FRACTION = 1e-9
+PAYBACK_PRECISION_NOTE = (
+    "Payback is not calculated: the cash flows differ in size so much that rounding in the sums could hide a "
+    "shortfall. Reduce the range of the figures or use NPV."
+)
+
+
+def payback_is_within_rounding(balances: Sequence[float], slack: float, investment: float) -> bool:
+    """True when a balance sits where rounding could change whether the investment counts as paid back."""
+    if slack <= PAYBACK_PRECISION_FRACTION * abs(investment):
+        return False
+    return any(-2.0 * slack <= balance <= 0.0 for balance in balances)
+
+
+
 def analyze_engineering_economics(
     cash_flows: Sequence[float], discount_rate_pct: float, *,
     currency: str, period_unit: str = "years",
@@ -1173,35 +1285,57 @@ def analyze_engineering_economics(
         running += flow
         cumulative.append(running)
     payback = None
-    if flows[0] < 0:
-        for i in range(1, len(flows)):
-            prior, current = cumulative[i-1], cumulative[i]
-            if prior < 0 <= current and flows[i] > 0:
-                payback = float((i - 1) + (-prior / flows[i]))
-                break
+    # The sums are exact (fsum), but a decimal such as 659.79 is not exactly a float, so a balance of exactly zero
+    # can come out a hair away from it. Each input is off by at most half a unit in the last place of its own size, so
+    # the whole sum is off by less than 2**-53 x the sum of the sizes. Four unit roundings of that sum is the slack.
+    exact = [math.fsum(flows[:i + 1]) for i in range(len(flows))]
+    slack = 4 * 2.0 ** -52 * math.fsum(abs(f) for f in flows)
+    if flows[0] >= 0:
+        payback_status = "NO_INVESTMENT"
+    elif payback_is_within_rounding(exact, slack, flows[0]):
+        payback_status = "PRECISION_LIMIT"
+    else:
+        payback_status = "NOT_PAID_BACK"
+        if exact[-1] >= -slack:
+            # The balance must stay repaid: the last time it crosses from below zero, not the first. If it ends below
+            # zero the investment is not paid back within the periods entered.
+            for i in range(len(flows) - 1, 0, -1):
+                prior, current = exact[i-1], exact[i]
+                if prior < -slack and current >= -slack:
+                    payback = float((i - 1) + min(1.0, -prior / flows[i]))
+                    payback_status = "CALCULATED"
+                    break
     signs = [1 if f > 0 else -1 for f in flows if f != 0]
     sign_changes = sum(a != b for a, b in zip(signs, signs[1:]))
     irr_rate, irr_status = None, "NOT_CALCULATED_NONCONVENTIONAL_CASH_FLOWS"
     if flows[0] < 0 and sign_changes == 1:
-        def npv_at(r: float) -> float:
-            return sum(flow / ((1.0 + r) ** i) for i, flow in enumerate(flows))
-        lo, hi = -0.99, 0.1
-        f_lo, f_hi = npv_at(lo), npv_at(hi)
-        while f_lo * f_hi > 0 and hi < 10.0:
-            hi = min(10.0, hi * 2.0 + 0.1)
-            f_hi = npv_at(hi)
-        if f_lo == 0:
+        def npv_at(r: float) -> tuple[float, float]:
+            # The NPV and the size of its own terms: the rounding in the sum is about 1e-16 of that size, and it is
+            # the size at this rate that counts. At a high rate the later terms vanish and only CF_0 is left.
+            terms = [flow / ((1.0 + r) ** i) for i, flow in enumerate(flows)]
+            return math.fsum(terms), math.fsum(abs(term) for term in terms)
+
+        def is_zero(value: float, size: float) -> bool:
+            return abs(value) <= 1e-13 * size
+
+        lo, hi = IRR_SEARCH_PCT[0] / 100.0, 0.1
+        top = IRR_SEARCH_PCT[1] / 100.0
+        (f_lo, s_lo), (f_hi, s_hi) = npv_at(lo), npv_at(hi)
+        while (f_lo > 0) == (f_hi > 0) and not is_zero(f_hi, s_hi) and hi < top:
+            hi = min(top, hi * 2.0 + 0.1)
+            f_hi, s_hi = npv_at(hi)
+        if is_zero(f_lo, s_lo):
             irr_rate = lo
-        elif f_hi == 0:
+        elif is_zero(f_hi, s_hi):
             irr_rate = hi
-        elif (f_lo < 0 < f_hi) or (f_hi < 0 < f_lo):
+        elif (f_lo > 0) != (f_hi > 0):
             for _ in range(200):
                 mid = (lo + hi) / 2.0
-                f_mid = npv_at(mid)
-                if abs(f_mid) < 1e-10 or (hi - lo) < 1e-12:
+                f_mid, s_mid = npv_at(mid)
+                if is_zero(f_mid, s_mid) or (hi - lo) <= 1e-14 * max(1.0, abs(mid)):
                     lo = hi = mid
                     break
-                if (f_lo < 0 <= f_mid) or (f_mid < 0 <= f_lo):
+                if (f_lo > 0) != (f_mid > 0):
                     hi, f_hi = mid, f_mid
                 else:
                     lo, f_lo = mid, f_mid
@@ -1217,7 +1351,8 @@ def analyze_engineering_economics(
         "currency": curr, "period_unit": period, "cash_flows": flows,
         "discount_rate_pct": discount, "npv": npv,
         "irr_pct": irr_rate * 100.0 if irr_rate is not None else None,
-        "irr_status": irr_status, "simple_payback_periods": payback,
+        "irr_status": irr_status, "simple_payback_periods": payback, "payback_status": payback_status,
+        "payback_note": PAYBACK_PRECISION_NOTE if payback_status == "PRECISION_LIMIT" else "",
         "sign_changes_in_nonzero_cash_flows": sign_changes, "cash_flow_schedule": frame,
         "formula": "NPV=sum(CF_t/(1+r)^t) including CF_0 at t=0; IRR solves NPV(r)=0; simple payback is undiscounted.",
         "assumptions": "Cash flows are evenly spaced end-of-period amounts after CF_0; currency is consistent; no tax, inflation or financing treatment is inferred.",
@@ -1528,7 +1663,7 @@ def balance_production_line(
     for i, task in enumerate(tasks, start=1):
         if not isinstance(task, Mapping):
             raise ValueError(f"Task row {i} must be an object.")
-        task_id = str(task.get("task_id", task.get("id", ""))).strip()
+        task_id = _text(task, "task_id", "id")
         if not task_id:
             raise ValueError(f"Task row {i} needs a task_id.")
         if task_id in ids:
@@ -1567,7 +1702,7 @@ def balance_production_line(
             "cycle_time": cycle,
             "time_unit": unit,
             "station_count": None,
-            "theoretical_minimum_stations": math.ceil(sum(t["duration"] for t in normalized) / cycle),
+            "theoretical_minimum_stations": _count_up(sum(t["duration"] for t in normalized) / cycle),
             "efficiency_pct": None,
             "balance_delay_pct": None,
             "issues": oversized,
@@ -1644,7 +1779,7 @@ def balance_production_line(
         "task_count": len(normalized),
         "total_work_content": total_work,
         "station_count": len(stations),
-        "theoretical_minimum_stations": math.ceil(total_work / cycle),
+        "theoretical_minimum_stations": _count_up(total_work / cycle),
         "efficiency_pct": efficiency,
         "balance_delay_pct": 100.0 - efficiency,
         "precedence_validated": True,
@@ -1675,7 +1810,7 @@ def analyze_bottleneck_capacity(
     for i, process in enumerate(processes, start=1):
         if not isinstance(process, Mapping):
             raise ValueError(f"Process row {i} must be an object.")
-        name = str(process.get("process", process.get("name", ""))).strip()
+        name = _text(process, "process", "name")
         if not name:
             raise ValueError(f"Process row {i} needs a name.")
         if name.casefold() in seen:
@@ -1736,21 +1871,22 @@ def build_value_stream_map(
         raise ValueError("Provide at least one process-step object.")
     flow_rate = demand / available
     seen: set[str] = set()
+    assumed: list[str] = []
     rows: list[dict[str, Any]] = []
     for i, step in enumerate(steps, start=1):
         if not isinstance(step, Mapping):
             raise ValueError(f"Step row {i} must be an object.")
-        name = str(step.get("step", step.get("name", ""))).strip()
+        name = _text(step, "step", "name")
         if not name:
             raise ValueError(f"Step row {i} needs a name.")
         if name.casefold() in seen:
             raise ValueError(f"Process-step names must be unique; duplicate: {name}.")
         seen.add(name.casefold())
         cycle = _finite_number(step.get("cycle_time"), f"Cycle time for {name}")
-        changeover = _finite_number(step.get("changeover_time", 0), f"Changeover time for {name}")
-        uptime_pct = _finite_number(step.get("uptime_pct", 100), f"Uptime percentage for {name}")
-        wip = _finite_number(step.get("wip_units", 0), f"WIP units for {name}")
-        batch = _finite_number(step.get("batch_size", 1), f"Batch size for {name}")
+        changeover = _given(step, "changeover_time", 0, "changeover time", name, assumed)
+        uptime_pct = _given(step, "uptime_pct", 100, "uptime percentage", name, assumed)
+        wip = _given(step, "wip_units", 0, "WIP units", name, assumed)
+        batch = _given(step, "batch_size", 1, "batch size", name, assumed)
         if cycle <= 0:
             raise ValueError(f"Cycle time for {name} must be greater than zero.")
         if changeover < 0 or wip < 0:
@@ -1759,7 +1895,13 @@ def build_value_stream_map(
             raise ValueError(f"Uptime percentage for {name} must be greater than 0 and at most 100.")
         if batch <= 0 or not batch.is_integer():
             raise ValueError(f"Batch size for {name} must be a positive whole number.")
-        value_added = bool(step.get("value_added", False))
+        flag = step.get("value_added")
+        word = str(flag).strip().lower()
+        if _is_missing(flag):
+            assumed.append(f"{name}: not value-adding")
+        elif word not in {"true", "yes", "1", "1.0", "false", "no", "0", "0.0"}:
+            raise ValueError(f"Value added for {name} must be true or false.")
+        value_added = word in {"true", "yes", "1", "1.0"}
         queue_time = wip / flow_rate
         effective_cycle = cycle / (uptime_pct / 100.0)
         changeover_per_unit = changeover / batch
@@ -1783,6 +1925,8 @@ def build_value_stream_map(
     queue_time_total = sum(float(row[f"Queue lead time ({unit})"]) for row in rows)
     adjusted_process_time = sum(float(row[f"Availability-adjusted process time ({unit}/unit)"]) for row in rows)
     lead_time = queue_time_total + adjusted_process_time
+    slow = [row["Process step"] for row in rows if row[f"Availability-adjusted process time ({unit}/unit)"] > 1.0 / flow_rate * (1 + 1e-9)]
+    too_slow = f"These steps need more time for each unit than demand allows ({1.0 / flow_rate:,.4g} {unit}), so the real queues and the lead time are longer: {_names(slow)}. " if slow else ""
     return {
         "status": "CALCULATED_ESTIMATE",
         "method": "First-pass VSM: queue time = WIP / required flow rate; process time adjusts cycle time for stated uptime and adds changeover/batch",
@@ -1797,7 +1941,7 @@ def build_value_stream_map(
         "value_added_share_pct": (va_time / lead_time * 100.0) if lead_time > 0 else 0.0,
         "process_steps": frame,
         "assumptions": "Steady throughput, same time basis, WIP recorded before each step, no rework/transport delays unless represented in WIP, and user-entered uptime. This is a screening map, not a calibrated discrete-event simulation.",
-        "warning": "Validate the process sequence, WIP boundaries, batch convention, uptime period and observed timestamps before operational use.",
+        "warning": too_slow + _with_assumed(assumed, "Validate the process sequence, WIP boundaries, batch convention, uptime period and observed timestamps before operational use."),
     }
 
 
@@ -1810,7 +1954,7 @@ def analyze_fmea(failure_modes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for i, item in enumerate(failure_modes, start=1):
         if not isinstance(item, Mapping):
             raise ValueError(f"Failure-mode row {i} must be an object.")
-        mode = str(item.get("failure_mode", item.get("mode", ""))).strip()
+        mode = _text(item, "failure_mode", "mode")
         if not mode:
             raise ValueError(f"Failure-mode row {i} needs a failure_mode description.")
         if mode.casefold() in seen:
@@ -1828,18 +1972,18 @@ def analyze_fmea(failure_modes: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         risk_band = "HIGH — review" if severe or rpn >= 200 else "MEDIUM — review" if rpn >= 100 else "LOWER — review"
         rows.append({
             "Failure mode": mode,
-            "Effect": str(item.get("effect", "")).strip(),
-            "Cause": str(item.get("cause", "")).strip(),
-            "Existing controls": str(item.get("existing_controls", "")).strip(),
+            "Effect": _text(item, "effect"),
+            "Cause": _text(item, "cause"),
+            "Existing controls": _text(item, "existing_controls"),
             "Severity": scores["severity"],
             "Occurrence": scores["occurrence"],
             "Detection": scores["detection"],
             "RPN (S×O×D)": rpn,
             "Severity ≥ 9 review": severe,
             "Review priority band": risk_band,
-            "Recommended action": str(item.get("action", "")).strip(),
-            "Owner": str(item.get("owner", "")).strip(),
-            "Due date": str(item.get("due_date", "")).strip(),
+            "Recommended action": _text(item, "action"),
+            "Owner": _text(item, "owner"),
+            "Due date": _text(item, "due_date"),
         })
     frame = pd.DataFrame(rows).sort_values(
         by=["Severity ≥ 9 review", "RPN (S×O×D)", "Severity"],
@@ -2026,12 +2170,13 @@ def plan_preventive_maintenance(
         raise ValueError("Provide at least one maintenance task object.")
     rows: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+    no_duration: list[str] = []
     for i, task in enumerate(tasks, start=1):
         if not isinstance(task, Mapping):
             raise ValueError(f"Maintenance row {i} must be an object.")
-        asset = str(task.get("asset", "")).strip()
-        name = str(task.get("task", task.get("task_name", ""))).strip()
-        skill = str(task.get("required_skill", task.get("skill", ""))).strip()
+        asset = _text(task, "asset")
+        name = _text(task, "task", "task_name")
+        skill = _text(task, "required_skill", "skill")
         if not asset or not name:
             raise ValueError(f"Maintenance row {i} needs both asset and task names.")
         key = (asset.casefold(), name.casefold())
@@ -2039,14 +2184,16 @@ def plan_preventive_maintenance(
             raise ValueError(f"Duplicate maintenance task for asset {asset}: {name}.")
         seen.add(key)
         try:
-            last_done = date.fromisoformat(str(task.get("last_completed_date", "")).strip())
+            last_done = date.fromisoformat(_text(task, "last_completed_date"))
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Last completed date for {asset} / {name} must use YYYY-MM-DD.") from exc
         interval_value = _finite_number(task.get("interval_days"), f"Interval days for {asset} / {name}")
-        duration = _finite_number(task.get("estimated_duration_hours", 1), f"Duration hours for {asset} / {name}")
+        duration = None if _is_missing(task.get("estimated_duration_hours")) else _finite_number(task["estimated_duration_hours"], f"Duration hours for {asset} / {name}")
+        if duration is None:
+            no_duration.append(f"{asset} / {name}")
         if not interval_value.is_integer() or interval_value <= 0:
             raise ValueError(f"Interval days for {asset} / {name} must be a positive whole number.")
-        if duration <= 0:
+        if duration is not None and duration <= 0:
             raise ValueError(f"Estimated duration for {asset} / {name} must be greater than zero.")
         interval = int(interval_value)
         due = last_done + timedelta(days=interval)
@@ -2061,7 +2208,7 @@ def plan_preventive_maintenance(
             "Days until due": days_until_due,
             "Estimated labor (hours)": duration,
             "Status": "OVERDUE" if days_until_due < 0 else "DUE TODAY" if days_until_due == 0 else "UPCOMING",
-            "Assigned owner": str(task.get("owner", "")).strip() or "UNASSIGNED",
+            "Assigned owner": _text(task, "owner") or "UNASSIGNED",
         })
     frame = pd.DataFrame(rows).sort_values(
         by=["Days until due", "Asset", "Maintenance task"], kind="stable"
@@ -2072,10 +2219,10 @@ def plan_preventive_maintenance(
         "maintenance_task_count": len(frame),
         "overdue_task_count": int((frame["Days until due"] < 0).sum()),
         "due_within_7_days_count": int(((frame["Days until due"] >= 0) & (frame["Days until due"] <= 7)).sum()),
-        "total_estimated_labor_hours": float(frame["Estimated labor (hours)"].sum()),
+        "total_estimated_labor_hours": None if no_duration else float(frame["Estimated labor (hours)"].sum()),
         "maintenance_plan": frame,
         "assumptions": "Next due date = last completed date + interval days. Calendar days are used; no business calendar, asset criticality, skill capacity, parts availability or downtime-window optimization is applied.",
-        "warning": "This is an interval-based planning list, not a resource-feasible maintenance schedule. Review equipment manuals, site safety requirements, operating windows and qualified maintenance procedures.",
+        "warning": (f"No total of labor hours is given, because these tasks have no duration: {_names(no_duration)}. " if no_duration else "") + "This is an interval-based planning list, not a resource-feasible maintenance schedule. Review equipment manuals, site safety requirements, operating windows and qualified maintenance procedures.",
     }
 
 
@@ -2092,7 +2239,7 @@ def assess_job_hazards(hazards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for i, hazard in enumerate(hazards, start=1):
         if not isinstance(hazard, Mapping):
             raise ValueError(f"Hazard row {i} must be an object.")
-        name = str(hazard.get("hazard", hazard.get("hazard_description", ""))).strip()
+        name = _text(hazard, "hazard", "hazard_description")
         if not name:
             raise ValueError(f"Hazard row {i} needs a hazard description.")
         if name.casefold() in seen:
@@ -2117,14 +2264,14 @@ def assess_job_hazards(hazards: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             residual_severity * residual_likelihood
             if residual_severity is not None and residual_likelihood is not None else None
         )
-        controls = str(hazard.get("existing_controls", hazard.get("controls", ""))).strip()
-        action = str(hazard.get("required_action", hazard.get("action", ""))).strip()
-        owner = str(hazard.get("owner", "")).strip()
-        review_date = str(hazard.get("review_date", "")).strip()
+        controls = _text(hazard, "existing_controls", "controls")
+        action = _text(hazard, "required_action", "action")
+        owner = _text(hazard, "owner")
+        review_date = _text(hazard, "review_date")
         rows.append({
             "Hazard": name,
-            "Work/activity": str(hazard.get("activity", "")).strip(),
-            "Potential consequence": str(hazard.get("consequence", "")).strip(),
+            "Work/activity": _text(hazard, "activity"),
+            "Potential consequence": _text(hazard, "consequence"),
             "Initial severity (1–5)": severity,
             "Initial likelihood (1–5)": likelihood,
             "Initial risk score": initial_score,
@@ -2175,12 +2322,16 @@ def plan_material_requirements(
     stock = inventory or {}
     if not isinstance(stock, Mapping):
         raise ValueError("Inventory must be a mapping keyed by component name.")
+    stock_by_name = {str(name).strip().casefold(): record for name, record in stock.items()}
+    if len(stock_by_name) != len(stock):
+        raise ValueError("The inventory lists a component twice.")
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    assumed: list[str] = []
     for i, component in enumerate(bom, start=1):
         if not isinstance(component, Mapping):
             raise ValueError(f"BOM row {i} must be an object.")
-        name = str(component.get("component", component.get("item", ""))).strip()
+        name = _text(component, "component", "item")
         if not name:
             raise ValueError(f"BOM row {i} needs a component name.")
         if name.casefold() in seen:
@@ -2191,16 +2342,17 @@ def plan_material_requirements(
             raise ValueError(f"Quantity per parent for {name} must be greater than zero.")
         if not qty_per.is_integer():
             raise ValueError(f"Quantity per parent for {name} must be a whole number for this planner.")
-        comp_inventory = stock.get(name, {})
+        comp_inventory = stock_by_name.get(name.casefold())
         if comp_inventory is None:
-            comp_inventory = {}
+            assumed.append(f"{name}: no inventory record, so no stock")
+            comp_inventory = {"on_hand": 0, "scheduled_receipts": 0, "safety_stock": 0}
         if not isinstance(comp_inventory, Mapping):
             raise ValueError(f"Inventory record for {name} must be an object.")
-        on_hand = _finite_number(comp_inventory.get("on_hand", 0), f"On-hand inventory for {name}")
-        receipts = _finite_number(comp_inventory.get("scheduled_receipts", 0), f"Scheduled receipts for {name}")
-        safety = _finite_number(comp_inventory.get("safety_stock", 0), f"Safety stock for {name}")
-        lead_value = _finite_number(comp_inventory.get("lead_time_periods", component.get("lead_time_periods", 0)), f"Lead time periods for {name}")
-        lot_value = _finite_number(comp_inventory.get("lot_size_multiple", component.get("lot_size_multiple", 1)), f"Lot size multiple for {name}")
+        on_hand = _given(comp_inventory, "on_hand", 0, "on-hand inventory", name, assumed)
+        receipts = _given(comp_inventory, "scheduled_receipts", 0, "scheduled receipts", name, assumed)
+        safety = _given(comp_inventory, "safety_stock", 0, "safety stock", name, assumed)
+        lead_value = _given(component if _is_missing(comp_inventory.get("lead_time_periods")) else comp_inventory, "lead_time_periods", 0, "lead time periods", name, assumed)
+        lot_value = _given(component if _is_missing(comp_inventory.get("lot_size_multiple")) else comp_inventory, "lot_size_multiple", 1, "lot size multiple", name, assumed)
         if min(on_hand, receipts, safety) < 0:
             raise ValueError(f"Inventory, scheduled receipts and safety stock cannot be negative for {name}.")
         if not lead_value.is_integer() or lead_value < 0:
@@ -2208,9 +2360,9 @@ def plan_material_requirements(
         if not lot_value.is_integer() or lot_value <= 0:
             raise ValueError(f"Lot size multiple for {name} must be a positive whole number.")
         gross = demand_value * qty_per
-        net = max(0.0, gross + safety - on_hand - receipts)
+        net = round(max(0.0, gross + safety - on_hand - receipts), 9)
         multiple = int(lot_value)
-        planned = int(math.ceil(net / multiple) * multiple) if net > 0 else 0
+        planned = max(0, _count_up(net / multiple) * multiple)
         lead = int(lead_value)
         rows.append({
             "Component": name,
@@ -2228,6 +2380,9 @@ def plan_material_requirements(
             "Planned order release period": due_period - lead,
             "Release before current period": due_period - lead < 0,
         })
+    unknown = [str(name) for name in stock if str(name).strip().casefold() not in seen]
+    if unknown:
+        raise ValueError(f"The inventory names components that are not in the bill of materials: {', '.join(unknown[:5])}. Check the spelling.")
     frame = pd.DataFrame(rows)
     return {
         "status": "ONE_LEVEL_MRP_CALCULATED",
@@ -2238,7 +2393,7 @@ def plan_material_requirements(
         "total_planned_order_receipts": float(frame["Planned order receipt"].sum()),
         "components": frame,
         "assumptions": "One-level BOM with integer quantity per parent; available supply = on hand + scheduled receipts; net = max(0, gross + safety stock − available); planned receipt rounds upward to the configured lot multiple.",
-        "warning": "One-level planning only. Validate BOM revisions, yield/scrap, scheduled receipt timing, unit-of-measure, lot sizing, order calendars, recursive BOM cycles and component substitutions before operational use.",
+        "warning": _with_assumed(assumed, "One-level planning only. Validate BOM revisions, yield/scrap, scheduled receipt timing, unit-of-measure, lot sizing, order calendars, recursive BOM cycles and component substitutions before operational use."),
     }
 
 
@@ -2256,7 +2411,7 @@ def score_project_portfolio(
     for i, criterion in enumerate(criteria, start=1):
         if not isinstance(criterion, Mapping):
             raise ValueError(f"Criterion row {i} must be an object.")
-        name = str(criterion.get("name", "")).strip()
+        name = _text(criterion, "name")
         if not name:
             raise ValueError(f"Criterion row {i} needs a name.")
         if name.casefold() in seen_criteria:
@@ -2277,7 +2432,7 @@ def score_project_portfolio(
     for i, alternative in enumerate(alternatives, start=1):
         if not isinstance(alternative, Mapping):
             raise ValueError(f"Alternative row {i} must be an object.")
-        name = str(alternative.get("name", alternative.get("project", ""))).strip()
+        name = _text(alternative, "name", "project")
         scores = alternative.get("scores")
         if not name or not isinstance(scores, Mapping):
             raise ValueError(f"Alternative row {i} needs a name and scores object.")
@@ -2700,9 +2855,9 @@ def analyze_water_waste_efficiency(process_flows: Sequence[Mapping[str, Any]]) -
     for i, item in enumerate(process_flows, start=1):
         if not isinstance(item, Mapping):
             raise ValueError(f"Flow row {i} must be an object.")
-        process = str(item.get("process", "")).strip()
-        unit = str(item.get("unit", "")).strip()
-        period = str(item.get("period", "")).strip()
+        process = _text(item, "process")
+        unit = _text(item, "unit")
+        period = _text(item, "period")
         if not process or not unit:
             raise ValueError(f"Flow row {i} needs process and unit labels.")
         if process.casefold() in seen:
@@ -2819,24 +2974,25 @@ def analyze_spare_parts_criticality(parts: Sequence[Mapping[str, Any]]) -> dict[
     if isinstance(parts, (str, bytes)) or not isinstance(parts, Sequence) or not parts:
         raise ValueError("Provide at least one spare-part record.")
     rows: list[dict[str, Any]] = []
+    assumed: list[str] = []
     seen: set[str] = set()
     for i, part in enumerate(parts, start=1):
         if not isinstance(part, Mapping):
             raise ValueError(f"Spare-part row {i} must be an object.")
-        name = str(part.get("part", part.get("sku", ""))).strip()
+        name = _text(part, "part", "sku")
         if not name:
             raise ValueError(f"Spare-part row {i} needs a part/SKU name.")
         if name.casefold() in seen:
             raise ValueError(f"Duplicate spare-part name: {name}.")
         seen.add(name.casefold())
-        demand = _finite_number(part.get("average_daily_demand", 0), f"Daily demand for {name}")
+        demand = _finite_number(part.get("average_daily_demand"), f"Daily demand for {name}")
         lead = _finite_number(part.get("lead_time_days"), f"Lead time for {name}")
-        safety = _finite_number(part.get("safety_stock", 0), f"Safety stock for {name}")
-        on_hand = _finite_number(part.get("on_hand", 0), f"On-hand stock for {name}")
-        receipts = _finite_number(part.get("scheduled_receipts", 0), f"Scheduled receipts for {name}")
-        cost = _finite_number(part.get("unit_cost", 0), f"Unit cost for {name}")
+        safety = _given(part, "safety_stock", 0, "safety stock", name, assumed)
+        on_hand = _finite_number(part.get("on_hand"), f"On-hand stock for {name}")
+        receipts = _given(part, "scheduled_receipts", 0, "scheduled receipts", name, assumed)
+        cost = None if _is_missing(part.get("unit_cost")) else _finite_number(part["unit_cost"], f"Unit cost for {name}")
         criticality = _finite_number(part.get("criticality_score"), f"Criticality score for {name}")
-        if demand < 0 or lead < 0 or min(safety, on_hand, receipts, cost) < 0:
+        if demand < 0 or lead < 0 or min(safety, on_hand, receipts, cost or 0.0) < 0:
             raise ValueError(f"Demand, lead time, inventory and cost values cannot be negative for {name}.")
         if not criticality.is_integer() or not 1 <= criticality <= 5:
             raise ValueError(f"Criticality score for {name} must be a whole number from 1 through 5.")
@@ -2860,21 +3016,27 @@ def analyze_spare_parts_criticality(parts: Sequence[Mapping[str, Any]]) -> dict[
             "Stock coverage (days)": coverage_days,
             "Lead-time coverage gap (days)": lead_gap_days,
             "Unit cost": cost,
-            "Replenishment value": order_qty * cost,
+            "Replenishment value": 0.0 if not shortage else None if cost is None else order_qty * cost,
             "Below reorder point": shortage,
+            "None in stock": on_hand <= 0,
         })
+    unpriced = [row["Part"] for row in rows if row["Replenishment value"] is None]
+    empty = [row["Part"] for row in rows if row["None in stock"] and not row["Below reorder point"]]
     frame = pd.DataFrame(rows).sort_values(
-        by=["Below reorder point", "Criticality (1–5)", "Lead-time coverage gap (days)", "Part"],
-        ascending=[False, False, False, True], kind="stable",
+        by=["Below reorder point", "None in stock", "Criticality (1–5)", "Lead-time coverage gap (days)", "Part"],
+        ascending=[False, False, False, False, True], kind="stable",
     ).reset_index(drop=True)
     return {
         "status": "SPARE_PARTS_SCREEN_CALCULATED",
         "part_count": len(frame),
         "parts_below_reorder_point": int(frame["Below reorder point"].sum()),
-        "estimated_replenishment_value": float(frame["Replenishment value"].sum()),
+        "parts_with_none_in_stock": int(frame["None in stock"].sum()),
+        "estimated_replenishment_value": None if unpriced else float(sum(row["Replenishment value"] for row in rows)),
         "priority_table": frame,
-        "method": "Reorder point = average daily demand × lead time days + safety stock; stock position = on-hand + scheduled receipts",
-        "warning": "Demand and lead time are assumed stable and expressed in compatible units. This screening model does not optimize multi-echelon inventory, supplier risk, shelf life, service levels or purchase-order constraints.",
+        "method": "Reorder point = average daily demand × lead time days + safety stock; stock position = on-hand + scheduled receipts; the suggested quantity only brings the stock position up to the reorder point",
+        "warning": (f"The total value is not given, because these parts have no unit cost: {_names(unpriced)}. " if unpriced else "") + (
+            f"These parts have none in stock, although no order is due by the reorder point: {_names(empty)}. " if empty else "") + _with_assumed(
+            assumed, "Demand and lead time are assumed stable and expressed in compatible units. This screening model does not optimize multi-echelon inventory, supplier risk, shelf life, service levels or purchase-order constraints."),
     }
 
 
@@ -2886,15 +3048,16 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
     if base_hours <= 0:
         raise ValueError("Rate base hours must be greater than zero.")
     period_rows: list[dict[str, Any]] = []
+    not_told: list[str] = []
     category_rows: list[dict[str, Any]] = []
     seen_periods: set[str] = set()
     for i, record in enumerate(periods, start=1):
         if not isinstance(record, Mapping):
             raise ValueError(f"Safety period row {i} must be an object.")
-        period = str(record.get("period", "")).strip()
+        period = _text(record, "period")
         categories = record.get("incidents_by_category")
         hours = _finite_number(record.get("work_hours"), f"Work hours for period {period or i}")
-        lost_days = _finite_number(record.get("lost_workdays", 0), f"Lost workdays for period {period or i}")
+        lost_days = None if _is_missing(record.get("lost_workdays")) else _finite_number(record["lost_workdays"], f"Lost workdays for period {period or i}")
         if not period:
             raise ValueError(f"Safety period row {i} needs a period label.")
         if period in seen_periods:
@@ -2902,7 +3065,9 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
         seen_periods.add(period)
         if hours <= 0:
             raise ValueError(f"Work hours must be greater than zero for period {period}.")
-        if lost_days < 0:
+        if lost_days is None:
+            not_told.append(period)
+        elif lost_days < 0:
             raise ValueError(f"Lost workdays cannot be negative for period {period}.")
         if not isinstance(categories, Mapping) or not categories:
             raise ValueError(f"Period {period} needs an incidents_by_category object.")
@@ -2923,7 +3088,7 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
             "Work hours": hours,
             "Lost workdays": lost_days,
             "Incident rate per base hours": count_total / hours * base_hours,
-            "Lost-workday rate per base hours": lost_days / hours * base_hours,
+            "Lost-workday rate per base hours": None if lost_days is None else lost_days / hours * base_hours,
         })
     trend = pd.DataFrame(period_rows)
     category = pd.DataFrame(category_rows)
@@ -2931,11 +3096,11 @@ def analyze_safety_incident_trends(periods: Sequence[Mapping[str, Any]], *, rate
         "status": "SAFETY_TREND_CALCULATED",
         "period_count": len(trend),
         "total_incidents": int(trend["Total incidents"].sum()),
-        "total_lost_workdays": float(trend["Lost workdays"].sum()),
+        "total_lost_workdays": None if not_told else float(trend["Lost workdays"].sum()),
         "rate_base_hours": base_hours,
         "period_trend": trend,
         "category_breakdown": category,
-        "warning": "Rates depend on accurate comparable work-hour denominators and reporting coverage. Trends and category counts do not prove causation or replace incident investigation and required reporting.",
+        "warning": (f"Lost workdays were not entered for {_names(not_told)}, so no total is given. " if not_told else "") + "Rates depend on accurate comparable work-hour denominators and reporting coverage. Trends and category counts do not prove causation or replace incident investigation and required reporting.",
     }
 
 
@@ -2943,7 +3108,9 @@ def optimize_warehouse_slotting(
     items: Sequence[Mapping[str, Any]],
     slots: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Greedy slotting heuristic: high-pick SKUs receive nearest compatible slots that fit."""
+    """One slot for each SKU that it fits in: as many SKUs as possible, then the least picks × distance.
+
+    A SKU without a slot counts as twice the farthest distance, so the SKUs that are picked most get a slot first."""
     if isinstance(items, (str, bytes)) or not isinstance(items, Sequence) or not items:
         raise ValueError("Provide at least one SKU/item.")
     if isinstance(slots, (str, bytes)) or not isinstance(slots, Sequence) or not slots:
@@ -2953,8 +3120,8 @@ def optimize_warehouse_slotting(
     for i, item in enumerate(items, start=1):
         if not isinstance(item, Mapping):
             raise ValueError(f"Item row {i} must be an object.")
-        sku = str(item.get("sku", "")).strip()
-        group = str(item.get("compatibility_group", "*")).strip() or "*"
+        sku = _text(item, "sku")
+        group = _text(item, "compatibility_group") or "*"
         if not sku:
             raise ValueError(f"Item row {i} needs an SKU.")
         if sku.casefold() in seen_items:
@@ -2962,8 +3129,8 @@ def optimize_warehouse_slotting(
         seen_items.add(sku.casefold())
         picks = _finite_number(item.get("picks_per_day"), f"Daily picks for {sku}")
         storage = _finite_number(item.get("storage_units"), f"Storage units for {sku}")
-        current_distance = _finite_number(item.get("current_distance_m", 0), f"Current distance for {sku}")
-        if picks < 0 or storage <= 0 or current_distance < 0:
+        current_distance = None if _is_missing(item.get("current_distance_m")) else _finite_number(item["current_distance_m"], f"Current distance for {sku}")
+        if picks < 0 or storage <= 0 or (current_distance or 0) < 0:
             raise ValueError(f"Pick rate/current distance must be non-negative and storage capacity positive for {sku}.")
         normalized_items.append({"sku": sku, "picks_per_day": picks, "storage_units": storage, "compatibility_group": group, "current_distance_m": current_distance})
     normalized_slots: list[dict[str, Any]] = []
@@ -2971,8 +3138,8 @@ def optimize_warehouse_slotting(
     for i, slot in enumerate(slots, start=1):
         if not isinstance(slot, Mapping):
             raise ValueError(f"Slot row {i} must be an object.")
-        slot_id = str(slot.get("slot_id", "")).strip()
-        group = str(slot.get("compatibility_group", "*")).strip() or "*"
+        slot_id = _text(slot, "slot_id")
+        group = _text(slot, "compatibility_group") or "*"
         if not slot_id:
             raise ValueError(f"Slot row {i} needs a slot_id.")
         if slot_id.casefold() in seen_slots:
@@ -2983,27 +3150,42 @@ def optimize_warehouse_slotting(
         if distance < 0 or capacity <= 0:
             raise ValueError(f"Distance must be non-negative and slot capacity positive for {slot_id}.")
         normalized_slots.append({"slot_id": slot_id, "distance_m": distance, "capacity_units": capacity, "compatibility_group": group})
-    available_slots = list(normalized_slots)
+    if any(entry["compatibility_group"] != "*" for entry in normalized_items + normalized_slots):
+        ungrouped = [_text(row, "sku", "slot_id") for row in [*items, *slots] if _is_missing(row.get("compatibility_group"))]
+        if ungrouped:
+            raise ValueError(f"No compatibility group is given for {_names(ungrouped, 5)}, but others have one. Enter a group, or * if everything may be stored together.")
+    no_groups = all(_is_missing(row.get("compatibility_group")) for row in [*items, *slots])
+    if len(normalized_items) * (len(normalized_items) + len(normalized_slots)) > 9_000_000:
+        raise ValueError("Too many SKUs and slots for one calculation. Use at most about 2,000 SKUs with 2,000 slots.")
+    from scipy.optimize import linear_sum_assignment
+
+    normalized_items.sort(key=lambda x: (-x["picks_per_day"], -x["storage_units"], x["sku"]))
+    normalized_slots.sort(key=lambda s: (s["distance_m"], s["slot_id"]))
+    most_picks = max(item["picks_per_day"] for item in normalized_items) or 1.0
+    farthest = max(slot["distance_m"] for slot in normalized_slots) or 1.0
+    count = len(normalized_items)
+    fits = np.array([[slot["capacity_units"] >= item["storage_units"] and (
+        "*" in (item["compatibility_group"], slot["compatibility_group"]) or slot["compatibility_group"].casefold() == item["compatibility_group"].casefold())
+        for slot in normalized_slots] for item in normalized_items])
+    picks_share = np.array([item["picks_per_day"] / most_picks for item in normalized_items])
+    walking = np.outer(picks_share, [slot["distance_m"] / farthest for slot in normalized_slots])
+    # A column for each SKU that stays without a slot. That costs more than any walking, and most for the SKUs picked most.
+    left_out = np.tile((2.0 * count + 1.0 + 2.0 * picks_share)[:, None], (1, count))
+    chosen = dict(zip(*(found.tolist() for found in linear_sum_assignment(np.hstack([np.where(fits, walking, np.inf), left_out])))))
     assignments: list[dict[str, Any]] = []
     unassigned: list[dict[str, Any]] = []
-    for item in sorted(normalized_items, key=lambda x: (-x["picks_per_day"], -x["storage_units"], x["sku"])):
-        candidates = [
-            s for s in available_slots
-            if s["capacity_units"] >= item["storage_units"]
-            and (item["compatibility_group"] == "*" or s["compatibility_group"] == "*" or s["compatibility_group"] == item["compatibility_group"])
-        ]
-        if not candidates:
+    for row, item in enumerate(normalized_items):
+        if chosen[row] >= len(normalized_slots):
             unassigned.append({
                 "SKU": item["sku"],
                 "Picks per day": item["picks_per_day"],
                 "Required storage units": item["storage_units"],
                 "Compatibility group": item["compatibility_group"],
-                "Reason": "No available slot meets capacity and compatibility constraints",
+                "Reason": "All slots that fit are needed for other SKUs" if fits[row].any() else "No slot meets the capacity and compatibility constraints",
             })
             continue
-        slot = min(candidates, key=lambda s: (s["distance_m"], s["slot_id"]))
-        available_slots.remove(slot)
-        improvement = item["current_distance_m"] - slot["distance_m"]
+        slot = normalized_slots[chosen[row]]
+        improvement = None if item["current_distance_m"] is None else item["current_distance_m"] - slot["distance_m"]
         assignments.append({
             "SKU": item["sku"],
             "Slot": slot["slot_id"],
@@ -3013,22 +3195,22 @@ def optimize_warehouse_slotting(
             "Distance to slot (m)": slot["distance_m"],
             "Current distance (m)": item["current_distance_m"],
             "One-way distance improvement (m)": improvement,
-            "Estimated round-trip distance change (m/day)": -2.0 * improvement * item["picks_per_day"],
+            "Estimated round-trip distance change (m/day)": None if improvement is None else -2.0 * improvement * item["picks_per_day"],
         })
-    assigned_frame = pd.DataFrame(assignments)
-    unassigned_frame = pd.DataFrame(unassigned)
-    total_daily_change = float(assigned_frame["Estimated round-trip distance change (m/day)"].sum()) if not assigned_frame.empty else 0.0
+    unknown = [row["SKU"] for row in assignments if row["Current distance (m)"] is None]
     return {
-        "status": "SLOTTING_HEURISTIC_COMPLETE" if not unassigned else "SLOTTING_PARTIAL_UNASSIGNED_ITEMS",
-        "item_count": len(normalized_items),
+        "status": "SLOTTING_ASSIGNMENT_COMPLETE" if not unassigned else "SLOTTING_PARTIAL_UNASSIGNED_ITEMS",
+        "item_count": count,
         "assigned_count": len(assignments),
         "unassigned_count": len(unassigned),
-        "remaining_slot_count": len(available_slots),
-        "estimated_round_trip_distance_change_m_per_day": total_daily_change,
-        "assignments": assigned_frame,
-        "unassigned_items": unassigned_frame,
-        "method": "Sort by picks/day then assign the nearest available compatible slot that meets storage capacity; greedy heuristic, not globally optimal.",
-        "warning": "Distance change uses the entered current and proposed one-way distances and assumes a round trip per pick. Validate dimensions, access/safety, zoning, co-picking, replenishment and actual travel paths before implementing a slot change.",
+        "remaining_slot_count": len(normalized_slots) - len(assignments),
+        "estimated_round_trip_distance_change_m_per_day": None if unknown or not assignments else float(sum(row["Estimated round-trip distance change (m/day)"] for row in assignments)),
+        "assignments": pd.DataFrame(assignments),
+        "unassigned_items": pd.DataFrame(unassigned),
+        "method": "Exact assignment of one slot to each SKU: as many SKUs as possible, then the least picks/day × distance, where a SKU left out counts as twice the farthest distance.",
+        "warning": ("No compatibility groups were entered, so every SKU was allowed in every slot. " if no_groups else "") + (
+            f"The change in walking distance leaves out the SKUs without a slot: {_names([row['SKU'] for row in unassigned])}. " if unassigned and assignments and not unknown else "") + (f"The change in walking distance is not given in total, because the current distance is missing for {_names(unknown)}. " if unknown else "") + (
+            "Distance change uses the entered current and proposed one-way distances and assumes a round trip per pick. Validate dimensions, access/safety, zoning, co-picking, replenishment and actual travel paths before implementing a slot change."),
     }
 
 
@@ -3096,7 +3278,7 @@ def compare_energy_performance_scenarios(
         if energy < 0 or output <= 0 or rate < 0 or factor < 0:
             raise ValueError(f"Energy and factors cannot be negative and output must be positive for {label}.")
         return energy, output, rate, factor
-    base_name = str(baseline.get("name", "Baseline")).strip() or "Baseline"
+    base_name = _text(baseline, "name") or "Baseline"
     base_energy, base_output, base_rate, base_factor = read_metrics(baseline, base_name)
     if base_energy <= 0:
         raise ValueError("Baseline energy must be greater than zero to compare intensity savings.")
@@ -3108,7 +3290,7 @@ def compare_energy_performance_scenarios(
     for i, alternative in enumerate(alternatives, start=1):
         if not isinstance(alternative, Mapping):
             raise ValueError(f"Energy scenario {i} must be an object.")
-        name = str(alternative.get("name", "")).strip()
+        name = _text(alternative, "name")
         if not name:
             raise ValueError(f"Energy scenario {i} needs a name.")
         if name.casefold() in seen:
@@ -3306,8 +3488,8 @@ def prioritize_maintenance_backlog(
     for i, order in enumerate(work_orders, start=1):
         if not isinstance(order, Mapping):
             raise ValueError(f"Work order row {i} must be an object.")
-        order_id = str(order.get("work_order_id", order.get("id", ""))).strip()
-        description = str(order.get("task", order.get("description", ""))).strip()
+        order_id = _text(order, "work_order_id", "id")
+        description = _text(order, "task", "description")
         if not order_id or not description:
             raise ValueError(f"Work order row {i} needs a work_order_id and task description.")
         if order_id.casefold() in seen:
@@ -3322,8 +3504,8 @@ def prioritize_maintenance_backlog(
             raise ValueError(f"Estimated hours for {order_id} must be greater than zero.")
         if not days_due.is_integer():
             raise ValueError(f"Days until due for {order_id} must be a whole number.")
-        skill = str(order.get("required_skill", "")).strip()
-        skill_available = not restrict_skills or not skill or skill.casefold() in skills
+        skill = _text(order, "required_skill")
+        skill_available = None if restrict_skills and not skill else not restrict_skills or skill.casefold() in skills
         days_int = int(days_due)
         score = int(criticality) * 10.0 + max(0, -days_int) * overdue_weight
         if 0 <= days_int <= due_soon_days:
@@ -3331,7 +3513,7 @@ def prioritize_maintenance_backlog(
         normalized.append({
             "Work order ID": order_id,
             "Task": description,
-            "Asset": str(order.get("asset", "")).strip() or "UNSPECIFIED",
+            "Asset": _text(order, "asset") or "UNSPECIFIED",
             "Criticality (1–5)": int(criticality),
             "Days until due": days_int,
             "Estimated hours": duration,
@@ -3339,12 +3521,13 @@ def prioritize_maintenance_backlog(
             "Skill available": skill_available,
             "Priority score": score,
         })
+    no_skill = [row["Work order ID"] for row in normalized if row["Skill available"] is None]
     ordered = sorted(normalized, key=lambda x: (-x["Priority score"], x["Days until due"], x["Work order ID"]))
     selected: list[dict[str, Any]] = []
     deferred: list[dict[str, Any]] = []
     used_hours = 0.0
     for order in ordered:
-        if not order["Skill available"]:
+        if order["Skill available"] is False:
             deferred.append({**order, "Deferral reason": "Required skill not in available-skill list"})
         elif used_hours + order["Estimated hours"] <= hours + 1e-9:
             selected.append(order)
@@ -3363,7 +3546,7 @@ def prioritize_maintenance_backlog(
         "deferred_work_orders": pd.DataFrame(deferred),
         "method": "Greedy sort by user-defined criticality/due-date score, then fit eligible tasks within the labor-hour limit",
         "priority_formula": "priority = criticality×10 + max(0, overdue days)×overdue_weight + due_soon_bonus when due within the configured window",
-        "warning": "This is a transparent prioritization heuristic, not an optimized maintenance schedule. Check asset risk, permits, parts, shift calendars, task dependencies and safety-critical requirements before dispatch.",
+        "warning": (f"These jobs have no required skill entered, so it was not checked: {_names(no_skill)}. " if no_skill else "") + "This is a transparent prioritization heuristic, not an optimized maintenance schedule. Check asset risk, permits, parts, shift calendars, task dependencies and safety-critical requirements before dispatch.",
     }
 
 
@@ -3380,11 +3563,12 @@ def reconcile_sop_plan(
         raise ValueError("Provide at least one S&OP period object.")
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
+    assumed: list[str] = []
     opening_backlog = 0.0
     for i, period in enumerate(periods, start=1):
         if not isinstance(period, Mapping):
             raise ValueError(f"S&OP period row {i} must be an object.")
-        label = str(period.get("period", "")).strip()
+        label = _text(period, "period")
         if not label:
             raise ValueError(f"S&OP period row {i} needs a label.")
         if label.casefold() in seen:
@@ -3392,10 +3576,12 @@ def reconcile_sop_plan(
         seen.add(label.casefold())
         demand = _finite_number(period.get("demand"), f"Demand for {label}")
         planned = _finite_number(period.get("planned_production"), f"Planned production for {label}")
-        receipts = _finite_number(period.get("scheduled_receipts", 0), f"Scheduled receipts for {label}")
+        receipts = _given(period, "scheduled_receipts", 0, "scheduled receipts", label, assumed)
         capacity_raw = period.get("production_capacity")
-        capacity = None if capacity_raw is None or str(capacity_raw).strip() == "" else _finite_number(capacity_raw, f"Production capacity for {label}")
-        safety = _finite_number(period.get("target_safety_stock", 0), f"Target safety stock for {label}")
+        capacity = None if _is_missing(capacity_raw) else _finite_number(capacity_raw, f"Production capacity for {label}")
+        if capacity is None:
+            assumed.append(f"{label}: no limit on production capacity")
+        safety = _given(period, "target_safety_stock", 0, "target safety stock", label, assumed)
         if min(demand, planned, receipts, safety) < 0 or (capacity is not None and capacity < 0):
             raise ValueError(f"Demand, planned production, receipts, capacity and safety stock cannot be negative for {label}.")
         if capacity is not None and planned > capacity:
@@ -3416,7 +3602,7 @@ def reconcile_sop_plan(
             ending_backlog = -raw_balance
         demand_available_for_current_period = max(0.0, supply - opening_backlog)
         demand_fulfilled = min(demand, demand_available_for_current_period)
-        service_level = demand_fulfilled / demand * 100.0 if demand > 0 else 100.0
+        service_level = demand_fulfilled / demand * 100.0 if demand > 0 else None  # Without demand there is no share of it.
         safety_stock_gap = max(0.0, safety - ending_inventory)
         rows.append({
             "Period": label,
@@ -3447,10 +3633,11 @@ def reconcile_sop_plan(
         "total_production_above_capacity": float(frame["Production above capacity"].sum()),
         "ending_inventory": float(frame.iloc[-1]["Ending inventory"]),
         "ending_backlog": float(frame.iloc[-1]["Ending backlog"]),
-        "periods_below_full_service": int((frame["Demand service level (%)"] < 99.999).sum()),
+        "periods_below_full_service": int((pd.to_numeric(frame["Demand service level (%)"]) < 99.999).sum()),
+        "periods_with_backlog": int((frame["Ending backlog"] > 1e-9).sum()),
         "period_plan": frame,
         "assumptions": "Single aggregate product family; demand is served from opening inventory, capacity-constrained production and scheduled receipts. Unmet demand is carried forward as backlog; safety stock is reported as a target rather than double-counted in total demand.",
-        "warning": "This is a deterministic aggregate balance, not a full finite-capacity S&OP optimizer. Use compatible units and periods; validate product mix, production calendars, lead times, workforce and inventory policies before commitment.",
+        "warning": _with_assumed(assumed, "This is a deterministic aggregate balance, not a full finite-capacity S&OP optimizer. Use compatible units and periods; validate product mix, production calendars, lead times, workforce and inventory policies before commitment."),
     }
 
 
@@ -3480,7 +3667,7 @@ def score_supplier_performance(
     for i, supplier in enumerate(suppliers, start=1):
         if not isinstance(supplier, Mapping):
             raise ValueError(f"Supplier row {i} must be an object.")
-        name = str(supplier.get("supplier", supplier.get("name", ""))).strip()
+        name = _text(supplier, "supplier", "name")
         if not name:
             raise ValueError(f"Supplier row {i} needs a name.")
         if name.casefold() in seen:
@@ -3510,9 +3697,9 @@ def score_supplier_performance(
             "Composite score (0–100)": composite,
             "Score status": "COMPLETE" if complete else "INCOMPLETE — DO NOT RANK",
             "Missing criteria": ", ".join(missing),
-            "Data as of": str(supplier.get("data_as_of", "")).strip() or "NOT PROVIDED",
-            "Evidence reference": str(supplier.get("evidence_reference", "")).strip() or "NOT PROVIDED",
-            "Risk/mitigation notes": str(supplier.get("risk_mitigation", "")).strip() or "NOT PROVIDED",
+            "Data as of": _text(supplier, "data_as_of") or "NOT PROVIDED",
+            "Evidence reference": _text(supplier, "evidence_reference") or "NOT PROVIDED",
+            "Risk/mitigation notes": _text(supplier, "risk_mitigation") or "NOT PROVIDED",
         }
         for criterion in weights:
             row[f"{criterion} score"] = normalized_scores.get(criterion)
@@ -3580,7 +3767,7 @@ def fit_simple_linear_regression(
     x_mean = float(np.mean(x))
     y_mean = float(np.mean(y))
     sxx = float(np.sum((x - x_mean) ** 2))
-    if sxx <= np.finfo(float).eps:
+    if _negligible(math.sqrt(sxx / len(x)), x):
         raise ValueError("Predictor x must contain at least two distinct values.")
     slope = float(np.sum((x - x_mean) * (y - y_mean)) / sxx)
     intercept = float(y_mean - slope * x_mean)
@@ -3588,7 +3775,7 @@ def fit_simple_linear_regression(
     residuals = y - fitted
     sse = float(np.sum(residuals ** 2))
     sst = float(np.sum((y - y_mean) ** 2))
-    if sst <= np.finfo(float).eps:
+    if _negligible(math.sqrt(sst / len(y)), y):
         raise ValueError("Response y must vary; R-squared is undefined for a constant response.")
     ssr = max(0.0, sst - sse)
     n = len(x)
@@ -3597,7 +3784,8 @@ def fit_simple_linear_regression(
     mse = sse / df_residual
     residual_se = math.sqrt(max(mse, 0.0))
     slope_se = residual_se / math.sqrt(sxx)
-    if slope_se <= np.finfo(float).eps:
+    perfect = _negligible(math.sqrt(sse / n), y)
+    if perfect:
         t_stat = math.copysign(math.inf, slope) if slope != 0 else 0.0
         p_value = 0.0 if slope != 0 else 1.0
         slope_ci = (slope, slope)
@@ -3606,7 +3794,7 @@ def fit_simple_linear_regression(
         p_value = float(2 * t.sf(abs(t_stat), df_residual))
         margin = float(t.ppf(1 - level / 2, df_residual) * slope_se)
         slope_ci = (slope - margin, slope + margin)
-    if sse <= np.finfo(float).eps and ssr > 0:
+    if perfect and ssr > 0:
         f_stat = math.inf
         f_p_value = 0.0
     elif mse > 0:
@@ -3680,8 +3868,8 @@ def run_one_way_anova(
         raise ValueError("ANOVA needs residual degrees of freedom.")
     ms_between = ss_between / df_between
     ms_within = ss_within / df_within
-    if ms_within <= np.finfo(float).eps:
-        raise ValueError("Within-group variance is zero; the classical F statistic is undefined for this fixture.")
+    if _negligible(math.sqrt(ms_within), all_values):
+        raise ValueError("Within-group variance is zero: the values in each group are all the same, so F cannot be calculated.")
     f_stat = ms_between / ms_within
     p_value = float(f.sf(f_stat, df_between, df_within))
     ss_total = ss_between + ss_within
@@ -3714,9 +3902,11 @@ def run_one_way_anova(
 
 
 def run_welch_t_test(
-    sample_a: Sequence[Any], sample_b: Sequence[Any], *, alpha: float = 0.05
+    sample_a: Sequence[Any], sample_b: Sequence[Any], *, alpha: float = 0.05, alternative: str = "two-sided"
 ) -> dict[str, Any]:
-    """Welch two-sided t-test for two independent numeric samples."""
+    """Welch t-test for two independent numeric samples. "less" means that the mean of A is smaller. The interval is always two-sided."""
+    if alternative not in {"two-sided", "less", "greater"}:
+        raise ValueError("The alternative must be two-sided, less or greater.")
     a = _finite_vector(sample_a, "Sample A", minimum=2)
     b = _finite_vector(sample_b, "Sample B", minimum=2)
     level = _finite_number(alpha, "Alpha")
@@ -3728,7 +3918,7 @@ def run_welch_t_test(
     var_a, var_b = float(np.var(arr_a, ddof=1)), float(np.var(arr_b, ddof=1))
     component_a, component_b = var_a / len(a), var_b / len(b)
     standard_error = math.sqrt(component_a + component_b)
-    if standard_error <= np.finfo(float).eps:
+    if _negligible(standard_error, [*a, *b]):
         raise ValueError("Both samples have zero estimated uncertainty; a finite Welch test is undefined.")
     df_denominator = (component_a ** 2) / (len(a) - 1) + (component_b ** 2) / (len(b) - 1)
     if df_denominator <= 0:
@@ -3736,13 +3926,13 @@ def run_welch_t_test(
     degrees_freedom = (component_a + component_b) ** 2 / df_denominator
     difference = mean_a - mean_b
     statistic = difference / standard_error
-    p_value = float(2 * t.sf(abs(statistic), degrees_freedom))
+    p_value = float({"two-sided": 2 * t.sf(abs(statistic), degrees_freedom), "less": t.cdf(statistic, degrees_freedom), "greater": t.sf(statistic, degrees_freedom)}[alternative])
     margin = float(t.ppf(1 - level / 2, degrees_freedom) * standard_error)
     pooled_descriptive_sd = math.sqrt((var_a + var_b) / 2)
     effect_size = difference / pooled_descriptive_sd if pooled_descriptive_sd > 0 else None
     return {
         "status": "CALCULATED",
-        "method": "Welch independent two-sample t-test (two-sided)",
+        "method": f"Welch independent two-sample t-test ({alternative})",
         "n_a": len(a),
         "n_b": len(b),
         "mean_a": mean_a,
@@ -3859,9 +4049,9 @@ def simulate_monte_carlo_net_value(
     for index, raw in enumerate(components, start=1):
         if not isinstance(raw, Mapping):
             raise ValueError(f"Component {index} must be an object.")
-        name = str(raw.get("name", "")).strip()
-        role = str(raw.get("role", "")).strip().lower()
-        distribution = str(raw.get("distribution", "")).strip().lower()
+        name = _text(raw, "name")
+        role = _text(raw, "role").lower()
+        distribution = _text(raw, "distribution").lower()
         if not name or name.casefold() in names:
             raise ValueError(f"Component names must be non-empty and unique (problem at component {index}).")
         names.add(name.casefold())
@@ -3912,7 +4102,7 @@ def simulate_monte_carlo_net_value(
     component_rows = []
     for item in normalized:
         signed = signed_draws[item["name"]]
-        if float(np.std(signed)) <= np.finfo(float).eps or float(np.std(outcomes)) <= np.finfo(float).eps:
+        if _negligible(float(np.std(signed)), signed) or _negligible(float(np.std(outcomes)), outcomes):
             correlation = None
         else:
             correlation = float(np.corrcoef(signed, outcomes)[0, 1])
@@ -3980,9 +4170,9 @@ def analyze_crossed_gage_rr(
         missing = [field for field in fields if field not in item]
         if missing:
             raise ValueError(f"Observation {index} is missing fields: {', '.join(missing)}.")
-        part = str(item[part_field]).strip()
-        operator = str(item[operator_field]).strip()
-        trial = str(item[trial_field]).strip()
+        part = _text(item, part_field)
+        operator = _text(item, operator_field)
+        trial = _text(item, trial_field)
         if not part or not operator or not trial:
             raise ValueError(f"Observation {index} must have non-empty part, operator and trial identifiers.")
         key = (part, operator, trial)
@@ -4044,7 +4234,7 @@ def analyze_crossed_gage_rr(
     )
     part_variance = variance_components["Part-to-part variance"]
     total_variance = grr_variance + part_variance
-    if total_variance <= np.finfo(float).eps:
+    if _negligible(math.sqrt(total_variance), frame["measurement"]):
         raise ValueError("No measurable variation was found; variance-component ratios cannot be estimated.")
     tolerance_value = None if tolerance is None else _finite_number(tolerance, "Study tolerance")
     if tolerance_value is not None and tolerance_value <= 0:
@@ -4076,6 +4266,18 @@ def analyze_crossed_gage_rr(
     warnings = []
     if truncated:
         warnings.append("Negative raw variance-component estimate(s) were truncated at zero: " + ", ".join(truncated) + ". Consider study design and method suitability.")
+    # The interaction term always stays in the model here. Many procedures pool it with repeatability when it is
+    # not significant, so that figure is given as well.
+    interaction_p = float(f.sf(ms_interaction / ms_repeat, df_interaction, df_repeat)) if ms_repeat > 0 else None
+    pooled_ms = (ss_interaction + ss_repeat) / (df_interaction + df_repeat)
+    pooled_grr = pooled_ms + max(0.0, (ms_operator - pooled_ms) / (p * r))
+    pooled_total = pooled_grr + max(0.0, (ms_part - pooled_ms) / (o * r))
+    pooled_percent = math.sqrt(pooled_grr / pooled_total) * 100 if pooled_total > 0 else None
+    if interaction_p is not None and interaction_p > 0.05 and pooled_percent is not None:
+        warnings.append(
+            f"The part × operator interaction is not significant at the 5% level (p = {interaction_p:.3f}). It is kept as a separate term here. "
+            f"If your procedure pools it with repeatability, Gage R&R is {pooled_percent:.2f}% of study variation."
+        )
     if tolerance_value is None:
         pct_tolerance = None
     else:
@@ -4083,7 +4285,7 @@ def analyze_crossed_gage_rr(
     ndc = int(math.floor(1.41 * part_sd / grr_sd)) if grr_sd > 0 else None
     return {
         "status": "CROSSED_GAGE_RR_SCREENED",
-        "method": "Balanced crossed Gage R&R variance-component screening (two-way random-effects ANOVA)",
+        "method": "Balanced crossed Gage R&R variance-component screening (two-way random-effects ANOVA, part × operator interaction always kept)",
         "part_count": p,
         "operator_count": o,
         "repeat_count": r,
@@ -4095,6 +4297,8 @@ def analyze_crossed_gage_rr(
         "total_study_sd": math.sqrt(total_variance),
         "gage_rr_percent_variance": grr_variance / total_variance * 100,
         "gage_rr_percent_study_variation": grr_sd / math.sqrt(total_variance) * 100,
+        "interaction_p_value": interaction_p,
+        "gage_rr_percent_study_variation_if_pooled": pooled_percent,
         "part_percent_variance": part_variance / total_variance * 100,
         "number_of_distinct_categories": ndc,
         "tolerance": tolerance_value,
@@ -4178,7 +4382,7 @@ def analyze_full_factorial_2level(
     sst = float(np.sum((y - grand_mean) ** 2))
     df_residual = len(y) - x.shape[1]
     mse = sse / df_residual if df_residual > 0 else None
-    covariance = np.linalg.pinv(x.T @ x) * mse if mse is not None and mse > np.finfo(float).eps else None
+    covariance = np.linalg.pinv(x.T @ x) * mse if mse is not None and not _negligible(math.sqrt(mse), y) else None
     term_rows: list[dict[str, Any]] = []
     for i, (name, _) in enumerate(terms):
         if name == "Intercept":
@@ -4186,7 +4390,7 @@ def analyze_full_factorial_2level(
         coefficient = float(coefficients[i])
         effect = 2.0 * coefficient
         standard_error = None if covariance is None else math.sqrt(max(0.0, float(covariance[i, i])))
-        if standard_error is None or standard_error <= np.finfo(float).eps:
+        if standard_error is None:
             t_stat = None
             p_value = None
         else:
@@ -4208,7 +4412,7 @@ def analyze_full_factorial_2level(
         "minimum_replicates_per_combination": min(combo_counts.values()),
         "residual_degrees_of_freedom": df_residual,
         "model_rank": int(rank),
-        "r_squared": (1 - sse / sst) if sst > np.finfo(float).eps else None,
+        "r_squared": (1 - sse / sst) if not _negligible(math.sqrt(sst / len(y)), y) else None,
         "residual_standard_error": math.sqrt(mse) if mse is not None else None,
         "effects": pd.DataFrame(term_rows).sort_values("Estimated effect (high − low)", key=lambda series: series.abs(), ascending=False).reset_index(drop=True),
         "run_results": pd.DataFrame({
@@ -4265,17 +4469,18 @@ def detect_equipment_anomalies(
     deviations = np.abs(values - median)
     mad = float(np.median(deviations))
     iqr = float(np.percentile(values, 75) - np.percentile(values, 25))
+    typical = np.median(np.abs(values))  # One absurd reading must not decide what counts as rounding error.
     warnings: list[str] = []
-    if mad > np.finfo(float).eps:
+    if not _negligible(mad, typical):
         score = 0.67448975 * (values - median) / mad
         method = "Robust modified z-score using median absolute deviation"
-    elif iqr > np.finfo(float).eps:
+    elif not _negligible(iqr, typical):
         robust_scale = iqr / 1.349
         score = (values - median) / robust_scale
         method = "IQR-scaled robust deviation (MAD was zero)"
         warnings.append("MAD was zero; an IQR-scaled fallback was used. Review distribution shape before applying a maintenance threshold.")
     else:
-        score = np.where(deviations > np.finfo(float).eps, np.sign(values - median) * (limit + 1.0), 0.0)
+        score = np.where(deviations > 1e-14 * typical, np.sign(values - median) * (limit + 1.0), 0.0)
         method = "Stable-baseline deviation fallback (MAD and IQR were zero)"
         warnings.append("Most readings are identical; any distinct reading is flagged as a deviation from the stable baseline. Verify sensor resolution and known operating modes.")
     frame["Robust score"] = score
@@ -4457,7 +4662,7 @@ def optimize_supply_chain_network(
         for i, row in enumerate(records, start=1):
             if not isinstance(row, Mapping):
                 raise ValueError(f"{label} row {i} must be an object.")
-            name = str(row.get(name_field, "")).strip()
+            name = _text(row, name_field)
             qty = _finite_number(row.get(quantity_field), f"{label} {name or i} {quantity_field}")
             if not name or name in result:
                 raise ValueError(f"{label} names must be non-empty and unique.")
@@ -4472,8 +4677,8 @@ def optimize_supply_chain_network(
     for i, route in enumerate(routes, start=1):
         if not isinstance(route, Mapping):
             raise ValueError(f"Route row {i} must be an object.")
-        source = str(route.get("supplier", "")).strip()
-        destination = str(route.get("site", "")).strip()
+        source = _text(route, "supplier")
+        destination = _text(route, "site")
         if source not in supply or destination not in demand:
             raise ValueError(f"Route {i} references an unknown supplier or site.")
         key = (source, destination)
@@ -4519,12 +4724,15 @@ def optimize_supply_chain_network(
     status = str(pulp.LpStatus.get(model.status, "Unknown"))
     if status not in {"Optimal", "Not Solved", "Undefined", "Infeasible", "Unbounded"}:
         status = "Unknown"
-    if status != "Optimal":
+    outcome = _solver_outcome(model)
+    if outcome not in {"PROVEN_OPTIMAL", "BEST_FOUND"}:
         return {
-            "status": status.upper().replace(" ", "_"),
+            "status": status.upper().replace(" ", "_") if status != "Optimal" else "NOT_SOLVED",
             "solver_status": status,
-            "warning": "A proven optimal solution was not returned; inspect solver availability, model size and time limits before using any plan.",
+            "optimality_proven": False,
+            "warning": "The solver returned no usable plan. Check solver availability, model size and time limit.",
         }
+    proven = outcome == "PROVEN_OPTIMAL"
     shipment_rows = []
     for key, variable in shipment_vars.items():
         amount = max(0.0, float(variable.value() or 0.0))
@@ -4549,9 +4757,29 @@ def optimize_supply_chain_network(
     shipments = pd.DataFrame(shipment_rows)
     site_frame = pd.DataFrame(site_rows)
     supplier_frame = pd.DataFrame(supplier_rows)
+    if not proven:
+        # A linear program stopped at its time limit can still break its own limits.
+        def _over(amount: float, limit_value: float) -> bool:
+            return amount > limit_value + 1e-6 * max(1.0, abs(limit_value))
+
+        broken = any(
+            _over(row["Units shipped"], row["Route capacity"] if row["Route available"] else 0.0) for row in shipment_rows
+        ) or any(
+            _over(row["Units shipped"], row["Supply capacity"]) for row in supplier_rows
+        ) or any(_over(row["Units supplied"], row["Demand"]) for row in site_rows)
+        if broken:
+            return {
+                "status": "NO_VERIFIED_FEASIBLE_SOLUTION",
+                "solver_status": status,
+                "optimality_proven": False,
+                "warning": f"The solver stopped at the {time_limit:g}-second time limit and its plan breaks a capacity or demand limit. No plan is shown.",
+            }
     return {
-        "status": "OPTIMAL",
+        "status": "OPTIMAL" if proven else "FEASIBLE_NOT_PROVEN_OPTIMAL",
         "solver_status": status,
+        "solution_status": str(pulp.LpSolution.get(model.sol_status, "Unknown")),
+        "optimality_proven": proven,
+        "time_limit_seconds": time_limit,
         "transport_cost": float(shipments["Transport cost"].sum()) if not shipments.empty else 0.0,
         "total_unmet_demand": float(site_frame["Unmet demand"].sum()),
         "unmet_demand_penalty_per_unit": penalty,
@@ -4563,7 +4791,8 @@ def optimize_supply_chain_network(
         "site_service": site_frame,
         "supplier_utilization": supplier_frame,
         "method": "Single-period capacitated transportation LP; route availability is a scenario input and unmet demand receives an explicit penalty.",
-        "warning": "This is a single-period transport optimization, not a multi-echelon or time-phased network design model. Verify route capacity, transport unit costs, sourcing restrictions, delivery times, emissions and supplier risks before commitment.",
+        "warning": ("" if proven else f"Best plan found within the {time_limit:g}-second time limit. It is not proven optimal, so a cheaper plan may exist. ")
+        + "This is a single-period transport optimization, not a multi-echelon or time-phased network design model. Verify route capacity, transport unit costs, sourcing restrictions, delivery times, emissions and supplier risks before commitment.",
     }
 
 
@@ -4614,7 +4843,7 @@ def simulate_discrete_event_process(
     for index, raw in enumerate(process_steps, start=1):
         if not isinstance(raw, Mapping):
             raise ValueError(f"Process station row {index} must be an object.")
-        name = str(raw.get("station", raw.get("name", ""))).strip()
+        name = _text(raw, "station", "name")
         if not name:
             raise ValueError(f"Process station row {index} needs a station name.")
         if name.casefold() in station_names:
@@ -4809,7 +5038,7 @@ def simulate_discrete_event_process(
         "station_replication_details": station_frame,
         "limitations": [
             "Every job follows the stations in the supplied order and queues FCFS; alternate routing, priorities, setups, breakdowns, rework and shared labor resources are not modeled.",
-            "Warm-up is excluded by dropping the first N completed job IDs from performance metrics; it is not a time-based warm-up deletion.",
+            "Warm-up is excluded by dropping the first N jobs to arrive from performance metrics; it is not a time-based warm-up deletion.",
             "Utilization includes all simulated jobs, including warm-up jobs. Service-time distributions are limited to deterministic and exponential.",
             "Simulation outputs are model-derived; calibrate process assumptions against measured data and validate before operational decisions.",
         ],
@@ -4911,18 +5140,19 @@ def run_solver_diagnostics(
         pulp.LpMinimize if direction_value in {"minimize", "min"} else pulp.LpMaximize,
     )
     variables = {
-        name: pulp.LpVariable(name, lowBound=spec["low"], upBound=spec["up"], cat=spec["pulp_category"])
-        for name, spec in normalized_specs.items()
+        # The solver gets its own short names: it reads "A 1" and "A_1" as the same variable.
+        name: pulp.LpVariable(f"v{number}", lowBound=spec["low"], upBound=spec["up"], cat=spec["pulp_category"])
+        for number, (name, spec) in enumerate(normalized_specs.items())
     }
     problem += pulp.lpSum(coefficient * variables[name] for name, coefficient in objective.items()), "objective"
     for item in normalized_constraints:
         expression = pulp.lpSum(coefficient * variables[name] for name, coefficient in item["coefficients"].items())
         if item["sense"] == pulp.LpConstraintLE:
-            problem += expression <= item["rhs"], item["name"]
+            problem += expression <= item["rhs"]
         elif item["sense"] == pulp.LpConstraintGE:
-            problem += expression >= item["rhs"], item["name"]
+            problem += expression >= item["rhs"]
         else:
-            problem += expression == item["rhs"], item["name"]
+            problem += expression == item["rhs"]
 
     try:
         solver_status_code = problem.solve(pulp.PULP_CBC_CMD(msg=False, timeLimit=time_limit))
@@ -5026,12 +5256,12 @@ def run_solver_diagnostics(
         interpretation_status = "UNBOUNDED"
         warnings = ["The solver reported an unbounded objective; review missing bounds, sign conventions and formulation before using the model."]
         objective_value = None
-    elif solver_status == "Optimal" and complete_feasible_candidate and objective_value is not None:
+    elif _solver_outcome(problem) == "PROVEN_OPTIMAL" and complete_feasible_candidate and objective_value is not None:
         interpretation_status = "OPTIMAL_FEASIBLE"
         warnings = []
     elif complete_feasible_candidate and solver_status not in {"Infeasible", "Unbounded", "Undefined"}:
         interpretation_status = "FEASIBLE_NOT_PROVEN_OPTIMAL"
-        warnings = ["A feasible candidate exists, but optimality has not been proven by the solver status."]
+        warnings = [f"This is the best answer found within the {time_limit:g}-second time limit. It meets every constraint, but it is not proven optimal."]
     else:
         interpretation_status = "NO_VERIFIED_FEASIBLE_SOLUTION"
         warnings = ["No independently verified feasible candidate was found; inspect solver status and listed violations."]
@@ -5056,7 +5286,7 @@ def run_solver_diagnostics(
         "limitations": [
             "Only a linear objective and linear constraints are supported; variable categories are Continuous, Integer and Binary.",
             "An infeasibility explanation/IIS is not generated. The returned residual checks validate a candidate but do not prove model correctness or completeness.",
-            "A time-limited feasible incumbent is explicitly not labeled optimal unless the solver reports Optimal.",
+            "An answer found when the time limit ran out is labelled as best found, not optimal. Only a proven optimum is called optimal.",
         ],
         "data_provenance": "USER_ENTERED_UNVERIFIED",
     }
@@ -5170,7 +5400,7 @@ def build_reproducibility_pack(
                         safe_frame[col] = "[REDACTED]"
                         redacted_columns.append(col)
                 table_name = "tables/" + (re.sub(r"[^A-Za-z0-9_-]+", "_", prefix).strip("_") or "result")[:100] + ".csv"
-                payload = safe_frame.to_csv(index=False).encode("utf-8")
+                payload = safe_csv(safe_frame, index=False).encode("utf-8")
                 if len(payload) > max_payload_bytes:
                     raise ValueError(f"Table {prefix} exceeds the configured {max_payload_bytes:,}-byte payload limit.")
                 if table_name in files:
@@ -5357,7 +5587,7 @@ def optimize_facility_location_flow(
         raise ValueError("Solver time limit must be between 0.1 and 300 seconds.")
 
     def _identifier(raw: Mapping[str, Any], field: str, label: str) -> str:
-        value = str(raw.get(field, "")).strip()
+        value = _text(raw, field)
         if not value or len(value) > 100:
             raise ValueError(f"{label} must be a non-empty identifier no longer than 100 characters.")
         return value
@@ -5392,6 +5622,7 @@ def optimize_facility_location_flow(
     facility_lookup = {x["id"].casefold(): x["id"] for x in normalized_facilities}
     customer_lookup = {x["id"].casefold(): x["id"] for x in normalized_customers}
     total_demand = sum(x["demand"] for x in normalized_customers)
+    unlimited: list[str] = []
     normalized_routes: list[dict[str, Any]] = []
     route_keys: set[tuple[str, str]] = set()
     for index, row in enumerate(routes_raw, start=1):
@@ -5406,7 +5637,9 @@ def optimize_facility_location_flow(
             raise ValueError(f"Routes must be unique for each facility/customer pair; duplicate route {fid} → {cid}.")
         route_keys.add(key)
         unit_cost = _finite_number(row.get("unit_cost"), f"Route {index} unit cost")
-        route_capacity = _finite_number(row.get("capacity", total_demand), f"Route {index} capacity")
+        route_capacity = _given(row, "capacity", total_demand, "capacity", f"Route {index}", [])
+        if _is_missing(row.get("capacity")) and row.get("available", True):
+            unlimited.append(f"{fid} → {cid}")
         if unit_cost < 0 or route_capacity < 0:
             raise ValueError("Route unit cost and capacity must be non-negative.")
         available = row.get("available", True)
@@ -5419,6 +5652,7 @@ def optimize_facility_location_flow(
             "customer": cid,
             "unit_cost": unit_cost,
             "capacity": route_capacity,
+            "stated_capacity": None if _is_missing(row.get("capacity")) else route_capacity,
             "available": available,
             "index": index,
         })
@@ -5466,12 +5700,14 @@ def optimize_facility_location_flow(
         }
 
     solver_status = str(pulp.LpStatus.get(model.status, model.status))
-    if model.status != pulp.LpStatusOptimal:
-        status = "INFEASIBLE" if model.status == pulp.LpStatusInfeasible else "SOLVER_LIMIT_OR_ERROR"
+    outcome = _solver_outcome(model)
+    proven = outcome == "PROVEN_OPTIMAL"
+    if outcome not in {"PROVEN_OPTIMAL", "BEST_FOUND"}:
+        status = "INFEASIBLE" if outcome == "INFEASIBLE" else "SOLVER_LIMIT_OR_ERROR"
         warning = (
             "No allocation satisfies every demand and facility/route capacity constraint."
             if status == "INFEASIBLE"
-            else "The solver did not prove an optimal allocation within the available limits. Do not use this result as a plan."
+            else "The solver found no allocation within the time limit. Raise the limit or reduce the problem."
         )
         return {
             "status": status,
@@ -5494,7 +5730,7 @@ def optimize_facility_location_flow(
         flow_rows.append({
             "Facility": route["facility"], "Customer": route["customer"],
             "Shipment units": value, "Unit cost": route["unit_cost"],
-            "Variable cost": value * route["unit_cost"], "Route capacity": route["capacity"],
+            "Variable cost": value * route["unit_cost"], "Route capacity": route["stated_capacity"],
             "Route available": route["available"],
         })
     flow_df = pd.DataFrame(flow_rows)
@@ -5534,9 +5770,16 @@ def optimize_facility_location_flow(
     if abs(objective_value - solver_objective) > max(tol, abs(solver_objective) * tol):
         violations.append("Independent objective recomputation does not match the solver objective.")
     independent_ok = not violations
+    if proven:
+        status = "OPTIMAL_FEASIBLE" if independent_ok else "OPTIMAL_SOLUTION_FAILED_AUDIT"
+    else:
+        status = "FEASIBLE_NOT_PROVEN_OPTIMAL" if independent_ok else "NO_VERIFIED_FEASIBLE_SOLUTION"
     return {
-        "status": "OPTIMAL_FEASIBLE" if independent_ok else "OPTIMAL_SOLUTION_FAILED_AUDIT",
+        "status": status,
         "solver_status": solver_status,
+        "solution_status": str(pulp.LpSolution.get(model.sol_status, "Unknown")),
+        "optimality_proven": bool(proven and independent_ok),
+        "time_limit_seconds": limit,
         "objective_value": objective_value if independent_ok else None,
         "solver_objective_value": solver_objective,
         "fixed_opening_cost": fixed_cost_total,
@@ -5551,7 +5794,9 @@ def optimize_facility_location_flow(
         "facility_table": pd.DataFrame(facility_rows),
         "customer_balance": pd.DataFrame(customer_rows),
         "assumptions": "Single-period deterministic demand; candidate facilities have fixed opening costs and capacity; each enabled route has a unit cost and capacity; every customer demand must be met exactly.",
-        "warning": "This is a modelled plan from user-declared data, not a live logistics optimization or guaranteed real-world cost.",
+        "warning": ("" if proven else f"Best plan found within the {limit:g}-second time limit. It is not proven optimal, so a cheaper plan may exist. ")
+        + (f"These routes have no capacity entered, so no limit was assumed: {_names(unlimited)}. " if unlimited else "")
+        + "This is a modelled plan from user-declared data, not a live logistics optimization or guaranteed real-world cost.",
         "limitations": [
             "No multi-period inventory, intermediate transshipment, variable production cost, uncertainty, carbon objective or demand forecast.",
             "Binary facility opening choices and continuous shipment quantities are optimized for the supplied one-period problem only.",
@@ -5956,8 +6201,8 @@ def assess_capa_8d_records(
     output_rows: list[dict[str, Any]] = []
     missing_total = overdue_total = 0
     for index, raw in enumerate(records, start=1):
-        capa_id = str(raw.get("capa_id", "")).strip()
-        title = str(raw.get("title", "")).strip()
+        capa_id = _text(raw, "capa_id")
+        title = _text(raw, "title")
         if not capa_id or len(capa_id) > 100:
             raise ValueError(f"Record {index} needs a CAPA ID no longer than 100 characters.")
         if capa_id.casefold() in ids:
@@ -5969,8 +6214,8 @@ def assess_capa_8d_records(
         if status not in status_values:
             raise ValueError(f"Record {capa_id} status must be one of {', '.join(sorted(status_values))}.")
 
-        opened_raw = str(raw.get("opened_date", "")).strip()
-        due_raw = str(raw.get("due_date", "")).strip()
+        opened_raw = _text(raw, "opened_date")
+        due_raw = _text(raw, "due_date")
         opened_parsed = pd.to_datetime(opened_raw, errors="coerce") if opened_raw else None
         due_parsed = pd.to_datetime(due_raw, errors="coerce") if due_raw else None
         opened_date = None if opened_parsed is None or pd.isna(opened_parsed) else opened_parsed.date()

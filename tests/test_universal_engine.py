@@ -98,6 +98,7 @@ def test_formula_contract_examples():
     engine = SafeFormulaEngine(wb)
     assert engine.evaluate("=OEE(90,80,95)", "Sheet1") == pytest.approx(0.684)
     assert engine.evaluate("=TAKT_TIME(480,120)", "Sheet1") == pytest.approx(4.0)
+    # As in Excel, the first cash flow is one period away. This test used to leave the first one undiscounted.
     assert engine.evaluate("=NPV(0.1,A1:E1)", "Sheet1") == pytest.approx(
-        1.0 + 2.0 / 1.1 + 3.0 / 1.21 + 4.0 / 1.331 + 5.0 / 1.4641
+        1.0 / 1.1 + 2.0 / 1.21 + 3.0 / 1.331 + 4.0 / 1.4641 + 5.0 / 1.61051
     )

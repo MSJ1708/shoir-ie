@@ -1,5 +1,6 @@
 """Deterministic performance benchmark harness for engineering utilities."""
 from __future__ import annotations
+import math
 import time
 import pandas as pd
 from industrial_platform import data_quality_report
@@ -54,6 +55,8 @@ def calculate_roi_evidence(
     baseline = max(0.0, float(baseline_minutes))
     shoir = max(0.0, float(shoir_minutes))
     runs = max(0.0, float(annual_runs))
+    if not all(math.isfinite(float(v)) for v in (baseline_minutes, shoir_minutes, annual_runs, hourly_rate, implementation_cost, adoption_fraction)):
+        raise ValueError("Every input must be a finite number.")
     rate = max(0.0, float(hourly_rate))
     cost = max(0.0, float(implementation_cost))
     adoption = min(1.0, max(0.0, float(adoption_fraction)))

@@ -41,9 +41,8 @@ def test_master_admin_enterprise_plus_entitlement_contract():
     app_source = (root / "app.py").read_text(encoding="utf-8")
     edge_source = (root / "supabase/functions/shoir-persistence/index.ts").read_text(encoding="utf-8")
 
-    assert '("sho", admin_pass_hash, "Enterprise Admin", "Enterprise Plus Tier ($399)",' in app_source
-    assert '(admin_pass_hash, "Enterprise Admin", "Enterprise Plus Tier ($399)", "mohsuhailji@gmail.com")' in app_source
-    assert '("Enterprise Admin", "Enterprise Plus Tier ($399)", "mohsuhailji@gmail.com")' in app_source
+    assert '("sho", "Enterprise Admin", "Enterprise Plus Tier ($399)",' in app_source
+    assert '("Enterprise Admin", "Enterprise Plus Tier ($399)")' in app_source
     assert _source_contract_contains(edge_source, 'const isMasterAdmin = row.username_lc==="sho"&&row.role==="Enterprise Admin";')
     assert _source_contract_contains(edge_source, 'const effectiveTier=isMasterAdmin?adminTier:row.tier;')
     assert _source_contract_contains(edge_source, 'if(requiredScope==="workspace"&&!(row.username_lc==="sho"&&row.role==="Enterprise Admin")')
@@ -154,11 +153,12 @@ def test_edge_login_contract_denies_inactive_accounts_and_supports_session_revoc
     edge_source = (root / "supabase/functions/shoir-persistence/index.ts").read_text(encoding="utf-8")
     app_source = (root / "app.py").read_text(encoding="utf-8")
 
-    assert _source_contract_contains(edge_source, 'if(!row||row.active===false||!await verifyPassword(row.password_hash,password))')
+    assert _source_contract_contains(edge_source, 'verifyPassword(row?.password_hash||UNUSED_PASSWORD_HASH,password')
+    assert _source_contract_contains(edge_source, 'if(!row||row.active===false||!passwordMatches)')
     assert _source_contract_contains(edge_source, 'if(action==="logout")')
     assert _source_contract_contains(edge_source, '.eq("token_hash",tokenHash).eq("username_lc",usernameLc).select("token_hash")')
-    assert 'edge_logout(_logout_user, _logout_token)' in app_source
-    assert 'if _shell_surface == "logout":' in app_source
+    # test_workspace_durability.py checks that signing out really revokes the token.
+    assert app_source.count('sign_out(edge_logout, log_audit)') == 2
     assert 'edge_logout(_renew_username, _renew_token)' in app_source
 
 
@@ -170,9 +170,12 @@ def test_login_throttle_contract_is_server_only_and_atomic():
     edge_source = (root / "supabase/functions/shoir-persistence/index.ts").read_text(encoding="utf-8")
     migration = (root / "supabase/migrations/20261019124815_server_side_login_rate_limits.sql").read_text(encoding="utf-8")
 
-    assert _source_contract_contains(edge_source, 'loginThrottleBuckets(usernameLc,req)')
-    assert _source_contract_contains(edge_source, 'checkLoginThrottle(bucket.key_hash,bucket.max_attempts,"attempt")')
-    assert _source_contract_contains(edge_source, 'response({error:"Too many sign-in attempts. Please wait and try again."},429)')
+    # security_test.ts checks the limits themselves.
+    for action in ("login", "register", "renew", "password"):
+        assert _source_contract_contains(edge_source, f'attemptLimits("{action}",')
+    assert _source_contract_contains(edge_source, 'checkLoginThrottle(key,limit.maxAttempts,"attempt")')
+    assert _source_contract_contains(edge_source, '"Too many sign-in attempts. Please wait and try again."')
+    assert _source_contract_contains(edge_source, 'response({error:message},429)')
     assert _source_contract_contains(edge_source, 'response({error:"Authentication protection is temporarily unavailable. Please retry shortly."},503)')
     assert 'SECURITY INVOKER' in migration
     assert 'pg_advisory_xact_lock' in migration

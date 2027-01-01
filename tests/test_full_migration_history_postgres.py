@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote
+
+from disposable_postgres import checked_parts
 
 import pytest
 
@@ -50,12 +52,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _parsed_url():
-    parsed = urlparse(DATABASE_URL)
-    if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        pytest.fail("Refusing migration replay against a non-local PostgreSQL server.")
-    if (parsed.path or "").lstrip("/") != "shoir_test":
-        pytest.fail("Refusing migration replay outside the disposable shoir_test database.")
-    return parsed
+    return checked_parts(DATABASE_URL)
 
 
 def _connect_base():

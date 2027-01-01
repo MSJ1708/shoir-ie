@@ -23,8 +23,14 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import plotly.io as pio
+from shoir_table_checks import duplicated_rows
 
 from shoir_live_visuals import build_visualization_suite, figure_fingerprint
+from shoir_safe_export import safe_csv
+from shoir_chart_image import chart_html
+from shoir_search import find_modules, method_note, recommend
+from shoir_tier_capabilities import MODULE_REQUIREMENTS
 
 
 WORKFLOW_STEPS = [
@@ -64,40 +70,20 @@ def classify_request(prompt: str) -> dict[str, str]:
 
 
 def recommend_module(prompt: str, modules: list[str], current_module: str | None = None) -> tuple[str | None, str]:
-    if not modules:
-        return current_module, "No module catalog was supplied."
-    p = _normalise_text(prompt)
-    # Use token overlap rather than hard-coded winner logic. This is a routing
-    # mechanism, not an evaluative ranking of engineering modules.
-    aliases = {
-        "forecast": ("forecast", "demand", "predict", "time series"),
-        "inventory": ("inventory", "safety stock", "reorder", "stockout"),
-        "quality": ("quality", "defect", "cpk", "control chart", "fmea"),
-        "maintenance": ("maintenance", "vibration", "asset health"),
-        "simulation": ("simulation", "digital twin", "discrete event", "monte carlo"),
-        "optimization": ("optimize", "optimization", "milp", "allocation", "routing", "schedule"),
-        "scenario": ("scenario", "compare", "baseline", "before and after"),
-        "sustainability": ("carbon", "energy", "sustainability", "emissions"),
-        "economics": ("npv", "irr", "payback", "capex", "cost benefit"),
-        "research": ("research", "hypothesis", "experiment", "statistical"),
-    }
-    scored: list[tuple[int, str]] = []
-    for module in modules:
-        name = _normalise_text(module)
-        score = 0
-        for group in aliases.values():
-            if any(term in p for term in group) and any(term in name for term in group):
-                score += 2
-        if current_module and _normalise_text(current_module) == name:
-            score += 1
-        if score:
-            scored.append((score, module))
-    if scored:
-        scored.sort(key=lambda item: (-item[0], item[1]))
-        selected = scored[0][1]
-        return selected, "Selected from the live module catalog using request-to-module capability overlap."
-    return current_module or modules[0], "No specific module intent was detected; using the current workflow context."
+    """Return the module that fits the request and the reason.
 
+    If nothing fits, the module that is already open stays open. Without one, the result is None: no module is guessed.
+    """
+    matches = find_modules(prompt, modules, some_words=False)
+    best = recommend(prompt)
+    better = ""
+    if best is not None and best not in modules:
+        better = f"{best} also matches and needs the {MODULE_REQUIREMENTS[best]} plan."
+    if matches:
+        selected = current_module if current_module in matches else matches[0]
+        return selected, " ".join(filter(None, ("The request names work that this module does.", better, method_note(prompt))))
+    reason = better or "No module matches this request."
+    return current_module, reason + (" The current module stays open." if current_module else "")
 
 
 # Curated natural-language routes for the conversational Copilot. These routes
@@ -249,7 +235,7 @@ def inspect_data(df: pd.DataFrame) -> dict[str, Any]:
         "numeric_columns": numeric,
         "date_like_columns": date_like,
         "missing_cells": int(df.isna().sum().sum()) if not df.empty else 0,
-        "duplicate_rows": int(df.duplicated().sum()) if not df.empty else 0,
+        "duplicate_rows": int(duplicated_rows(df).sum()) if not df.empty else 0,
         "column_names": [str(c) for c in df.columns],
     }
 
@@ -511,7 +497,7 @@ def build_export_bundle(
         zf.writestr("run_id.txt", str(run_id).encode("utf-8"))
         zf.writestr("inspection.json", json.dumps(dict(inspection), indent=2, default=str).encode("utf-8"))
         zf.writestr("method.json", json.dumps(dict(method), indent=2, default=str).encode("utf-8"))
-        zf.writestr("results.csv", result.to_csv(index=False).encode("utf-8"))
+        zf.writestr("results.csv", safe_csv(result, index=False).encode("utf-8"))
         zf.writestr("explanation.md", explanation.encode("utf-8"))
         if evidence_manifest:
             zf.writestr("evidence_manifest.json", json.dumps(dict(evidence_manifest), indent=2, default=str).encode("utf-8"))
@@ -519,7 +505,7 @@ def build_export_bundle(
             zf.writestr("knowledge_context.txt", str(knowledge_context)[:12000].encode("utf-8"))
         zf.writestr("copilot_analysis.xlsx", xlsx)
         if figure is not None:
-            zf.writestr("chart.html", figure.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8"))
+            zf.writestr("chart.html", chart_html(figure).encode("utf-8"))
             zf.writestr("chart.json", figure.to_json().encode("utf-8"))
         zf.writestr("manifest.json", json.dumps({
             "contract": WORKFLOW_STEPS,
@@ -531,8 +517,42 @@ def build_export_bundle(
 
 
 
-def build_workflow_plan(prompt: str, module: str, df: pd.DataFrame, knowledge_documents: int = 0) -> dict[str, Any]:
+def export_package_for_run(saved_run: Mapping[str, Any], figure_json: str | None = None) -> bytes:
+    """Make the evidence package of a finished run, from what the page keeps of it: the run and its graph as JSON.
+
+    Called when the download button is clicked. Raises a ValueError that says what to do when the run has no result table.
+    """
+    result = saved_run.get("result")
+    if not isinstance(result, pd.DataFrame):
+        raise ValueError("This run no longer holds its result table. Run the workflow again to make the package.")
+    figure = pio.from_json(figure_json) if isinstance(figure_json, str) and figure_json else None
+    return build_export_bundle(
+        str(saved_run.get("prompt", "")),
+        str(saved_run.get("module", "")),
+        str(saved_run.get("run_id", "")),
+        saved_run.get("inspection", {}) or {},
+        saved_run.get("method", {}) or {},
+        result,
+        str(saved_run.get("explanation", "")),
+        figure,
+        str(saved_run.get("knowledge_context", "") or ""),
+        evidence_manifest=saved_run.get("evidence_manifest"),
+    )
+
+
+def remember_run(session_state: Any, run: Mapping[str, Any]) -> None:
+    """Keep what the page shows of a finished run. The package is not kept: it is made on a click and is large."""
+    session_state["copilot_orchestrator_run"] = {key: value for key, value in run.items() if key != "figure"}
+    if run.get("figure") is not None:
+        session_state["copilot_orchestrator_figure_json"] = run["figure"].to_json()
+    else:
+        session_state.pop("copilot_orchestrator_figure_json", None)  # A graph of the run before is not this run's graph.
+    session_state.pop("copilot_orchestrator_export", None)  # Older versions kept the package here.
+
+
+def build_workflow_plan(prompt: str, module: str | None, df: pd.DataFrame, knowledge_documents: int = 0) -> dict[str, Any]:
     """Create the visible, reviewable execution plan before any analysis runs."""
+    module = module or "AI Copilot"
     inspection = inspect_data(df)
     intent = classify_request(prompt)
     method = choose_method(intent["intent"], inspection)
@@ -663,7 +683,8 @@ def stage_copilot_decision(
     return did
 
 
-def run_orchestration(prompt: str, module: str, df: pd.DataFrame, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def run_orchestration(prompt: str, module: str | None, df: pd.DataFrame, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    module = module or "AI Copilot"  # no module matched, so the run belongs to the screen it was started from
     run_id = "COP-" + uuid.uuid4().hex[:12].upper()
     inspection = inspect_data(df)
     intent_info = classify_request(prompt)
@@ -753,7 +774,8 @@ def run_orchestration(prompt: str, module: str, df: pd.DataFrame, context: Mappi
     except Exception:
         pass
 
-    export = build_export_bundle(prompt, module, run_id, inspection, method, result, explanation, figure, knowledge_text, evidence_manifest=evidence_manifest)
+    # The evidence package is not made here: it carries plotly.js (over a megabyte) and the run is kept in the session, which
+    # is saved. The page makes the package when its button is clicked (export_package_for_run).
     return {
         "run_id": run_id,
         "intent": intent_info,
@@ -768,7 +790,6 @@ def run_orchestration(prompt: str, module: str, df: pd.DataFrame, context: Mappi
         "figure_hashes": evidence_manifest["figure_hashes"],
         "evidence_manifest": evidence_manifest,
         "explanation": explanation,
-        "export": export,
         "module": module,
         "prompt": prompt,
         "knowledge_context": knowledge_text[:12000],

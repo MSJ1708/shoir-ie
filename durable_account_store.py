@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
+import hmac
+import ipaddress
 import os
 import sqlite3
 from typing import Any, Mapping, Optional
@@ -136,13 +139,25 @@ APP_ENVIRONMENT = (
     or _streamlit_secret("shoir", "environment")
     or "production"
 ).casefold()
+_CONFIGURED_EDGE_URL = os.getenv("SHOIR_SUPABASE_EDGE_URL", "").strip() or _streamlit_secret("supabase", "edge_url")
+_CONFIGURED_EDGE_KEY = os.getenv("SHOIR_SUPABASE_PUBLISHABLE_KEY", "").strip() or _streamlit_secret("supabase", "publishable_key")
 SUPABASE_EDGE_URL, SUPABASE_PUBLISHABLE_KEY = _resolve_supabase_edge_config(
-    APP_ENVIRONMENT,
-    os.getenv("SHOIR_SUPABASE_EDGE_URL", "").strip()
-    or _streamlit_secret("supabase", "edge_url"),
-    os.getenv("SHOIR_SUPABASE_PUBLISHABLE_KEY", "").strip()
-    or _streamlit_secret("supabase", "publishable_key"),
+    APP_ENVIRONMENT, _CONFIGURED_EDGE_URL, _CONFIGURED_EDGE_KEY,
 )
+
+
+def account_service_source() -> dict[str, Any]:
+    """Where this copy of the app got the address of the account service (D-04, ARC-07). Holds no key and no address.
+
+    ``uses_built_in_default`` is True when nothing was set and the address written in the code is used: that is the
+    live service. A copy started that way signs in and saves against live accounts.
+    """
+    explicit = bool(_CONFIGURED_EDGE_URL and _CONFIGURED_EDGE_KEY)
+    return {
+        "environment": APP_ENVIRONMENT,
+        "uses_built_in_default": not explicit and APP_ENVIRONMENT == "production",
+        "source": "settings" if explicit else "built-in default",
+    }
 
 
 def _configured_direct_database_url() -> str:
@@ -164,8 +179,45 @@ if APP_ENVIRONMENT == "staging" and _configured_direct_database_url():
     )
 
 
+class EdgeError(RuntimeError):
+    """An answer from the account service that refuses the request."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
+# Also set as SHOIR_APP_SERVER_SECRET on the account service (at least 32 characters). Without it the service cannot tell
+# visitors apart, and it applies its small sign-in limit per calling address, which every customer of this app shares.
+_APP_SERVER_SECRET = os.getenv("SHOIR_APP_SERVER_SECRET", "").strip() or _streamlit_secret("shoir", "app_server_secret")
+
+
+def visitor_id() -> str:
+    """A code for the visitor's public address, or "" when it is not known. It is for sign-in limits only."""
+    if st is None:
+        return ""
+    try:
+        addresses = [st.context.ip_address or ""]
+        # Each proxy adds the address it saw at the end; whatever stands before that can be invented by the visitor.
+        addresses += reversed(str(st.context.headers.get("X-Forwarded-For") or "").split(","))
+    except Exception:
+        return ""
+    for address in addresses:
+        try:
+            parsed = ipaddress.ip_address(address.strip())
+        except ValueError:
+            continue
+        if parsed.is_global:
+            # One household or company usually holds a whole IPv6 /64.
+            source = str(parsed) if parsed.version == 4 else str(ipaddress.ip_network((parsed, 64), strict=False))
+            return hmac.new(_APP_SERVER_SECRET.encode() or b"shoir-visitor", source.encode(), hashlib.sha256).hexdigest()
+    return ""
+
+
 def _edge_headers() -> dict[str, str]:
+    visitor = visitor_id() if _APP_SERVER_SECRET else ""
     return {
+        **({"X-Shoir-App-Secret": _APP_SERVER_SECRET, "X-Shoir-Visitor": visitor} if visitor else {}),
         "apikey": SUPABASE_PUBLISHABLE_KEY,
         "Authorization": f"Bearer {SUPABASE_PUBLISHABLE_KEY}",
         "Content-Type": "application/json",
@@ -173,6 +225,13 @@ def _edge_headers() -> dict[str, str]:
 
 
 def _edge_call(action: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    from shoir_operations import timed_call
+
+    with timed_call(action) as result:
+        return _send_to_edge(action, payload, result)
+
+
+def _send_to_edge(action: str, payload: Optional[dict[str, Any]], result: dict[str, str]) -> dict[str, Any]:
     import requests
     body = dict(payload or {})
     body["action"] = action
@@ -188,9 +247,11 @@ def _edge_call(action: str, payload: Optional[dict[str, Any]] = None) -> dict[st
         data = {"error": resp.text[:500]}
     # Expiry is an expected authentication state, not a transport failure.
     if data.get("error") == "SUBSCRIPTION_EXPIRED":
+        result["outcome"] = "refused"
         return data
     if resp.status_code >= 400 or data.get("error"):
-        raise RuntimeError(str(data.get("error") or f"Supabase persistence request failed ({resp.status_code})"))
+        result["outcome"] = "failed" if resp.status_code >= 500 else "refused"
+        raise EdgeError(str(data.get("error") or f"Supabase persistence request failed ({resp.status_code})"), resp.status_code)
     return data
 
 
@@ -253,8 +314,42 @@ def _pg_connect():
     )
 
 
+# Supabase gives its public API roles access to new tables. These tables are for this process only, so row security is
+# switched on without a policy; the owner of a table is not affected by it.
+_PRIVATE_TABLE_NAMES = (
+    "shoir_accounts", "shoir_subscription_requests", "shoir_referrals", "shoir_workspace_states",
+    "shoir_research_studies", "shoir_research_runs",
+)
+_PRIVATE_TABLES = """
+DO $private$
+DECLARE item record;
+BEGIN
+    FOR item IN
+        SELECT c.oid::regclass AS name, c.relrowsecurity FROM pg_class c
+        WHERE c.oid IN (SELECT to_regclass(t) FROM unnest(ARRAY[__TABLES__]) AS t) AND pg_has_role(current_user, c.relowner, 'USAGE')
+    LOOP
+        IF NOT item.relrowsecurity THEN
+            EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', item.name);
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+            EXECUTE format('REVOKE ALL ON TABLE %s FROM anon', item.name);
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+            EXECUTE format('REVOKE ALL ON TABLE %s FROM authenticated', item.name);
+        END IF;
+    END LOOP;
+END
+$private$;
+"""
+
+
 def ensure_remote_schema() -> None:
     schema = """
+    CREATE TABLE IF NOT EXISTS shoir_workspace_states (
+        username_lc TEXT PRIMARY KEY,
+        state_json TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
     CREATE TABLE IF NOT EXISTS shoir_accounts (
         username TEXT PRIMARY KEY,
         username_lc TEXT UNIQUE NOT NULL,
@@ -321,10 +416,29 @@ def ensure_remote_schema() -> None:
     """
     with _pg_connect() as conn:
         with conn.cursor() as cur:
+            existed = _existing_private_tables(cur)
             cur.execute(schema)
+            _lock_private_tables(cur, existed)
         conn.commit()
 
 
+
+
+def _existing_private_tables(cur: Any) -> set[str]:
+    cur.execute("SELECT t FROM unnest(%s::text[]) AS t WHERE to_regclass(t) IS NOT NULL", (list(_PRIVATE_TABLE_NAMES),))
+    return {row[0] for row in cur.fetchall()}
+
+
+def _lock_private_tables(cur: Any, existed: set[str]) -> None:
+    """Close the app's tables to Supabase's public roles: the ones just created, and older ones only when asked.
+
+    A table that was there before may hold live data, so a new release of the app does not change its permissions by
+    itself. Set ``SHOIR_LOCK_DIRECT_TABLES=1``, or ``lock_tables = true`` under ``[database]`` in the Streamlit secrets.
+    """
+    wanted = os.getenv("SHOIR_LOCK_DIRECT_TABLES", "").strip() or _streamlit_secret("database", "lock_tables")
+    names = [name for name in _PRIVATE_TABLE_NAMES if wanted.lower() in {"1", "true", "yes"} or name not in existed]
+    if names:
+        cur.execute(_PRIVATE_TABLES.replace("__TABLES__", ", ".join(f"'{name}'" for name in names)))
 
 
 def ensure_remote_research_schema() -> None:
@@ -361,7 +475,9 @@ def ensure_remote_research_schema() -> None:
     """
     with _pg_connect() as conn:
         with conn.cursor() as cur:
+            existed = _existing_private_tables(cur)
             cur.execute(schema)
+            _lock_private_tables(cur, existed)
         conn.commit()
 
 
@@ -457,12 +573,11 @@ def upsert_remote_research_run(run: Mapping[str, Any]) -> None:
                 ON CONFLICT (run_id) DO UPDATE SET
                     study_id=EXCLUDED.study_id,
                     research_id=EXCLUDED.research_id,
-                    owner=EXCLUDED.owner,
-                    owner_lc=EXCLUDED.owner_lc,
                     experiment_code=EXCLUDED.experiment_code,
                     config_json=EXCLUDED.config_json,
                     summary_json=EXCLUDED.summary_json,
                     results_csv=EXCLUDED.results_csv
+                WHERE shoir_research_runs.owner_lc = EXCLUDED.owner_lc
                 """,
                 (
                     str(run["run_id"]),
@@ -477,6 +592,8 @@ def upsert_remote_research_run(run: Mapping[str, Any]) -> None:
                     created,
                 ),
             )
+            if cur.rowcount == 0:
+                raise PermissionError("Research run not found or not owned by this user.")
         conn.commit()
 
 
@@ -536,6 +653,22 @@ def remote_research_studies(owner: str) -> list[dict[str, Any]]:
 
 def edge_login(username: str, password: str) -> dict[str, Any]:
     return _edge_call("login", {"username": username, "password": password})
+
+
+def sign_in_problem(error: Exception) -> str:
+    """What to tell someone whose sign-in failed. Only a refused password may be described as one."""
+    status = getattr(error, "status", None)
+    if status == 401:
+        return "Invalid username or password. Note: Access requires admin approval and ticket delivery."
+    if status == 429:
+        return "Too many sign-in attempts. Please wait 10 minutes and try again."
+    return "The account service did not answer as expected, so your password was not checked. Please try again in a few minutes."
+
+
+def edge_change_password(username: str, token: str, password: str, new_password: str) -> dict[str, Any]:
+    return _confirmed(_edge_call("change_password", {
+        "username": username, "token": token, "password": password, "new_password": new_password,
+    }))
 
 
 def edge_logout(username: str, token: str) -> dict[str, Any]:
@@ -1048,17 +1181,58 @@ def sync_durable_accounts(db_path: str = "enterprise_full_workspace.db") -> bool
     return True
 
 
+class WorkspaceConflict(RuntimeError):
+    """The stored workspace changed after this session read it."""
+
+
+_WORKSPACE_REVISION = "_workspace_revision"
+_WORKSPACE_UNCONFIRMED = "_workspace_unconfirmed_save"
+
+
+def _confirmed(result: Any) -> dict[str, Any]:
+    """Return the answer only if the service said the action was done."""
+    if not isinstance(result, dict) or result.get("error") or result.get("ok") is not True:
+        reason = result.get("error") if isinstance(result, dict) else None
+        raise RuntimeError(str(reason or "The storage service did not confirm the request."))
+    return result
+
+
 def save_remote_workspace(username: str, state_json: str) -> bool:
-    """Persist serialized Streamlit workspace state in managed Supabase."""
+    """Persist serialized Streamlit workspace state in managed Supabase.
+
+    The save names the revision this session last read or wrote. If the stored
+    workspace has moved on, nothing is written and ``WorkspaceConflict`` is
+    raised. An edge function that predates revisions ignores the field.
+    """
     if edge_backend_configured():
         if st is None:
             return False
         token = str(st.session_state.get("remote_session_token") or "")
         if not token:
             return False
-        _edge_call("workspace_save", {
-            "username": username, "token": token, "state_json": state_json,
-        })
+        request = {"username": username, "token": token, "state_json": state_json}
+        revision = st.session_state.get(_WORKSPACE_REVISION)
+        if revision:
+            request["base_updated_at"] = revision
+        # Any of these may have arrived although its answer was lost, so none is forgotten before a save is confirmed.
+        earlier_attempts = frozenset(st.session_state.get(_WORKSPACE_UNCONFIRMED) or ())
+        st.session_state[_WORKSPACE_UNCONFIRMED] = earlier_attempts | {hashlib.sha256(state_json.encode("utf-8")).hexdigest()}
+        try:
+            result = _confirmed(_edge_call("workspace_save", request))
+        except RuntimeError as exc:
+            if "WORKSPACE_CONFLICT" not in str(exc):
+                raise
+            # An earlier save from here may have arrived although its answer was
+            # lost. Then the "newer" workspace is this session's own.
+            stored = _confirmed(_edge_call("workspace_load", {"username": username, "token": token}))
+            digest = hashlib.sha256(str(stored.get("state_json") or "").encode("utf-8")).hexdigest()
+            if digest not in earlier_attempts:
+                st.session_state[_WORKSPACE_UNCONFIRMED] = earlier_attempts
+                raise WorkspaceConflict(str(exc)) from exc
+            request["base_updated_at"] = stored.get("updated_at")
+            result = _confirmed(_edge_call("workspace_save", request))
+        st.session_state.pop(_WORKSPACE_UNCONFIRMED, None)
+        st.session_state[_WORKSPACE_REVISION] = result.get("updated_at")
         return True
     if not durable_backend_configured():
         return False
@@ -1066,15 +1240,6 @@ def save_remote_workspace(username: str, state_json: str) -> bool:
     now = dt.datetime.now(dt.timezone.utc)
     with _pg_connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS shoir_workspace_states (
-                    username_lc TEXT PRIMARY KEY,
-                    state_json TEXT NOT NULL,
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-                """
-            )
             cur.execute(
                 """
                 INSERT INTO shoir_workspace_states (username_lc,state_json,updated_at)
@@ -1089,6 +1254,16 @@ def save_remote_workspace(username: str, state_json: str) -> bool:
     return True
 
 
+def peek_remote_workspace(username: str) -> Optional[str]:
+    """Return the stored workspace without taking it as the version that this session works on."""
+    revision = st.session_state.get(_WORKSPACE_REVISION) if st is not None else None
+    try:
+        return load_remote_workspace(username)
+    finally:
+        if st is not None:
+            st.session_state[_WORKSPACE_REVISION] = revision
+
+
 def load_remote_workspace(username: str) -> Optional[str]:
     """Return a user's durable workspace JSON from Supabase."""
     if edge_backend_configured():
@@ -1097,22 +1272,14 @@ def load_remote_workspace(username: str) -> Optional[str]:
         token = str(st.session_state.get("remote_session_token") or "")
         if not token:
             return None
-        result = _edge_call("workspace_load", {"username": username, "token": token})
+        result = _confirmed(_edge_call("workspace_load", {"username": username, "token": token}))
+        st.session_state[_WORKSPACE_REVISION] = result.get("updated_at")
         return result.get("state_json")
     if not durable_backend_configured():
         return None
     ensure_remote_schema()
     with _pg_connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS shoir_workspace_states (
-                    username_lc TEXT PRIMARY KEY,
-                    state_json TEXT NOT NULL,
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-                )
-                """
-            )
             cur.execute(
                 "SELECT state_json FROM shoir_workspace_states WHERE username_lc=%s LIMIT 1",
                 (str(username).strip().lower(),),
@@ -1130,12 +1297,32 @@ def account_is_expired(expires_at: Any, now: Optional[dt.datetime] = None) -> bo
         try:
             expires_at = dt.datetime.fromisoformat(text)
         except ValueError:
-            return False
+            return True  # An end date that cannot be read does not give access.
     if isinstance(expires_at, dt.date) and not isinstance(expires_at, dt.datetime):
         expires_at = dt.datetime.combine(expires_at, dt.time(), tzinfo=dt.timezone.utc)
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=dt.timezone.utc)
     return expires_at <= now
+
+
+OWNER_ACCOUNT = "sho"
+
+
+def subscription_state(expires_at: Any, username: str = "", now: Optional[dt.datetime] = None) -> str:
+    """One rule for every screen (QA-N7, owner decision D-05): "ok", "no_end_date" or "ended".
+
+    The owner's own account has no subscription. Any other account without an end date is closed, not open: a date
+    that was lost or never set must not give access for ever.
+    """
+    if str(username or "").strip().lower() == OWNER_ACCOUNT:
+        return "ok"
+    if not expires_at:
+        return "no_end_date"
+    return "ended" if account_is_expired(expires_at, now) else "ok"
+
+
+def no_end_date_message() -> str:
+    return "The end date of your subscription is not known, so access is closed. Please contact support."
 
 
 def renewed_expiry(existing_expiry: Any, days: int = 30, now: Optional[dt.datetime] = None) -> dt.datetime:

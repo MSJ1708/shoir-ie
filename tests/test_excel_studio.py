@@ -1,3 +1,4 @@
+import pytest
 import io
 
 import pandas as pd
@@ -13,12 +14,12 @@ def test_clean_dataframe_handles_messy_export_conservatively():
     ], columns=["Name", "Order ID", "Rate", "Date"])
     cleaned, audit = clean_dataframe(table)
     assert cleaned.columns.tolist() == ["Name", "Order ID", "Rate", "Date"]
-    assert len(cleaned) == 2
+    assert len(cleaned) == 3  # The repeated row is kept: only the user can tell whether it is a copy.
     assert cleaned.loc[0, "Name"] == "Alice"
     assert cleaned.loc[0, "Order ID"] == "0012"
     assert abs(float(cleaned.loc[0, "Rate"]) - 0.125) < 1e-9
     assert pd.api.types.is_datetime64_any_dtype(cleaned["Date"])
-    assert any(item["Action"] == "Remove duplicate rows" for item in audit)
+    assert any(item["Action"] == "Repeated rows kept" for item in audit)
 
 def test_process_uploaded_workbook_assembles_traceable_xlsx():
     buf = io.BytesIO()
@@ -68,7 +69,10 @@ def test_excel_studio_profile_flags_duplicate_keys_and_outliers():
     from shoir_excel_studio import profile_dataframe
     profile = profile_dataframe(table)
     assert profile["Duplicate identifier occurrences"] == 1
-    assert profile["Potential outliers"] >= 1
+    # Nine assets with one or two readings each: none is judged against another asset, and the profile says so.
+    assert profile["Potential outliers"] == 0 and profile["Series too short to check for outliers"] == 9
+    one_asset = profile_dataframe(table.assign(**{"Asset ID": "A-1"}))
+    assert one_asset["Potential outliers"] == 1  # Ten readings of one asset: the 100 among the tens is found.
     assert profile["Schema fingerprint"]
     assert profile["Readiness"] in {"READY WITH REVIEW", "REVIEW REQUIRED"}
 
@@ -147,3 +151,13 @@ def test_excel_studio_relationship_integrity_reports_shared_key_match():
     assert rows[0]["Matched distinct values"] == 1
     assert rows[0]["A unmatched values"] == 1
     assert rows[0]["B unmatched values"] == 1
+
+
+@pytest.mark.parametrize("empty", ["", "n/a", "-"])
+def test_a_column_without_any_entry_does_not_stop_the_import(empty):
+    from shoir_excel_studio import process_uploaded_workbook
+    file = ("Machine;Remark;Hours\n" + "".join(f"M{i};{empty};{i}\n" for i in range(1, 21))).encode()
+    table = next(iter(process_uploaded_workbook(file, "t.csv")["cleaned_sheets"].values()))
+    assert table["Hours"].tolist() == list(range(1, 21))
+    assert table["Machine"].tolist() == [f"M{i}" for i in range(1, 21)]
+    assert table["Remark"].isna().all(), "kept, as an empty column"

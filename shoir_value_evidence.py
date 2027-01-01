@@ -16,8 +16,10 @@ import math
 import re
 import sqlite3
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Any
+from shoir_records import connect_records
 
 import pandas as pd
 import plotly.express as px
@@ -106,13 +108,29 @@ CREATE TABLE IF NOT EXISTS shoir_value_financial_bridges (
     frequency_per_year REAL NOT NULL,
     annualized_operational_benefit REAL NOT NULL,
     annual_net_benefit REAL NOT NULL,
-    roi_percent REAL NOT NULL,
+    roi_percent REAL,
     payback_months REAL,
     currency TEXT NOT NULL,
     source TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 """
+
+_FLASH = "_ve_flash"
+_FLASH_WARNING = "_ve_flash_warning"
+# What the app itself writes as a source when the customer typed none. It is not the customer's own evidence.
+_BUILT_IN_SOURCES = {"", "reference planning benchmark", "reference planning estimate"}
+
+
+def _own_source(source: Any) -> bool:
+    return str(source or "").strip().casefold() not in _BUILT_IN_SOURCES
+
+
+def _new_id(prefix: str, *parts: Any) -> str:
+    """A time-stamped id. A random part keeps two saves of the same values in the same second apart."""
+    digest = hashlib.sha256("|".join(map(str, (*parts, uuid.uuid4().hex))).encode("utf-8")).hexdigest()[:10].upper()
+    return f"{prefix}-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{digest}"
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -127,12 +145,61 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
     except Exception:
         return default
 
+MAX_HOURLY_RATE = 1_000_000.0  # Per hour. A larger figure is a typing slip, and would overflow the money figures.
+
+
+def entered_hourly_rate(value: Any) -> float | None:
+    """The customer's hourly value, or None when none was entered.
+
+    A rate that is missing, zero, negative or not a finite number is "not entered". No planning rate is assumed in its
+    place, so no money figure is shown without a rate that the customer gave.
+    """
+    rate = _safe_float(value, 0.0)
+    return rate if 0 < rate <= MAX_HOURLY_RATE else None
+
+
+def _roi_column_is_nullable(conn: Any) -> bool:
+    columns = {row[1]: row[3] for row in conn.execute("PRAGMA table_info(shoir_value_financial_bridges)")}
+    return "roi_percent" in columns and not columns["roi_percent"]
+
+
+def make_bridge_roi_nullable(conn: Any) -> bool:
+    """R2-29. Earlier releases made roi_percent NOT NULL, so an undefined ROI had to be stored as 0.0.
+
+    SQLite cannot drop NOT NULL from a column, so the table is rebuilt in one transaction: the rows are copied as they
+    are (an old 0.0 stays 0.0; ``financial_bridge_roi`` still reads it as undefined when there was no implementation
+    cost) and the old table is dropped only after the copy. Returns True when it rebuilt the table.
+    """
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(shoir_value_financial_bridges)")]
+    if not columns or _roi_column_is_nullable(conn):
+        return False
+    names = ", ".join(columns)
+    conn.execute("SAVEPOINT roi_nullable")
+    try:
+        conn.execute("ALTER TABLE shoir_value_financial_bridges RENAME TO shoir_value_financial_bridges_before_roi")
+        create = next(s for s in _SCHEMA.split(";") if "CREATE TABLE IF NOT EXISTS shoir_value_financial_bridges" in s)
+        conn.execute(create)
+        conn.execute(f"INSERT INTO shoir_value_financial_bridges ({names}) SELECT {names} FROM shoir_value_financial_bridges_before_roi")
+        copied = conn.execute("SELECT COUNT(*) FROM shoir_value_financial_bridges").fetchone()[0]
+        before = conn.execute("SELECT COUNT(*) FROM shoir_value_financial_bridges_before_roi").fetchone()[0]
+        if copied != before:
+            raise RuntimeError("The financial bridges were not all copied.")
+        conn.execute("DROP TABLE shoir_value_financial_bridges_before_roi")
+        conn.execute("RELEASE roi_nullable")
+    except Exception:
+        conn.execute("ROLLBACK TO roi_nullable")
+        conn.execute("RELEASE roi_nullable")
+        raise
+    return True
+
+
 def ensure_value_evidence_db() -> None:
     try:
-        with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        with connect_records(DB_PATH, timeout=30) as conn:
             for statement in _SCHEMA.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+            make_bridge_roi_nullable(conn)
             conn.commit()
     except Exception:
         pass
@@ -175,7 +242,7 @@ def task_profile(module: str) -> dict[str, Any]:
 
 def _saved_baseline(owner: str, module: str) -> dict[str, Any] | None:
     try:
-        with sqlite3.connect(DB_PATH, timeout=30) as conn:
+        with connect_records(DB_PATH, timeout=30) as conn:
             row = conn.execute(
                 "SELECT task,baseline_minutes,shoir_minutes,studies_per_year,hourly_rate,currency,source FROM shoir_value_task_baselines WHERE owner=? AND module=?",
                 (str(owner), str(module)),
@@ -208,9 +275,46 @@ def calculate_financial_bridge(baseline_cost: float, post_cost: float, implement
     payback = (implementation / (annualized_operational / 12.0)) if annualized_operational > 0 and implementation > 0 else None
     return {"verified_period_benefit": verified_period, "annualized_operational_benefit": annualized_operational, "annual_net_benefit": annual_net, "roi_percent": roi, "payback_months": payback}
 
+def financial_bridge_roi(implementation_cost: Any, stored_roi: Any) -> float | None:
+    """The ROI of a stored bridge, or None when it is not defined.
+
+    A bridge saved before R2-29 keeps 0.0 for an undefined ROI because its column could not hold NULL; a newer one keeps
+    NULL. A bridge with no implementation cost has no ROI, so a reader must use this and never show a stored 0.0.
+    """
+    if stored_roi is None:
+        return None
+    return None if _safe_float(implementation_cost, 0.0) <= 0 else _safe_float(stored_roi, 0.0)
+
+
+def save_financial_bridge(
+    bridge_id: str, owner: str, module: str, baseline_cost: float, post_cost: float, implementation: float,
+    frequency: float, bridge: dict[str, float | None], source: str,
+) -> None:
+    """Store one financial bridge in the account's own file. Only the source is kept, not an evidence state. An undefined ROI is stored as NULL (as 0.0 only in a file whose table could not be upgraded): read it with financial_bridge_roi."""
+    with connect_records(DB_PATH, timeout=30) as conn:
+        roi = bridge["roi_percent"]
+        stored_roi = None if roi is None and _roi_column_is_nullable(conn) else float(roi or 0.0)
+        conn.execute(
+            """INSERT INTO shoir_value_financial_bridges
+               (bridge_id,owner,module,baseline_cost,post_cost,implementation_cost,verified_economic_benefit,
+                frequency_per_year,annualized_operational_benefit,annual_net_benefit,roi_percent,payback_months,
+                currency,source,created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                bridge_id, owner, module, float(baseline_cost), float(post_cost), float(implementation),
+                float(bridge["verified_period_benefit"]), float(frequency),
+                float(bridge["annualized_operational_benefit"]), float(bridge["annual_net_benefit"]),
+                stored_roi,
+                float(bridge["payback_months"]) if bridge["payback_months"] is not None else None,
+                "SAR", source.strip()[:300] or "Reference planning estimate", _now(),
+            ),
+        )
+        conn.commit()
+
+
 def record_time_snapshot(owner: str, module: str, task: str, values: dict[str, Any], source: str) -> str:
-    snapshot_id = "VE-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + hashlib.sha256(f"{owner}|{module}|{task}|{_now()}".encode("utf-8")).hexdigest()[:10].upper()
-    with sqlite3.connect(DB_PATH, timeout=30) as conn:
+    snapshot_id = _new_id("VE", owner, module, task)
+    with connect_records(DB_PATH, timeout=30) as conn:
         conn.execute(
             "INSERT INTO shoir_value_snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (snapshot_id, str(owner), str(module), str(task), values["baseline_hours"] * 60.0, values["shoir_hours"] * 60.0, values["hours_saved"], values["annual_capacity_hours"], values["annual_time_value"], str(values.get("currency", "SAR") or "SAR"), str(source), _now()),
@@ -259,6 +363,34 @@ def begin_result_timer(module: str, label: str) -> None:
         "started_wall": _now(),
     }
 
+def _save_value_baseline(key: str, owner: str, module: str, task: str, shoir_minutes: float, currency: str) -> None:
+    """Save the baseline form. It runs as the button's callback, before the page reruns.
+
+    The receipt that holds the form removes its own active run once shown, so a save made after the rerun would never
+    be reached: the form is not drawn again and the customer's entries were lost without a message.
+    """
+    state = st.session_state
+    if not (_safe_float(state.get(key + "_baseline"), 0.0) > 0):
+        # Without the customer's own time there is nothing to record: a blank or zero is never stored as their baseline.
+        state[_FLASH_WARNING] = "Nothing was saved: enter how long this task takes you today, in minutes."
+        return
+    with connect_records(DB_PATH, timeout=30) as conn:
+        conn.execute(
+            """INSERT INTO shoir_value_task_baselines
+               (owner,module,task,baseline_minutes,shoir_minutes,studies_per_year,hourly_rate,currency,source,updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(owner,module) DO UPDATE SET
+               task=excluded.task,baseline_minutes=excluded.baseline_minutes,
+               shoir_minutes=excluded.shoir_minutes,studies_per_year=excluded.studies_per_year,
+               hourly_rate=excluded.hourly_rate,currency=excluded.currency,
+               source=excluded.source,updated_at=excluded.updated_at""",
+            (owner, module, task, state.get(key + "_baseline"), shoir_minutes, state.get(key + "_frequency"),
+             state.get(key + "_hourly"), currency, str(state.get(key + "_source") or "").strip()[:300] or "Entered by the customer", _now()),
+        )
+        conn.commit()
+    state[_FLASH] = "Value baseline saved for this module. The next result is compared with it."
+
+
 def render_value_receipt(module: str, username: str) -> None:
     """Show comparable task-value receipts; exclude modules whose outputs are not timed tasks."""
     # ShadowShift measures real-world interruption/recovery. Streamlit render
@@ -266,6 +398,10 @@ def render_value_receipt(module: str, username: str) -> None:
     # operational time or money.
     if "shadowshift" in str(module or "").casefold():
         return
+    if flash := st.session_state.pop(_FLASH_WARNING, None):
+        st.warning(flash)
+    if flash := st.session_state.pop(_FLASH, None):
+        st.success(flash)  # Set by the save below, which ran before this rerun and removed the active run.
     run = st.session_state.get("shoir_value_active_run")
     if not isinstance(run, dict) or str(run.get("module", "")) != str(module):
         return
@@ -277,6 +413,14 @@ def render_value_receipt(module: str, username: str) -> None:
 
     profile = task_profile(module)
     saved = _saved_baseline(str(username or "unknown"), module) or {}
+    # Only a baseline that this customer recorded may be compared with. The built-in
+    # task times are planning references, so they are never shown as time or money saved.
+    has_own_baseline = (
+        bool(saved)
+        and _safe_float(saved.get("baseline_minutes"), 0.0) > 0
+        # Older saves kept the built-in reference text as the source: that is not the customer's own figure.
+        and _own_source(saved.get("source"))
+    )
     traditional_minutes = _safe_float(saved.get("baseline_minutes", profile["baseline_minutes"]))
     traditional_hours = traditional_minutes / 60.0
     time_saved = traditional_hours - (elapsed / 3600.0)
@@ -285,72 +429,72 @@ def render_value_receipt(module: str, username: str) -> None:
     saved_pct = abs(signed_time_delta) / traditional_hours * 100.0 if traditional_hours > 0 else 0.0
 
     studies = max(1.0, _safe_float(saved.get("studies_per_year", 1.0), 1.0))
-    hourly = _safe_float(saved.get("hourly_rate", 250.0), 250.0)
-    if hourly <= 0:
-        hourly = 250.0
+    hourly = entered_hourly_rate(saved.get("hourly_rate"))
     currency = str(saved.get("currency", "SAR") or "SAR").upper()
     annual_hours = signed_time_delta * studies
-    labor_value = signed_time_delta * hourly
-    annual_labor_value = annual_hours * hourly
+    labor_value = signed_time_delta * hourly if hourly is not None else None
+    annual_labor_value = annual_hours * hourly if hourly is not None else None
 
-    st.markdown(
-        f"""<div class="hero-card" style="margin:16px 0 14px 0;border-color:#99f6e4;background:linear-gradient(135deg,#f0fdfa,#ffffff 62%,#eff6ff);">
-        <div class="kicker">RESULT VALUE RECEIPT · {html.escape(str(module))}</div>
-        <div class="hero-title">⏱️ This result just saved measurable engineering time</div>
-        <div class="hero-copy">Compared with the traditional time required for the same task. Shoir-IE time is measured from the result-generating action to completion; the traditional time is a configurable task-specific reference baseline.</div>
-        </div>""",
-        unsafe_allow_html=True,
-    )
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Traditional time", f"{traditional_hours:,.2f} h")
-    c2.metric("Shoir-IE actual time", f"{elapsed / 3600.0:,.2f} h")
-    c3.metric(
-        "Time saved",
-        f"{signed_time_delta:,.2f} h",
-        delta=(f"{saved_pct:,.0f}% less time" if signed_time_delta >= 0 else f"{saved_pct:,.0f}% more time"),
-        delta_color=("normal" if signed_time_delta >= 0 else "inverse"),
-    )
-    c4.metric(f"Est. labor-value difference · {currency}", f"{currency} {labor_value:,.0f}")
+    if has_own_baseline:
+        source_text = html.escape(str(saved.get("source") or "your recorded baseline"))
+        st.markdown(
+            f"""<div class="hero-card" style="margin:16px 0 14px 0;border-color:#99f6e4;background:linear-gradient(135deg,#f0fdfa,#ffffff 62%,#eff6ff);">
+            <div class="kicker">RESULT TIME RECEIPT · {html.escape(str(module))}</div>
+            <div class="hero-title">⏱️ Time from the action to the result, against your recorded baseline</div>
+            <div class="hero-copy">The SHOIR-IE time runs from the result-generating action to its completion. The comparison time is the baseline you recorded (source: {source_text}). It does not include time spent preparing data or reading the result.</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Your recorded baseline", f"{traditional_hours:,.2f} h")
+        c2.metric("Action to result", f"{elapsed / 3600.0:,.4f} h")
+        c3.metric(
+            "Time difference",
+            f"{signed_time_delta:,.2f} h",
+            delta=(f"{saved_pct:,.0f}% less time" if signed_time_delta >= 0 else f"{saved_pct:,.0f}% more time"),
+            delta_color=("normal" if signed_time_delta >= 0 else "inverse"),
+        )
+        c4.metric(f"Labor-value difference · {currency}", f"{currency} {labor_value:,.0f}" if labor_value is not None else "No hourly value entered")
 
-    a1, a2, a3 = st.columns(3)
-    a1.metric("Annual capacity released", f"{annual_hours:,.1f} h")
-    a2.metric("Annual labor-value difference", f"{currency} {annual_labor_value:,.0f}")
-    a3.metric("Result action", str(run.get("label", "Result generation"))[:55])
+        a1, a2, a3 = st.columns(3)
+        a1.metric("Annual time difference", f"{annual_hours:,.1f} h")
+        a2.metric("Annual labor-value difference", f"{currency} {annual_labor_value:,.0f}" if annual_labor_value is not None else "No hourly value entered")
+        a3.metric("Result action", str(run.get("label", "Result generation"))[:55])
+    else:
+        st.markdown(
+            f"""<div class="hero-card" style="margin:16px 0 14px 0;border-color:#cbd5e1;background:#f8fafc;">
+            <div class="kicker">RESULT RECEIPT · {html.escape(str(module))}</div>
+            <div class="hero-title">Result ready in {elapsed:,.1f} s</div>
+            <div class="hero-copy">No time or money saving is shown, because no baseline of your own is recorded for this module. Enter how long this task takes you today below and the next result is compared with it.</div>
+            </div>""",
+            unsafe_allow_html=True,
+        )
 
     with st.expander("Calibrate the traditional-time and money baseline", expanded=False):
-        st.caption("The traditional time is a planning reference unless you replace it with your real measured customer baseline. The hourly value is an editable planning assumption, not a claimed industry average.")
+        st.caption("Enter the time this task takes you today, measured or estimated by you, and where the figure comes from. The hourly value is an editable planning assumption, not an industry average.")
         key = "shoir_result_calibrate_" + _slug(module)
         with st.form(key):
             b1, b2, b3 = st.columns(3)
-            baseline_input = b1.number_input("Traditional task time (minutes)", min_value=0.0, value=float(traditional_minutes), step=5.0, key=key+"_baseline")
-            freq_input = b2.number_input("Tasks / studies per year", min_value=1.0, value=float(studies), step=1.0, key=key+"_frequency")
-            hourly_input = b3.number_input(f"Loaded engineering value / hour ({currency})", min_value=0.0, value=float(hourly), step=10.0, key=key+"_hourly")
-            source_input = st.text_input("Traditional-time source / reference", value=str(saved.get("source", "Reference planning benchmark")), key=key+"_source")
-            save_input = st.form_submit_button("Save value baseline", type="primary", use_container_width=True)
-        if save_input:
-            with sqlite3.connect(DB_PATH, timeout=30) as conn:
-                conn.execute(
-                    """INSERT INTO shoir_value_task_baselines
-                       (owner,module,task,baseline_minutes,shoir_minutes,studies_per_year,hourly_rate,currency,source,updated_at)
-                       VALUES(?,?,?,?,?,?,?,?,?,?)
-                       ON CONFLICT(owner,module) DO UPDATE SET
-                       task=excluded.task,baseline_minutes=excluded.baseline_minutes,
-                       shoir_minutes=excluded.shoir_minutes,studies_per_year=excluded.studies_per_year,
-                       hourly_rate=excluded.hourly_rate,currency=excluded.currency,
-                       source=excluded.source,updated_at=excluded.updated_at""",
-                    (str(username or "unknown"), str(module), profile["task"], baseline_input,
-                     max(0.01, elapsed/60.0), freq_input, hourly_input, currency,
-                     source_input.strip()[:300] or "Reference planning benchmark", _now()),
-                )
-                conn.commit()
-            st.success("Value baseline saved for this module.")
-            st.rerun()
+            b1.number_input("Traditional task time (minutes)", min_value=0.0, value=float(traditional_minutes) if has_own_baseline else 0.0, step=5.0, key=key+"_baseline")
+            b2.number_input("Tasks / studies per year", min_value=1.0, value=float(studies), step=1.0, key=key+"_frequency")
+            b3.number_input(f"Loaded engineering value / hour ({currency})", min_value=0.0, max_value=MAX_HOURLY_RATE, value=float(hourly or 0.0), step=10.0, key=key+"_hourly")
+            st.text_input("Traditional-time source / reference", value=str(saved.get("source", "")) if _own_source(saved.get("source")) else "", key=key+"_source")
+            st.form_submit_button(
+                "Save value baseline", type="primary", width="stretch",
+                on_click=_save_value_baseline,
+                args=(key, str(username or "unknown"), str(module), profile["task"], max(0.01, elapsed / 60.0), currency),
+            )
 
+    if not has_own_baseline:
+        st.caption(f"Measured at {elapsed:,.2f}s after '{str(run.get('label','result'))[:80]}'. Nothing was recorded as a saving.")
+        st.session_state.pop("shoir_value_active_run", None)
+        return
     st.caption(
         f"Measured at {elapsed:,.2f}s after '{str(run.get('label','result'))[:80]}'. "
-        f"Traditional reference: {traditional_minutes:,.0f} min. "
+        f"Your baseline: {traditional_minutes:,.0f} min. "
         f"Time difference: {signed_time_delta:,.2f} h. "
-        f"Money shown is an estimated labor-value difference using {currency} {hourly:,.0f}/h."
+        + (f"Money shown is a labor-value difference using {currency} {hourly:,.2f}/h, the rate you entered."
+           if hourly is not None else "No hourly value is recorded, so no money is shown. Enter one under the baseline above.")
     )
     try:
         record_time_snapshot(
@@ -362,10 +506,10 @@ def render_value_receipt(module: str, username: str) -> None:
                 "shoir_hours": elapsed / 3600.0,
                 "hours_saved": signed_time_delta,
                 "annual_capacity_hours": annual_hours,
-                "annual_time_value": annual_labor_value,
+                "annual_time_value": annual_labor_value if annual_labor_value is not None else 0.0,  # The column cannot hold "none"; with no rate this stays unread.
                 "currency": currency,
             },
-            str(saved.get("source") or "Measured result runtime vs reference planning baseline"),
+            str(saved.get("source") or "Customer-recorded baseline"),
         )
     except Exception:
         pass
@@ -387,6 +531,13 @@ def render_value_pulse(module: str, username: str) -> None:
     ensure_value_evidence_db()
     render_value_receipt(module, username)
 
+def _financial_evidence_state() -> str:
+    """The state chosen under the save form, but only once a source is typed. Without one it is a reference estimate."""
+    chosen = st.session_state.get("ve_fin_state", "Reference estimate")
+    has_source = bool(str(st.session_state.get("ve_fin_source") or "").strip())
+    return chosen if chosen == "Reference estimate" or has_source else "Reference estimate"
+
+
 def render_value_evidence_engine(owner: str, current_module: str = "Venture Studio") -> None:
     """Full professional evidence workspace for Venture Studio."""
     ensure_value_evidence_db()
@@ -395,6 +546,8 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     saved = _saved_baseline(owner, module) or {}
     current = dict(profile)
     current.update(saved)
+    if flash := st.session_state.pop(_FLASH, None):
+        st.success(flash)  # Shown on the view after the save, because the save ends with a rerun.
     st.markdown("### 💎 Value Evidence Engine")
     st.caption("Convert engineering improvement into customer-specific, evidence-backed time and financial value. Reference estimates are separated from measured evidence.")
     st.markdown(
@@ -412,16 +565,24 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     baseline = a.number_input("Baseline study time (minutes)", min_value=0.0, value=float(current["baseline_minutes"]), step=5.0, key="ve_full_baseline")
     shoir = b.number_input("Shoir-IE study time (minutes)", min_value=0.0, value=float(current["shoir_minutes"]), step=1.0, key="ve_full_shoir")
     freq = c.number_input("Studies per year", min_value=1.0, value=float(current.get("studies_per_year", 1.0)), step=1.0, key="ve_full_freq")
-    hourly = d.number_input("Loaded engineering value / hour (SAR)", min_value=0.0, value=float(current.get("hourly_rate", 0.0)), step=10.0, key="ve_full_hourly")
+    hourly = d.number_input("Loaded engineering value / hour (SAR)", min_value=0.0, value=float(entered_hourly_rate(current.get("hourly_rate")) or 0.0), max_value=MAX_HOURLY_RATE, step=10.0, key="ve_full_hourly")
     tv = calculate_time_value(baseline, shoir, freq, hourly)
+    own_baseline = bool(saved) and _own_source(saved.get("source"))
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Hours saved / study", f"{tv['hours_saved']:,.2f} h")
     c2.metric("Annual capacity released", f"{tv['annual_capacity_hours']:,.1f} h")
-    c3.metric("Annual time value", f"SAR {tv['annual_time_value']:,.0f}")
-    c4.metric("Evidence status", "Customer-calibrated" if saved else "Reference estimate")
+    c3.metric("Annual time value", f"SAR {tv['annual_time_value']:,.0f}" if entered_hourly_rate(hourly) is not None else "No hourly value entered")
+    c4.metric("Evidence status", "Own baseline recorded" if own_baseline else "Reference estimate")
+    if not own_baseline:
+        # Next to the figures, not only at the foot of the page: a first visit starts from the app's own planning times (V7-030).
+        st.caption(
+            "The two study times above start from planning references built into the app. They are not measurements of Shoir-IE or of your work, "
+            "so the hours saved shown here are not a result. Replace both with times you measured, then record where they come from under "
+            "Save this value snapshot."
+        )
 
     st.markdown("#### 2 · Financial value")
-    st.code("Verified Economic Benefit = Baseline Cost − Post-Deployment Cost − Implementation Cost", language="text")
+    st.code("Economic Benefit = Baseline Cost − Post-Deployment Cost − Implementation Cost", language="text")
     f1, f2, f3, f4 = st.columns(4)
     baseline_cost = f1.number_input("Baseline cost / period (SAR)", min_value=0.0, value=0.0, step=100.0, key="ve_fin_baseline")
     post_cost = f2.number_input("Post-deployment cost / period (SAR)", min_value=0.0, value=0.0, step=100.0, key="ve_fin_post")
@@ -429,55 +590,39 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
     financial_freq = f4.number_input("Periods per year", min_value=1.0, value=float(freq), step=1.0, key="ve_fin_freq")
     fb = calculate_financial_bridge(baseline_cost, post_cost, implementation, financial_freq)
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Verified benefit / period", f"SAR {fb['verified_period_benefit']:,.0f}")
+    m1.metric("Benefit / period (as entered)", f"SAR {fb['verified_period_benefit']:,.0f}")
     m2.metric("Annualized operating benefit", f"SAR {fb['annualized_operational_benefit']:,.0f}")
     m3.metric("Annual net benefit", f"SAR {fb['annual_net_benefit']:,.0f}")
     m4.metric("ROI", f"{fb['roi_percent']:,.1f}%" if fb["roi_percent"] is not None else "N/A")
     m5.metric("Payback", f"{fb['payback_months']:,.1f} months" if fb["payback_months"] is not None else "N/A")
+    st.caption(
+        "These figures come from the values typed above. Evidence status: "
+        f"{_financial_evidence_state()}. A source is recorded only when you save the bridge below."
+    )
 
     if baseline_cost or post_cost or implementation:
         bridge = pd.DataFrame({
-            "Component": ["Baseline cost", "Post-deployment cost", "Implementation cost", "Verified economic benefit"],
+            "Component": ["Baseline cost", "Post-deployment cost", "Implementation cost", "Economic benefit (as entered)"],
             "SAR": [baseline_cost, -post_cost, -implementation, fb["verified_period_benefit"]],
         })
         fig = px.bar(bridge, x="SAR", y="Component", orientation="h", text="SAR", title="Financial value bridge")
         fig.update_layout(height=320, margin=dict(l=16,r=16,t=56,b=20))
-        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
-    with st.expander("Save verified financial bridge", expanded=False):
+    with st.expander("Save financial value bridge", expanded=False):
         bridge_source = st.text_input("Financial evidence source / reference", key="ve_fin_source")
         bridge_state = st.selectbox(
             "Financial evidence state",
             ["Reference estimate", "Customer measured", "Audited"],
             key="ve_fin_state",
         )
-        if st.button("💾 Save financial value bridge", type="primary", use_container_width=True, key="ve_fin_save"):
+        if st.button("💾 Save financial value bridge", type="primary", width="stretch", key="ve_fin_save"):
             if bridge_state != "Reference estimate" and not bridge_source.strip():
                 st.error("Customer measured or audited financial values require a source reference.")
             else:
-                bridge_id = "VB-" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + hashlib.sha256(
-                    f"{owner}|{module}|{baseline_cost}|{post_cost}|{implementation}|{_now()}".encode("utf-8")
-                ).hexdigest()[:10].upper()
-                with sqlite3.connect(DB_PATH, timeout=30) as conn:
-                    conn.execute(
-                        """INSERT INTO shoir_value_financial_bridges
-                           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (
-                            bridge_id, owner, module,
-                            float(baseline_cost), float(post_cost), float(implementation),
-                            float(fb["verified_period_benefit"]),
-                            float(financial_freq),
-                            float(fb["annualized_operational_benefit"]),
-                            float(fb["annual_net_benefit"]),
-                            float(fb["roi_percent"] or 0.0),
-                            float(fb["payback_months"]) if fb["payback_months"] is not None else None,
-                            "SAR",
-                            bridge_source.strip()[:300] or "Reference planning estimate",
-                            _now(),
-                        ),
-                    )
-                    conn.commit()
-                st.success(f"Financial bridge {bridge_id} saved.")
+                bridge_id = _new_id("VB", owner, module, baseline_cost, post_cost, implementation)
+                save_financial_bridge(bridge_id, owner, module, baseline_cost, post_cost, implementation, financial_freq, fb, bridge_source)
+                st.session_state[_FLASH] = f"Financial bridge {bridge_id} saved."
                 st.rerun()
 
     st.markdown("#### 3 · Industrial value scorecard")
@@ -493,21 +638,21 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
         "Inventory impact": "Measured inventory cost / level delta with source.",
         "Transport distance": "Measured route distance before vs after.",
         "Transport cost": "Measured freight cost before vs after.",
-        "Scrap & rework value": "Verified scrap/rework cost delta.",
+        "Scrap & rework value": "Scrap/rework cost delta, with its source.",
         "Downtime exposure": "Measured downtime cost exposure before vs after.",
         "Energy consumption": "Measured kWh baseline vs post.",
         "Carbon impact": "Measured kgCO2e baseline vs post.",
     })
-    st.dataframe(metric_df, use_container_width=True, hide_index=True)
+    st.dataframe(metric_df, width="stretch", hide_index=True)
 
     with st.expander("Save this value snapshot"):
         source = st.text_input("Evidence source / reference", key="ve_snapshot_source")
         confidence = st.selectbox("Evidence state", ["Reference estimate", "Customer measured", "Audited"], key="ve_snapshot_conf")
-        if st.button("💾 Save time-value snapshot", type="primary", use_container_width=True, key="ve_snapshot_save"):
+        if st.button("💾 Save time-value snapshot", type="primary", width="stretch", key="ve_snapshot_save"):
             if not source.strip() and confidence != "Reference estimate":
                 st.error("Customer measured or audited values require a source reference.")
             else:
-                with sqlite3.connect(DB_PATH, timeout=30) as conn:
+                with connect_records(DB_PATH, timeout=30) as conn:
                     conn.execute(
                         """INSERT INTO shoir_value_task_baselines
                            (owner,module,task,baseline_minutes,shoir_minutes,studies_per_year,hourly_rate,currency,source,updated_at)
@@ -522,7 +667,7 @@ def render_value_evidence_engine(owner: str, current_module: str = "Venture Stud
                 snapshot_values = dict(tv)
                 snapshot_values["currency"] = "SAR"
                 snapshot_id = record_time_snapshot(owner, module, profile["task"], snapshot_values, source.strip() or "Reference planning benchmark")
-                st.success(f"Value snapshot {snapshot_id} saved with its evidence state.")
+                st.session_state[_FLASH] = f"Value snapshot {snapshot_id} saved with its source."
                 st.rerun()
 
     st.caption("Reference task times are planning assumptions until replaced with customer baseline data. Financial values remain customer-specific; ROI and payback are not reported as verified until the underlying costs and source evidence are supplied.")

@@ -17,9 +17,13 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from shoir_operations import failure_text
 import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
+from shoir_table_checks import refuse_large_pivot, table_quality
+from shoir_table_view import show_first
+from shoir_tier_capabilities import tier_allows
 
 from shoir_performance import as_frame as _perf_as_frame, quick_readiness, sample_for_plot
 
@@ -97,29 +101,11 @@ def module_tables(module: str, preferred_key: str | None = None) -> list[tuple[s
 def data_readiness(df: pd.DataFrame) -> dict[str, Any]:
     if not isinstance(df, pd.DataFrame):
         df = _safe_frame(df)
-    rows, cols = df.shape
-    missing = int(df.isna().sum().sum()) if not df.empty else 0
-    duplicate_rows = int(df.duplicated().sum()) if not df.empty else 0
-    duplicate_columns = int(df.columns.duplicated().sum())
-    non_empty = max(1, rows * max(1, cols))
-    score = max(
-        0.0,
-        min(
-            100.0,
-            100.0
-            - min(25.0, missing / non_empty * 100.0)
-            - min(25.0, duplicate_rows / max(1, rows) * 100.0)
-            - min(25.0, duplicate_columns * 5.0),
-        ),
-    )
+    quality = table_quality(df)
     return {
-        "rows": int(rows),
-        "columns": int(cols),
-        "missing_cells": missing,
-        "duplicate_rows": duplicate_rows,
-        "duplicate_columns": duplicate_columns,
-        "score": round(score, 1),
-        "ready": bool(rows > 0 and duplicate_columns == 0 and score >= 85.0),
+        **{name: quality[name] for name in ("rows", "columns", "missing_cells", "duplicate_rows", "duplicate_columns")},
+        "score": round(quality["score"], 1),
+        "ready": quality["duplicate_columns"] == 0 and quality["score"] >= 85.0,
     }
 
 def guaranteed_figure(df: pd.DataFrame, title: str = "Universal Engineering View") -> go.Figure | None:
@@ -205,6 +191,7 @@ def pivot_table(
         except Exception:
             pass
 
+    refuse_large_pivot(work, [*row_fields, *column_fields], len(value_fields))
     result = pd.pivot_table(
         work,
         index=row_fields,
@@ -254,7 +241,7 @@ def dependency_graph(
             fid = f"formula:{sheet}!{str(cell).upper()}"
             node(fid, f"{sheet}!{str(cell).upper()}", "Formula", str(expr))
             edge(sid, fid, "defines")
-            for target in re.findall(r"(?:(?:'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))!)?\$?([A-Za-z]{1,3})\$?\d+", str(expr)):
+            for target in re.findall(r"(?:(?:'([^']+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))!)?\$?([A-Za-z]{1,3})\$?\d+", str(expr)):
                 target_sheet = target[0] or target[1] or sheet
                 ref = target[2]
                 rid = f"cell:{target_sheet}!{ref.upper()}"
@@ -368,16 +355,13 @@ def action_gate(requested_level: str, tier: str, approved: bool = False, admin: 
     level = str(requested_level)
     if level not in ENGINE_ACTION_LEVELS:
         return {"allowed": False, "reason": "Unknown action level."}
-    tier_low = str(tier).lower()
-    if level == "Read":
-        return {"allowed": True, "reason": "Read-only inspection is available."}
-    if level in {"Analyze", "Simulate", "Recommend"}:
-        allowed = any(x in tier_low for x in ("starter", "pro", "professional", "enterprise", "research", "trial"))
-        return {"allowed": allowed, "reason": "Tier permits analytical actions." if allowed else "Current tier does not expose this action."}
+    if level in {"Read", "Analyze", "Simulate", "Recommend"}:
+        return {"allowed": True, "reason": "Included in every plan."}
+    enterprise = tier_allows(tier, "Enterprise")
     if level == "Prepare":
-        return {"allowed": ("enterprise" in tier_low or "research" in tier_low), "reason": "Preparation is governed by tier."}
+        return {"allowed": enterprise, "reason": "Included in your plan." if enterprise else "Preparing an action needs the Enterprise plan."}
     if level == "Execute":
-        return {"allowed": bool(approved and ("enterprise" in tier_low or admin)), "reason": "Execution requires explicit approval and an enterprise/admin context."}
+        return {"allowed": bool(approved and (enterprise or admin)), "reason": "Execution requires explicit approval and an Enterprise plan or an administrator."}
     return {"allowed": bool(admin), "reason": "Administrative actions require an administrator."}
 
 def runtime_choice(df: pd.DataFrame) -> dict[str, Any]:
@@ -514,8 +498,8 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                 d.metric("Runtime", runtime["engine"])
                 fig = guaranteed_figure(df, f"{module} · Universal Quick Analyze")
                 if fig is not None:
-                    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False, "responsive": True})
-                st.dataframe(df.head(500), use_container_width=True, hide_index=True)
+                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False, "responsive": True})
+                show_first(df, 500, width="stretch", hide_index=True)
                 if st.button("📝 Record analysis snapshot", key="uie_record_analysis_" + hashlib.sha1(module.encode()).hexdigest()[:8]):
                     record_action("analysis_snapshot", {"module": module, "source": choice, "readiness": ready}, username)
                     st.success("Analysis snapshot added to the Industrial Black Box.")
@@ -537,16 +521,16 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                 if rows and vals:
                     try:
                         pvt = pivot_table(df, rows, vals, pivot_cols, agg)
-                        st.dataframe(pvt, use_container_width=True, hide_index=True)
+                        st.dataframe(pvt, width="stretch", hide_index=True)
                         fig = guaranteed_figure(pvt, f"{module} · Industrial Pivot")
                         if fig is not None:
-                            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+                            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
                         if st.button("💾 Save pivot to workspace", key="uie_pivot_save_" + hashlib.sha1(module.encode()).hexdigest()[:8]):
                             st.session_state["universal_pivot_result_df"] = pvt.copy(deep=True)
                             record_action("pivot_saved", {"module": module, "rows": list(rows), "values": list(vals), "aggregation": agg}, username)
-                            st.success("Industrial Pivot result saved to the workspace.")
+                            st.success("Industrial Pivot result added to the workspace.")
                     except Exception as exc:
-                        st.error(f"Pivot generation failed safely: {exc}")
+                        st.error(f"Pivot generation failed: {exc}")
 
         with tabs[2]:
             if not tables:
@@ -558,7 +542,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                 numeric = [str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
                 metric = st.selectbox("Number / KPI", numeric or [str(df.columns[0])], key="uie_explain_metric_" + hashlib.sha1(module.encode()).hexdigest()[:8])
                 explanation = explain_number(module, choice, df, metric)
-                st.dataframe(pd.DataFrame([explanation]), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame([explanation]), width="stretch", hide_index=True)
                 formulas = {}
                 try:
                     import streamlit as st
@@ -573,7 +557,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                 nodes, edges = dependency_graph(module, formulas=formulas, semantic_map=sem, source_tables=[choice])
                 fig = dependency_figure(nodes, edges, f"{module} · Explainable dependency graph")
                 if fig is not None:
-                    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
                 st.caption("Every explanation is explicitly labelled with source, assumptions, uncertainty and dependencies; absent evidence is shown rather than invented.")
 
         with tabs[3]:
@@ -583,7 +567,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                 r1, r2 = st.columns(2)
                 r1.metric("Routed agent", route["agent"])
                 r2.metric("Routing confidence", f"{100 * route['confidence']:.0f}%")
-                st.dataframe(pd.DataFrame([{"Agent": k, "Keyword hits": v} for k, v in route["scores"].items()]), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame([{"Agent": k, "Keyword hits": v} for k, v in route["scores"].items()]), width="stretch", hide_index=True)
                 if st.button("🧭 Record agent route", key="uie_agent_record"):
                     record_action("agent_route", route, username)
                     st.success("Route recorded. Execution remains in the existing governed Copilot/orchestration layer.")
@@ -592,13 +576,13 @@ def _render_ui(module: str, tier: str, username: str) -> None:
             actions = st.session_state.get("shoir_universal_action_log", [])
             st.write(f"Recorded actions: **{len(actions)}**")
             if actions:
-                st.dataframe(pd.DataFrame(actions).drop(columns=["payload"], errors="ignore"), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(actions).drop(columns=["payload"], errors="ignore"), width="stretch", hide_index=True)
                 st.download_button(
                     "📜 Export replay script",
                     data=build_script(actions).encode("utf-8"),
                     file_name="shoir_ie_universal_replay.py",
                     mime="text/x-python",
-                    use_container_width=True,
+                    width="stretch",
                     key="uie_replay_export",
                 )
             action = st.selectbox("Permission level", ENGINE_ACTION_LEVELS, key="uie_action_level")
@@ -615,7 +599,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
                     st.warning("Action was not recorded because its governance gate is not satisfied.")
 
         with tabs[5]:
-            st.dataframe(trust_snapshot(username, tier), use_container_width=True, hide_index=True)
+            st.dataframe(trust_snapshot(username, tier), width="stretch", hide_index=True)
             st.caption("Trust Center complements the existing enterprise security, audit, connector and persistence layers; it is intentionally read-only.")
 
         with tabs[6]:
@@ -625,7 +609,7 @@ def _render_ui(module: str, tier: str, username: str) -> None:
             except Exception as exc:
                 st.warning("Industrial Engineering OS layer is temporarily unavailable; native and universal analysis remain available.")
                 with st.expander("IE Operating System diagnostic", expanded=False):
-                    st.code(f"{type(exc).__name__}: {exc}")
+                    st.code(failure_text("IE Operating System", exc))
 
 def render_universal_engine_surface(module: str, tier: str = "Starter Tier", username: str = "unknown") -> None:
     _render_ui(str(module), str(tier), str(username))

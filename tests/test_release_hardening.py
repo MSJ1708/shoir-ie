@@ -124,7 +124,7 @@ def test_failed_replacement_upload_clears_stale_excel_download():
     assert "excel_studio_safe_signature" not in state
 
     message = _record_upload_failure(state, "bad-file", ValueError("unsupported format"))
-    assert message == "ValueError: unsupported format"
+    assert message == "unsupported format"  # The name of the Python error means nothing to the user.
     assert state["excel_studio_safe_result"] is None
     assert "excel_studio_safe_signature" not in state
     assert state["excel_studio_safe_error_signature"] == "bad-file"
@@ -207,7 +207,7 @@ def test_subscription_navigation_matches_declared_platform_tiers():
     professional = mid_tier | set(direct_items("professional_features", app_source))
     enterprise = professional | set(direct_items("tier3_features", app_source))
     enterprise_plus = enterprise | set(direct_items("tier4_features", app_source))
-    research = enterprise | set(direct_items("research_pack_features", app_source))
+    research = starter | set(direct_items("research_pack_features", app_source))
     available_by_tier = {
         "Starter": starter,
         "Mid-Tier Pro": mid_tier,
@@ -289,3 +289,38 @@ def test_powerpoint_keeps_explicit_placeholder_when_chart_rendering_fails():
     )
     assert "OEE <before/after>" in slide_text
     assert "chart image could not be rendered" in slide_text.lower()
+
+
+def _pptx_text(payload: bytes) -> list[str]:
+    texts = []
+    for slide in Presentation(BytesIO(payload)).slides:
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                texts.append(shape.text)
+            if shape.has_table:
+                texts += [cell.text for row in shape.table.rows for cell in row.cells]
+    return texts
+
+
+def test_a_shortened_table_says_so_and_no_column_is_lost(monkeypatch):
+    """The PDF showed 30 rows and the slides 15 with no word about the rest, and wide tables ran off the page."""
+    monkeypatch.setattr("industrial_platform.release", lambda: "release-under-test")
+    wide = pd.DataFrame({f"Column {i}": range(100 * i, 100 * i + 40) for i in range(1, 21)})
+    slides = _pptx_text(export_pptx("Report", [("Orders", wide)]))
+    assert [text for text in slides if text.startswith("Orders")] == [
+        "Orders (first 15 of 40 rows, columns 1 to 8 of 20)", "Orders (first 15 of 40 rows, columns 9 to 16 of 20)",
+        "Orders (first 15 of 40 rows, columns 17 to 20 of 20)"]
+    assert set(wide.columns) <= set(slides) and "2014" in slides and "2015" not in slides
+    assert any("release-under-test" in text and "Not certified" in text for text in slides)
+
+
+def test_slide_content_stays_on_the_slide():
+    presentation = Presentation(BytesIO(export_pptx("Report", [("Orders", pd.DataFrame({"a": [1], "b": [2]}))])))
+    for slide in presentation.slides:
+        for shape in slide.shapes:
+            assert shape.left + shape.width <= presentation.slide_width and shape.top + shape.height <= presentation.slide_height
+
+
+def test_a_pdf_with_long_text_and_many_columns_is_made():
+    table = pd.DataFrame({f"Column {i}": ["word " * 2000, None, "x" * 5000] for i in range(12)})
+    assert export_pdf("Report", [("Notes", table), ("Empty", pd.DataFrame())]).startswith(b"%PDF-")

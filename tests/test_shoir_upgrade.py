@@ -12,10 +12,10 @@ def test_alignment_preserves_schema_and_extra_columns():
     assert pd.isna(out.loc[0,"lat"]) and pd.isna(out.loc[0,"lon"])
     assert out.loc[0,"extra"]=="keep"
 
-def test_cleaning_removes_duplicates_and_numeric_commas():
+def test_cleaning_keeps_repeated_rows_and_reads_numeric_commas():
     df=pd.DataFrame({" Name ":[" A "," A "],"Demand":["1,200","1,200"]})
     cleaned,audit=clean_dataframe(df)
-    assert len(cleaned)==1
+    assert len(cleaned)==2
     assert cleaned.columns.tolist()==["Name","Demand"]
     assert cleaned.iloc[0]["Name"]=="A"
     assert cleaned.iloc[0]["Demand"]==1200

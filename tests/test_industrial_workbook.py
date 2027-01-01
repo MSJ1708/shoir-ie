@@ -435,3 +435,48 @@ def test_workbook_version_ids_are_scoped_to_the_active_workspace(tmp_path, monke
     loaded, _, _ = load_workbook(workbook_id, path=db)
     assert loaded["Sheet1"]["Value"].tolist() == [42]
 
+
+
+def _engine_with_blank():
+    # A1=2, A2 empty, A3=4, A4=10, A5=12 (mean), A6 empty (limit)
+    wb = {"S": pd.DataFrame({"A": [2.0, None, 4.0, 10.0, 12.0, None]})}
+    return SafeFormulaEngine(wb), wb
+
+
+@pytest.mark.parametrize("formula", [
+    "=CPK(A4,A1,A2,A5)",        # lower limit is an empty cell
+    "=CPK(A2,A1,A4,A5)",        # mean is an empty cell
+    "=OEE(A1,A2,A3)",
+    "=EOQ(A4,A2,A3)",
+    "=NPV(A2,A1,A3)",           # discount rate is an empty cell
+    "=CAPACITY_GAP(A2,A1)",
+])
+def test_a_function_with_an_empty_input_cell_refuses_instead_of_using_zero(formula):
+    engine, _ = _engine_with_blank()
+    with pytest.raises(ValueError, match="empty cell"):
+        engine.evaluate(formula, "S")
+
+
+def test_cpk_refuses_a_lower_limit_that_is_not_below_the_upper_limit():
+    engine = SafeFormulaEngine({"S": pd.DataFrame({"A": [10.0, 1.0, 12.0, 8.0]})})
+    with pytest.raises(ValueError, match="lower limit below"):
+        engine.evaluate("=CPK(A1,A2,A3,A4)", "S")
+
+
+def test_an_empty_cash_flow_cell_is_still_a_period_with_no_cash_flow():
+    engine = SafeFormulaEngine({"S": pd.DataFrame({"A": [0.1, 100.0, None, 100.0]})})
+    assert engine.evaluate("=NPV(A1,A2,A3,A4)", "S") == pytest.approx(100 / 1.1 + 0 + 100 / 1.1 ** 3)
+
+
+def test_plain_arithmetic_still_reads_an_empty_cell_as_zero_but_aggregates_skip_it():
+    engine, _ = _engine_with_blank()
+    assert engine.evaluate("=A2+5", "S") == 5
+    assert engine.evaluate("=AVERAGE(A1,A2,A3)", "S") == 3      # Excel ignores the empty reference
+    assert engine.evaluate("=MIN(A1,A2,A3)", "S") == 2
+    assert engine.evaluate("=COUNT(A1,A2,A3)", "S") == 2
+    assert engine.evaluate("=SUM(A1,A2,A3)", "S") == 6
+
+
+@pytest.mark.parametrize("formula, expected", [("=ROUND(2.5,0)", 3), ("=ROUND(-2.5,0)", -3), ("=ROUND(0.125,2)", 0.13), ("=ROUND(1234.5678,-2)", 1200)])
+def test_round_sends_a_half_away_from_zero_as_excel_does(formula, expected):
+    assert SafeFormulaEngine({"S": pd.DataFrame({"A": [1.0]})}).evaluate(formula, "S") == pytest.approx(expected)

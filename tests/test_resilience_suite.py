@@ -209,7 +209,8 @@ def test_module_explorer_exports_and_resilience_catalog_are_in_sync():
 
         if required == "Enterprise":
             assert available_modules("Enterprise Plus", [module]) == [module]
-            assert available_modules("Research Pack", [module]) == [module]
+            assert available_modules("Research Pack", [module]) == []
+            assert available_modules("Enterprise + Research Pack", [module]) == [module]
         else:
             assert available_modules("Enterprise", [module]) == []
             assert available_modules("Research Pack", [module]) == []

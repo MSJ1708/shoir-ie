@@ -7,9 +7,16 @@ the Streamlit Copilot.
 from __future__ import annotations
 import csv, io, re, zipfile, html
 from datetime import datetime, timezone
-from typing import Iterable, Optional, Tuple, Sequence
+from typing import Any, Iterable, Optional, Tuple, Sequence
 import pandas as pd
 import numpy as np
+
+from shoir_safe_export import chart_text, excel_writer
+from shoir_numbers import UNCLEAR, comma_notes, comma_styles, plain_numbers
+from shoir_table_checks import duplicated_rows
+from shoir_chart_image import chart_html, chart_png
+from shoir_search import method_note, recommend
+from shoir_tier_capabilities import MODULE_REQUIREMENTS
 
 EXCEL_FUNCTIONS = [
     ("TRIM", "Remove leading/trailing spaces and collapse repeated spaces."),
@@ -95,7 +102,7 @@ def excel_textsplit(df: pd.DataFrame, column: str, delimiter: str = ",", maxspli
     if column not in df.columns: raise KeyError(f"Column not found: {column}")
     if not delimiter: raise ValueError("Delimiter must not be empty.")
     out=df.copy(deep=True)
-    pieces=out[column].fillna("").astype(str).str.split(delimiter, n=maxsplit if maxsplit >= 0 else -1, expand=True)
+    pieces=out[column].fillna("").astype(str).str.split(delimiter, n=maxsplit if maxsplit >= 0 else -1, expand=True, regex=False)
     width=pieces.shape[1]
     for i in range(width):
         out[f"{column}_{i+1}"]=pieces.iloc[:,i].replace("",pd.NA)
@@ -143,13 +150,18 @@ def _looks_like_identifier(col: str, series: pd.Series) -> bool:
     if sample.empty: return False
     return _norm(col) in {"id","sku","code","zip","zipcode","postalcode","partnumber","empid","employeeid"} or float(sample.str.match(r"^0\d+$").mean()) > .25
 
+def _comma_styles(df: pd.DataFrame) -> list[str]:
+    return comma_styles(df,[i for i,c in enumerate(df.columns) if _looks_like_identifier(c,df.iloc[:,i])])
+
 def excel_value(df: pd.DataFrame, columns: Optional[Sequence[str]]=None) -> pd.DataFrame:
     out=df.copy(deep=True); cols=list(columns) if columns else _string_columns(out)
+    styles=_comma_styles(out)
     for c in cols:
         if c not in out.columns or _looks_like_identifier(c,out[c]): continue
-        cleaned=out[c].astype("string").str.strip().str.replace(",","",regex=False)
-        numeric=pd.to_numeric(cleaned,errors="coerce")
-        nonblank=cleaned.notna() & (cleaned!="")
+        style=styles[list(out.columns).index(c)]
+        if style==UNCLEAR: continue
+        numeric=pd.to_numeric(plain_numbers(out[c],style),errors="coerce")
+        nonblank=out[c].notna() & (out[c].astype("string").str.strip()!="").fillna(False)
         if int(nonblank.sum()) and bool(numeric[nonblank].notna().all()):
             out[c]=numeric
     return out
@@ -166,14 +178,20 @@ def auto_clean_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame,list]:
     out=df.copy(deep=True); audit=[]
     old_cols=list(out.columns); out.columns=[str(c).strip() for c in out.columns]
     if old_cols != list(out.columns): audit.append({"function":"CLEAN","details":"Normalized column names"})
+    if not out.columns.is_unique:
+        seen={}; names=[]
+        for c in out.columns: seen[c]=seen.get(c,0)+1; names.append(c if seen[c]==1 else f"{c} ({seen[c]})")
+        out.columns=names; audit.append({"function":"CLEAN","details":"Numbered columns that had the same name"})
     before=out.copy(deep=True)
     out=excel_clean(out); out=excel_trim(out)
     if not out.equals(before): audit.append({"function":"CLEAN/TRIM","details":"Removed control characters and normalized whitespace"})
     out=excel_iferror(out)
     audit.append({"function":"IFERROR","details":"Replaced standard Excel error tokens"}) if any(v in EXCEL_ERROR_TOKENS for c in out.columns for v in out[c].astype(str).tolist()) else None
-    before_n=len(out); out=excel_remove_duplicates(out)
-    if len(out)!=before_n: audit.append({"function":"REMOVE DUPLICATES","details":f"Removed {before_n-len(out)} duplicate rows"})
+    # Equal rows can be separate observations, so they are counted and kept. REMOVE DUPLICATES is there for the user.
+    repeated=int(duplicated_rows(out).sum())
+    if repeated: audit.append({"function":"REPEATED ROWS","details":f"{repeated} row(s) repeat an earlier row exactly and were kept"})
     before_cols=out.copy(deep=True); out=excel_value(out)
+    for note in comma_notes(before_cols,_comma_styles(before_cols),out): audit.append({"function":"COMMAS","details":note})
     if not out.equals(before_cols): audit.append({"function":"VALUE","details":"Converted consistently numeric text columns"})
     return out,audit
 
@@ -240,7 +258,10 @@ def read_uploaded_workbook(raw: bytes, filename: str) -> dict[str,pd.DataFrame]:
         except ValueError:
             raise
         except Exception as exc:
-            raise ValueError(f"Could not read the {ext.upper()} file: {exc}") from exc
+            raise ValueError(
+                f"This file could not be read as a table (.{ext}). Check that every row has the same number of columns, or save it "
+                "again from Excel as .xlsx or CSV UTF-8 and import that copy."
+            ) from exc
 
     if ext in {"xlsx", "xlsm", "xls"}:
         try:
@@ -255,7 +276,10 @@ def read_uploaded_workbook(raw: bytes, filename: str) -> dict[str,pd.DataFrame]:
                 raise ValueError("Legacy .xls support requires xlrd. Save the workbook as .xlsx and retry.") from exc
             raise ValueError(f"Spreadsheet reader dependency is unavailable: {exc}") from exc
         except Exception as exc:
-            raise ValueError(f"Could not open the {ext.upper()} workbook: {exc}") from exc
+            raise ValueError(
+                f"This file could not be opened as an Excel workbook (.{ext}). It may be damaged, protected by a password, or another "
+                f"kind of file with a changed ending. Open it in Excel, save a copy as .xlsx and import that copy."
+            ) from exc
 
     raise ValueError("Supported imports are .xlsx, .xlsm, .xls, .csv, .tsv and .txt.")
 
@@ -305,7 +329,7 @@ def _excel_column_width(series: pd.Series, header: Any) -> int:
 def build_excel_report(title: str, tables: Iterable[Tuple[str,pd.DataFrame]], figures=None, audit=None, function_reference=True) -> bytes:
     figures=figures or []; audit=audit or []
     buf=io.BytesIO()
-    with pd.ExcelWriter(buf,engine="xlsxwriter") as writer:
+    with excel_writer(buf) as writer:
         workbook=writer.book
         title_fmt=workbook.add_format({"bold":True,"font_size":18,"font_color":"1E3A8A"})
         subtitle_fmt=workbook.add_format({"italic":True,"font_color":"64748B"})
@@ -327,8 +351,8 @@ def build_excel_report(title: str, tables: Iterable[Tuple[str,pd.DataFrame]], fi
                 chart=workbook.add_chart({"type":"column"})
                 for col_idx in numeric_cols:
                     chart.add_series({"name":[safe_name,3,col_idx],"categories":[safe_name,4,0,3+len(safe),0],"values":[safe_name,4,col_idx,3+len(safe),col_idx]})
-                chart.set_title({"name":f"{safe_name} — Numeric Metrics"})
-                chart.set_x_axis({"name":str(safe.columns[0])})
+                chart.set_title({"name":chart_text(f"{safe_name} — Numeric Metrics")})
+                chart.set_x_axis({"name":chart_text(safe.columns[0])})
                 chart.set_y_axis({"name":"Value"})
                 chart.set_legend({"position":"bottom"})
                 ws.insert_chart(3,len(safe.columns)+2,chart,{"x_scale":1.25,"y_scale":1.1})
@@ -353,11 +377,11 @@ def build_workbook_bundle(title: str, tables: Iterable[Tuple[str,pd.DataFrame]],
             for idx,(label,fig) in enumerate(figures,1):
                 safe_label=re.sub(r'[^A-Za-z0-9]+','_',str(label)).lower()
                 try:
-                    z.writestr(f"charts/chart_{idx}_{safe_label}.html",fig.to_html(include_plotlyjs="cdn",full_html=True))
+                    z.writestr(f"charts/chart_{idx}_{safe_label}.html",chart_html(fig))
                 except Exception:
                     pass
                 try:
-                    z.writestr(f"charts/chart_{idx}_{safe_label}.png",fig.to_image(format="png",width=1600,height=900,scale=2))
+                    z.writestr(f"charts/chart_{idx}_{safe_label}.png",chart_png(fig,width=1600,height=900,scale=2))
                 except Exception:
                     pass
         readme=(
@@ -369,33 +393,14 @@ def build_workbook_bundle(title: str, tables: Iterable[Tuple[str,pd.DataFrame]],
     return bundle.getvalue()
 
 def copilot_module_recommendation(prompt: str) -> str:
-    p=str(prompt or "").lower()
-    rules=[
-        (["kpi studio","kpi formula","calculate kpi","oee","otif","fpy"],"KPI Studio","Enterprise"),
-        (["method","equation","which method","which technique","ie formula"],"Engineering Methods & Equation Library","Enterprise"),
-        (["compare","comparison","delta","difference between scenarios"],"Compare Anything","Enterprise"),
-        (["scenario version","scenario git","branch scenario","baseline version"],"Scenario Git","Enterprise"),
-        (["process mining","process variant","conformance","event log"],"Process Mining & Conformance","Enterprise"),
-        (["drift","data drift","model drift","psi","distribution shift"],"Model & Data Drift Monitor","Enterprise"),
-        (["verify decision","predicted vs actual","prediction error","decision verification"],"Decision Verification","Enterprise"),
-        (["dmaic","a3","continuous improvement","define measure analyze improve control"],"DMAIC / A3 Continuous Improvement","Enterprise"),
-        (["template","starter model","industrial template"],"Industrial Template Library","Enterprise"),
-        (["platform health","diagnostics","runtime health","system health"],"Platform Health & Diagnostics","Enterprise"),
-        (["forecast","seasonality","promotion","weather","macro"],"Advanced ML Demand Forecasting","Enterprise"),
-        (["monte carlo","stochastic","uncertainty","lead time variance","disruption"],"Stochastic & Monte Carlo Risk Modeling","Enterprise"),
-        (["sap","oracle","erp","wms","api connector"],"ERP & WMS API Connectors","Enterprise"),
-        (["multi echelon","meio"],"MEIO Matrix","Mid-Tier Pro"),
-        (["carbon","esg","emissions"],"Carbon Accounting","Mid-Tier Pro"),
-        (["scenario compare","scenario version","baseline vs"],"Scenario Versioning","Mid-Tier Pro"),
-        (["workspace","rbac","team access","role based"],"Team Workspaces & RBAC","Enterprise"),
-        (["board report","executive report","powerpoint","pdf report"],"Executive Report Center","Enterprise"),
-        (["queue simulation","discrete event","machine starvation","des canvas"],"Interactive DES Simulation Canvas","Enterprise"),
-        (["predictive maintenance","remaining useful life","rul","machine failure"],"Predictive Maintenance Digital Twin","Enterprise"),
-        (["currency","multi currency","trade compliance"],"Localization & Multi-Currency","Mid-Tier Pro"),
-        (["excel","spreadsheet","workbook","csv","clean table"],"Excel Data Cleaning & Import","Starter"),
-    ]
-    for keys,module,tier in rules:
-        if any(k in p for k in keys):
-            return f"Recommended module: **{module}**. Required tier: **{tier}**."
-    return "I need a little more detail about the outcome you want. Describe the data or decision you are trying to improve."
+    """Name the module that fits the request and the plan it needs, or say that none matches."""
+    module = recommend(prompt)
+    note = method_note(prompt)
+    if module is None:
+        return " ".join(filter(None, (
+            "No module matches this request.", note,
+            "Name the calculation or problem, for example OEE, line balancing or late suppliers.",
+        )))
+    # app.py reads the plan from the text after "Required tier:", so the plan comes last and has no markup.
+    return " ".join(filter(None, (f"Recommended module: **{module}**.", note, f"Required tier: {MODULE_REQUIREMENTS[module]}.")))
 

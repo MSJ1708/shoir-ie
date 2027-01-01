@@ -10,19 +10,25 @@ module provides a consistent cross-module data/evidence contract around them.
 
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
+import functools
 import hashlib
 import html
 import io
 import json
 import re
+import time
 import zipfile
 from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
 import pandas as pd
+from shoir_operations import failure_text
 import plotly.graph_objects as go
 import streamlit as st
+from shoir_table_checks import different_values, duplicated_rows
 
 from shoir_performance import (
     DEFAULT_PREVIEW_ROWS,
@@ -47,8 +53,16 @@ from industrial_experience import (
     render_module_run_history,
     save_module_analysis_run,
 )
+from shoir_lineage import activate_dataset, release, table_fingerprint
+from shoir_safe_export import release_file_name, safe_csv
+from shoir_chart_image import chart_html
+from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING, is_invented, shared_table_source
+from shoir_table_editor import has_typed_changes, keeping_editor
 
 LARGE_TABLE_ROWS = 50_000
+
+
+_FROM_HUB, _FROM_MODULE = "Shared Data Hub", "Existing module state · "  # Where a table came from that nobody imported here.
 
 
 def module_token(module: str) -> str:
@@ -108,7 +122,7 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
 
     rows, cols = df.shape
     duplicate_columns = int(len(df.columns) - len(set(map(str, df.columns))))
-    duplicate_rows = int(df.duplicated().sum()) if not df.empty else 0
+    duplicate_rows = int(duplicated_rows(df).sum()) if not df.empty else 0
     missing_cells = int(df.isna().sum().sum()) if not df.empty else 0
     empty_strings = 0
     if not df.empty:
@@ -118,10 +132,10 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
             except Exception:
                 continue
 
-    numeric_columns = [str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    numeric_columns = [str(c) for i, c in enumerate(df.columns) if pd.api.types.is_numeric_dtype(df.iloc[:, i])]
     date_like_columns: list[str] = []
-    for col in df.columns:
-        series = df[col]
+    for i, col in enumerate(df.columns):
+        series = df.iloc[:, i]
         if pd.api.types.is_datetime64_any_dtype(series):
             date_like_columns.append(str(col))
             continue
@@ -133,31 +147,29 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
                     date_like_columns.append(str(col))
 
     constant_columns = [
-        str(c) for c in df.columns
-        if len(df) > 1 and df[c].nunique(dropna=False) <= 1
+        str(c) for i, c in enumerate(df.columns)
+        if len(df) > 1 and different_values(df.iloc[:, i], dropna=False) <= 1
     ]
 
     negative_numeric_cells = 0
-    outlier_cells = 0
     unit_hints: list[dict[str, str]] = []
     id_like_columns: list[str] = []
     for col in numeric_columns:
         try:
             s = pd.to_numeric(df[col], errors="coerce").dropna()
             negative_numeric_cells += int(s.lt(0).sum())
-            if len(s) >= 8:
-                q1, q3 = s.quantile([0.25, 0.75])
-                iqr = q3 - q1
-                if iqr > 0:
-                    outlier_cells += int(((s < q1 - 1.5 * iqr) | (s > q3 + 1.5 * iqr)).sum())
         except Exception:
             continue
+    from shoir_series_identity import fenced_outliers, not_checked_text
+
+    outliers, unknown_series = fenced_outliers(df)
+    outlier_cells = sum(outliers.values())
     for col in df.columns:
         name = str(col)
         low = name.lower()
         if any(token in low for token in ("id", "code", "sku", "asset", "order", "serial", "part")):
             id_like_columns.append(name)
-        match = re.search(r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$", name)
+        match = re.search(r"(?:\(([^)]+)\)|\[([^\]]+)\]|_([a-zA-Z%]+))$", name[-200:])
         if match:
             unit_hints.append({"Column": name, "Unit": next(x for x in match.groups() if x)})
 
@@ -186,6 +198,11 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
             "Check": "Empty text cells",
             "Status": "PASS" if empty_strings == 0 else "REVIEW",
             "Detail": "None" if empty_strings == 0 else f"{empty_strings:,} empty text cell(s)",
+        },
+        {
+            "Check": "Outliers",
+            "Status": "REVIEW" if unknown_series or outlier_cells else "PASS",
+            "Detail": (not_checked_text(unknown_series) + " " if unknown_series else "") + f"{outlier_cells:,} reading(s) far from the others of their series",
         },
         {
             "Check": "Numeric measures",
@@ -256,15 +273,16 @@ def validate_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def summarize_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
+def summarize_module_dataframe(df: pd.DataFrame, validation: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Figures of a table. Pass ``validation`` when the table has just been validated, so that it is not done twice."""
     if not isinstance(df, pd.DataFrame):
         df = _as_frame(df)
 
-    validation = validate_module_dataframe(df)
+    validation = validation or validate_module_dataframe(df)
     numeric_summary = pd.DataFrame()
     if validation["numeric_columns"] and not df.empty:
         numeric_summary = (
-            df[validation["numeric_columns"]]
+            df.set_axis([str(c) for c in df.columns], axis=1)[validation["numeric_columns"]]  # A heading can be a number.
             .apply(pd.to_numeric, errors="coerce")
             .agg(["count", "mean", "median", "min", "max"])
             .T.reset_index()
@@ -287,6 +305,68 @@ def summarize_module_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def _store_copy(keys: dict[str, str], table: pd.DataFrame, source: str, sheet: str = "") -> None:
+    """Put a copy of a table that already exists in the workspace into the panel."""
+    seed = table.copy(deep=True)
+    validation = validate_module_dataframe(seed)
+    st.session_state[keys["data"]] = seed
+    st.session_state[keys["original"]] = seed.copy(deep=True)
+    st.session_state[keys["validation"]] = validation
+    st.session_state[keys["results"]] = summarize_module_dataframe(seed, validation)
+    st.session_state[keys["clean_audit"]] = []
+    st.session_state[keys["meta"]] = {
+        "source": source,
+        "source_sheet": sheet,
+        "imported_at": datetime.now(timezone.utc).isoformat() if len(seed) else "",
+    }
+
+
+def _module_table(module: str) -> tuple[str, pd.DataFrame] | None:
+    """The first table with rows among the module's own results."""
+    from shoir_live_visuals import _MODULE_KEYS
+    for state_key in _MODULE_KEYS.get(module, []):
+        table = st.session_state.get(state_key)
+        if isinstance(table, pd.DataFrame) and not table.empty:
+            return state_key, table
+    return None
+
+
+def _hub_table() -> pd.DataFrame | None:
+    shared = st.session_state.get("universal_active_dataset")
+    return shared if isinstance(shared, pd.DataFrame) and not shared.empty else None
+
+
+def _has_typed_changes(module: str) -> bool:
+    """Whether the table in the panel holds changes that the user typed."""
+    return has_typed_changes(f"module_parity_editor_{module_token(module)}")
+
+
+def _newer_source(module: str, keys: dict[str, str]) -> tuple[pd.DataFrame, str, str] | None:
+    """The table, source and sheet to show in place of a copy from a result of the module or from the Data Hub, once that source shows something else.
+
+    Only a copy that nobody changed is renewed, and from the same kind of source: what the user edited, cleaned or
+    imported here stays. A source that is not in the workspace, such as one too large to be saved, says nothing new.
+    """
+    meta, data, original = (st.session_state.get(keys[k]) for k in ("meta", "data", "original"))
+    source = str(meta.get("source", "")) if isinstance(meta, dict) else ""
+    if not isinstance(data, pd.DataFrame) or data.empty or not isinstance(original, pd.DataFrame):
+        return None
+    if source == _FROM_HUB or source.startswith(f"{_FROM_HUB} · {SAMPLE_SOURCE}"):
+        source_key, now = "universal_active_dataset", _hub_table()
+        name, sheet = shared_table_source(st.session_state, _FROM_HUB), str(st.session_state.get("shoir_active_workbook_sheet", ""))
+    elif source.startswith(_FROM_MODULE):
+        source_key, found = source.removeprefix(_FROM_MODULE), _module_table(module)
+        now = found[1] if found else None
+        name, sheet = f"{_FROM_MODULE}{found[0]}" if found else source, ""
+    else:
+        return None
+    if source_key not in st.session_state or (now is not None and now.equals(original) and name == source):
+        return None
+    if _has_typed_changes(module) or not data.equals(original):
+        return None
+    return (pd.DataFrame(), "No dataset imported yet", "") if now is None else (now, name, sheet)
+
+
 def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
     if isinstance(st.session_state.get(keys["data"]), pd.DataFrame) and not st.session_state[keys["data"]].empty:
         return
@@ -294,42 +374,20 @@ def _seed_from_known_module_table(module: str, keys: dict[str, str]) -> None:
     # The Data Hub is the shared handoff point. When a user has already loaded
     # data on Home/Data, every module should start from that active dataset
     # rather than presenting a disconnected empty state or requiring another upload.
-    shared = st.session_state.get("universal_active_dataset")
-    if isinstance(shared, pd.DataFrame) and not shared.empty:
-        seed = shared.copy(deep=True)
-        st.session_state[keys["data"]] = seed
-        st.session_state[keys["original"]] = seed.copy(deep=True)
-        st.session_state[keys["validation"]] = validate_module_dataframe(seed)
-        st.session_state[keys["results"]] = summarize_module_dataframe(seed)
-        st.session_state[keys["meta"]] = {
-            "source": "Shared Data Hub",
-            "source_sheet": str(st.session_state.get("shoir_active_workbook_sheet", "")),
-            "imported_at": datetime.now(timezone.utc).isoformat(),
-        }
+    shared = _hub_table()
+    if shared is not None:
+        _store_copy(keys, shared, shared_table_source(st.session_state, _FROM_HUB), str(st.session_state.get("shoir_active_workbook_sheet", "")))
         return
-
-    try:
-        from shoir_live_visuals import _MODULE_KEYS
-        for state_key in _MODULE_KEYS.get(module, []):
-            candidate = st.session_state.get(state_key)
-            if isinstance(candidate, pd.DataFrame) and not candidate.empty:
-                seed = candidate.copy(deep=True)
-                st.session_state[keys["data"]] = seed
-                st.session_state[keys["original"]] = seed.copy(deep=True)
-                st.session_state[keys["validation"]] = validate_module_dataframe(seed)
-                st.session_state[keys["results"]] = summarize_module_dataframe(seed)
-                st.session_state[keys["meta"]] = {
-                    "source": f"Existing module state · {state_key}",
-                    "source_sheet": "",
-                    "imported_at": datetime.now(timezone.utc).isoformat(),
-                }
-                return
-    except Exception:
-        pass
+    found = _module_table(module)
+    if found:
+        _store_copy(keys, found[1], f"{_FROM_MODULE}{found[0]}")
 
 
-def _init_state(module: str) -> dict[str, str]:
+def _init_state(module: str, *, renew: bool = True) -> dict[str, str]:
+    """``renew`` only before the table is drawn. Behind a table on the screen, the change typed next would be lost."""
     keys = parity_keys(module)
+    if renew and (newer := _newer_source(module, keys)):
+        _store_copy(keys, *newer)
     if keys["data"] not in st.session_state:
         st.session_state[keys["data"]] = pd.DataFrame()
         st.session_state[keys["original"]] = pd.DataFrame()
@@ -348,15 +406,18 @@ def _init_state(module: str) -> dict[str, str]:
     return keys
 
 
-def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str]:
+def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str, str, dict[str, list[str]]]:
+    """Return the sheets, the file hash, a note when the usual cleaning could not be done, and what cleaning left blank or found repeated in each sheet."""
+    note = ""
+    notes: dict[str, list[str]] = {}
     raw = uploaded.getvalue()
     signature = cached_bytes_sha256(raw)
     try:
         # Reuse the production Excel Intelligence pipeline so module uploads
         # receive the same header detection, cleaning and governance treatment
         # as the dedicated Excel Data Cleaning Studio.
-        from shoir_excel_studio import process_uploaded_workbook
-        processed = process_uploaded_workbook(raw, uploaded.name)
+        from shoir_excel_studio import import_notes, process_uploaded_workbook
+        processed = process_uploaded_workbook(raw, uploaded.name, make_files=False)
         books = processed.get("cleaned_sheets") or processed.get("raw_sheets") or {}
         books = {
             str(name): frame.copy(deep=True)
@@ -364,13 +425,14 @@ def _import_workbook(uploaded: Any) -> tuple[dict[str, pd.DataFrame], str]:
             if isinstance(frame, pd.DataFrame) and not frame.empty
         }
         signature = str(processed.get("signature") or signature)
-    except Exception:
-        # Keep the fast cached reader as a compatibility fallback if the full
-        # governance pipeline is unavailable for a specific file.
+        notes = {str(name): import_notes(steps) for name, steps in (processed.get("audits") or {}).items()}
+    except Exception as exc:
+        # A plain reader may still open the file, but then nothing was cleaned, so say so.
         books = cached_workbook_read(raw, uploaded.name)
+        note = f"The file was read without the usual cleaning and header detection ({exc}). Check the columns before you use it."
     if not books:
         raise ValueError("The uploaded workbook contains no readable sheets.")
-    return books, signature
+    return books, signature, note, notes
 
 
 def _store_import(module: str, raw_df: pd.DataFrame, filename: str, sheet: str, signature: str) -> None:
@@ -389,17 +451,8 @@ def _store_import(module: str, raw_df: pd.DataFrame, filename: str, sheet: str, 
 
     # Publish the same uploaded table to the shared data contract so the rest
     # of Shoir-IE can consume it without forcing a second upload.
-    st.session_state["universal_active_dataset"] = raw_df.copy(deep=True)
-    st.session_state["excel_studio_visual_df"] = raw_df.copy(deep=True)
-    st.session_state["data_platform_latest_df"] = raw_df.copy(deep=True)
-    st.session_state["unified_data"] = raw_df.copy(deep=True)
-    st.session_state["industrial_workbook_current_df"] = raw_df.copy(deep=True)
-    st.session_state["shoir_data_status"] = "IMPORTED"
-    st.session_state["shoir_data_source_key"] = "upload"
-    st.session_state["shoir_data_source"] = f"{filename} · {sheet}" if sheet else str(filename)
-    st.session_state["shoir_data_version"] = str(signature)[:12]
-    st.session_state["shoir_data_hash"] = str(signature)
-    st.session_state["shoir_active_workbook_sheet"] = str(sheet)
+    # The signature is "<file hash>:<sheet>"; only the file hash describes the file.
+    activate_dataset(st.session_state, raw_df, source=filename, sheet=sheet, file_hash=str(signature).split(":")[0])
 
 
 def _apply_module_edit(module: str, edited: pd.DataFrame) -> None:
@@ -407,7 +460,7 @@ def _apply_module_edit(module: str, edited: pd.DataFrame) -> None:
     current = edited.copy(deep=True)
     st.session_state[keys["data"]] = current
     st.session_state[keys["validation"]] = validate_module_dataframe(current)
-    st.session_state[keys["results"]] = summarize_module_dataframe(current)
+    st.session_state[keys["results"]] = summarize_module_dataframe(current, st.session_state[keys["validation"]])
 
 
 def _build_export_xlsx(module: str, df: pd.DataFrame, validation: dict[str, Any], results: dict[str, Any], figure: go.Figure | None) -> bytes:
@@ -457,7 +510,7 @@ def _build_export_zip(
     safe = _slug(module) or "module"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(f"{safe}_data.csv", df.to_csv(index=False).encode("utf-8"))
+        zf.writestr(f"{safe}_data.csv", safe_csv(df, index=False).encode("utf-8"))
         zf.writestr(f"{safe}_validation.json", json.dumps(validation, indent=2, default=_json_default).encode("utf-8"))
         serializable_results = {
             k: (v.to_dict(orient="records") if isinstance(v, pd.DataFrame) else v)
@@ -473,7 +526,7 @@ def _build_export_zip(
             analysis = playbook_record["analysis"]
             zf.writestr(
                 f"{safe}_module_specific_analysis.csv",
-                apply_display_labels(analysis["result"], get_module_profile(st.session_state, module, str(st.session_state.get("current_user", "unknown")))).to_csv(index=False).encode("utf-8"),
+                safe_csv(apply_display_labels(analysis["result"], get_module_profile(st.session_state, module, str(st.session_state.get("current_user", "unknown")))), index=False).encode("utf-8"),
             )
             zf.writestr(
                 f"{safe}_module_analysis_metrics.json",
@@ -490,7 +543,7 @@ def _build_export_zip(
         if figure_json:
             try:
                 fig = go.Figure(json.loads(figure_json))
-                zf.writestr(f"{safe}_live_chart.html", fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8"))
+                zf.writestr(f"{safe}_live_chart.html", chart_html(fig).encode("utf-8"))
                 zf.writestr(f"{safe}_live_chart.json", figure_json.encode("utf-8"))
             except Exception:
                 pass
@@ -512,6 +565,9 @@ def _build_export_zip(
             "observation_columns": int(len(df.columns)),
             "data_quality_score": validation.get("score"),
             "module_profile_included": True,
+            "table_sha256": table_fingerprint(df),
+            "table_source": {key: value or "Not recorded" for key, value in (st.session_state.get(parity_keys(module)["meta"]) or {}).items()},
+            "release": release(),
         }
         zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"))
 
@@ -530,7 +586,7 @@ def _render_validation_card(validation: dict[str, Any]) -> None:
     checks = pd.DataFrame(validation.get("checks", []))
     if not checks.empty:
         with st.expander("🔎 Validation checks", expanded=False):
-            st.dataframe(checks, use_container_width=True, hide_index=True)
+            st.dataframe(checks, width="stretch", hide_index=True)
 
 
 def _render_prepare(module: str, keys: dict[str, str]) -> None:
@@ -543,7 +599,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
         str(st.session_state.get("current_user", "unknown")),
     )
     display_name = html.escape(profile["display_name"])
-    st.markdown(f"**Active module:** {display_name}  ·  **Workspace contract:** PARITY-{token.upper()}")
+    st.markdown(f"**Active module:** {display_name}")
     if profile["display_name"] != module:
         st.caption(f"Internal module identity: {html.escape(module)} · Subscription access and calculations remain unchanged.")
     context = [x for x in (profile["project_name"], profile["site_name"], profile["owner_team"]) if x]
@@ -559,16 +615,20 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
 
     if up is not None:
         try:
-            books, signature = _import_workbook(up)
+            books, signature, import_note, sheet_notes = _import_workbook(up)
+            if import_note:
+                st.warning(import_note)
             st.session_state[keys["workbook"]] = books
             sheet_names = list(books.keys())
             current_sheet = st.selectbox("Workbook sheet", sheet_names, key=f"module_parity_sheet_{token}")
+            for line in sheet_notes.get(current_sheet, []):
+                st.warning(line)
             import_signature = f"{signature}:{current_sheet}"
             if st.session_state.get(keys["signature"]) != import_signature:
                 _store_import(module, books[current_sheet], up.name, current_sheet, import_signature)
                 st.success(f"Imported {len(books[current_sheet]):,} rows × {len(books[current_sheet].columns):,} columns from {current_sheet}.")
         except Exception as exc:
-            st.error(f"Import failed safely: {exc}")
+            st.error(f"Import failed: {exc}")
 
     df = st.session_state.get(keys["data"], pd.DataFrame())
     if not isinstance(df, pd.DataFrame):
@@ -582,7 +642,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
             f"Large dataset detected ({len(df):,} rows). Shoir-IE keeps the full dataset for analysis, "
             "but uses a bounded preview instead of loading every row into the browser editor."
         )
-        st.dataframe(sample_preview(df, DEFAULT_PREVIEW_ROWS), use_container_width=True, hide_index=True)
+        st.dataframe(sample_preview(df, DEFAULT_PREVIEW_ROWS), width="stretch", hide_index=True)
         current_validation = st.session_state.get(keys["validation"])
         if not isinstance(current_validation, dict):
             current_validation = validate_module_dataframe(df)
@@ -590,14 +650,16 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
         if not isinstance(st.session_state.get(keys["results"]), dict):
             st.session_state[keys["results"]] = summarize_module_dataframe(df)
     else:
-        edited = st.data_editor(
+        edited = keeping_editor(
             df,
             num_rows="dynamic",
-            use_container_width=True,
+            width="stretch",
             key=f"module_parity_editor_{token}",
         )
-        _apply_module_edit(module, edited)
-        df = edited
+        # Without a change the table stays as it is: the editor may give back other types than it was given.
+        if _has_typed_changes(module):
+            _apply_module_edit(module, edited)
+            df = edited
         current_validation = st.session_state[keys["validation"]]
 
     render_module_customization(
@@ -615,7 +677,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        if st.button("✅ Validate & Record", type="primary", use_container_width=True, key=f"module_parity_validate_{token}"):
+        if st.button("✅ Validate & Record", type="primary", width="stretch", key=f"module_parity_validate_{token}"):
             st.session_state[keys["validation"]] = validate_module_dataframe(df)
             st.session_state[keys["results"]] = summarize_module_dataframe(df)
             meta = st.session_state.get(keys["meta"], {})
@@ -625,7 +687,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
             st.session_state[keys["meta"]] = meta
             st.success("Validation snapshot recorded in the workspace.")
     with c2:
-        if st.button("✨ Auto Clean & Revalidate", use_container_width=True, key=f"module_parity_clean_{token}"):
+        if st.button("✨ Auto Clean & Revalidate", width="stretch", key=f"module_parity_clean_{token}"):
             try:
                 from shoir_upgrade import clean_dataframe
                 cleaned, audit = clean_dataframe(df)
@@ -635,9 +697,9 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
                 st.session_state[keys["clean_audit"]] = audit
                 st.success("Cleaning completed; the original imported snapshot remains available for reset.")
             except Exception as exc:
-                st.error(f"Cleaning failed safely: {exc}")
+                st.error(f"Cleaning failed: {exc}")
     with c3:
-        if st.button("↩️ Reset to Imported Snapshot", use_container_width=True, key=f"module_parity_reset_{token}"):
+        if st.button("↩️ Reset to Imported Snapshot", width="stretch", key=f"module_parity_reset_{token}"):
             original = st.session_state.get(keys["original"], pd.DataFrame())
             restored = original.copy(deep=True) if isinstance(original, pd.DataFrame) else pd.DataFrame()
             st.session_state[keys["data"]] = restored
@@ -646,10 +708,19 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
             st.session_state[keys["results"]] = summarize_module_dataframe(restored)
             st.success("Module dataset restored to the imported snapshot.")
 
+    repeated = duplicated_rows(df) if not df.empty else pd.Series(dtype=bool)
+    if repeated.any():
+        st.caption(f"{int(repeated.sum()):,} row(s) repeat an earlier row exactly. Cleaning keeps them, because they can be separate observations.")
+        if st.button("Remove repeated rows", key=f"module_parity_clean_repeats_{token}"):
+            _apply_module_edit(module, df[~repeated].reset_index(drop=True))
+            st.rerun()
+
     meta = st.session_state.get(keys["meta"], {})
     source = meta.get("source", "No source recorded") if isinstance(meta, dict) else "No source recorded"
     sheet = meta.get("source_sheet", "") if isinstance(meta, dict) else ""
     st.caption(f"Source: {source}{(' · ' + sheet) if sheet else ''} · Changes are captured by the workspace autosave.")
+    if SAMPLE_SOURCE in str(source) or is_invented(df):
+        st.warning(SAMPLE_WARNING)
 
 
 def _render_results(module: str, keys: dict[str, str]) -> None:
@@ -657,6 +728,8 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     df = st.session_state.get(keys["data"], pd.DataFrame())
     if not isinstance(df, pd.DataFrame):
         df = _as_frame(df)
+    if newer := _newer_source(module, keys):
+        df = newer[0]  # The module has just renewed it. The panel above follows on the next run.
 
     # Optional native-input bridge: after the specialized module has rendered,
     # its schema-specific DataFrames exist and can safely receive the canonical
@@ -670,7 +743,10 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     if native_targets and not df.empty:
         st.markdown("### 🔄 Native Module Input Bridge")
         st.caption("Apply the validated parity dataset to compatible native module inputs. This is schema-aware and never overwrites unrelated tables.")
-        if st.button("🔗 Apply parity data to compatible native inputs", use_container_width=True, key=f"module_parity_apply_native_{token}"):
+        invented = SAMPLE_SOURCE in str((st.session_state.get(keys["meta"]) or {}).get("source", "")) or is_invented(df)
+        if invented:
+            st.caption("Sample data stays here, because the tool's own tables cannot show that its numbers are invented.")
+        if st.button("🔗 Apply parity data to compatible native inputs", disabled=invented, width="stretch", key=f"module_parity_apply_native_{token}"):
             try:
                 from shoir_upgrade import align_imported_table
                 applied = 0
@@ -686,7 +762,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                 else:
                     st.info("No compatible native input table was found for this dataset.")
             except Exception as exc:
-                st.error(f"Native input bridge failed safely: {exc}")
+                st.error(f"Native input bridge failed: {exc}")
 
     result_options: list[tuple[str, str, pd.DataFrame]] = [("Universal Module Dataset", keys["data"], df)]
     try:
@@ -777,7 +853,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
             if st.button(
                 "▶ Run module-specific review on this result dataset",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 key=f"module_playbook_run_{token}",
                 disabled=result_df.empty,
             ):
@@ -817,7 +893,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                 except Exception as exc:
                     st.session_state.pop(result_key, None)
                     cached_playbook = None
-                    st.error(f"Module-specific review stopped safely: {type(exc).__name__}: {exc}")
+                    st.error(f"Module-specific review stopped: {plain_reason(exc)}")
 
             if isinstance(cached_playbook, dict) and cached_playbook.get("signature") == result_signature:
                 analysis = cached_playbook.get("analysis", {})
@@ -837,7 +913,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                             metric_display = str(metric_value)
                         metric_columns[metric_index % len(metric_columns)].metric(str(metric_name), metric_display)
                 if isinstance(analysis_df, pd.DataFrame) and not analysis_df.empty:
-                    st.dataframe(apply_display_labels(analysis_df, profile), use_container_width=True, hide_index=True)
+                    st.dataframe(apply_display_labels(analysis_df, profile), width="stretch", hide_index=True)
                     import plotly.express as px
                     chart_x = analysis.get("chart_x")
                     chart_y = analysis.get("chart_y")
@@ -858,9 +934,9 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                             st.info(chart_notice)
                         if fig is not None:
                             st.caption(f"Visualization: {actual_chart} · configured for this module profile.")
-                            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "responsive": True})
+                            st.plotly_chart(fig, width="stretch", config={"displayModeBar": True, "responsive": True})
                         if cached_playbook.get("run_id"):
-                            st.caption(f"Saved run: {cached_playbook['run_id']} · Input SHA-256: {cached_playbook.get('input_hash', 'unavailable')}")
+                            st.caption(f"Saved run: {cached_playbook['run_id']} · Analysed table SHA-256: {cached_playbook.get('input_hash', 'unavailable')}")
                 st.warning(analysis.get("guardrail", blueprint["guardrail"]))
                 st.caption("Calculated output is based on the selected result table, not an independent verification of real-world performance.")
 
@@ -872,14 +948,14 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     c5.metric("Readiness", summary["Readiness"])
 
     if not result_df.empty:
-        st.dataframe(result_df.head(500), use_container_width=True, hide_index=True)
+        show_first(result_df, 500, width="stretch", hide_index=True)
     else:
         st.info("No tabular result has been produced yet. Import data above or run the module's own calculation to populate this surface.")
 
     numeric_summary = summary.get("numeric_summary", pd.DataFrame())
     if isinstance(numeric_summary, pd.DataFrame) and not numeric_summary.empty:
         with st.expander("📐 Numeric result statistics", expanded=False):
-            st.dataframe(numeric_summary, use_container_width=True, hide_index=True)
+            st.dataframe(numeric_summary, width="stretch", hide_index=True)
 
     try:
         from shoir_live_visuals import render_live_visualization_studio
@@ -887,7 +963,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     except Exception as exc:
         st.warning("Live Visualization Studio is temporarily unavailable; tabular results remain available.")
         with st.expander("Visualization diagnostic"):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Visualization", exc))
 
     figure_json = st.session_state.get(f"liveviz_last_figure_json_{token}")
     figure: go.Figure | None = None
@@ -906,7 +982,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     if len(result_df) >= LARGE_TABLE_ROWS:
         st.caption("Large-result optimization: export files are generated only when requested, so analysis results do not wait on workbook/ZIP serialization.")
         with ea:
-            if st.button("📦 Prepare Excel evidence", use_container_width=True, key=f"module_parity_prepare_xlsx_{token}"):
+            if st.button("📦 Prepare Excel evidence", width="stretch", key=f"module_parity_prepare_xlsx_{token}"):
                 try:
                     st.session_state[xlsx_key] = _build_export_xlsx(module, result_df, validation, summary, figure)
                     st.session_state.pop(zip_key, None)
@@ -919,23 +995,23 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                     data=st.session_state[xlsx_key],
                     file_name=f"shoir_ie_{_slug(module)}_parity.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
+                    width="stretch",
                     key=f"module_parity_xlsx_{token}",
                 )
         with eb:
-            if st.button("📄 Prepare CSV", use_container_width=True, key=f"module_parity_prepare_csv_{token}"):
-                st.session_state[csv_key] = result_df.to_csv(index=False).encode("utf-8")
+            if st.button("📄 Prepare CSV", width="stretch", key=f"module_parity_prepare_csv_{token}"):
+                st.session_state[csv_key] = safe_csv(result_df, index=False).encode("utf-8")
             if isinstance(st.session_state.get(csv_key), (bytes, bytearray)):
                 st.download_button(
                     "📄 Download CSV results",
                     data=st.session_state[csv_key],
-                    file_name=f"shoir_ie_{_slug(module)}_results.csv",
+                    file_name=release_file_name(f"shoir_ie_{_slug(module)}_results.csv"),
                     mime="text/csv",
-                    use_container_width=True,
+                    width="stretch",
                     key=f"module_parity_csv_{token}",
                 )
         with ec:
-            if st.button("🗂️ Prepare evidence bundle", use_container_width=True, key=f"module_parity_prepare_zip_{token}"):
+            if st.button("🗂️ Prepare evidence bundle", width="stretch", key=f"module_parity_prepare_zip_{token}"):
                 try:
                     xlsx_for_zip = st.session_state.get(xlsx_key)
                     if not isinstance(xlsx_for_zip, (bytes, bytearray)):
@@ -953,7 +1029,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
                     data=st.session_state[zip_key],
                     file_name=f"shoir_ie_{_slug(module)}_evidence.zip",
                     mime="application/zip",
-                    use_container_width=True,
+                    width="stretch",
                     key=f"module_parity_zip_{token}",
                 )
     else:
@@ -965,12 +1041,17 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
             st.warning(f"Workbook export could not be generated for this result set: {exc}")
         with ea:
             if xlsx_bytes is not None:
-                st.download_button("📥 Download Excel evidence", data=xlsx_bytes, file_name=f"shoir_ie_{_slug(module)}_parity.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True, key=f"module_parity_xlsx_{token}")
+                st.download_button("📥 Download Excel evidence", data=xlsx_bytes, file_name=f"shoir_ie_{_slug(module)}_parity.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch", key=f"module_parity_xlsx_{token}")
         with eb:
-            st.download_button("📄 Download CSV results", data=result_df.to_csv(index=False).encode("utf-8"), file_name=f"shoir_ie_{_slug(module)}_results.csv", mime="text/csv", use_container_width=True, key=f"module_parity_csv_{token}")
+            st.download_button("📄 Download CSV results", data=safe_csv(result_df, index=False).encode("utf-8"), file_name=release_file_name(f"shoir_ie_{_slug(module)}_results.csv"), mime="text/csv", width="stretch", key=f"module_parity_csv_{token}")
         with ec:
-            zip_bytes = _build_export_zip(module, result_df, validation, summary, xlsx_bytes or b"", figure_json if isinstance(figure_json, str) else None)
-            st.download_button("🗂️ Download evidence bundle", data=zip_bytes, file_name=f"shoir_ie_{_slug(module)}_evidence.zip", mime="application/zip", use_container_width=True, key=f"module_parity_zip_{token}")
+            # Made when the button is clicked: the bundle carries the chart page with plotly.js (over a megabyte), and this
+            # page is drawn again at every interaction. The values are bound now, so the click uses what this page shows.
+            make_bundle = functools.partial(
+                _build_export_zip, module, result_df, validation, summary, xlsx_bytes or b"",
+                figure_json if isinstance(figure_json, str) else None,
+            )
+            st.download_button("🗂️ Download evidence bundle", data=make_bundle, file_name=f"shoir_ie_{_slug(module)}_evidence.zip", mime="application/zip", width="stretch", key=f"module_parity_zip_{token}")
 
     st.caption("Persistence: the parity dataset, validation snapshot and results summary live in workspace state and are captured by Shoir-IE autosave; the configured durable backend remains authoritative in managed deployments.")
 
@@ -985,7 +1066,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
         save_snapshot = st.button(
             "📌 Save result snapshot",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             disabled=result_df.empty,
             key=f"module_parity_save_run_{token}",
         )
@@ -1019,7 +1100,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
             if saved_run["snapshot_status"] != "Complete":
                 st.info(saved_run["snapshot_status"] + ". Run metadata and hash were retained.")
         except Exception as exc:
-            st.error(f"Result snapshot could not be saved: {type(exc).__name__}: {exc}")
+            st.error(f"Result snapshot could not be saved: {plain_reason(exc)}")
 
     render_module_run_history(module, username, key_suffix=token)
 
@@ -1034,7 +1115,7 @@ def render_universal_module_parity(module: str, *, phase: str = "prepare") -> No
     if not module:
         return
 
-    keys = _init_state(module)
+    keys = _init_state(module, renew=phase == "prepare")
 
     if phase == "prepare":
         _render_prepare(module, keys)

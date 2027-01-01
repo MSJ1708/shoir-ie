@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from disposable_postgres import checked_parts
 
 import pytest
 
@@ -33,11 +33,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _connect():
-    parsed = urlparse(DATABASE_URL)
-    if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        pytest.fail("Refusing to run migration integration test against a non-local database.")
-    if (parsed.path or "").lstrip("/") != "shoir_test":
-        pytest.fail("Refusing to run migration integration test outside the shoir_test database.")
+    checked_parts(DATABASE_URL)
     conn = psycopg2.connect(DATABASE_URL, connect_timeout=5)
     params = conn.get_dsn_parameters()
     if params.get("dbname") != "shoir_test" or params.get("host") not in {"localhost", "127.0.0.1", "::1"}:
@@ -100,9 +96,7 @@ def _decision(request_id: int, decision: str) -> dict:
 
 def test_atomic_subscription_migration_and_state_transitions():
     """Apply the migration and exercise real PostgreSQL constraints/transactions."""
-    parsed = urlparse(DATABASE_URL)
-    assert parsed.hostname in {"localhost", "127.0.0.1", "::1"}
-    assert (parsed.path or "").lstrip("/") == "shoir_test"
+    checked_parts(DATABASE_URL)
 
     conn = _connect()
     try:

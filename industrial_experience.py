@@ -5,6 +5,8 @@ surfaces for engineering modules without replacing their specialist logic.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
 import gzip
 import hashlib
 import html
@@ -21,14 +23,21 @@ from typing import Any, Mapping, Optional
 import numpy as np
 import pandas as pd
 import plotly.express as px
+from shoir_table_checks import duplicated_rows
+from shoir_records import connect_records
 
 from shoir_experiment_engine import render_experiment_engine
 from shoir_module_customization import (
+    evaluate_kpi_target,
     apply_display_labels,
     default_module_profile,
     display_field_label,
     get_module_profile,
 )
+from shoir_safe_export import release_file_name, safe_csv
+from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING, is_invented, shared_table_source
+from shoir_table_editor import keeping_editor
+import shoir_notices
 
 try:
     from durable_account_store import (
@@ -71,7 +80,7 @@ FEATURES_60 = [
     ("17", "E2E test hooks", "Stable keys for browser workflows.", "Implemented"),
     ("18", "Visual regression hooks", "Stable shell classes and empty states.", "Implemented"),
     ("19", "Accessibility", "Clear labels, hierarchy and reduced motion.", "Implemented"),
-    ("20", "Arabic / RTL readiness", "Persisted locale/direction preference.", "Implemented"),
+    ("20", "Arabic / RTL readiness", "Not available: a table for a language and a direction exists, and nothing reads or writes it.", "Not available"),
     ("21", "Command palette", "Global module/action search foundation.", "Implemented"),
     ("22", "Universal search", "Searchable engineering workspace foundation.", "Implemented"),
     ("23", "Saved studies / projects", "Durable studies with ownership.", "Implemented"),
@@ -131,7 +140,7 @@ def _now() -> str:
 
 
 def _db(path: str = "enterprise_full_workspace.db"):
-    return sqlite3.connect(path, timeout=30)
+    return connect_records(path, timeout=30)
 
 
 def ensure_experience_db(path: str = "enterprise_full_workspace.db") -> None:
@@ -185,6 +194,7 @@ def feature_stats() -> dict:
         "total": int(len(df)),
         "implemented": int((df["Status"] == "Implemented").sum()),
         "integration_ready": int((df["Status"] == "Integration-ready").sum()),
+        "not_available": int((df["Status"] == "Not available").sum()),
     }
 
 
@@ -799,7 +809,7 @@ def generic_result(df: pd.DataFrame) -> dict:
         return {"rows": 0, "columns": 0, "quality": 0.0, "numeric_fields": 0, "status": "No data"}
     numeric = df.select_dtypes(include=np.number)
     missing = float(df.isna().mean().mean() * 100) if len(df.columns) else 100.0
-    duplicates = float(df.duplicated().mean() * 100) if len(df) else 0.0
+    duplicates = float(duplicated_rows(df).mean() * 100) if len(df) else 0.0
     finite = bool(np.isfinite(numeric.to_numpy(dtype=float)).all()) if not numeric.empty else True
     quality = max(0.0, min(100.0, 100.0 - missing * 0.7 - duplicates * 0.4 - (0 if finite else 20)))
     return {
@@ -919,7 +929,7 @@ def build_profiled_module_figure(
             "Showing a compatible Bar chart instead."
         )
     except Exception as exc:
-        return None, requested, f"A chart could not be generated safely: {type(exc).__name__}: {exc}"
+        return None, requested, f"A chart could not be generated: {plain_reason(exc)}"
 
 
 def save_module_analysis_run(
@@ -1090,7 +1100,7 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
         if history.empty:
             st.info("No saved runs are available for this module yet.")
             return
-        st.dataframe(history.drop(columns=["Input SHA-256"]), use_container_width=True, hide_index=True)
+        st.dataframe(history.drop(columns=["Input SHA-256"]), width="stretch", hide_index=True)
         run_ids = history["Run ID"].astype(str).tolist()
         selector_key = f"module_run_history_selector_{token}"
         if selector_key in st.session_state and str(st.session_state[selector_key]) not in run_ids:
@@ -1117,7 +1127,7 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
         a.metric("Saved run", record["run_id"])
         b.metric("Input rows", f"{record['input_rows']:,}")
         c.metric("Calculation time", f"{record['duration_ms']:,.1f} ms")
-        st.caption(f"Input SHA-256: {record['input_hash']} · {record['snapshot_status']}")
+        st.caption(f"Analysed table SHA-256: {record['input_hash']} · {record['snapshot_status']}")
         st.caption(f"Method: {record['method']}")
         if record["guardrail"]:
             st.warning(record["guardrail"])
@@ -1128,12 +1138,12 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
         if record["input_df"].empty and record["input_rows"]:
             st.info("The input snapshot was omitted or could not be decoded; the schema and hash remain available.")
         elif not record["input_df"].empty:
-            st.dataframe(apply_display_labels(record["input_df"], record["profile"]).head(300), use_container_width=True, hide_index=True)
+            show_first(apply_display_labels(record["input_df"], record["profile"]), 300, width="stretch", hide_index=True)
         st.markdown("**Saved calculated results**")
         if record["result_df"].empty:
             st.info("This record has no tabular result snapshot.")
         else:
-            st.dataframe(apply_display_labels(record["result_df"], record["profile"]).head(500), use_container_width=True, hide_index=True)
+            show_first(apply_display_labels(record["result_df"], record["profile"]), 500, width="stretch", hide_index=True)
         if record["metrics"]:
             with st.expander("Saved KPI summary", expanded=False):
                 st.json(record["metrics"])
@@ -1142,18 +1152,18 @@ def render_module_run_history(module: str, owner: str, key_suffix: str | None = 
             if not record["input_df"].empty:
                 st.download_button(
                     "📥 Download saved inputs",
-                    record["input_df"].to_csv(index=False).encode("utf-8"),
-                    file_name=f"shoir_ie_{token}_{record['run_id'].lower()}_inputs.csv",
-                    mime="text/csv", use_container_width=True,
+                    safe_csv(record["input_df"], index=False).encode("utf-8"),
+                    file_name=release_file_name(f"shoir_ie_{token}_{record['run_id'].lower()}_inputs.csv"),
+                    mime="text/csv", width="stretch",
                     key=f"module_run_inputs_download_{token}_{record['run_id']}",
                 )
         with dl2:
             if not record["result_df"].empty:
                 st.download_button(
                     "📥 Download saved results",
-                    record["result_df"].to_csv(index=False).encode("utf-8"),
-                    file_name=f"shoir_ie_{token}_{record['run_id'].lower()}_results.csv",
-                    mime="text/csv", use_container_width=True,
+                    safe_csv(record["result_df"], index=False).encode("utf-8"),
+                    file_name=release_file_name(f"shoir_ie_{token}_{record['run_id'].lower()}_results.csv"),
+                    mime="text/csv", width="stretch",
                     key=f"module_run_results_download_{token}_{record['run_id']}",
                 )
 
@@ -1978,9 +1988,9 @@ def research_evidence_bundle(study_id: str, owner: str) -> bytes:
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
         if protocol:
             archive.writestr("research_protocol.json", json.dumps(protocol, indent=2, ensure_ascii=False, default=str))
-        archive.writestr("saved_research_studies.csv", studies.to_csv(index=False).encode("utf-8"))
-        archive.writestr("research_runs.csv", runs.to_csv(index=False).encode("utf-8"))
-        archive.writestr("decision_records.csv", decisions.to_csv(index=False).encode("utf-8"))
+        archive.writestr("saved_research_studies.csv", safe_csv(studies, index=False).encode("utf-8"))
+        archive.writestr("research_runs.csv", safe_csv(runs, index=False).encode("utf-8"))
+        archive.writestr("decision_records.csv", safe_csv(decisions, index=False).encode("utf-8"))
     return buffer.getvalue()
 
 
@@ -1997,7 +2007,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
         "<div class='sx-hero'><div class='sx-kicker'>Research Workspace</div>"
         "<div class='sx-title'>🔬 Shoir-IE Research Workspace</div>"
         "<div class='sx-sub'>One place to recover, inspect and manage saved research studies, protocols, run history, decision records and evidence.</div>"
-        f"<div class='sx-badges'><span>● {len(studies)} saved studies</span><span>✓ Research records are persistent</span><span>◈ No placeholder action strip</span></div></div>",
+        f"<div class='sx-badges'><span>● {len(studies)} saved studies</span></div></div>",
         unsafe_allow_html=True,
     )
     st.markdown(
@@ -2030,13 +2040,13 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             if st.button(
                 "↩️ Restore Decision-Readiness Boundary — Experiment 001",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 key="research_restore_decision_readiness",
             ):
                 study_id, research_id = restore_decision_readiness_study(username)
                 st.session_state["sx_research_study_id"] = study_id
                 st.session_state["sx_research_id"] = research_id
-                st.success("Research study restored and linked to this workspace.")
+                shoir_notices.success("The built-in Decision-Readiness protocol (Experiment 001) was added to this workspace and is open now.")
                 st.rerun()
         else:
             labels = [f"{row['Title']} · {row['Research ID']}" for _, row in studies.iterrows()]
@@ -2044,23 +2054,22 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             active_index = ids.index(str(active_id)) if active_id in ids else 0
             choice = st.selectbox("Select a saved study", labels, index=active_index, key="research_saved_study_selector")
             selected_id = ids[labels.index(choice)]
-            if st.button("📂 Open selected study", type="primary", use_container_width=True, key="research_open_saved_study"):
+            if st.button("📂 Open selected study", type="primary", width="stretch", key="research_open_saved_study"):
                 st.session_state["sx_research_study_id"] = selected_id
                 st.rerun()
-            st.dataframe(studies, use_container_width=True, hide_index=True)
+            st.dataframe(studies, width="stretch", hide_index=True)
 
         st.markdown("### Legacy recovery")
         st.caption("Older Shoir-IE versions stored the full protocol inside the project record. Recovery rebuilds the research index from those persisted project payloads.")
-        if st.button("♻️ Recover legacy research protocols", use_container_width=True, key="research_recover_legacy"):
+        if st.button("♻️ Recover legacy research protocols", width="stretch", key="research_recover_legacy"):
             recovered = recover_legacy_research_studies(username)
             if recovered.empty:
                 st.info("No unrecovered legacy research protocols were found.")
             else:
-                st.success(f"Recovered {len(recovered)} research protocol record(s).")
-                st.dataframe(recovered, use_container_width=True, hide_index=True)
+                shoir_notices.success(f"Recovered {len(recovered)} research protocol record(s): " + ", ".join(str(x) for x in recovered.iloc[:, 0].head(10)) + (" and more." if len(recovered) > 10 else "."))
                 st.rerun()
 
-        if st.button("➕ Start a new research study", use_container_width=True, key="research_new_study"):
+        if st.button("➕ Start a new research study", width="stretch", key="research_new_study"):
             st.session_state.pop("sx_research_study_id", None)
             st.rerun()
 
@@ -2138,7 +2147,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 exclusion=st.text_area("Exclusion criteria",value=str(protocol["exclusion_criteria"]),height=90,disabled=locked,key=form_key+"_exclude")
             notes=st.text_area("Protocol notes / limitations",value=str(protocol["protocol_notes"]),height=120,disabled=locked,key=form_key+"_notes")
             lock_request=st.checkbox("Lock protocol after saving (local integrity lock)",value=locked,disabled=locked,key=form_key+"_lock")
-            save=st.form_submit_button("💾 Update Research Study & Protocol" if active_protocol else "💾 Save Research Study & Protocol",type="primary",use_container_width=True,disabled=locked)
+            save=st.form_submit_button("💾 Update Research Study & Protocol" if active_protocol else "💾 Save Research Study & Protocol",type="primary",width="stretch",disabled=locked)
         if save:
             errors=[]
             if not title.strip(): errors.append("Study title is required.")
@@ -2171,7 +2180,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 st.session_state["sx_research_study_id"]=pid
                 st.session_state["sx_research_id"]=rid
                 st.session_state["sx_research_protocol_hash"]=phash
-                st.success(f"Research study saved: {pid} · Protocol {rid}")
+                shoir_notices.success(f"Research study saved: {pid} · Protocol {rid}")
                 st.rerun()
 
     with tabs[2]:
@@ -2189,7 +2198,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             if runs.empty:
                 st.info("No persisted experiment runs exist for this study yet.")
             else:
-                st.dataframe(runs, use_container_width=True, hide_index=True)
+                st.dataframe(runs, width="stretch", hide_index=True)
 
             st.markdown("#### ♻️ Recover a previously completed Lab run")
             st.caption(
@@ -2216,7 +2225,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 recover_clicked = st.button(
                     "📥 Import & Persist Run",
                     type="primary",
-                    use_container_width=True,
+                    width="stretch",
                     disabled=recovery_file is None,
                     key="research_run_recovery_button",
                 )
@@ -2230,7 +2239,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                         uploaded=recovery_file,
                         experiment_code=None if recovery_code == "Auto-detect" else recovery_code,
                     )
-                    st.success(
+                    shoir_notices.success(
                         "Recovered {} · {} observations · mean regret {:.5f}".format(
                             summary["experiment_code"],
                             summary["observations"],
@@ -2247,7 +2256,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
         if decisions.empty:
             st.info("No persisted decision records exist for this workspace.")
         else:
-            st.dataframe(decisions, use_container_width=True, hide_index=True)
+            st.dataframe(decisions, width="stretch", hide_index=True)
 
     with tabs[5]:
         st.markdown("### Evidence & export")
@@ -2262,7 +2271,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                     {"Field":"Runs captured","Value":len(runs)},
                     {"Field":"Decision records visible","Value":len(decisions)},
                 ]),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
             st.download_button(
@@ -2271,7 +2280,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 file_name="shoir_ie_" + _safe_key(active_protocol["study_id"]) + "_research_workspace.zip",
                 mime="application/zip",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 key="research_workspace_export",
             )
             st.caption("The export contains persisted protocol, study index, run history and decision records. It is an evidence archive, not a scientific conclusion.")
@@ -2293,7 +2302,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             )
             init_platform_db()
         except Exception as exc:
-            st.error(f"Scenario Lab services could not initialize safely: {type(exc).__name__}: {exc}")
+            st.error(f"Scenario Lab services could not initialize: {plain_reason(exc)}")
             return
 
         scenario_defaults = pd.DataFrame({
@@ -2308,10 +2317,10 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
         previous_scenarios = st.session_state.get(scenario_editor_key)
         if not isinstance(previous_scenarios, pd.DataFrame):
             st.session_state[scenario_editor_key] = scenario_defaults.copy(deep=True)
-        scenarios = st.data_editor(
+        scenarios = keeping_editor(
             st.session_state[scenario_editor_key],
             num_rows="dynamic",
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
             key="research_scenario_lab_editor",
             column_config={
@@ -2362,7 +2371,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             save_clicked = st.button(
                 "🧪 Analyze & Save",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 disabled=len(scenarios) < 2 or analysis_df.empty,
                 key="research_scenario_lab_save",
             )
@@ -2392,7 +2401,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                 st.session_state["research_scenario_lab_saved_results"] = saved_analysis.copy(deep=True)
                 st.success(f"Scenario experiment saved: {experiment_id}")
             except Exception as exc:
-                st.error(f"Scenario analysis could not be saved safely: {type(exc).__name__}: {exc}")
+                st.error(f"Scenario analysis could not be saved: {plain_reason(exc)}")
 
         saved_results = st.session_state.get("research_scenario_lab_saved_results", pd.DataFrame())
         saved_results_is_current = (
@@ -2433,7 +2442,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                             fig.update_layout(height=380, legend_title_text="Selected baseline")
                             st.plotly_chart(
                                 fig,
-                                use_container_width=True,
+                                width="stretch",
                                 config={"displayModeBar": True, "responsive": True},
                             )
                             figure_exports.append((f"{metric_name} comparison", fig))
@@ -2452,13 +2461,13 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                     tradeoff.update_layout(height=420)
                     st.plotly_chart(
                         tradeoff,
-                        use_container_width=True,
+                        width="stretch",
                         config={"displayModeBar": True, "responsive": True},
                     )
                     figure_exports.append(("Cost versus service trade-off", tradeoff))
 
                 st.markdown("#### Calculated results")
-                st.dataframe(analysis_df, use_container_width=True, hide_index=True)
+                st.dataframe(analysis_df, width="stretch", hide_index=True)
                 tables = [
                     ("Scenario Inputs", scenarios),
                     ("Live Scenario Analysis", analysis_df),
@@ -2469,7 +2478,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
 
         st.markdown("#### 🗃️ Saved scenario experiments")
         try:
-            with sqlite3.connect("enterprise_full_workspace.db") as scenario_conn:
+            with connect_records("enterprise_full_workspace.db") as scenario_conn:
                 scenario_history = pd.read_sql_query(
                     """SELECT experiment_id AS "Experiment ID", name AS Name, module AS Module,
                                       created_by AS "Created By", created_at AS "Created At"
@@ -2482,7 +2491,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
             if scenario_history.empty:
                 st.info("No scenario experiments are saved yet.")
             else:
-                st.dataframe(scenario_history, use_container_width=True, hide_index=True)
+                st.dataframe(scenario_history, width="stretch", hide_index=True)
                 history_labels = {
                     str(row["Experiment ID"]): f"{row['Name']} · {row['Created At']} · {row['Experiment ID']}"
                     for _, row in scenario_history.iterrows()
@@ -2496,7 +2505,7 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                     format_func=lambda value: history_labels[str(value)],
                     key=open_key,
                 )
-                with sqlite3.connect("enterprise_full_workspace.db") as detail_conn:
+                with connect_records("enterprise_full_workspace.db") as detail_conn:
                     stored = detail_conn.execute(
                         """SELECT scenarios_json, results_json, created_at
                            FROM platform_experiments
@@ -2523,12 +2532,12 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                             st.caption(f"Saved at {stored[2]} · {selected_experiment_id}")
                             detail_tabs = st.tabs(["Inputs", "Calculated results", "Trade-off chart"])
                             with detail_tabs[0]:
-                                st.dataframe(stored_inputs, use_container_width=True, hide_index=True)
+                                st.dataframe(stored_inputs, width="stretch", hide_index=True)
                             with detail_tabs[1]:
                                 if stored_results.empty:
                                     st.info("No calculated results were found in this saved record.")
                                 else:
-                                    st.dataframe(stored_results, use_container_width=True, hide_index=True)
+                                    st.dataframe(stored_results, width="stretch", hide_index=True)
                             with detail_tabs[2]:
                                 if {"Cost", "Service"}.issubset(stored_results.columns) and not stored_results.empty:
                                     saved_tradeoff = px.scatter(
@@ -2538,13 +2547,13 @@ def render_research_workspace(module: str, tier: str, username: str) -> None:
                                         color="Scenario",
                                         title="Saved cost versus service trade-off",
                                     )
-                                    st.plotly_chart(saved_tradeoff, use_container_width=True, config={"displayModeBar": True, "responsive": True})
+                                    st.plotly_chart(saved_tradeoff, width="stretch", config={"displayModeBar": True, "responsive": True})
                                 else:
                                     st.info("This saved result does not contain both Cost and Service for a trade-off chart.")
                     except Exception as exc:
-                        st.warning(f"Saved experiment could not be decoded safely: {type(exc).__name__}: {exc}")
+                        st.warning(f"Saved experiment could not be decoded: {plain_reason(exc)}")
         except Exception as exc:
-            st.warning(f"Saved scenario history is temporarily unavailable: {type(exc).__name__}: {exc}")
+            st.warning(f"Saved scenario history is temporarily unavailable: {plain_reason(exc)}")
 
 def _safe_key(value: str) -> str:
     return hashlib.sha1(str(value).encode("utf-8")).hexdigest()[:10]
@@ -2685,7 +2694,7 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         raise ValueError("Add a non-empty input table before running this module analysis.")
     blueprint = fallback_module_blueprint(module)
     family = blueprint["family"]
-    result = frame.copy(deep=True)
+    result = frame.reset_index(drop=True).copy(deep=True)
     metrics: dict[str, Any] = {}
     chart_x = None
     chart_y = None
@@ -2717,6 +2726,20 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
                 present[field] = present[field] & block[field].astype(str).str.strip().ne("")
         return present.mean(axis=1) * 100.0
 
+    gaps: set[Any] = set()
+
+    def whole(*columns: pd.Series) -> pd.Series:
+        """Rows with a number in each of these columns. The others are left out of the totals, and counted for the reader."""
+        complete = pd.concat(columns, axis=1).notna().all(axis=1)
+        gaps.update(complete.index[~complete])
+        if gaps:
+            metrics["Rows left out (missing numbers)"] = len(gaps)
+        return complete
+
+    def total(values: pd.Series, digits: int = 2) -> float | None:
+        """The sum, or None when there is nothing to add up."""
+        return round(float(values.sum()), digits) if values.notna().any() else None
+
     if family == "quality":
         measured = column("Measured_Value", "Measurement", "Value")
         low_name, high_name = column("Lower_Spec", "LSL"), column("Upper_Spec", "USL")
@@ -2724,13 +2747,15 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if measured and low_name and high_name:
             val, low, high = numeric(measured), numeric(low_name), numeric(high_name)
             valid = val.notna() & low.notna() & high.notna() & high.ge(low)
-            result["Within_Spec"] = valid & val.ge(low) & val.le(high)
+            result["Within_Spec"] = (val.ge(low) & val.le(high)).astype("boolean").where(valid)
+            whole(val, low, high)
             result["Spec_Deviation"] = np.where(valid, np.maximum(low-val, 0) + np.maximum(val-high, 0), np.nan)
             metrics["Within specification (%)"] = round(float(result.loc[valid, "Within_Spec"].mean() * 100), 2) if valid.any() else None
             chart_x, chart_y = first_categorical("Part", "Workcenter", "Line"), measured
         if defect_name and inspected_name:
             defects, inspected = numeric(defect_name), numeric(inspected_name)
             valid_counts = inspected.gt(0) & defects.notna()
+            whole(defects, inspected)
             result["Defect_Rate_pct"] = np.where(valid_counts, defects / inspected * 100, np.nan)
             result["First_Pass_Yield_pct"] = np.where(valid_counts, 100 - result["Defect_Rate_pct"], np.nan)
             metrics["Defect rate (%)"] = round(float(result.loc[valid_counts, "Defect_Rate_pct"].mean()), 2) if valid_counts.any() else None
@@ -2748,9 +2773,12 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             values = numeric(name)
             lo, hi = values.quantile(0.05), values.quantile(0.95)
             score = pd.Series(50.0, index=values.index) if pd.isna(lo) or pd.isna(hi) or hi <= lo else ((values-lo)/(hi-lo)*100).clip(0,100)
-            normalized.append(score.fillna(0))
+            normalized.append(score.where(values.notna()))
         result["Relative_Triage_Index_0_100"] = pd.concat(normalized, axis=1).mean(axis=1)
-        result["Relative_Triage_Band"] = pd.cut(result["Relative_Triage_Index_0_100"], [-0.01, 33.333, 66.666, 100.01], labels=["Lower", "Middle", "Higher"]).astype(str)
+        result["Relative_Triage_Band"] = pd.cut(result["Relative_Triage_Index_0_100"], [-0.01, 33.333, 66.666, 100.01], labels=["Lower", "Middle", "Higher"]).astype(object).fillna("Not known")
+        gaps = pd.concat(normalized, axis=1).isna().any(axis=1)
+        if gaps.any():
+            metrics["Rows with a missing indicator (index from the others)"] = int(gaps.sum())
         metrics["Assets / rows reviewed"] = int(len(result))
         metrics["Mean relative triage index"] = round(float(result["Relative_Triage_Index_0_100"].mean()), 2)
         metrics["Condition indicators used"] = len(signals)
@@ -2763,12 +2791,14 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         onhand, demand = numeric(onhand_name), numeric(demand_name)
         valid = demand.gt(0) & onhand.notna()
         result["Days_Of_Cover"] = np.where(valid, onhand / demand, np.nan)
-        lead = numeric(lead_name) if lead_name else pd.Series(0.0, index=result.index)
-        safety = numeric(safety_name).fillna(0) if safety_name else pd.Series(0.0, index=result.index)
-        lead = lead.fillna(0).clip(lower=0)
+        lead = numeric(lead_name).clip(lower=0) if lead_name else pd.Series(np.nan, index=result.index)
+        safety = numeric(safety_name) if safety_name else pd.Series(0.0, index=result.index)
         result["Reorder_Point_Units"] = lead * demand + safety
-        result["Reorder_Review"] = valid & onhand.lt(result["Reorder_Point_Units"])
-        metrics["SKUs below reorder point"] = int(result["Reorder_Review"].sum())
+        known = onhand.notna() & result["Reorder_Point_Units"].notna()
+        result["Reorder_Review"] = onhand.lt(result["Reorder_Point_Units"]).astype("boolean").where(known)
+        metrics["SKUs below reorder point"] = int(result["Reorder_Review"].sum()) if known.any() else None
+        if not known.all():
+            metrics["SKUs without a reorder point (missing numbers)"] = int((~known).sum())
         metrics["SKUs reviewed"] = int(valid.sum())
         metrics["Mean days of cover"] = round(float(result.loc[valid, "Days_Of_Cover"].mean()), 2) if valid.any() else None
         chart_x, chart_y = first_categorical("SKU", "Item", "Material"), "Days_Of_Cover"
@@ -2785,7 +2815,8 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if distance_name and cost_name:
             distance, unit_cost = numeric(distance_name), numeric(cost_name)
             result["Estimated_Transport_Cost"] = distance * unit_cost
-            metrics["Estimated transport cost (table currency)"] = round(float(result["Estimated_Transport_Cost"].sum(skipna=True)), 2)
+            whole(distance, unit_cost)
+            metrics["Estimated transport cost (table currency)"] = total(result["Estimated_Transport_Cost"])
             chart_y = chart_y or "Estimated_Transport_Cost"
         if chart_y is None:
             raise ValueError("For logistics analysis, include demand/capacity or distance/cost columns.")
@@ -2795,11 +2826,13 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if flow_name and distance_name:
             flow, distance = numeric(flow_name), numeric(distance_name)
             result["Weighted_Flow_Distance"] = flow * distance
-            metrics["Total weighted flow-distance (flow × metres)"] = round(float(result["Weighted_Flow_Distance"].sum(skipna=True)), 2)
+            metrics["Total weighted flow-distance (flow × metres)"] = total(result["Weighted_Flow_Distance"])
+            whole(flow, distance)
             chart_y = "Weighted_Flow_Distance"
         area_name = column("Area_m2", "Area")
         if area_name:
-            metrics["Total listed area (m²)"] = round(float(numeric(area_name).sum(skipna=True)), 2)
+            metrics["Total listed area (m²)"] = total(numeric(area_name))
+            whole(numeric(area_name))
             chart_y = chart_y or area_name
         if chart_y is None:
             raise ValueError("For facility analysis, include department area or from-to flow and distance fields.")
@@ -2811,6 +2844,7 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             raise ValueError("For production analysis, include Planned_Units and Good_Units.")
         planned, good = numeric(planned_name), numeric(good_name)
         valid = planned.gt(0) & good.notna()
+        whole(planned, good)
         result["Good_Unit_Yield_pct"] = np.where(valid, good/planned*100, np.nan)
         # Use the numeric-coerced series for the weighted calculation. Imported
         # Excel columns often arrive as object/string dtype, whose .sum() may
@@ -2829,14 +2863,17 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if quantity_name and factor_name:
             quantity, factor = numeric(quantity_name), numeric(factor_name)
             result["Calculated_tCO2e"] = quantity * factor / 1000.0
-            metrics["Calculated total tCO2e"] = round(float(result["Calculated_tCO2e"].sum(skipna=True)), 4)
+            whole(quantity, factor)
+            metrics["Calculated total tCO2e"] = total(result["Calculated_tCO2e"], 4)
             chart_y = "Calculated_tCO2e"
         if baseline_name and scenario_name:
             base, scenario = numeric(baseline_name), numeric(scenario_name)
             result["Scenario_Change_tCO2e"] = scenario - base
             result["Scenario_Change_pct"] = np.where(base.ne(0), (scenario-base)/base.abs()*100, np.nan)
-            metrics["Baseline total tCO2e"] = round(float(base.sum(skipna=True)), 4)
-            metrics["Scenario total tCO2e"] = round(float(scenario.sum(skipna=True)), 4)
+            both = whole(base, scenario)
+            base, scenario = base[both], scenario[both]
+            metrics["Baseline total tCO2e"] = total(base, 4)
+            metrics["Scenario total tCO2e"] = total(scenario, 4)
             metrics["Scenario change (%)"] = round(float((scenario.sum(skipna=True)-base.sum(skipna=True))/abs(base.sum(skipna=True))*100), 2) if base.sum(skipna=True) else None
             chart_y = chart_y or "Scenario_Change_tCO2e"
         if chart_y is None:
@@ -2847,30 +2884,34 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
         if not capex_name or not benefit_name:
             raise ValueError("For investment screening, include CapEx and Annual_Benefit columns.")
         capex, benefit = numeric(capex_name), numeric(benefit_name)
-        opex = numeric(opex_name).fillna(0) if opex_name else pd.Series(0.0, index=result.index)
+        opex = numeric(opex_name) if opex_name else pd.Series(0.0, index=result.index)
         result["Annual_Net_Benefit"] = benefit - opex
         valid = capex.gt(0) & result["Annual_Net_Benefit"].gt(0)
         result["Simple_Payback_Years"] = np.where(valid, capex/result["Annual_Net_Benefit"], np.nan)
         result["Simple_Annual_Return_pct"] = np.where(capex.gt(0), result["Annual_Net_Benefit"]/capex*100, np.nan)
-        metrics["Total initial CapEx"] = round(float(capex.sum(skipna=True)), 2)
-        metrics["Total annual net benefit"] = round(float(result["Annual_Net_Benefit"].sum(skipna=True)), 2)
-        metrics["Weighted simple payback (years)"] = round(float(capex.sum()/result["Annual_Net_Benefit"].sum()), 2) if capex.sum()>0 and result["Annual_Net_Benefit"].sum()>0 else None
+        capex = capex[whole(capex, result["Annual_Net_Benefit"])]
+        metrics["Total initial CapEx"] = total(capex)
+        net = result.loc[capex.index, "Annual_Net_Benefit"]
+        metrics["Total annual net benefit"] = total(net)
+        metrics["Weighted simple payback (years)"] = round(float(capex.sum()/net.sum()), 2) if capex.sum()>0 and net.sum()>0 else None
         chart_x, chart_y = first_categorical("Alternative", "Project", "Option"), "Annual_Net_Benefit"
     elif family == "schedule":
         process_name, setup_name = column("Processing_Min", "Processing_Time_Min"), column("Setup_Min", "Setup_Time_Min")
         if not process_name:
             raise ValueError("For scheduling workload review, include Processing_Min; Setup_Min is optional.")
-        result["Work_Content_Minutes"] = numeric(process_name).fillna(0) + (numeric(setup_name).fillna(0) if setup_name else 0)
+        parts = [numeric(name) for name in (process_name, setup_name) if name]
+        whole(*parts)
+        result["Work_Content_Minutes"] = pd.concat(parts, axis=1).sum(axis=1, skipna=False)
         machine_name = column("Machine", "Workcenter", "Resource")
         if machine_name:
-            grouped = result.groupby(machine_name, dropna=False)["Work_Content_Minutes"].sum().reset_index(name="Total_Work_Content_Min")
+            grouped = result.groupby(machine_name, dropna=False)["Work_Content_Minutes"].sum(min_count=1).reset_index(name="Total_Work_Content_Min")
             chart_x, chart_y = machine_name, "Total_Work_Content_Min"
             result = result.merge(grouped, on=machine_name, how="left")
             metrics["Resources reviewed"] = int(grouped[machine_name].nunique(dropna=False))
-            metrics["Highest resource workload (min)"] = round(float(grouped["Total_Work_Content_Min"].max()), 2) if not grouped.empty else None
+            metrics["Highest resource workload (min)"] = round(float(grouped["Total_Work_Content_Min"].max()), 2) if grouped["Total_Work_Content_Min"].notna().any() else None
         else:
             chart_x, chart_y = first_categorical("Work_Order", "Order", "Product"), "Work_Content_Minutes"
-        metrics["Total work content (min)"] = round(float(result["Work_Content_Minutes"].sum()), 2)
+        metrics["Total work content (min)"] = total(result["Work_Content_Minutes"])
     elif family == "research":
         estimate_name, se_name = column("Effect_Estimate", "Estimate", "Coefficient"), column("Standard_Error", "Std_Error", "SE")
         if estimate_name and se_name:
@@ -2963,7 +3004,8 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             result["Demand_to_Capacity_pct"] = np.where(valid, demand/capacity*100, np.nan)
             result["Capacity_Shortfall_Units"] = np.maximum(demand-capacity, 0)
             metrics["Rows with demand above capacity"] = int((valid & demand.gt(capacity)).sum())
-            metrics["Total capacity shortfall units"] = round(float(result["Capacity_Shortfall_Units"].sum(skipna=True)), 2)
+            metrics["Total capacity shortfall units"] = total(result["Capacity_Shortfall_Units"])
+            whole(demand, capacity)
             chart_y = "Demand_to_Capacity_pct"
         else:
             numeric_columns = [str(c) for c in result.columns if pd.api.types.is_numeric_dtype(result[c])]
@@ -2983,7 +3025,8 @@ def analyze_fallback_module(module: str, frame: pd.DataFrame) -> dict[str, Any]:
             metrics["Mean recorded ergonomic screening score"] = round(float(score.mean()), 2) if score.notna().any() else None
             chart_y = chart_y or score_name
         if count_name:
-            metrics["Total listed headcount"] = round(float(numeric(count_name).sum(skipna=True)), 2)
+            metrics["Total listed headcount"] = total(numeric(count_name))
+            whole(numeric(count_name))
         if chart_y is None:
             raise ValueError("For workforce review, include cycle time, headcount or an explicitly sourced screening score.")
         chart_x = first_categorical("Task", "Operator", "Workcenter")
@@ -3296,11 +3339,11 @@ def _evidence_bundle(module: str, df: pd.DataFrame, actor: str, research_protoco
         manifest["research_id"] = research_protocol.get("research_id")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("inputs.csv", df.to_csv(index=False).encode("utf-8"))
-        archive.writestr("display_inputs.csv", apply_display_labels(df, profile).to_csv(index=False).encode("utf-8"))
+        archive.writestr("inputs.csv", safe_csv(df, index=False).encode("utf-8"))
+        archive.writestr("display_inputs.csv", safe_csv(apply_display_labels(df, profile), index=False).encode("utf-8"))
         archive.writestr("module_profile.json", json.dumps(profile, indent=2, ensure_ascii=False, default=str).encode("utf-8"))
         archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False, default=str).encode("utf-8"))
-        archive.writestr("feature_manifest.csv", feature_catalog().to_csv(index=False).encode("utf-8"))
+        archive.writestr("feature_manifest.csv", safe_csv(feature_catalog(), index=False).encode("utf-8"))
         if research_protocol:
             archive.writestr("research_protocol.json", json.dumps(dict(research_protocol), indent=2, ensure_ascii=False, default=str).encode("utf-8"))
     return buffer.getvalue()
@@ -3384,20 +3427,19 @@ def render_experience_shell(module: str, tier: str, username: str) -> None:
 
     action_cols = st.columns(4)
     with action_cols[0]:
-        if st.button("💾 Save study", use_container_width=True, key="mx_save_" + key):
+        if st.button("💾 Save study", width="stretch", key="mx_save_" + key):
             project_title = str(profile.get("project_name") or (profile.get("display_name", module) + " Study"))
             pid = save_project(project_title, module, username, {"module": module, "display_name": profile.get("display_name", module), "tier": tier, "profile": profile})
             st.session_state["sx_project_id"] = pid
             st.success("Study saved: " + pid)
     with action_cols[1]:
-        if st.button("▶ Record run", use_container_width=True, key="mx_run_" + key):
+        if st.button("🗒️ Log a run", width="stretch", key="mx_run_" + key, help="Adds an entry to the run list. It does not start a calculation."):
             jid = create_job(module, "interactive-analysis", username, {"module": module})
-            update_job(jid, "Running", 20, "Run initialized")
-            update_job(jid, "Completed", 100, "Run metadata recorded")
+            update_job(jid, "Logged", 0, "Entered by hand. Nothing was calculated.", actor=username)
             st.session_state["shoir_latest_run_id"] = jid
-            st.success("Run recorded: " + jid)
+            st.success("Run logged: " + jid)
     with action_cols[2]:
-        if st.button("📝 Decision card", use_container_width=True, key="mx_decision_" + key):
+        if st.button("📝 Decision card", width="stretch", key="mx_decision_" + key):
             did = create_decision(
                 str(profile.get("display_name") or module) + " decision", module,
                 {"rows": result["rows"], "quality": result["quality"]},
@@ -3408,7 +3450,7 @@ def render_experience_shell(module: str, tier: str, username: str) -> None:
             st.session_state["sx_decision_id_" + key] = did
             st.success("Decision created: " + did)
     with action_cols[3]:
-        if st.button("📦 Evidence pack", use_container_width=True, key="mx_export_" + key):
+        if st.button("📦 Evidence pack", width="stretch", key="mx_export_" + key):
             st.session_state["mx_show_export_" + key] = True
 
     if st.session_state.pop("mx_show_export_" + key, False):
@@ -3417,7 +3459,7 @@ def render_experience_shell(module: str, tier: str, username: str) -> None:
             data=_evidence_bundle(module, sample, username),
             file_name="shoir_ie_" + key + "_evidence.zip",
             mime="application/zip",
-            use_container_width=True,
+            width="stretch",
             key="mx_dl_" + key,
         )
 
@@ -3429,7 +3471,7 @@ def render_experience_shell(module: str, tier: str, username: str) -> None:
             st.caption("Imported text is treated as data. State-changing operations remain approval-gated.")
             try:
                 tools = pd.DataFrame(COPILOT_TOOLS, columns=["Tool","Scope","Approval"])
-                st.dataframe(tools, use_container_width=True, hide_index=True)
+                st.dataframe(tools, width="stretch", hide_index=True)
             except Exception:
                 st.info("Copilot tool registry is temporarily unavailable.")
 
@@ -3447,13 +3489,20 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
     if data_key not in st.session_state:
         if isinstance(active, pd.DataFrame) and not active.empty:
             st.session_state[data_key] = active.copy(deep=True)
+            st.session_state[data_key + "_source"] = shared_table_source(st.session_state, "Shared Data Hub")
         else:
             st.session_state[data_key] = _starter_data(module)
+            st.session_state[data_key + "_source"] = SAMPLE_SOURCE  # The example rows of this screen are invented.
+    # A table saved by an earlier release has no source. Unchanged example rows are still invented.
+    if not st.session_state.get(data_key + "_source") and st.session_state[data_key].equals(_starter_data(module)):
+        st.session_state[data_key + "_source"] = SAMPLE_SOURCE
 
-    df = st.data_editor(
+    if SAMPLE_SOURCE in str(st.session_state.get(data_key + "_source") or "") or is_invented(st.session_state[data_key]):
+        st.warning(SAMPLE_WARNING)
+    df = keeping_editor(
         st.session_state[data_key],
         num_rows="dynamic",
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         key="sx_blank_editor_" + key,
     )
@@ -3505,7 +3554,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
             if not plot.empty:
                 st.plotly_chart(
                     px.bar(plot, x=plot.columns[0], y=plot.columns[1], title=profile["display_name"] + " · " + plot.columns[1]),
-                    use_container_width=True,
+                    width="stretch",
                     config={"displayModeBar": True, "responsive": True},
                 )
 
@@ -3520,7 +3569,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
         if st.button(
             "▶ Run module-specific review",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             key="sx_domain_run_" + key,
         ):
             run_started_ns = time.perf_counter_ns()
@@ -3556,7 +3605,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                 st.warning(f"The current table is not ready for this method: {exc}")
             except Exception as exc:
                 st.session_state.pop(domain_result_key, None)
-                st.error(f"Module analysis stopped safely: {type(exc).__name__}: {exc}")
+                st.error(f"Module analysis stopped: {plain_reason(exc)}")
 
         saved_domain_result = st.session_state.get(domain_result_key)
         if isinstance(saved_domain_result, dict):
@@ -3580,7 +3629,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                             display_value = str(metric_value)
                         metric_cols[metric_index % len(metric_cols)].metric(str(metric_name), display_value)
                 if isinstance(analyzed_df, pd.DataFrame) and not analyzed_df.empty:
-                    st.dataframe(apply_display_labels(analyzed_df, profile), use_container_width=True, hide_index=True)
+                    st.dataframe(apply_display_labels(analyzed_df, profile), width="stretch", hide_index=True)
                     x_column = analysis.get("chart_x")
                     y_column = analysis.get("chart_y")
                     numeric_columns = [
@@ -3597,10 +3646,10 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                         st.info(chart_notice)
                     if chart is not None:
                         st.caption(f"Visualization: {actual_chart} · configured for this module profile.")
-                        st.plotly_chart(chart, use_container_width=True, config={"displayModeBar": True, "responsive": True})
+                        st.plotly_chart(chart, width="stretch", config={"displayModeBar": True, "responsive": True})
                     if saved_domain_result.get("run_id"):
                         st.caption(
-                            f"Saved run: {saved_domain_result['run_id']} · Input SHA-256: {saved_domain_result.get('input_hash', 'unavailable')}"
+                            f"Saved run: {saved_domain_result['run_id']} · Analysed table SHA-256: {saved_domain_result.get('input_hash', 'unavailable')}"
                         )
                 st.warning(analysis.get("guardrail", blueprint["guardrail"]))
                 st.caption("Outputs are calculated from the selected table and current assumptions. Save and independently verify any operational decision before implementation.")
@@ -3622,7 +3671,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
             )
             delta_column = profile["scenario_label"] + " − " + profile["baseline_label"]
             pct_column = profile["scenario_label"] + " vs " + profile["baseline_label"] + " (%)"
-            if st.button("▶ Run Analysis", type="primary", use_container_width=True, key="sx_run_" + key):
+            if st.button("▶ Run Analysis", type="primary", width="stretch", key="sx_run_" + key):
                 started = time.perf_counter_ns()
                 output = df.copy()
                 base_values = pd.to_numeric(output[baseline], errors="coerce")
@@ -3633,11 +3682,11 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                 st.session_state["sx_run_id_" + key] = benchmark_duration(module, started, username, len(output), "generic_analysis")
             output = st.session_state.get("sx_result_" + key, pd.DataFrame())
             if isinstance(output, pd.DataFrame) and not output.empty:
-                st.dataframe(output, use_container_width=True, hide_index=True)
+                st.dataframe(output, width="stretch", hide_index=True)
                 output_display = apply_display_labels(output, profile)
                 st.plotly_chart(
                     px.bar(output_display, x=output_display.columns[0], y=pct_column, title=profile["scenario_label"] + " vs " + profile["baseline_label"] + " (%)"),
-                    use_container_width=True,
+                    width="stretch",
                     config={"displayModeBar": True, "responsive": True},
                 )
 
@@ -3654,10 +3703,10 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                 for name, ok in check["checks"].items()
             ]
         )
-        st.dataframe(verification_table, use_container_width=True, hide_index=True)
+        st.dataframe(verification_table, width="stretch", hide_index=True)
 
     with tabs[3]:
-        if st.button("📝 Create decision from current study", type="primary", use_container_width=True, key="sx_decision_blank_" + key):
+        if st.button("📝 Create decision from current study", type="primary", width="stretch", key="sx_decision_blank_" + key):
             result = generic_result(df)
             did = create_decision(
                 str(profile.get("display_name") or module) + " working decision",
@@ -3679,10 +3728,10 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
             if row:
                 st.dataframe(
                     pd.DataFrame([dict(zip(["ID", "Title", "Status", "Owner", "Created"], row))]),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
-                if st.button("➡️ Move to Validated", use_container_width=True, key="sx_validate_" + key):
+                if st.button("➡️ Move to Validated", width="stretch", key="sx_validate_" + key):
                     transition_decision(did, username, "Validated", "Validation evidence captured from module canvas.")
                     st.success("Decision moved to Validated.")
             with st.expander("📈 Decision-to-Value Verification", expanded=False):
@@ -3691,7 +3740,7 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                 actual_text = st.text_area("Actual KPIs (JSON)", value='{"Throughput": 0, "Cost": 0}', key="sx_actual_json_" + key, height=110)
                 outcome_status = st.selectbox("Implementation status", ["Planned", "Implemented", "Verified"], key="sx_outcome_status_" + key)
                 lesson = st.text_area("Lesson / explanation", key="sx_outcome_lesson_" + key, height=90)
-                if st.button("🧾 Record actual outcome", use_container_width=True, key="sx_record_outcome_" + key):
+                if st.button("🧾 Record actual outcome", width="stretch", key="sx_record_outcome_" + key):
                     try:
                         predicted = json.loads(predicted_text)
                         actual = json.loads(actual_text)
@@ -3722,15 +3771,15 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
                     except Exception:
                         variance_df = pd.DataFrame()
                     if not variance_df.empty:
-                        st.dataframe(variance_df, use_container_width=True, hide_index=True)
+                        st.dataframe(variance_df, width="stretch", hide_index=True)
                         try:
                             from shoir_live_visuals import build_visualization_suite
                             suite = build_visualization_suite(variance_df, context="Decision-to-Value", max_figures=3)
                             for title, fig in suite:
-                                st.plotly_chart(fig, use_container_width=True)
+                                st.plotly_chart(fig, width="stretch")
                         except Exception:
                             pass
-                    st.dataframe(outcome_df[["outcome_id","implementation_status","lesson","verified_at","created_at"]].head(20), use_container_width=True, hide_index=True)
+                    show_first(outcome_df[["outcome_id","implementation_status","lesson","verified_at","created_at"]], 20, width="stretch", hide_index=True)
 
     with tabs[4]:
         st.download_button(
@@ -3739,6 +3788,6 @@ def render_blank_module_studio(module: str, tier: str, username: str) -> None:
             file_name="shoir_ie_" + key + "_bundle.zip",
             mime="application/zip",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             key="sx_export_download_" + key,
         )

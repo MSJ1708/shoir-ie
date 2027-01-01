@@ -55,6 +55,38 @@ def test_demo_mode_is_deterministic_and_includes_real_quality_findings():
     assert "synthetic" not in a["raw"].columns
 
 
+def test_the_demo_roi_tab_says_its_hours_are_demonstration_values(monkeypatch):
+    """V7-030, principle 16. The demo tab showed "Hours saved / study 5.0" and "Capacity released 250 h/year" with only a DEMO tile
+    beside them. The 8 h and 3 h behind the figures were not on the screen, and a picture of the tiles carried no mark of a demo.
+
+    Working: 8 h before - 3 h after = 5.0 h a study; 5.0 x 50 studies = 250 h a year; 250 h x USD 50 = USD 12,500 a year.
+    """
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.setattr(vs, "track_event", lambda *args, **kwargs: None)  # no analytics row is written by a test
+
+    def script():
+        import shoir_venture_studio as studio
+
+        studio._render_demo("someone")
+
+    at = AppTest.from_function(script, default_timeout=30)
+    for _ in range(2):  # the second run is the rerun of the same page
+        at.run()
+        assert not at.exception, [e.value for e in at.exception]
+        roi = next(tab for tab in at.tabs if tab.label == "ROI / Report")
+        assert {m.label: m.value for m in roi.metric} == {
+            "Hours saved / study (demo)": "5.0 h",
+            "Capacity released (demo)": "250 h/year",
+            "Illustrative value": "USD 12,500/yr",
+            "Mode": "DEMO",
+        }
+        notes = [c.value for c in roi.caption]
+        assert len(notes) == 1, f"the ROI tab should carry one note naming its demonstration inputs, it has {notes}"
+        assert notes[0].startswith("Demonstration values, not measurements: 8 h per study before, 3 h after, 50 studies a year at USD 50 an hour.")
+        assert "are not Shoir-IE results" in notes[0]
+
+
 def test_venture_schema_and_artifact_versioning_are_durable(tmp_path, monkeypatch):
     db = tmp_path / "venture.db"
     monkeypatch.setattr(vs, "DB_PATH", str(db))
@@ -115,7 +147,8 @@ def test_value_summary_does_not_treat_unpriced_measurements_as_economic_value():
     assert result["measured_rows"] == 1
     assert result["priced_rows"] == 0
     assert result["annualized_benefit"] == 0
-    assert result["roi_percent"] == 0
+    # Nothing is priced, so the return is unknown. A 0% return would be a finding.
+    assert np.isnan(result["roi_percent"])
 
 def test_quality_evidence_calculates_error_detection_and_rework_avoided():
     result = vs.quality_evidence_calculation({
@@ -164,7 +197,8 @@ def test_value_summary_blocks_silent_mixed_currency_aggregation():
     assert result["priced_rows"] == 2
     assert result["mixed_currency"] == 1.0
     assert result["annualized_benefit"] == 0.0
-    assert result["roi_percent"] == 0.0
+    # Two currencies cannot be added, so the return is unknown and not 0%.
+    assert np.isnan(result["roi_percent"])
     assert result["currency"] == "MIXED"
 
 

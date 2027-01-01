@@ -7,17 +7,32 @@ archive and an auditable record of every automatic transformation.
 
 from __future__ import annotations
 
+from shoir_safe_archive import all_rows, check_text_table
+from shoir_plain_errors import plain_reason
+from shoir_table_view import show_first
+from shoir_lineage import activate_dataset
 import hashlib
 import math
 import io
 import json
 import re
 import zipfile
+from collections import Counter
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 import numpy as np
 import pandas as pd
+import plotly.express as px
+from itertools import islice
+
+from shoir_enterprise_ops import is_identifier_heading, is_series_column, is_unclear_name
+from shoir_series_identity import SheetSeries, choice_notes, identify, name_columns, outlier_count as _potential_outlier_count, preview as series_preview
+from shoir_numbers import LEFT_AS_TEXT, UNCLEAR, comma_notes, comma_styles, plain_numbers
+from shoir_operations import record_failure
+from shoir_table_checks import duplicated_rows
+from shoir_safe_export import chart_text, excel_writer, release_file_name, safe_csv
+import shoir_notices
 
 
 ERROR_TOKENS = {"#N/A", "#VALUE!", "#DIV/0!", "#REF!", "#NAME?", "#NULL!", "#NUM!"}
@@ -169,62 +184,34 @@ def _is_identifier(name: str, series: pd.Series) -> bool:
     return leading_zero_rate >= 0.20
 
 
-def _coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, str]:
-    s = series.copy()
-    if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
-        s = s.map(lambda v: _normalise_text(v) if isinstance(v, str) else v)
-        s = s.replace(list(ERROR_TOKENS), pd.NA)
+COMMAS_READ = "Commas in numbers"
+EXCEL_ERRORS = "Handle Excel errors"
+REPEATS_KEPT = "Repeated rows kept"
+VALUES_NOT_READ = "Values left blank"
 
-    nonblank = s.dropna().astype(str).str.strip()
-    if nonblank.empty:
-        return s, "Empty / unknown"
 
-    if _is_identifier(name, s):
-        return s.astype("string"), "Identifier / text"
+def _values_not_read(before: pd.Series, after: pd.Series) -> str:
+    """Name the entries that a conversion to numbers, dates or yes/no turned into blanks. Empty when there are none."""
+    text = before.astype("string").str.strip()
+    lost = (text.fillna("") != "").to_numpy() & after.reindex(before.index).isna().to_numpy()
+    if not lost.any():
+        return ""
+    rows = np.flatnonzero(lost)
+    shown = ", ".join(f"'{str(text.iloc[row])[:40]}' in data row {row + 1:,}" for row in rows[:5])
+    more = f" and {len(rows) - 5:,} more" if len(rows) > 5 else ""
+    return f"{len(rows):,} value(s) could not be read like the rest of the column and are now blank: {shown}{more}."
 
-    normal = (
-        s.astype("string")
-        .str.replace(",", "", regex=False)
-        .str.replace("$", "", regex=False)
-        .str.replace("€", "", regex=False)
-        .str.replace("£", "", regex=False)
-    )
 
-    percent_rate = float(nonblank.str.endswith("%").mean())
-    if percent_rate >= 0.75:
-        pct = pd.to_numeric(normal.str.rstrip("%"), errors="coerce")
-        if float(pct.notna().mean()) >= 0.94:
-            return pct / 100.0, "Percentage"
-
-    compact_name = re.sub(r"[^a-z0-9]+", "", name.lower())
-    name_tokens = set(re.findall(r"[a-z0-9]+", name.lower()))
-    has_date_name = bool(name_tokens & DATE_HINTS)
-    date_signal = float(nonblank.str.contains(r"[-/:]|[A-Za-z]{3,}", regex=True).mean()) >= 0.60
-
-    numeric = pd.to_numeric(normal, errors="coerce")
-    numeric_rate = float(numeric.notna().mean()) if len(s) else 0.0
-
-    # Parse dates only when the data itself looks date-like. This prevents
-    # numeric durations/counts in columns named "Lead Time", "Cycle Time", etc.
-    # from being silently converted into timestamps.
-    if (has_date_name or date_signal) and (date_signal or numeric_rate < 0.85):
-        parsed_date = pd.to_datetime(s, errors="coerce")
-        date_rate = float(parsed_date.notna().mean()) if len(s) else 0.0
-        if date_rate >= 0.94:
-            return parsed_date, "Date / time"
-
-    if numeric_rate >= 0.94:
-        return numeric, "Number"
-
-    lowered = nonblank.str.lower()
-    if len(lowered) >= 5 and float(lowered.isin(BOOL_VALUES).mean()) >= 0.95:
-        mapping = {
-            "true": True, "false": False, "yes": True, "no": False,
-            "y": True, "n": False, "active": True, "inactive": False,
-        }
-        return lowered.map(mapping).astype("boolean"), "Boolean"
-
-    return s.astype("string"), "Text"
+def import_notes(audit: Iterable[Any]) -> list[str]:
+    """What the user must know before using a cleaned table: values that were lost and rows that repeat."""
+    notes = []
+    for step in audit or []:
+        action, details = (step.get("Action"), str(step.get("Details") or "")) if isinstance(step, dict) else (None, "")
+        if action in {VALUES_NOT_READ, REPEATS_KEPT, COMMAS_READ, EXCEL_ERRORS}:
+            notes.append(details)
+        elif action == "Remove duplicate rows":  # A table that was cleaned and saved by an earlier version.
+            notes.append(f"{details} An earlier version did this. If the rows were separate observations, import the file again.")
+    return notes
 
 
 def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]]]:
@@ -259,7 +246,7 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
         out[col] = out[col].replace(list(ERROR_TOKENS), pd.NA)
         error_count += int(before.astype(str).isin(ERROR_TOKENS).sum())
     if error_count:
-        audit.append({"Action": "Handle Excel errors", "Details": f"Replaced {error_count:,} standard Excel error token(s) with blanks."})
+        audit.append({"Action": EXCEL_ERRORS, "Details": f"Replaced {error_count:,} standard Excel error token(s) with blanks."})
 
     if len(out.columns) >= 2:
         first_col = str(out.columns[0])
@@ -272,16 +259,23 @@ def clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, str]
             out = out.drop(columns=[out.columns[0]])
             audit.append({"Action": "Remove export index column", "Details": "Dropped the leading sequential row-index column from the source export."})
 
-    before_dupes = len(out)
-    out = out.drop_duplicates(keep="first").reset_index(drop=True)
-    if len(out) != before_dupes:
-        audit.append({"Action": "Remove duplicate rows", "Details": f"Removed {before_dupes - len(out):,} exact duplicate row(s)."})
+    # Two equal rows can be two real observations, such as two units stopped at the same hour. Only the user can tell.
+    out = out.reset_index(drop=True)
+    repeated = int(duplicated_rows(out).sum())
+    if repeated:
+        audit.append({"Action": REPEATS_KEPT, "Details": f"{repeated:,} row(s) repeat an earlier row exactly. They were kept, because they can be separate observations. Remove them if they are not."})
 
     type_counts: dict[str, int] = {}
-    for col in list(out.columns):
-        converted, inferred = _coerce_series(out[col], str(col))
+    styles = comma_styles(out, [i for i, col in enumerate(out.columns) if _is_identifier(str(col), out.iloc[:, i])])
+    before = out.copy(deep=True)
+    for position, col in enumerate(list(out.columns)):
+        converted, inferred = _coerce_series(out[col], str(col), styles[position])
+        lost = _values_not_read(out[col], converted)
+        if lost:
+            audit.append({"Action": VALUES_NOT_READ, "Details": f"{col}: {lost}"})
         out[col] = converted
         type_counts[inferred] = type_counts.get(inferred, 0) + 1
+    audit.extend({"Action": COMMAS_READ, "Details": note} for note in comma_notes(before, styles, out))
     audit.append({
         "Action": "Infer data types",
         "Details": "; ".join(f"{k}: {v}" for k, v in sorted(type_counts.items())),
@@ -294,7 +288,7 @@ def profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     missing = int(df.isna().sum().sum())
     cells = max(1, rows * max(1, cols))
     missing_pct = 100.0 * missing / cells
-    duplicates = int(df.duplicated().sum()) if rows else 0
+    duplicates = int(duplicated_rows(df).sum()) if rows else 0
     score = max(0.0, min(100.0, 100.0 - missing_pct * 0.65 - (duplicates / max(1, rows)) * 25.0))
     numeric = int(sum(pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c]) for c in df.columns))
     dates = int(sum(pd.api.types.is_datetime64_any_dtype(df[c]) for c in df.columns))
@@ -367,9 +361,8 @@ def build_ultimate_workbook(
 ) -> bytes:
     """Create a navigable, traceable and presentation-ready XLSX workbook."""
     buf = io.BytesIO()
-    with pd.ExcelWriter(
+    with excel_writer(
         buf,
-        engine="xlsxwriter",
         datetime_format="yyyy-mm-dd hh:mm",
         date_format="yyyy-mm-dd",
     ) as writer:
@@ -547,7 +540,7 @@ def build_ultimate_workbook(
                     "categories": [clean_name, 5, cat_idx, 4 + len(df), cat_idx],
                     "values": [clean_name, 5, y_idx, 4 + len(df), y_idx],
                 })
-                chart.set_title({"name": f"{y} by {cat_col}"})
+                chart.set_title({"name": chart_text(f"{y} by {cat_col}")})
                 chart.set_legend({"none": True})
                 chart.set_size({"width": 700, "height": 340})
                 ws.insert_chart(3, len(df.columns) + 2, chart)
@@ -597,49 +590,6 @@ def build_ultimate_bundle(
     return buf.getvalue()
 
 
-def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-    signature = hashlib.sha256(raw).hexdigest()
-    raw_sheets = _read_raw_workbook(raw, filename)
-    cleaned: dict[str, pd.DataFrame] = {}
-    audits: dict[str, list[dict[str, str]]] = {}
-    profiles: dict[str, dict[str, Any]] = {}
-
-    for source_name, raw_df in raw_sheets.items():
-        header_row = detect_header_row(raw_df)
-        if raw_df.empty:
-            table = pd.DataFrame()
-        else:
-            headers = _deduplicate_headers(raw_df.iloc[header_row].tolist())
-            table = raw_df.iloc[header_row + 1:].copy()
-            table.columns = headers
-            table = table.dropna(axis=1, how="all").dropna(axis=0, how="all")
-
-        cleaned_df, audit = clean_dataframe(table)
-        cleaned[source_name] = cleaned_df
-        audits[source_name] = [
-            {"Action": "Detect table header", "Details": f"Detected source header row {header_row + 1}."}
-        ] + audit
-        profiles[source_name] = profile_dataframe(cleaned_df)
-
-    xlsx = build_ultimate_workbook(
-        f"Shoir-IE — {filename}",
-        cleaned,
-        raw_sheets,
-        audits,
-        profiles,
-    )
-    return {
-        "signature": signature,
-        "filename": filename,
-        "raw_sheets": raw_sheets,
-        "cleaned_sheets": cleaned,
-        "audits": audits,
-        "profiles": profiles,
-        "xlsx": xlsx,
-        "bundle": build_ultimate_bundle(f"Shoir-IE — {filename}", xlsx, audits, profiles),
-    }
-
-
 def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
     import streamlit as st
 
@@ -675,7 +625,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
                     "Your original data is preserved in hidden RAW archive sheets."
                 )
             except Exception as exc:
-                st.error(f"Excel could not be transformed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Excel could not be transformed: {plain_reason(exc)}")
 
     result = st.session_state.get("excel_studio_result")
     if not isinstance(result, dict):
@@ -703,7 +653,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
 
     tab1, tab2, tab3, tab4 = st.tabs(["Overview", "Clean Data", "Dictionary & Audit", "Export"])
     with tab1:
-        st.dataframe(profile_frame, use_container_width=True, hide_index=True)
+        st.dataframe(profile_frame, width="stretch", hide_index=True)
         st.markdown("### Workbook structure")
         st.markdown("**START HERE → EXECUTIVE SUMMARY → CLEAN sheets → DATA DICTIONARY → QUALITY CHECKS → CLEANING AUDIT**")
         st.caption("RAW sheets are intentionally hidden in the Excel file but retained for traceability.")
@@ -712,10 +662,10 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
         sheet = st.selectbox("Clean sheet", list(cleaned), key="excel_studio_sheet")
         df = cleaned[sheet]
         st.session_state["excel_studio_visual_df"] = df.copy(deep=True)
-        st.dataframe(df.head(1000), use_container_width=True, hide_index=True)
+        show_first(df, 1000, width="stretch", hide_index=True)
         a, b = st.columns(2)
         with a:
-            if st.button("↻ Re-run cleaning", key="excel_studio_reclean", use_container_width=True):
+            if st.button("↻ Re-run cleaning", key="excel_studio_reclean", width="stretch"):
                 cleaned_df, new_audit = clean_dataframe(df)
                 cleaned[sheet] = cleaned_df
                 audits[sheet].extend(new_audit)
@@ -729,7 +679,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
                 st.session_state["excel_studio_result"] = result
                 st.rerun()
         with b:
-            if st.button("↩ Restore original", key="excel_studio_restore", use_container_width=True):
+            if st.button("↩ Restore original", key="excel_studio_restore", width="stretch"):
                 raw_df = result["raw_sheets"][sheet]
                 header_row = detect_header_row(raw_df)
                 table = raw_df.iloc[header_row + 1:].copy()
@@ -771,12 +721,12 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
                     "Missing %": round(float(frame[col].isna().mean() * 100) if len(frame) else 100.0, 2),
                     "Examples": " | ".join(str(x) for x in frame[col].dropna().head(3).tolist())[:200],
                 })
-        st.dataframe(pd.DataFrame(dictionary_rows), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(dictionary_rows), width="stretch", hide_index=True)
         audit_frame = pd.DataFrame([
             {"Sheet": k, **event} for k, events in audits.items() for event in events
         ])
         st.markdown("### Cleaning audit")
-        st.dataframe(audit_frame, use_container_width=True, hide_index=True)
+        st.dataframe(audit_frame, width="stretch", hide_index=True)
 
     with tab4:
         safe_name = re.sub(r"[^A-Za-z0-9]+", "_", result["filename"]).strip("_").lower()
@@ -786,14 +736,14 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
             file_name=f"shoir_ie_ultimate_{safe_name}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         )
         st.download_button(
             "📦 Download Complete Workbook Package",
             result["bundle"],
             file_name=f"shoir_ie_ultimate_{safe_name}.zip",
             mime="application/zip",
-            use_container_width=True,
+            width="stretch",
         )
 
 
@@ -813,20 +763,15 @@ _PERCENT_NAME_HINTS = {
     "percent", "percentage", "pct", "rate", "ratio", "yield", "oee", "utilization",
     "availability", "performance", "quality", "fpy", "service level",
 }
-_ENTITY_HINTS = {
-    "asset": ("Asset", ("asset", "equipment", "machine", "workcenter", "work centre")),
-    "process": ("Process", ("process", "operation", "step", "routing")),
-    "product": ("Product", ("product", "sku", "part", "item")),
-    "material": ("Material", ("material", "component", "raw material")),
-    "order": ("Order", ("order", "work order", "wo")),
-    "workforce": ("Workforce", ("employee", "operator", "worker", "workforce")),
-    "quality": ("Quality", ("quality", "defect", "scrap", "yield", "fpy")),
-    "maintenance": ("Maintenance", ("maintenance", "failure", "repair", "mtbf", "mttr")),
-    "energy": ("Energy", ("energy", "electricity", "gas", "kwh", "mwh")),
-    "cost": ("Cost", ("cost", "price", "expense", "capex", "opex")),
-    "customer": ("Customer", ("customer", "client", "account")),
-    "supplier": ("Supplier", ("supplier", "vendor")),
-    "time": ("Time", ("date", "datetime", "timestamp", "time", "created", "updated")),
+# Words of this studio that the shared data dictionary does not have.
+_MORE_ENTITY_WORDS = {
+    "Process": ("routing",),
+    "Order": ("wo",),
+    "Quality": ("fpy",),
+    "Maintenance": ("repair",),
+    "Energy": ("gas",),
+    "Customer": ("account",),
+    "Time": ("created", "updated"),
 }
 
 
@@ -862,7 +807,7 @@ def _normalise_accounting_numbers(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
             if not isinstance(value, str):
                 return value
             text = _normalise_text(value).strip()
-            m = re.fullmatch(r"\(([-+]?\d[\d,]*(?:\.\d+)?)\)", text)
+            m = re.fullmatch(r"[$€£]?\s*\(\s*(?:[$€£]\s*)?(\d[\d,.]*)\s*\)", text)
             if not m:
                 return value
             changed += 1
@@ -922,11 +867,8 @@ def _column_role(name: str, series: pd.Series) -> str:
 
 
 def _canonical_entity_hint(name: str) -> str:
-    low = str(name).casefold()
-    for entity, (label, hints) in _ENTITY_HINTS.items():
-        if any(h in low for h in hints):
-            return label
-    return "—"
+    from shoir_data_dictionary import entity_of
+    return entity_of(name, _MORE_ENTITY_WORDS)[0] or "—"
 
 
 def _unit_hint(name: str) -> str:
@@ -957,28 +899,6 @@ def _type_confidence(series: pd.Series, role: str) -> str:
     if unique <= 1:
         return "High"
     return "Medium"
-
-
-def _potential_outlier_count(series: pd.Series) -> int:
-    if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
-        return 0
-    values = pd.to_numeric(series, errors="coerce").dropna()
-    if len(values) < 8 or values.nunique() < 2:
-        return 0
-    q1, q3 = values.quantile([0.25, 0.75])
-    iqr = float(q3 - q1)
-    if iqr > 0:
-        low, high = float(q1 - 1.5 * iqr), float(q3 + 1.5 * iqr)
-        return int(((values < low) | (values > high)).sum())
-    median = float(values.median())
-    mad = float((values - median).abs().median())
-    if mad > 0:
-        robust_z = 0.6745 * (values - median) / mad
-        return int(robust_z.abs().gt(3.5).sum())
-    spread = float(values.max() - values.min())
-    if spread <= 0:
-        return 0
-    return int((values != median).sum())
 
 
 def _date_sanity_count(series: pd.Series) -> int:
@@ -1026,10 +946,15 @@ def _schema_fingerprint(df: pd.DataFrame) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16].upper()
 
 
-def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
+SERIES_NOT_IDENTIFIED = "Series not identified"
+
+
+def _quality_review_register(df: pd.DataFrame, sheet: str, split: SheetSeries | None = None) -> list[dict[str, Any]]:
+    """What to review in a sheet. ``split`` says how its rows divide into machines, products or units; without it, the headings do."""
     issues: list[dict[str, Any]] = []
+    split = split if split is not None else identify(df)
     rows = len(df)
-    duplicates = int(df.duplicated().sum()) if rows else 0
+    duplicates = int(duplicated_rows(df).sum()) if rows else 0
     if duplicates:
         issues.append({
             "Severity": "High" if duplicates / max(1, rows) >= 0.05 else "Medium",
@@ -1037,12 +962,19 @@ def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
             "Evidence": f"{duplicates:,} exact duplicate row(s).",
             "Recommended action": "Confirm whether repeats are genuine events or accidental duplicates.",
         })
+    machines = split.label
+    if split.dropped:
+        issues.append({
+            "Severity": "High", "Sheet": sheet, "Field": ", ".join(map(str, split.dropped)), "Issue": "Series choice no longer fits",
+            "Evidence": "The column chosen to name the machines, products or units is not in the sheet any more, so the choice is not used.",
+            "Recommended action": "Choose again under 'Machines, products and units'.",
+        })
     for col in df.columns:
         series = df[col]
         missing = int(series.isna().sum())
         missing_pct = float(series.isna().mean() * 100) if rows else 100.0
         role = _column_role(str(col), series)
-        outliers = _potential_outlier_count(series)
+        outliers = 0 if col in split.unsure else _potential_outlier_count(series, machines)
         duplicate_ids = 0
         if role == "Identifier":
             duplicate_ids = int(series.dropna().astype("string").duplicated().sum())
@@ -1069,6 +1001,14 @@ def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
                 "Severity": "Low", "Sheet": sheet, "Field": str(col),
                 "Issue": "Potential statistical outliers", "Evidence": f"{outliers:,} value(s) outside the 1.5×IQR fence.",
                 "Recommended action": "Review the records; do not delete automatically.",
+            })
+        if col in split.unsure:
+            issues.append(_series_not_identified(sheet, col, split))
+        if col in split.flags:
+            issues.append({
+                "Severity": "Info", "Sheet": sheet, "Field": str(col), "Issue": "Rows with a mark compared with the others",
+                "Evidence": f"{'; '.join(split.flags[col])} was taken as a mark on a few readings, not as the name of a machine.",
+                "Recommended action": "If that column does name machines, choose it under 'Machines, products and units'.",
             })
         if series.nunique(dropna=True) <= 1 and len(series) >= 3:
             issues.append({
@@ -1104,20 +1044,47 @@ def _quality_review_register(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
     return issues
 
 
-def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
+def _series_too_short(df: pd.DataFrame, machines: pd.Series | None) -> int:
+    """How many series (machines, products, units) had fewer than 8 numeric readings in a column, and so were not compared
+    with anything: the largest number over the numeric columns. Rows without a reading do not count as readings."""
+    if machines is None:
+        return 0
+    most = 0
+    for position, col in enumerate(df.columns):
+        series = df.iloc[:, position]
+        if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+            continue
+        if is_identifier_heading(col) or is_series_column(col, series):
+            continue  # Codes are not readings.
+        most = max(most, int((series.notna().groupby(machines.to_numpy()).sum() < 8).sum()))
+    return most
+
+
+def _series_not_identified(sheet: str, col: Any, split: SheetSeries) -> dict[str, Any]:
+    return {
+        "Severity": "High", "Sheet": sheet, "Field": str(col), "Issue": SERIES_NOT_IDENTIFIED,
+        "Evidence": f"The readings differ by {'; '.join(split.unsure[col])}. It is not known whether that column names machines, products or units, so the outliers of {col} were not checked.",
+        "Recommended action": "Under 'Machines, products and units', choose the column that names them, or say that the sheet is one series.",
+    }
+
+
+def _enhanced_profile_dataframe(df: pd.DataFrame, split: SheetSeries | None = None) -> dict[str, Any]:
+    split = split if split is not None else identify(df)
     base = _BASE_PROFILE_DATAFRAME(df)
     rows = int(len(df))
     duplicate_ids = 0
     outliers = 0
     constants = 0
+    machines = split.label
+    too_short = _series_too_short(df, machines)
     for col in df.columns:
         role = _column_role(str(col), df[col])
         if role == "Identifier":
             duplicate_ids += int(df[col].dropna().astype("string").duplicated().sum())
-        outliers += _potential_outlier_count(df[col])
+        outliers += 0 if col in split.unsure else _potential_outlier_count(df[col], machines)
         if len(df) >= 3 and int(df[col].nunique(dropna=True)) <= 1:
             constants += 1
-    review_count = len(_quality_review_register(df, "_profile"))
+    review_count = len(_quality_review_register(df, "_profile", split))
     missing_pct = float(base.get("Missing %", 0.0))
     duplicate_ratio = float(base.get("Duplicate rows", 0)) / max(1, rows) * 100
     duplicate_id_ratio = duplicate_ids / max(1, rows) * 100
@@ -1137,6 +1104,10 @@ def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     return {
         **base,
         "Potential outliers": outliers,
+        "Series too short to check for outliers": too_short,
+        "Series in the table": int(machines.nunique()) if machines is not None else 1,
+        "Compared as": split.describe(),
+        "Fields not checked for outliers (series not identified)": len(split.unsure),
         "Duplicate identifier occurrences": duplicate_ids,
         "Constant columns": constants,
         "Review items": review_count,
@@ -1146,8 +1117,10 @@ def _enhanced_profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def _field_intelligence_rows(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
+def _field_intelligence_rows(df: pd.DataFrame, sheet: str, split: SheetSeries | None = None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    split = split if split is not None else identify(df)
+    machines = split.label
     for col in df.columns:
         series = df[col]
         role = _column_role(str(col), series)
@@ -1155,12 +1128,14 @@ def _field_intelligence_rows(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
         missing = int(series.isna().sum())
         examples = " | ".join(str(x) for x in series.dropna().head(3).tolist())[:180]
         unique = int(series.nunique(dropna=True))
-        outliers = _potential_outlier_count(series)
+        outliers = None if col in split.unsure else _potential_outlier_count(series, machines)  # Blank: not checked.
         action = "Use as analysis field"
         if role == "Identifier":
             action = "Protect as key / join candidate"
         elif missing:
             action = "Review missing values"
+        elif outliers is None:
+            action = "Say which column names the series"
         elif outliers:
             action = "Review potential outliers"
         elif series.nunique(dropna=True) <= 1:
@@ -1176,7 +1151,7 @@ def _field_intelligence_rows(df: pd.DataFrame, sheet: str) -> list[dict[str, Any
             else "Clock time" if (
                 pd.api.types.is_string_dtype(series)
                 and float(
-                    series.dropna().astype("string").str.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?").mean()
+                    series.dropna().astype("string").str.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?").astype(bool).mean()
                 ) >= 0.75
             )
             else "Text"
@@ -1238,6 +1213,7 @@ def _extract_source_metadata(raw: bytes, filename: str, raw_sheets: dict[str, pd
                 formula_count = 0
                 formula_limit = 10000
                 if ws is not None:
+                    ws.reset_dimensions()  # The size that the file states can be wrong, and all of it would be walked.
                     for row in ws.iter_rows():
                         for cell in row:
                             value = cell.value
@@ -1419,7 +1395,7 @@ def build_ultimate_workbook(
     cross_sheet_map = cross_sheet_map or []
 
     buf = io.BytesIO()
-    with pd.ExcelWriter(buf, engine="xlsxwriter", datetime_format="yyyy-mm-dd hh:mm", date_format="yyyy-mm-dd") as writer:
+    with excel_writer(buf, datetime_format="yyyy-mm-dd hh:mm", date_format="yyyy-mm-dd") as writer:
         workbook = writer.book
         workbook.set_properties({
             "title": title,
@@ -1616,6 +1592,11 @@ def build_ultimate_workbook(
             ws.write_url("A1", "internal:'START HERE'!A1", string="← Back to START HERE")
             ws.write("A2", f"{clean_name} — {original}", title_fmt)
             ws.write("A3", f"Readiness: {profile.get('Readiness','—')} | Quality: {profile.get('Quality score',0):.1f}% | Schema: {profile.get('Schema fingerprint','—')}", subtitle_fmt)
+            compared = ""
+            if profile.get("Compared as"):
+                unknown = profile.get("Fields not checked for outliers (series not identified)", 0)
+                compared = (f"Outliers compared as: {profile['Compared as']}." + (f" Not checked in {unknown} column(s): it is not known which machine, product or unit the readings belong to. See the review register." if unknown else ""))
+                ws.write_string("A4", compared, subtitle_fmt)
             ws.write("A5", "CLEAN WORKING DATA", section_fmt)
             _safe_write_frame(ws, df, 5, 0, navy, date_fmt, datetime_fmt, number_fmt)
             if len(df.columns) and len(df):
@@ -1637,7 +1618,7 @@ def build_ultimate_workbook(
                     ws.conditional_format(6, j, max(6, 5 + len(df)), j, {"type": "3_color_scale", "min_color": "#FEE2E2", "mid_color": "#FEF3C7", "max_color": "#DCFCE7"})
             issues = [x for x in review_register if x.get("Sheet") == original]
             if issues:
-                ws.write("A4", f"Review flags: {len(issues)} · see VALIDATION & REVIEW", medium_fmt if any(x.get("Severity") == "High" for x in issues) else subtitle_fmt)
+                ws.write("A4", (compared + " " if compared else "") + f"Review flags: {len(issues)} · see VALIDATION & REVIEW", medium_fmt if any(x.get("Severity") == "High" for x in issues) else subtitle_fmt)
             raw_ws = workbook.add_worksheet(raw_name); raw_ws.hide(); raw_ws.write("A1", f"RAW ARCHIVE — {original}", title_fmt)
             _safe_write_frame(raw_ws, raw_sheets.get(original, pd.DataFrame()), 2, 0, navy, date_fmt, datetime_fmt, number_fmt)
 
@@ -1649,7 +1630,7 @@ def build_ultimate_workbook(
                     x_idx = list(df.columns).index(x)
                     chart = workbook.add_chart({"type": "line" if pd.api.types.is_datetime64_any_dtype(df[x]) else "column"})
                     chart.add_series({"name": [clean_name, 5, y_idx], "categories": [clean_name, 6, x_idx, 5 + len(df), x_idx], "values": [clean_name, 6, y_idx, 5 + len(df), y_idx]})
-                    chart.set_title({"name": f"{y} by {x}"}); chart.set_legend({"none": True}); chart.set_size({"width": 720, "height": 330})
+                    chart.set_title({"name": chart_text(f"{y} by {x}")}); chart.set_legend({"none": True}); chart.set_size({"width": 720, "height": 330})
                     ws.insert_chart("A" + str(8), chart)
 
         # Backward-compatible aliases for downstream consumers that still look
@@ -1704,15 +1685,15 @@ def build_ultimate_bundle(
         zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
         zf.writestr("cleaning_audit.json", json.dumps(audits, indent=2, ensure_ascii=False))
         zf.writestr("quality_profiles.json", json.dumps(profiles, indent=2, ensure_ascii=False))
-        zf.writestr("field_intelligence.csv", pd.DataFrame(field_intelligence).to_csv(index=False))
-        zf.writestr("validation_review.csv", pd.DataFrame(review_register).to_csv(index=False))
-        zf.writestr("source_metadata.csv", pd.DataFrame(source_metadata).to_csv(index=False))
+        zf.writestr("field_intelligence.csv", safe_csv(pd.DataFrame(field_intelligence), index=False))
+        zf.writestr("validation_review.csv", safe_csv(pd.DataFrame(review_register), index=False))
+        zf.writestr("source_metadata.csv", safe_csv(pd.DataFrame(source_metadata), index=False))
         for name, frame in cleaned_sheets.items():
             safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name)).strip("_") or "sheet"
-            zf.writestr(f"clean_csv/{safe}.csv", frame.to_csv(index=False, date_format="%Y-%m-%dT%H:%M:%S"))
+            zf.writestr(f"clean_csv/{safe}.csv", safe_csv(frame, index=False, date_format="%Y-%m-%dT%H:%M:%S"))
         for name, frame in raw_sheets.items():
             safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(name)).strip("_") or "sheet"
-            zf.writestr(f"raw_csv/{safe}.csv", frame.to_csv(index=False))
+            zf.writestr(f"raw_csv/{safe}.csv", safe_csv(frame, index=False))
         zf.writestr("README.txt", (
             f"{title}\n\n"
             "This package contains a presentation-ready XLSX plus machine-readable evidence files.\n"
@@ -1721,91 +1702,6 @@ def build_ultimate_bundle(
             "are archived as inert evidence in FORMULA INVENTORY.\n"
         ))
     return buf.getvalue()
-
-
-def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-    signature = hashlib.sha256(raw).hexdigest()
-    raw_sheets = _read_raw_workbook(raw, filename)
-    cleaned: dict[str, pd.DataFrame] = {}
-    audits: dict[str, list[dict[str, str]]] = {}
-    profiles: dict[str, dict[str, Any]] = {}
-    fields: list[dict[str, Any]] = []
-    reviews: list[dict[str, Any]] = []
-    before_after: list[dict[str, Any]] = []
-    header_rows: dict[str, int] = {}
-
-    for source_name, raw_df in raw_sheets.items():
-        header_row = _enhanced_detect_header_row(raw_df)
-        # Tiny CSV exports are especially easy to mis-rank: if the detector
-        # selects the final row there is no body left, so prefer a valid first
-        # schema row when it contains multiple label-like fields.
-        if str(filename).lower().endswith(".csv") and len(raw_df) >= 2 and header_row >= len(raw_df) - 1:
-            first = [_normalise_text(v) for v in raw_df.iloc[0].tolist() if _normalise_text(v)]
-            if len(first) >= 2 and sum(bool(re.search(r"[A-Za-z]", v)) for v in first) >= max(2, len(first) - 1):
-                header_row = 0
-        header_rows[source_name] = header_row
-        if raw_df.empty:
-            table = pd.DataFrame()
-        else:
-            headers = _deduplicate_headers(raw_df.iloc[header_row].tolist())
-            table = raw_df.iloc[header_row + 1:].copy()
-            table.columns = headers
-            table = table.dropna(axis=1, how="all").dropna(axis=0, how="all")
-        cleaned_df, audit = _enhanced_clean_dataframe(table)
-        cleaned[source_name] = cleaned_df
-        audits[source_name] = [{"Action": "Detect table header", "Details": f"Detected source header row {header_row + 1}."}] + audit
-        profiles[source_name] = _enhanced_profile_dataframe(cleaned_df)
-        fields.extend(_field_intelligence_rows(cleaned_df, source_name))
-        reviews.extend(_quality_review_register(cleaned_df, source_name))
-        before_after.append({
-            "Sheet": source_name,
-            "Source rows": int(len(table)),
-            "Clean rows": int(len(cleaned_df)),
-            "Rows removed": int(max(0, len(table) - len(cleaned_df))),
-            "Source columns": int(len(table.columns)),
-            "Clean columns": int(len(cleaned_df.columns)),
-            "Columns removed": int(max(0, len(table.columns) - len(cleaned_df.columns))),
-            "Missing before": int(table.isna().sum().sum()) if not table.empty else 0,
-            "Missing after": int(cleaned_df.isna().sum().sum()) if not cleaned_df.empty else 0,
-            "Duplicate rows removed": max(0, int(table.duplicated().sum()) - int(cleaned_df.duplicated().sum())) if not table.empty else 0,
-            "Schema fingerprint": profiles[source_name].get("Schema fingerprint", "—"),
-        })
-
-    source_metadata, formula_inventory = _extract_source_metadata(raw, filename, raw_sheets, header_rows)
-    cross_map = _cross_sheet_map(cleaned)
-    workbook_title = f"Shoir-IE — {filename}"
-    xlsx = build_ultimate_workbook(
-        workbook_title, cleaned, raw_sheets, audits, profiles,
-        source_metadata=source_metadata,
-        field_intelligence=fields,
-        review_register=reviews,
-        before_after=before_after,
-        formula_inventory=formula_inventory,
-        cross_sheet_map=cross_map,
-    )
-    return {
-        "signature": signature,
-        "filename": filename,
-        "raw_sheets": raw_sheets,
-        "cleaned_sheets": cleaned,
-        "audits": audits,
-        "profiles": profiles,
-        "field_intelligence": fields,
-        "review_register": reviews,
-        "before_after": before_after,
-        "source_metadata": source_metadata,
-        "formula_inventory": formula_inventory,
-        "cross_sheet_map": cross_map,
-        "xlsx": xlsx,
-        "bundle": build_ultimate_bundle(
-            workbook_title, xlsx, audits, profiles,
-            cleaned_sheets=cleaned,
-            raw_sheets=raw_sheets,
-            field_intelligence=fields,
-            review_register=reviews,
-            source_metadata=source_metadata,
-        ),
-    }
 
 
 def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
@@ -1831,7 +1727,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
         key="excel_studio_upload",
         help="Messy exports, title rows and multi-sheet Excel workbooks are supported.",
     )
-    if right.button("Clear", use_container_width=True, key="excel_studio_clear"):
+    if right.button("Clear", width="stretch", key="excel_studio_clear"):
         for key in ["excel_studio_signature", "excel_studio_result", "excel_studio_sheet", "excel_studio_visual_df"]:
             st.session_state.pop(key, None)
         st.rerun()
@@ -1850,7 +1746,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
                     f"flagged {len(result['review_register']):,} review item(s), and preserved the source hash."
                 )
             except Exception as exc:
-                st.error(f"Excel could not be transformed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Excel could not be transformed: {plain_reason(exc)}")
 
     result = st.session_state.get("excel_studio_result")
     if not isinstance(result, dict):
@@ -1879,17 +1775,17 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
     tabs = st.tabs(["Overview", "Clean Data", "Quality Center", "Field Intelligence", "Governance", "Export"])
 
     with tabs[0]:
-        st.dataframe(profile_frame, use_container_width=True, hide_index=True)
+        st.dataframe(profile_frame, width="stretch", hide_index=True)
         st.markdown("### Before vs after")
-        st.dataframe(pd.DataFrame(result.get("before_after", [])), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(result.get("before_after", [])), width="stretch", hide_index=True)
         st.markdown("### Source provenance")
-        st.dataframe(pd.DataFrame(result.get("source_metadata", [])), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(result.get("source_metadata", [])), width="stretch", hide_index=True)
         if result.get("cross_sheet_map"):
             st.markdown("### Potential cross-sheet relationships")
-            st.dataframe(pd.DataFrame(result["cross_sheet_map"]), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result["cross_sheet_map"]), width="stretch", hide_index=True)
         if result.get("module_readiness"):
             st.markdown("### Recommended Shoir-IE workflows")
-            st.dataframe(pd.DataFrame(result["module_readiness"]), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result["module_readiness"]), width="stretch", hide_index=True)
 
     with tabs[1]:
         sheet = st.selectbox("Clean sheet", list(cleaned), key="excel_studio_sheet")
@@ -1897,13 +1793,13 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
         st.session_state["excel_studio_visual_df"] = df.copy(deep=True)
         profile = profiles[sheet]
         st.caption(f"{sheet} · {len(df):,} rows × {len(df.columns):,} fields · {profile.get('Readiness','—')} · schema {profile.get('Schema fingerprint','—')}")
-        st.dataframe(df.head(1500), use_container_width=True, hide_index=True)
+        show_first(df, 1500, width="stretch", hide_index=True)
         sheet_reviews = [x for x in result.get("review_register", []) if x.get("Sheet") == sheet]
         if sheet_reviews:
             st.markdown("#### Review flags for this sheet")
-            st.dataframe(pd.DataFrame(sheet_reviews), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(sheet_reviews), width="stretch", hide_index=True)
         c1, c2 = st.columns(2)
-        if c1.button("↻ Re-run cleaning", key="excel_studio_reclean", use_container_width=True):
+        if c1.button("↻ Re-run cleaning", key="excel_studio_reclean", width="stretch"):
             cleaned_df, new_audit = clean_dataframe(df)
             result["cleaned_sheets"][sheet] = cleaned_df
             result["audits"][sheet].extend(new_audit)
@@ -1924,7 +1820,7 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
             )
             st.session_state["excel_studio_result"] = result
             st.rerun()
-        if c2.button("↩ Restore from preserved RAW", key="excel_studio_restore", use_container_width=True):
+        if c2.button("↩ Restore from preserved RAW", key="excel_studio_restore", width="stretch"):
             raw_df = result["raw_sheets"][sheet]
             meta_by_sheet = {str(m.get("Source sheet", "")): m for m in result.get("source_metadata", [])}
             header_row = int(meta_by_sheet.get(sheet, {}).get("Detected header row", 1)) - 1 if meta_by_sheet.get(sheet) else detect_header_row(raw_df)
@@ -1946,26 +1842,30 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
         if review_frame.empty:
             st.success("No automated review exceptions detected.")
         else:
-            st.dataframe(review_frame, use_container_width=True, hide_index=True)
+            st.dataframe(review_frame, width="stretch", hide_index=True)
             counts = review_frame["Severity"].value_counts().rename_axis("Severity").reset_index(name="Count")
-            st.dataframe(counts, use_container_width=True, hide_index=True)
+            st.dataframe(counts, width="stretch", hide_index=True)
         st.caption("Potential outliers are flagged for review; Shoir-IE does not delete them automatically.")
+        short = {sheet: p.get("Series too short to check for outliers", 0) for sheet, p in profiles.items() if isinstance(p, dict)}
+        for sheet, count in short.items():
+            if count:
+                st.caption(f"{sheet}: up to {count} of {profiles[sheet].get('Series in the table', count)} series (machines, products or units) have fewer than 8 numeric readings in a column and were not checked for outliers there.")
 
     with tabs[3]:
         field_frame = pd.DataFrame(result.get("field_intelligence", []))
-        st.dataframe(field_frame, use_container_width=True, hide_index=True)
+        st.dataframe(field_frame, width="stretch", hide_index=True)
         if result.get("formula_inventory"):
             with st.expander("Source formula inventory"):
-                st.dataframe(pd.DataFrame(result["formula_inventory"]), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(result["formula_inventory"]), width="stretch", hide_index=True)
 
     with tabs[4]:
         st.markdown("### Governance intelligence")
         governance_sets = [("Data contract", "data_contract"), ("Relationship integrity", "relationship_integrity"), ("Potential duplicate candidates", "duplicate_candidates"), ("Privacy scan", "privacy_scan"), ("Formula quality", "formula_quality")]
         for label, key in governance_sets:
             st.markdown("#### " + label)
-            st.dataframe(pd.DataFrame(result.get(key, [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get(key, [])), width="stretch", hide_index=True)
         st.markdown("#### Cleaning recipe")
-        st.dataframe(pd.DataFrame([{"Rule": a, "Behavior": b, "Mode": c, "Reason": d} for a, b, c, d in _CLEAN_RECIPE]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame([{"Rule": a, "Behavior": b, "Mode": c, "Reason": d} for a, b, c, d in _CLEAN_RECIPE]), width="stretch", hide_index=True)
         st.caption("Privacy scanning reports indicators and counts only; raw sensitive values are never copied into governance tables.")
 
     with tabs[5]:
@@ -1976,14 +1876,14 @@ def render_excel_data_cleaning_studio(tier: str, username: str) -> None:
             file_name=f"shoir_ie_industrial_{safe_name}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         )
         st.download_button(
             "📦 Download Complete Evidence Package",
             result["bundle"],
             file_name=f"shoir_ie_industrial_{safe_name}.zip",
             mime="application/zip",
-            use_container_width=True,
+            width="stretch",
         )
 
 
@@ -2027,18 +1927,20 @@ def _enhanced_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.DataF
                 dtype=object,
                 sep=delimiter,
                 keep_default_na=False,
+                na_values=[""],
             )
         }
     if lower.endswith((".xlsx", ".xlsm")):
         book = pd.ExcelFile(io.BytesIO(raw), engine="openpyxl")
         return {
-            str(sheet): pd.read_excel(book, sheet_name=sheet, header=None, dtype=object)
+            # Only empty cells are blank here. Text such as "N/A" is handled, and recorded, by the cleaning step.
+            str(sheet): pd.read_excel(book, sheet_name=sheet, header=None, dtype=object, keep_default_na=False, na_values=[""])
             for sheet in book.sheet_names
         }
     raise ValueError("Only .xlsx, .xlsm and .csv files are supported.")
 
 
-def _enhanced_coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, str]:
+def _coerce_series(series: pd.Series, name: str, style: str | None = None) -> tuple[pd.Series, str]:
     s = series.copy()
     if pd.api.types.is_object_dtype(s) or pd.api.types.is_string_dtype(s):
         s = s.map(lambda v: _normalise_text(v) if isinstance(v, str) else v)
@@ -2049,16 +1951,13 @@ def _enhanced_coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, st
     if _is_identifier(name, s):
         return s.astype("string"), "Identifier / text"
 
-    normal = (
-        s.astype("string")
-        .str.replace("$", "", regex=False)
-        .str.replace("€", "", regex=False)
-        .str.replace("£", "", regex=False)
-        .str.replace(",", "", regex=False)
-    )
+    if style == UNCLEAR:
+        return s.astype("string"), "Text"
+    bare = s.map(lambda v: re.sub(r"[$€£]", "", v).strip() if isinstance(v, str) else v)
+    normal = plain_numbers(bare, style)
     percent_rate = float(nonblank.str.endswith("%").mean())
     if percent_rate >= 0.75:
-        pct = pd.to_numeric(normal.str.rstrip("%"), errors="coerce")
+        pct = pd.to_numeric(plain_numbers(bare.map(lambda v: v.rstrip("% ") if isinstance(v, str) else v), style), errors="coerce")
         if float(pct.notna().mean()) >= 0.94:
             return pct / 100.0, "Percentage"
 
@@ -2091,20 +1990,6 @@ def _enhanced_coerce_series(series: pd.Series, name: str) -> tuple[pd.Series, st
             "y": True, "n": False, "active": True, "inactive": False,
         }
         return lowered.map(mapping).astype("boolean"), "Boolean"
-
-    # Conservative European decimal support: only activate when the majority
-    # of values clearly use dot thousands + comma decimals.
-    eu_pattern = nonblank.str.fullmatch(r"-?\d{1,3}(?:\.\d{3})+,\d+")
-    if float(eu_pattern.mean()) >= 0.75:
-        converted = pd.to_numeric(
-            nonblank.str.replace(".", "", regex=False).str.replace(",", ".", regex=False),
-            errors="coerce",
-        )
-        if float(converted.notna().mean()) >= 0.94:
-            aligned = pd.Series(pd.NA, index=s.index, dtype="Float64")
-            for idx, value in converted.items():
-                aligned.loc[idx] = value
-            return aligned, "Number"
 
     return s.astype("string"), "Text"
 
@@ -2150,7 +2035,7 @@ def _ensure_excel_exports(result: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         xlsx = b""
     if not _excel_valid_xlsx(xlsx):
-        xlsx = _postprocess_export_guardrails(
+        xlsx = _finish_workbook(
             build_ultimate_workbook(
                 f"Shoir-IE — {result.get('filename', 'industrial_workbook')}",
                 result.get("cleaned_sheets", {}) or {},
@@ -2163,7 +2048,8 @@ def _ensure_excel_exports(result: dict[str, Any]) -> dict[str, Any]:
                 before_after=result.get("before_after"),
                 formula_inventory=result.get("formula_inventory"),
                 cross_sheet_map=result.get("cross_sheet_map"),
-            )
+            ),
+            (_postprocess_export_guardrails,),
         )
     if not _excel_valid_xlsx(xlsx):
         raise ValueError("Shoir-IE could not create a valid XLSX payload from the cleaned workbook.")
@@ -2190,7 +2076,7 @@ def _ensure_excel_exports(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _rebuild_excel_result(result: dict[str, Any]) -> dict[str, Any]:
-    result["xlsx"] = _postprocess_export_guardrails(build_ultimate_workbook(
+    result["xlsx"] = _finish_workbook(build_ultimate_workbook(
         f"Shoir-IE — {result['filename']}",
         result["cleaned_sheets"],
         result["raw_sheets"],
@@ -2202,7 +2088,7 @@ def _rebuild_excel_result(result: dict[str, Any]) -> dict[str, Any]:
         before_after=result.get("before_after"),
         formula_inventory=result.get("formula_inventory"),
         cross_sheet_map=result.get("cross_sheet_map"),
-    ))
+    ), (_postprocess_export_guardrails,))
     result["bundle"] = build_ultimate_bundle(
         f"Shoir-IE — {result['filename']}",
         result["xlsx"],
@@ -2217,30 +2103,7 @@ def _rebuild_excel_result(result: dict[str, Any]) -> dict[str, Any]:
     return _ensure_excel_exports(result)
 
 
-_BASE_PROCESS_UPGRADED = process_uploaded_workbook
 _read_raw_workbook = _enhanced_read_raw_workbook
-_coerce_series = _enhanced_coerce_series
-
-
-def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-    result = _BASE_PROCESS_UPGRADED(raw, filename)
-    # A second non-empty region separated by blank rows is a review signal.
-    for meta in result.get("source_metadata", []):
-        blocks = int(meta.get("Detected table blocks", 1) or 1)
-        if blocks > 1:
-            sheet = str(meta.get("Source sheet", ""))
-            result.setdefault("review_register", []).append({
-                "Severity": "Medium",
-                "Sheet": sheet,
-                "Field": "Sheet structure",
-                "Issue": "Multiple table blocks detected",
-                "Evidence": f"{blocks} non-empty table region(s) were inferred from blank-row separation.",
-                "Recommended action": "Verify that all regions belong to one analytical table before downstream joins or aggregation.",
-            })
-    if result.get("source_metadata"):
-        # Rebuild only after structure review flags have been added.
-        _rebuild_excel_result(result)
-    return result
 
 
 def _choose_csv_delimiter(text: str) -> str:
@@ -2320,9 +2183,10 @@ def _final_clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
     cleaned, audit = _enhanced_clean_dataframe(df)
     # Tight numeric inference after sentinel normalization: values such as
     # ["10", "-"] should become [10, NA] rather than remaining text.
+    unclear = [step["Details"] for step in audit if step.get("Action") == COMMAS_READ and LEFT_AS_TEXT in step["Details"]]
     for col in list(cleaned.columns):
         series = cleaned[col]
-        if _is_identifier(str(col), series) or pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
+        if any(note.startswith(f"{col}: '") for note in unclear) or _is_identifier(str(col), series) or pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
             continue
         numeric = pd.to_numeric(series, errors="coerce")
         non_null = int(series.notna().sum())
@@ -2335,50 +2199,36 @@ def _final_clean_dataframe(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[st
     return cleaned, audit
 
 
-def _postprocess_export_guardrails(xlsx_bytes: bytes) -> bytes:
-    """Final XLSX safety pass: aliases + inert source-formula text."""
-    try:
-        import openpyxl
-        book = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        if "EXECUTIVE SUMMARY" not in book.sheetnames:
-            ws = book.create_sheet("EXECUTIVE SUMMARY")
-            ws["A1"] = "EXECUTIVE SUMMARY"
-            ws["A3"] = "Legacy navigation alias. Use EXECUTIVE DASHBOARD for the full view."
-            ws["A5"] = "Open EXECUTIVE DASHBOARD"
-            ws["A5"].hyperlink = "#'EXECUTIVE DASHBOARD'!A1"
-        if "DATA DICTIONARY" not in book.sheetnames:
-            ws = book.create_sheet("DATA DICTIONARY")
-            ws["A1"] = "DATA DICTIONARY"
-            ws["A3"] = "Legacy navigation alias. Use FIELD INTELLIGENCE for richer field profiling."
-            ws["A5"] = "Open FIELD INTELLIGENCE"
-            ws["A5"].hyperlink = "#'FIELD INTELLIGENCE'!A1"
-        if "QUALITY CHECKS" not in book.sheetnames:
-            ws = book.create_sheet("QUALITY CHECKS")
-            ws["A1"] = "QUALITY CHECKS"
-            ws["A3"] = "Legacy navigation alias. Use DATA QUALITY CENTER for the governed quality view."
-            ws["A5"] = "Open DATA QUALITY CENTER"
-            ws["A5"].hyperlink = "#'DATA QUALITY CENTER'!A1"
+def _postprocess_export_guardrails(book: Any) -> None:
+    """Aliases for older sheet names, and source formulas as plain text."""
+    if "EXECUTIVE SUMMARY" not in book.sheetnames:
+        ws = book.create_sheet("EXECUTIVE SUMMARY")
+        ws["A1"] = "EXECUTIVE SUMMARY"
+        ws["A3"] = "Legacy navigation alias. Use EXECUTIVE DASHBOARD for the full view."
+        ws["A5"] = "Open EXECUTIVE DASHBOARD"
+        ws["A5"].hyperlink = "#'EXECUTIVE DASHBOARD'!A1"
+    if "DATA DICTIONARY" not in book.sheetnames:
+        ws = book.create_sheet("DATA DICTIONARY")
+        ws["A1"] = "DATA DICTIONARY"
+        ws["A3"] = "Legacy navigation alias. Use FIELD INTELLIGENCE for richer field profiling."
+        ws["A5"] = "Open FIELD INTELLIGENCE"
+        ws["A5"].hyperlink = "#'FIELD INTELLIGENCE'!A1"
+    if "QUALITY CHECKS" not in book.sheetnames:
+        ws = book.create_sheet("QUALITY CHECKS")
+        ws["A1"] = "QUALITY CHECKS"
+        ws["A3"] = "Legacy navigation alias. Use DATA QUALITY CENTER for the governed quality view."
+        ws["A5"] = "Open DATA QUALITY CENTER"
+        ws["A5"].hyperlink = "#'DATA QUALITY CENTER'!A1"
 
-        for ws in book.worksheets:
-            if not ws.title.startswith("CLEAN - "):
-                continue
-            for row in ws.iter_rows():
-                for cell in row:
-                    if cell.data_type == "f" or (isinstance(cell.value, str) and cell.value.startswith("=")):
-                        value = str(cell.value)
-                        cell._value = value
-                        cell.data_type = "s"
-        out = io.BytesIO()
-        book.save(out)
-        try:
-            book.close()
-        except Exception:
-            pass
-        return out.getvalue()
-    except Exception:
-        # Export safety should never make the import unusable; the primary
-        # XlsxWriter output remains available if the optional final pass fails.
-        return xlsx_bytes
+    for ws in book.worksheets:
+        if not ws.title.startswith("CLEAN - "):
+            continue
+        for row in ws.iter_rows():
+            for cell in row:
+                if cell.data_type == "f" or (isinstance(cell.value, str) and cell.value.startswith("=")):
+                    value = str(cell.value)
+                    cell._value = value
+                    cell.data_type = "s"
 
 
 _read_raw_workbook = _final_read_raw_workbook
@@ -2421,10 +2271,19 @@ def _normalised_duplicate_candidates(df: pd.DataFrame, sheet: str) -> list[dict[
     return rows
 
 
+def _written_out(series: pd.Series) -> list[str]:
+    """The values as text, without dates and numbers with decimals: written out, those look like phone numbers."""
+    if pd.api.types.is_datetime64_any_dtype(series) or pd.api.types.is_timedelta64_dtype(series) or pd.api.types.is_bool_dtype(series):
+        return []
+    if pd.api.types.is_float_dtype(series):  # One decimal value must not hide a column of numbers that identify people.
+        series = series[(series % 1 == 0) & (series.abs() < 1e15)].astype("int64")
+    return [re.sub(r"(?<=\d{8})\.0$", "", text.strip()) for text in series.astype(str)]
+
+
 def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
     rules = [
-        ("Email address", re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")),
-        ("Phone-like value", re.compile(r"^\+?[0-9][0-9\s().-]{7,}$")),
+        ("Email address", re.compile(r"^(?=.{3,254}$)[^\s@]+@[^\s@]+\.[^\s@]+$")),
+        ("Phone-like value", re.compile(r"^(?!\d{4}-\d\d?-\d\d?(?:\s|$)|\d+\.\d+$)\+?[0-9][0-9\s().-]{7,}$")),
         ("Government-ID-like", re.compile(r"^\d{9,12}$")),
     ]
     name_hints = {
@@ -2439,7 +2298,7 @@ def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
     for sheet, df in cleaned.items():
         for col in df.columns:
             name = str(col).casefold()
-            series = df[col].dropna().astype(str).str.strip()
+            series = df[col].dropna()
             indicator = None
             for hint, label in name_hints.items():
                 if hint in name:
@@ -2447,12 +2306,13 @@ def _privacy_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any]]:
                     break
             match_count = 0
             if indicator is None and not series.empty:
-                sample = series.head(5000)
+                # Each different text is looked at once, and only one that can match: with "@", or a digit or "+" in front.
+                texts = Counter(text for text in _written_out(series) if "@" in text or text[:1] == "+" or text[:1].isdigit())
                 for label, regex in rules:
-                    hits = int(sample.map(lambda v: bool(regex.fullmatch(v))).sum())
-                    if hits >= max(2, int(len(sample) * 0.10)):
+                    hits = sum(times for text, times in texts.items() if regex.fullmatch(text))
+                    if hits >= min(100, max(2, int(len(series) * 0.10))):  # 100 people count, also in a long column.
                         indicator = label
-                        match_count = int(round(hits / max(1, len(sample)) * len(series)))
+                        match_count = hits
                         break
             if indicator:
                 results.append({
@@ -2604,55 +2464,46 @@ _CLEAN_RECIPE = [
 ]
 
 
-def _append_governance_plus_to_workbook(xlsx_bytes: bytes, result: dict[str, Any]) -> bytes:
-    try:
-        import openpyxl
-        from openpyxl.styles import Font, PatternFill, Alignment
-        book = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        frames = {
-            "DATA CONTRACT": pd.DataFrame(result.get("data_contract", [])),
-            "RELATIONSHIP INTEGRITY": pd.DataFrame(result.get("relationship_integrity", [])),
-            "PRIVACY SCAN": pd.DataFrame(result.get("privacy_scan", [])),
-            "FORMULA QUALITY": pd.DataFrame(result.get("formula_quality", [])),
-            "DUPLICATE CANDIDATES": pd.DataFrame(result.get("duplicate_candidates", [])),
-            "MODULE READINESS": pd.DataFrame(result.get("module_readiness", [])),
-            "CLEANING RECIPE": pd.DataFrame([
-                {"Rule": a, "Behavior": b, "Mode": c, "Reason": d}
-                for a,b,c,d in _CLEAN_RECIPE
-            ]),
-        }
-        for name, frame in frames.items():
-            if name in book.sheetnames:
-                del book[name]
-            ws = book.create_sheet(name)
-            ws.freeze_panes = "A2"
-            ws.sheet_view.showGridLines = False
-            if frame.empty:
-                frame = pd.DataFrame([{"Status": "No automated findings for this workbook."}])
-            for c_idx, col in enumerate(frame.columns, 1):
-                cell = ws.cell(1, c_idx, str(col))
-                cell.font = Font(bold=True, color="FFFFFF")
-                cell.fill = PatternFill("solid", fgColor="163A5F")
-                cell.alignment = Alignment(vertical="center")
-            for r_idx, row in enumerate(frame.itertuples(index=False, name=None), 2):
-                for c_idx, value in enumerate(row, 1):
-                    cell = ws.cell(r_idx, c_idx, None if _cell_is_na(value) else value)
-                    cell.alignment = Alignment(vertical="top", wrap_text=True)
-            ws.auto_filter.ref = ws.dimensions
-            for col_cells in ws.columns:
-                letter = col_cells[0].column_letter
-                width = min(70, max(12, max(len(str(c.value or "")) for c in col_cells[:40]) + 2))
-                ws.column_dimensions[letter].width = width
-        out = io.BytesIO()
-        book.save(out)
-        try:
-            book.close()
-        except Exception:
-            pass
-        return out.getvalue()
-    except Exception:
-        return xlsx_bytes
+def _append_governance_plus_to_workbook(book: Any, result: dict[str, Any]) -> None:
+    from openpyxl.styles import Alignment, Font, PatternFill
 
+    frames = {
+        "DATA CONTRACT": pd.DataFrame(result.get("data_contract", [])),
+        "RELATIONSHIP INTEGRITY": pd.DataFrame(result.get("relationship_integrity", [])),
+        "PRIVACY SCAN": pd.DataFrame(result.get("privacy_scan", [])),
+        "FORMULA QUALITY": pd.DataFrame(result.get("formula_quality", [])),
+        "DUPLICATE CANDIDATES": pd.DataFrame(result.get("duplicate_candidates", [])),
+        "MODULE READINESS": pd.DataFrame(result.get("module_readiness", [])),
+        "CLEANING RECIPE": pd.DataFrame([
+            {"Rule": a, "Behavior": b, "Mode": c, "Reason": d}
+            for a,b,c,d in _CLEAN_RECIPE
+        ]),
+    }
+    for name, frame in frames.items():
+        if name in book.sheetnames:
+            del book[name]
+        ws = book.create_sheet(name)
+        ws.freeze_panes = "A2"
+        ws.sheet_view.showGridLines = False
+        if frame.empty:
+            frame = pd.DataFrame([{"Status": "No automated findings for this workbook."}])
+        for c_idx, col in enumerate(frame.columns, 1):
+            cell = ws.cell(1, c_idx, str(col))
+            cell.data_type = "s"  # openpyxl makes a formula of text that starts with "=".
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="163A5F")
+            cell.alignment = Alignment(vertical="center")
+        for r_idx, row in enumerate(frame.itertuples(index=False, name=None), 2):
+            for c_idx, value in enumerate(row, 1):
+                cell = ws.cell(r_idx, c_idx, None if _cell_is_na(value) else value)
+                if isinstance(value, str):
+                    cell.data_type = "s"
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+        ws.auto_filter.ref = ws.dimensions
+        for col_cells in ws.columns:
+            letter = col_cells[0].column_letter
+            width = min(70, max(12, max(len(str(c.value or "")) for c in col_cells[:40]) + 2))
+            ws.column_dimensions[letter].width = width
 
 
 def _refresh_excel_governance(result: dict[str, Any]) -> dict[str, Any]:
@@ -2675,26 +2526,6 @@ def _refresh_excel_governance(result: dict[str, Any]) -> dict[str, Any]:
     result["review_register"] = reviews
     return result
 
-_BASE_PROCESS_GOVERNANCE = process_uploaded_workbook
-
-
-def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-    result = _BASE_PROCESS_GOVERNANCE(raw, filename)
-    _refresh_excel_governance(result)
-    result["xlsx"] = _append_governance_plus_to_workbook(result["xlsx"], result)
-    result["xlsx"] = _postprocess_export_guardrails(result["xlsx"])
-    result["bundle"] = build_ultimate_bundle(
-        f"Shoir-IE — {result['filename']}",
-        result["xlsx"],
-        result["audits"],
-        result["profiles"],
-        cleaned_sheets=result.get("cleaned_sheets", {}),
-        raw_sheets=result.get("raw_sheets", {}),
-        field_intelligence=result.get("field_intelligence", []),
-        review_register=result.get("review_register", []),
-        source_metadata=result.get("source_metadata", []),
-    )
-    return result
 
 
 def _header_first_csv_delimiter(text: str) -> str:
@@ -2743,7 +2574,7 @@ def _definitive_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.Dat
         book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
         try:
             return {
-                str(name): pd.DataFrame(list(ws.values), dtype=object)
+                str(name): pd.DataFrame(all_rows(ws), dtype=object)
                 for name, ws in ((ws.title, ws) for ws in book.worksheets)
             }
         finally:
@@ -2751,9 +2582,12 @@ def _definitive_read_raw_workbook(raw: bytes, filename: str) -> dict[str, pd.Dat
     raise ValueError("Only .xlsx, .xlsm and .csv files are supported.")
 
 
-def _definitive_process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
+def _definitive_process_uploaded_workbook(
+    raw: bytes, filename: str, read: Callable[[bytes, str], dict[str, pd.DataFrame]] = _definitive_read_raw_workbook,
+    make_files: bool = True,
+) -> dict[str, Any]:
     signature = hashlib.sha256(raw).hexdigest()
-    raw_sheets = _definitive_read_raw_workbook(raw, filename)
+    raw_sheets = read(raw, filename)
     cleaned: dict[str, pd.DataFrame] = {}
     audits: dict[str, list[dict[str, str]]] = {}
     profiles: dict[str, dict[str, Any]] = {}
@@ -2773,11 +2607,12 @@ def _definitive_process_uploaded_workbook(raw: bytes, filename: str) -> dict[str
             table.columns = headers
             table = table.dropna(axis=1, how="all").dropna(axis=0, how="all")
         cleaned_df, audit = _final_clean_dataframe(table)
+        split = identify(cleaned_df)
         cleaned[source_name] = cleaned_df
         audits[source_name] = [{"Action": "Detect table header", "Details": f"Detected source header row {header_row + 1}."}] + audit
-        profiles[source_name] = _enhanced_profile_dataframe(cleaned_df)
-        fields.extend(_field_intelligence_rows(cleaned_df, source_name))
-        reviews.extend(_quality_review_register(cleaned_df, source_name))
+        profiles[source_name] = _enhanced_profile_dataframe(cleaned_df, split)
+        fields.extend(_field_intelligence_rows(cleaned_df, source_name, split))
+        reviews.extend(_quality_review_register(cleaned_df, source_name, split))
         before_after.append({
             "Sheet": source_name,
             "Source rows": int(len(table)),
@@ -2788,7 +2623,7 @@ def _definitive_process_uploaded_workbook(raw: bytes, filename: str) -> dict[str
             "Columns removed": int(max(0, len(table.columns) - len(cleaned_df.columns))),
             "Missing before": int(table.isna().sum().sum()) if not table.empty else 0,
             "Missing after": int(cleaned_df.isna().sum().sum()) if not cleaned_df.empty else 0,
-            "Duplicate rows removed": int(table.duplicated().sum() - cleaned_df.duplicated().sum()) if not table.empty else 0,
+            "Duplicate rows removed": int(duplicated_rows(table).sum() - duplicated_rows(cleaned_df).sum()) if not table.empty else 0,
             "Schema fingerprint": profiles[source_name].get("Schema fingerprint", "—"),
         })
 
@@ -2808,6 +2643,8 @@ def _definitive_process_uploaded_workbook(raw: bytes, filename: str) -> dict[str
         "formula_inventory": formula_inventory,
         "cross_sheet_map": cross_map,
     }
+    if not make_files:
+        return result
     result["xlsx"] = build_ultimate_workbook(
         f"Shoir-IE — {filename}", cleaned, raw_sheets, audits, profiles,
         source_metadata=source_metadata, field_intelligence=fields,
@@ -2848,104 +2685,75 @@ def _multi_module_readiness(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, 
     return rows
 
 
-def _reconcile_clean_sheet_payload(xlsx_bytes: bytes, cleaned: dict[str, pd.DataFrame]) -> bytes:
+def _reconcile_clean_sheet_payload(book: Any, cleaned: dict[str, pd.DataFrame]) -> None:
     """Guarantee the exported CLEAN sheets contain the exact cleaned values."""
-    try:
-        import openpyxl
-        book = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
-        clean_ws = [ws for ws in book.worksheets if ws.title.startswith("CLEAN - ")]
-        for source_name, frame in cleaned.items():
-            candidates = [
-                ws for ws in clean_ws
-                if ws.title.replace("CLEAN - ", "", 1).strip() == str(source_name).strip()
-            ]
-            if not candidates:
-                continue
-            ws = candidates[0]
-            header_row = 5  # zero-based; row 6 in the workbook.
-            for j, col in enumerate(frame.columns):
-                cell = ws.cell(header_row + 1, j + 1)
-                cell._value = str(col)
-                cell.data_type = "s"
-            for i, row in enumerate(frame.itertuples(index=False, name=None), header_row + 2):
-                for j, value in enumerate(row, 1):
-                    cell = ws.cell(i, j, None)
-                    if _cell_is_na(value):
-                        cell._value = None
-                        cell.data_type = "n"
-                    elif isinstance(value, (pd.Timestamp,)):
-                        cell._value = value.to_pydatetime()
-                        cell.data_type = "d"
-                    elif isinstance(value, (bool, np.bool_)):
-                        cell._value = bool(value)
-                        cell.data_type = "b"
-                    elif isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool):
-                        try:
-                            number = float(value)
-                            if math.isfinite(number):
-                                cell._value = int(value) if float(number).is_integer() else number
-                                cell.data_type = "n"
-                            else:
-                                cell._value = str(value)
-                                cell.data_type = "s"
-                        except Exception:
+    clean_ws = [ws for ws in book.worksheets if ws.title.startswith("CLEAN - ")]
+    for source_name, frame in cleaned.items():
+        candidates = [
+            ws for ws in clean_ws
+            if ws.title.replace("CLEAN - ", "", 1).strip() == str(source_name).strip()
+        ]
+        if not candidates:
+            continue
+        ws = candidates[0]
+        header_row = 5  # zero-based; row 6 in the workbook.
+        for j, col in enumerate(frame.columns):
+            cell = ws.cell(header_row + 1, j + 1)
+            cell._value = str(col)
+            cell.data_type = "s"
+        for i, row in enumerate(frame.itertuples(index=False, name=None), header_row + 2):
+            for j, value in enumerate(row, 1):
+                cell = ws.cell(i, j, None)
+                if _cell_is_na(value):
+                    cell._value = None
+                    cell.data_type = "n"
+                elif isinstance(value, (pd.Timestamp,)):
+                    cell._value = value.to_pydatetime()
+                    cell.data_type = "d"
+                elif isinstance(value, (bool, np.bool_)):
+                    cell._value = bool(value)
+                    cell.data_type = "b"
+                elif isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool):
+                    try:
+                        number = float(value)
+                        if math.isfinite(number):
+                            cell._value = int(value) if float(number).is_integer() else number
+                            cell.data_type = "n"
+                        else:
                             cell._value = str(value)
                             cell.data_type = "s"
-                    else:
+                    except Exception:
                         cell._value = str(value)
                         cell.data_type = "s"
+                else:
+                    cell._value = str(value)
+                    cell.data_type = "s"
+
+
+def _finish_workbook(xlsx_bytes: bytes, steps: Iterable[Callable[[Any], None]]) -> bytes:
+    """Apply every step to the workbook, which is opened and saved once: for a large file that takes most of the time.
+
+    A step that fails is left out whole, and the others still count.
+    """
+    import openpyxl
+
+    steps = list(steps)
+    try:
+        book = openpyxl.load_workbook(io.BytesIO(xlsx_bytes), data_only=False)
+        for sheet in book.worksheets:
+            for cell in sheet._cells.values():
+                if cell.value == "":
+                    cell.value = None  # An empty text is a blank cell, and is written as one.
+        for step in steps:
+            step(book)
         out = io.BytesIO()
         book.save(out)
-        book.close()
         return out.getvalue()
-    except Exception:
+    except Exception as exc:
+        record_failure("excel.finish_workbook", exc)
+        for step in steps if len(steps) > 1 else ():
+            xlsx_bytes = _finish_workbook(xlsx_bytes, [step])
         return xlsx_bytes
-
-
-def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-    result = _definitive_process_uploaded_workbook(raw, filename)
-    result["module_readiness"] = _multi_module_readiness(result["cleaned_sheets"])
-    result["duplicate_candidates"] = [item for sheet, frame in result["cleaned_sheets"].items() for item in _normalised_duplicate_candidates(frame, sheet)]
-    result["privacy_scan"] = _privacy_scan(result["cleaned_sheets"])
-    result["relationship_integrity"] = _relationship_integrity(result["cleaned_sheets"])
-    result["formula_quality"] = _formula_quality_inventory(result.get("formula_inventory", []))
-    result["data_contract"] = _data_contract(result["cleaned_sheets"], result.get("field_intelligence", []))
-    result["review_register"] = [
-        issue for sheet, frame in result["cleaned_sheets"].items() for issue in _quality_review_register(frame, sheet)
-    ]
-    for meta in result.get("source_metadata", []):
-        blocks = int(meta.get("Detected table blocks", 1) or 1)
-        if blocks > 1:
-            result["review_register"].append({
-                "Severity":"Medium","Sheet":str(meta.get("Source sheet","")),"Field":"Sheet structure",
-                "Issue":"Multiple table blocks detected","Evidence":f"{blocks:,} non-empty table region(s) inferred.",
-                "Recommended action":"Verify the regions belong to one analytical table."
-            })
-    for item in result["duplicate_candidates"]:
-        result["review_register"].append({
-            "Severity":"Medium","Sheet":item["Sheet"],"Field":item["Field"],
-            "Issue":item["Review"],"Evidence":f"{item['Occurrences']:,} occurrence(s): {item['Source variants']}",
-            "Recommended action":item["Recommended action"]
-        })
-    for item in result["privacy_scan"]:
-        result["review_register"].append({
-            "Severity":"High","Sheet":item["Sheet"],"Field":item["Field"],
-            "Issue":"Potential sensitive field",
-            "Evidence":f"Indicator: {item['Indicator']}; estimated matches: {item['Estimated matches']:,}.",
-            "Recommended action":item["Action"]
-        })
-    result["xlsx"] = _append_governance_plus_to_workbook(result["xlsx"], result)
-    result["xlsx"] = _postprocess_export_guardrails(result["xlsx"])
-    result["xlsx"] = _reconcile_clean_sheet_payload(result["xlsx"], result["cleaned_sheets"])
-    result["bundle"] = build_ultimate_bundle(
-        f"Shoir-IE — {result['filename']}",
-        result["xlsx"], result["audits"], result["profiles"],
-        cleaned_sheets=result["cleaned_sheets"], raw_sheets=result["raw_sheets"],
-        field_intelligence=result.get("field_intelligence", []),
-        review_register=result["review_register"],
-        source_metadata=result.get("source_metadata", []),
-    )
-    return result
 
 
 # ---------------------------------------------------------------------------
@@ -3157,43 +2965,96 @@ def _excel_duplicate_intelligence(df: pd.DataFrame, sheet: str) -> list[dict[str
                 break
     return findings
 
-def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
+EXTENDED_REVIEW_MAX_SERIES = 200
+
+
+def _excel_extended_outlier_findings(df: pd.DataFrame, sheet: str, split: SheetSeries | None = None) -> list[dict[str, Any]]:
+    """Outlier review of each numeric column, one series at a time.
+
+    The rows of different machines, products or units are never compared with each other: a value that is ordinary for
+    one machine can be far from another. A series with fewer than 8 numeric readings is not assessed. One finding per
+    field names the series concerned, and a sheet with more than ``EXTENDED_REVIEW_MAX_SERIES`` series says that it
+    reviewed only the first of them.
+    """
     findings: list[dict[str, Any]] = []
-    for col in df.columns:
-        series = df[col]
+    split = split if split is not None else identify(df)
+    label = split.label
+    unassessed: list[str] = []  # Columns that were not tested, because they look like machine or product codes.
+    too_short = 0  # The most series that a field had to leave out for lack of readings.
+    for position, col in enumerate(df.columns):
+        series = df.iloc[:, position]
         if not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series):
             continue
-        values = pd.to_numeric(series, errors="coerce").dropna()
-        if len(values) < 8 or values.nunique() < 2:
+        if is_identifier_heading(col) or is_series_column(col, series):
+            if not is_identifier_heading(col) and is_unclear_name(col):
+                unassessed.append(str(col))
             continue
-        median = float(values.median())
-        mad = float((values - median).abs().median())
-        robust_count = 0
-        if mad > 0:
-            robust_count = int((abs(0.6745 * (values - median) / mad) > 3.5).sum())
-        mean, std = float(values.mean()), float(values.std(ddof=1))
-        z_count = int((((values - mean) / std).abs() > 3.0).sum()) if std > 0 else 0
-        spike_count = 0
-        ordered = values.index
-        try:
-            diff = values.diff().dropna()
-            diff_median = float(diff.abs().median())
-            if diff_median > 0:
-                spike_count = int((diff.abs() > 8 * diff_median).sum())
-        except Exception:
-            pass
-        flatline = 0
-        if len(values) >= 10:
-            flatline = int((values.rolling(5).std().fillna(np.nan) == 0).sum())
-        if robust_count or z_count or spike_count or flatline:
+        if col in split.unsure:
+            findings.append(_series_not_identified(sheet, col, split))
+            continue
+        total = 1 if label is None else int(label.nunique())
+        left_out = 0
+        parts = [("", series)] if label is None else islice(series.groupby(label.to_numpy(), sort=False), EXTENDED_REVIEW_MAX_SERIES)
+        flagged: list[tuple[str, str]] = []
+        for name, part in parts:
+            values = pd.to_numeric(part, errors="coerce").dropna()
+            if len(values) < 8 or values.nunique() < 2:
+                left_out += 1
+                continue
+            median = float(values.median())
+            mad = float((values - median).abs().median())
+            robust_count = 0
+            if mad > 0:
+                robust_count = int((abs(0.6745 * (values - median) / mad) > 3.5).sum())
+            mean, std = float(values.mean()), float(values.std(ddof=1))
+            z_count = int((((values - mean) / std).abs() > 3.0).sum()) if std > 0 else 0
+            spike_count = 0
+            try:
+                diff = values.diff().dropna()
+                diff_median = float(diff.abs().median())
+                if diff_median > 0:
+                    spike_count = int((diff.abs() > 8 * diff_median).sum())
+            except Exception:
+                pass
+            flatline = 0
+            if len(values) >= 10:
+                flatline = int((values.rolling(5).std().fillna(np.nan) == 0).sum())
+            if robust_count or z_count or spike_count or flatline:
+                flagged.append((str(name), f"Robust-z={robust_count}, z>3={z_count}, abrupt changes={spike_count}, flatline windows={flatline}."))
+        if flagged:
+            shown = flagged[:3]
+            more = f" and {len(flagged) - len(shown)} more series" if len(flagged) > len(shown) else ""
             findings.append({
                 "Severity": "Low",
                 "Sheet": sheet,
                 "Field": str(col),
+                **({"Series": ", ".join(n for n, _ in shown) + more} if label is not None else {}),
                 "Issue": "Extended statistical/behavioral outlier review",
-                "Evidence": f"Robust-z={robust_count}, z>3={z_count}, abrupt changes={spike_count}, flatline windows={flatline}.",
+                "Evidence": ("; ".join((f"Series {n}: " if label is not None else "") + e for n, e in shown)) + more,
                 "Recommended action": "Review the affected records in context; preserve real industrial events.",
             })
+        too_short = max(too_short, left_out)
+        if total > EXTENDED_REVIEW_MAX_SERIES:
+            findings.append({
+                "Severity": "Low", "Sheet": sheet, "Field": str(col), "Series": "",
+                "Issue": "Series not reviewed",
+                "Evidence": f"Only the first {EXTENDED_REVIEW_MAX_SERIES} of {total:,} series were reviewed.",
+                "Recommended action": "Filter the sheet to the machines of interest and review again.",
+            })
+    if label is not None and too_short:
+        findings.append({
+            "Severity": "Low", "Sheet": sheet, "Field": "Series with few readings", "Series": "",
+            "Issue": "Series not assessed",
+            "Evidence": f"Up to {too_short:,} of {int(label.nunique()):,} series have fewer than 8 readings, or one repeated value, in a field and were not assessed.",
+            "Recommended action": "Add readings for those machines, or review them by eye.",
+        })
+    if unassessed:
+        findings.append({
+            "Severity": "Low", "Sheet": sheet, "Field": ", ".join(unassessed), "Series": "",
+            "Issue": "Column not tested for outliers",
+            "Evidence": "The heading and the whole, repeating numbers read as machine, product or unit codes, so they separate the series and were not tested as readings.",
+            "Recommended action": "If the column holds readings, rename it (for example 'Sensor reading') and review again.",
+        })
     return findings
 
 def _excel_engineering_limits(df: pd.DataFrame, sheet: str, limits: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -3223,21 +3084,22 @@ def _excel_engineering_limits(df: pd.DataFrame, sheet: str, limits: dict[str, An
 
 def _excel_profile_enrichment(df: pd.DataFrame, sheet: str) -> list[dict[str, Any]]:
     rows = []
-    for col in df.columns:
+    kinds = [row.get("Type", "Text") for row in _field_intelligence_rows(df, sheet, SheetSeries())]  # Only the types are used here.
+    for position, col in enumerate(df.columns):
         series = df[col]
         non_null = series.dropna()
         row = {
             "Sheet": sheet,
             "Field": str(col),
             "Role": _column_role(str(col), series),
-            "Type": _field_intelligence_rows(df, sheet)[list(df.columns).index(col)].get("Type", "Text"),
+            "Type": kinds[position],
             "Cardinality": int(series.nunique(dropna=True)),
             "Cardinality %": round(float(series.nunique(dropna=True) / max(1, len(series)) * 100), 2),
             "Missing %": round(float(series.isna().mean() * 100), 2),
             "Examples": " | ".join(str(x) for x in non_null.head(5).tolist())[:240],
         }
         if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
-            numeric = pd.to_numeric(series, errors="coerce").dropna()
+            numeric = pd.to_numeric(series, errors="coerce").dropna().astype(float)
             row.update({
                 "Min": float(numeric.min()) if not numeric.empty else None,
                 "Q1": float(numeric.quantile(0.25)) if not numeric.empty else None,
@@ -3262,7 +3124,7 @@ def _excel_formula_dependencies(formula_inventory: list[dict[str, Any]]) -> list
         if not formula:
             continue
         external = "[" in formula or "]" in formula or re.search(r"https?://", formula, flags=re.I)
-        refs = re.findall(r"(?:(?:'([^']+)'|([A-Za-z_][A-Za-z0-9_ ]*))!)?\$?([A-Za-z]{1,3})\$?\d+", formula)
+        refs = re.findall(r"(?:(?:'([^']+)'|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*))!)?\$?([A-Za-z]{1,3})\$?\d+", formula)
         for sheet_a, sheet_b, cell in refs:
             source_sheet = sheet_a or sheet_b or item.get("Sheet", "")
             rows.append({
@@ -3283,8 +3145,8 @@ def _excel_source_fidelity(raw: bytes, filename: str) -> list[dict[str, Any]]:
         book = openpyxl.load_workbook(io.BytesIO(raw), read_only=False, data_only=False, keep_vba=keep_vba, keep_links=False)
         for ws in book.worksheets:
             table_count = len(getattr(ws, "_tables", {}) or {})
-            hyperlink_count = sum(1 for row in ws.iter_rows() for cell in row if getattr(cell, "hyperlink", None))
-            comment_count = sum(1 for row in ws.iter_rows() for cell in row if getattr(cell, "comment", None))
+            hyperlink_count = sum(1 for cell in ws._cells.values() if getattr(cell, "hyperlink", None))  # Only cells that exist.
+            comment_count = sum(1 for cell in ws._cells.values() if getattr(cell, "comment", None))
             validation_count = len(getattr(ws, "data_validations", []).dataValidation) if getattr(ws, "data_validations", None) else 0
             results.append({
                 "Sheet": ws.title,
@@ -3374,7 +3236,9 @@ def _excel_detect_table_blocks(raw_df: pd.DataFrame, header_row: int) -> list[di
             data.columns = headers
         repeated = 0
         if headers and not data.empty:
-            same = data.apply(lambda r: [_normalise_text(v) for v in r.tolist()] == headers, axis=1)
+            same = data.iloc[:, 0].map(lambda value: _normalise_text(value) == headers[0]).astype(bool)
+            if same.any():
+                same[same] = [[_normalise_text(value) for value in row] == headers for row in data[same].itertuples(index=False, name=None)]
             repeated = int(same.sum())
             if repeated:
                 data = data.loc[~same].copy()
@@ -3391,14 +3255,22 @@ def _excel_detect_table_blocks(raw_df: pd.DataFrame, header_row: int) -> list[di
         })
     return results
 
-def _excel_table_catalog(raw_sheets: dict[str, pd.DataFrame]) -> tuple[list[dict[str, Any]], dict[str, pd.DataFrame]]:
+def _excel_table_catalog(
+    raw_sheets: dict[str, pd.DataFrame], cleaned: dict[str, pd.DataFrame] | None = None, audits: dict[str, list[dict[str, str]]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, pd.DataFrame]]:
     catalog = []
     datasets = {}
     for sheet, raw_df in raw_sheets.items():
         header = _enhanced_detect_header_row(raw_df)
         blocks = _excel_detect_table_blocks(raw_df, header)
         for block in blocks:
-            clean, audit = _final_clean_dataframe(block["Frame"])
+            whole = len(blocks) == 1 and block["Header row"] == header + 1 and block["End row"] == len(raw_df) and not block["Repeated header rows removed"]
+            whole = whole and not block["Frame"].isna().all().any()  # An empty column is dropped earlier there, and not counted.
+            if whole and sheet in (cleaned or {}) and sheet in (audits or {}):
+                # The sheet is one table, which is cleaned already. The first line of its audit is about the header.
+                clean, audit = cleaned[sheet].copy(deep=True), audits[sheet][1:]
+            else:
+                clean, audit = _final_clean_dataframe(block["Frame"])
             key = f"{sheet}::{block['Table ID']}"
             datasets[key] = clean
             catalog.append({
@@ -3513,7 +3385,7 @@ def _excel_export_clean_csv(result: dict[str, Any]) -> bytes:
     buf = io.StringIO()
     for sheet, frame in result.get("cleaned_sheets", {}).items():
         buf.write(f"### SHEET: {sheet}\n")
-        buf.write(frame.to_csv(index=False))
+        buf.write(safe_csv(frame, index=False))
     return buf.getvalue().encode("utf-8")
 
 def _excel_export_parquet(result: dict[str, Any]) -> bytes | None:
@@ -3535,7 +3407,7 @@ def _excel_remediation_preview(df: pd.DataFrame, action: str, field: str = "") -
     elif action == "Normalize missing tokens":
         out, _ = _enhanced_null_normalise(out)
     elif action == "Remove exact duplicate rows":
-        out = out.drop_duplicates().reset_index(drop=True)
+        out = out[~duplicated_rows(out)].reset_index(drop=True)
     elif action == "Numeric coercion":
         if field and field in out.columns:
             out[field] = pd.to_numeric(out[field], errors="coerce")
@@ -3544,53 +3416,22 @@ def _excel_remediation_preview(df: pd.DataFrame, action: str, field: str = "") -
     return out
 
 def _excel_semantic_mapping(df: pd.DataFrame) -> list[dict[str, Any]]:
+    """A proposal for each column from the shared data dictionary. Nobody has approved it yet."""
+    from shoir_data_dictionary import EXACT, FIELDS, UNMAPPED, match_column
     mappings = []
-    canonical = [
-        ("Asset ID", "Asset", "asset_id"),
-        ("Machine / Equipment", "Asset", "asset_name"),
-        ("Process", "Process", "process_name"),
-        ("SKU / Product", "Product", "product_id"),
-        ("Material", "Material", "material_id"),
-        ("Order / Work Order", "Order", "order_id"),
-        ("Employee / Operator", "Workforce", "employee_id"),
-        ("Defect / Scrap", "Quality", "defect_metric"),
-        ("Failure / Downtime", "Maintenance", "failure_metric"),
-        ("Energy", "Energy", "energy_value"),
-        ("Cost / Price", "Cost", "cost_value"),
-        ("Date / Timestamp", "Time", "timestamp"),
-    ]
     for col in df.columns:
-        text = str(col).casefold()
-        scored = []
-        for label, entity, field_name in canonical:
-            tokens = re.findall(r"[a-z0-9]+", label.casefold())
-            score = sum(1 for token in tokens if token in text)
-            if _canonical_entity_hint(str(col)) == entity:
-                score += 2
-            if score:
-                scored.append((score, label, entity, field_name))
-        scored.sort(reverse=True)
-        if scored:
-            score, label, entity, field_name = scored[0]
-            confidence = "High" if score >= 3 else "Medium"
-            mappings.append({
-                "Source field": str(col),
-                "Canonical field": field_name,
-                "Canonical entity": entity,
-                "Suggested mapping": label,
-                "Confidence": confidence,
-                "Approved": False,
-            })
-        else:
-            mappings.append({
-                "Source field": str(col),
-                "Canonical field": "",
-                "Canonical entity": _canonical_entity_hint(str(col)),
-                "Suggested mapping": "",
-                "Confidence": "Low",
-                "Approved": False,
-            })
+        match = match_column(col)
+        known = match.field != UNMAPPED
+        mappings.append({
+            "Source field": str(col),
+            "Canonical field": match.field if known else "",
+            "Canonical entity": _canonical_entity_hint(str(col)),
+            "Suggested mapping": FIELDS[match.field].meaning if known else "",
+            "Confidence": "Low" if not known else "High" if match.confidence == EXACT else "Medium",
+            "Approved": False,
+        })
     return mappings
+
 
 def _excel_persist_result(username: str, result: dict[str, Any]) -> bool:
     try:
@@ -3608,19 +3449,117 @@ def _excel_persist_result(username: str, result: dict[str, Any]) -> bool:
             from workspace_persistence import save_user_workspace
             return bool(save_user_workspace(username, st.session_state))
         except Exception:
-            return True
+            return False
     except Exception:
         return False
 
+
+def _excel_report_save(saved: bool, done: str) -> None:
+    """Say what was done, and add "not saved" when the storage service did not confirm it."""
+    import streamlit as st
+    if saved:
+        st.success(done)
+    else:
+        st.warning(f"{done} This is not saved yet. The line under the page header says why.")
+
+
+def _sheet_split(result: dict[str, Any], sheet: str, df: pd.DataFrame) -> SheetSeries:
+    """How a sheet divides into machines, products or units: by the user's choice when there is one, else by its headings."""
+    return identify(df, (result.get("series_choice") or {}).get(sheet), confirmed=bool((result.get("series_confirmed") or {}).get(sheet)))
+
+
+def _excel_set_series(result: dict[str, Any], sheet: str, columns: Sequence[Any], confirmed: bool = False) -> None:
+    """Record which columns name the series of a sheet (none: the sheet is one series), and check the sheet again by them."""
+    frame = result["cleaned_sheets"][sheet]
+    result.setdefault("series_choice", {})[sheet] = list(columns)
+    result.setdefault("series_confirmed", {})[sheet] = bool(confirmed)
+    split = _sheet_split(result, sheet, frame)
+    result.setdefault("profiles", {})[sheet] = _enhanced_profile_dataframe(frame, split)
+    result["field_intelligence"] = [r for r in result.get("field_intelligence", []) if r.get("Sheet") != sheet] + _field_intelligence_rows(frame, sheet, split)
+    _excel_refresh_governance(result)
+    result["lineage_manifest"] = _excel_build_lineage_manifest(result)
+    _rebuild_excel_result(result)
+
+
+def _excel_series_panel(result: dict[str, Any], apply: Callable[[str, list[Any], bool], None]) -> None:
+    """Which column names the machines, products or units of a sheet, the groups that makes, and what is not checked until it is known.
+
+    ``apply(sheet, columns, confirmed)`` checks the sheet again by the choice and keeps the result.
+    """
+    import streamlit as st
+
+    sheets = {name: frame for name, frame in result.get("cleaned_sheets", {}).items() if isinstance(frame, pd.DataFrame) and len(frame)}
+    if not sheets:
+        return
+    kept = result.get("series_split") or {}
+    splits = {name: kept.get(name) or _sheet_split(result, name, frame).summary() for name, frame in sheets.items()}
+    waiting = [name for name, split in splits.items() if split["unsure"] or split["dropped"]]
+    tag = str(result.get("signature", ""))[:12]
+    # Working these out takes seconds for a large sheet, and the page runs again on every click. Kept for this session and workbook only.
+    worked = st.session_state.get("_workspace_series_view")
+    if not worked or worked["for"] != result.get("signature"):
+        worked = st.session_state["_workspace_series_view"] = {"for": result.get("signature"), "names": {}, "view": {}}
+    with st.expander("Machines, products and units: which readings are compared with each other", expanded=bool(waiting)):
+        st.caption("A reading is compared only with readings of the same machine, product or unit. Choose the column that names them; the groups are shown before anything is checked.")
+        names = list(sheets)
+        sheet = names[0]
+        if len(names) > 1:
+            sheet = st.selectbox("Sheet", names, index=names.index(waiting[0]) if waiting else 0, key=f"excel_series_sheet_{tag}")
+        frame, split = sheets[sheet], splits[sheet]
+        st.markdown(f"**{sheet}** is compared as: {split['text']}.")
+        if split["dropped"]:
+            st.warning(f"The column you chose ({', '.join(map(str, split['dropped']))}) is not in this sheet any more, so the choice is not used. Choose again.")
+        for reading, reasons in list(split["unsure"].items())[:5]:
+            st.warning(f"{reading}: the readings differ by {'; '.join(reasons)}. Its outliers are not checked until you choose that column or confirm the groups below.")
+        for reading, reasons in list(split.get("flags", {}).items())[:5]:
+            st.caption(f"{reading}: {'; '.join(reasons)} marks a few readings that differ from the rest. It was taken as a mark, not as the name of a machine. If it is one, choose it below.")
+        if len(split["unsure"]) > 5:
+            st.warning(f"{len(split['unsure']) - 5:,} more columns of readings are not checked for the same reason.")
+        if sheet not in worked["names"]:
+            worked["names"][sheet] = name_columns(frame)
+        options = [c for c in dict.fromkeys([*split["columns"], *worked["names"][sheet]]) if c in frame.columns]
+        mark = hashlib.sha1("\x1f".join([sheet, *map(str, options)]).encode("utf-8", "replace")).hexdigest()[:10]
+        picked = st.multiselect(
+            "Columns that name the machine, product or unit", options, default=[c for c in split["columns"] if c in options],
+            key=f"excel_series_by_{tag}_{mark}", format_func=str, help="Leave it empty if the whole sheet is one series.",
+        )
+        if (sheet, tuple(picked)) not in worked["view"]:
+            label = identify(frame, picked, confirmed=True)
+            worked["view"] = {(sheet, tuple(picked)): (series_preview(frame, picked), choice_notes(frame, picked), label.remaining)}
+        groups, notes, still = worked["view"][(sheet, tuple(picked))]
+        st.markdown(f"Preview: {len(groups):,} group(s)" + (f" by {', '.join(map(str, picked))}" if picked else ", the whole sheet"))
+        show_first(groups, 100, width="stretch", hide_index=True)
+        for note in notes:
+            st.caption(note)
+        confirmed = False
+        if picked and still:
+            st.warning("Within these groups the readings still differ by another column: " + "; ".join(f"{r} by {', '.join(w)}" for r, w in list(still.items())[:3]) + ". Add that column if it names something separate. Until you confirm the groups, outliers of these readings are not checked.")
+            confirmed = st.checkbox("These groups are right: compare the readings within them", value=bool(split["decided"] and split.get("remaining") and list(picked) == list(split["columns"])), key=f"excel_series_sure_{tag}_{mark}_{hashlib.sha1(repr(picked).encode()).hexdigest()[:8]}")
+        if split["decided"] and list(picked) == list(split["columns"]) and (not picked or confirmed == bool(split.get("remaining"))):
+            if still and picked and not confirmed:
+                st.info("This choice is in use, but the readings named above are not checked until you add the other column or confirm the groups.")
+            else:
+                st.success("This choice is in use.")
+        elif st.button(
+            f"Compare each {' and '.join(map(str, picked))} on its own" if picked else "The whole sheet is one series",
+            key=f"excel_series_apply_{tag}_{mark}", type="primary",
+        ):
+            with st.spinner("Checking the sheet again…"):
+                apply(sheet, list(picked), confirmed)
+            st.rerun()
+
+
 def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
     cleaned = result.get("cleaned_sheets", {})
+    splits = {sheet: _sheet_split(result, sheet, df) for sheet, df in cleaned.items()}
+    result["series_split"] = {sheet: split.summary() for sheet, split in splits.items()}
     result["validation_rules"] = result.get("validation_rules") or _EXCEL_DEFAULT_RULES
     result["engineering_limits"] = result.get("engineering_limits") or {}
     result["field_profile"] = [row for sheet, df in cleaned.items() for row in _excel_profile_enrichment(df, sheet)]
     result["missingness_patterns"] = [row for sheet, df in cleaned.items() for row in _excel_missingness_patterns(df, sheet)]
     result["duplicate_intelligence"] = [item for sheet, df in cleaned.items() for item in _excel_duplicate_intelligence(df, sheet)]
     result["duplicate_candidates"] = [item for sheet, frame in cleaned.items() for item in _normalised_duplicate_candidates(frame, sheet)]
-    result["extended_outliers"] = [item for sheet, df in cleaned.items() for item in _excel_extended_outlier_findings(df, sheet)]
+    result["extended_outliers"] = [item for sheet, df in cleaned.items() for item in _excel_extended_outlier_findings(df, sheet, splits[sheet])]
     result["engineering_limit_findings"] = [item for sheet, df in cleaned.items() for item in _excel_engineering_limits(df, sheet, result["engineering_limits"])]
     result["semantic_mapping"] = [item for sheet, df in cleaned.items() for item in _excel_semantic_mapping(df)]
     result["validation_results"] = [
@@ -3652,7 +3591,7 @@ def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
     result["data_contract"] = _data_contract(cleaned, result.get("field_intelligence", []))
     base_reviews = [
         issue for sheet, frame in cleaned.items()
-        for issue in _quality_review_register(frame, sheet)
+        for issue in _quality_review_register(frame, sheet, splits[sheet])
     ]
     for meta in result.get("source_metadata", []):
         blocks = int(meta.get("Detected table blocks", 1) or 1)
@@ -3678,7 +3617,8 @@ def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
             "Recommended action": item["Action"],
         })
     for issue in result["extended_outliers"] + result["engineering_limit_findings"]:
-        base_reviews.append(issue)
+        if issue.get("Issue") != SERIES_NOT_IDENTIFIED:  # The register has it already.
+            base_reviews.append(issue)
     for item in result.get("privacy_scan", []):
         base_reviews.append({
             "Severity": "High",
@@ -3703,7 +3643,6 @@ def _excel_refresh_governance(result: dict[str, Any]) -> dict[str, Any]:
     result["review_register"] = base_reviews
     return result
 
-_BASE_EXCEL_ENGINE_PROCESS = process_uploaded_workbook
 
 def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
     if not raw:
@@ -3718,6 +3657,7 @@ def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
         else:
             delimiter = _choose_csv_delimiter(text)
         import csv
+        check_text_table(text, delimiter)
         rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
         width = max((len(row) for row in rows), default=0)
         frame = pd.DataFrame(
@@ -3733,7 +3673,7 @@ def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
         book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False, keep_vba=keep_vba)
         try:
             return {
-                str(ws.title): pd.DataFrame(list(ws.values), dtype=object)
+                str(ws.title): pd.DataFrame(all_rows(ws), dtype=object)
                 for ws in book.worksheets
             }
         finally:
@@ -3745,15 +3685,9 @@ def _excel_engine_read(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
             raise ValueError("Legacy .xls import requires the xlrd dependency; the workbook was not modified.") from exc
     raise ValueError("Supported imports are .xlsx, .xlsm, .xls, .csv, .tsv and .txt.")
 
-def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
-    # Temporarily replace the reader used by the existing definitive pipeline.
-    global _definitive_read_raw_workbook
-    previous = _definitive_read_raw_workbook
-    try:
-        _definitive_read_raw_workbook = _excel_engine_read
-        result = _definitive_process_uploaded_workbook(raw, filename)
-    finally:
-        _definitive_read_raw_workbook = previous
+def _excel_process(raw: bytes, filename: str, make_files: bool = True) -> dict[str, Any]:
+    # The reader is an argument, not a shared variable: other customers may import at the same moment.
+    result = _definitive_process_uploaded_workbook(raw, filename, read=_excel_engine_read, make_files=make_files)
     result["_raw_bytes"] = raw
     result["import_diagnostics"] = {
         "Source type": ("XLSX/XLSM" if str(filename).lower().endswith((".xlsx", ".xlsm")) else
@@ -3772,7 +3706,7 @@ def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
             result["import_diagnostics"]["Delimiter"] = "\t" if str(filename).lower().endswith(".tsv") else _choose_csv_delimiter(text)
         except Exception:
             pass
-    table_catalog, table_datasets = _excel_table_catalog(result.get("raw_sheets", {}))
+    table_catalog, table_datasets = _excel_table_catalog(result.get("raw_sheets", {}), result["cleaned_sheets"], result["audits"])
     result["table_catalog"] = table_catalog
     result["table_datasets"] = table_datasets
     result["dataset_version"] = 1
@@ -3785,9 +3719,13 @@ def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
     }
     _excel_refresh_governance(result)
     result["lineage_manifest"] = _excel_build_lineage_manifest(result)
-    result["xlsx"] = _append_governance_plus_to_workbook(result["xlsx"], result)
-    result["xlsx"] = _postprocess_export_guardrails(result["xlsx"])
-    result["xlsx"] = _reconcile_clean_sheet_payload(result["xlsx"], result["cleaned_sheets"])
+    if not make_files:
+        return result
+    result["xlsx"] = _finish_workbook(result["xlsx"], (
+        lambda book: _append_governance_plus_to_workbook(book, result),
+        _postprocess_export_guardrails,
+        lambda book: _reconcile_clean_sheet_payload(book, result["cleaned_sheets"]),
+    ))
     result["bundle"] = build_ultimate_bundle(
         f"Shoir-IE — {result['filename']}",
         result["xlsx"], result["audits"], result["profiles"],
@@ -3799,8 +3737,10 @@ def _excel_process(raw: bytes, filename: str) -> dict[str, Any]:
     )
     return result
 
-def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-    return _excel_process(raw, filename)
+def process_uploaded_workbook(raw: bytes, filename: str, make_files: bool = True) -> dict[str, Any]:
+    """Read, clean and check a file. Writing the finished workbook and the evidence bundle takes most of the time, so a screen
+    that only needs the tables passes ``make_files=False``; the result then has no "xlsx" and no "bundle"."""
+    return _excel_process(raw, filename, make_files)
 
 
 def _excel_formula_gap_scan(formula_inventory: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3835,9 +3775,9 @@ def _excel_security_scan(cleaned: dict[str, pd.DataFrame]) -> list[dict[str, Any
     results: list[dict[str, Any]] = []
     for sheet, frame in cleaned.items():
         for col in frame.columns:
-            values = frame[col].dropna().astype(str).head(5000)
+            values = frame[col].dropna().astype(str)
             for label, pattern in _EXCEL_SECRET_PATTERNS:
-                hits = int(values.map(lambda value: bool(pattern.search(value))).sum())
+                hits = int(values.map(lambda value: bool(pattern.search(value))).astype(bool).sum())
                 if hits:
                     results.append({
                         "Sheet": sheet,
@@ -3891,11 +3831,13 @@ def _excel_custom_rule_results(df: pd.DataFrame, rules: list[dict[str, Any]], sh
         elif operator == "not in":
             denied = {x.strip().casefold() for x in str(value).split(",") if x.strip()}
             mask = series.astype("string").fillna("").str.casefold().isin(denied)
-        elif operator == "regex":
-            try:
-                mask = ~series.astype("string").fillna("").str.contains(str(value), regex=True, na=False)
-            except Exception:
-                mask = pd.Series(True, index=df.index)
+        elif operator == "regex":  # A search pattern from outside can keep the app busy for all customers.
+            results.append({
+                "Rule": rule.get("name", "Custom rule"), "Sheet": sheet, "Field": field, "Status": "FAIL",
+                "Severity": rule.get("severity", "High"), "Violations": len(df),
+                "Evidence": "Rules with a search pattern are not supported. Nothing was checked.",
+            })
+            continue
         else:
             continue
         violations = int(mask.sum())
@@ -3942,7 +3884,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
         key="excel_studio_upload",
         help="Messy reports, industrial exports, legacy Excel and delimited text are supported.",
     )
-    if right.button("Clear", key="excel_studio_clear_enterprise", use_container_width=True):
+    if right.button("Clear", key="excel_studio_clear_enterprise", width="stretch"):
         for key in [
             "excel_studio_signature", "excel_studio_result", "excel_studio_sheet",
             "excel_studio_visual_df", "excel_studio_active_dataset",
@@ -3985,7 +3927,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 _excel_persist_result(username, result)
                 st.success(f"Processed {len(result['cleaned_sheets']):,} source sheet(s) and discovered {len(result.get('table_catalog', [])):,} analytical table(s).")
             except Exception as exc:
-                st.error(f"Excel could not be transformed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Excel could not be transformed: {plain_reason(exc)}")
     result = st.session_state.get("excel_studio_result")
     if not isinstance(result, dict):
         st.info("Upload a file to activate the guided industrial data workflow.")
@@ -4004,20 +3946,20 @@ def _excel_render_professional(tier: str, username: str) -> None:
     tabs = st.tabs(["1 · Import", "2 · Structure", "3 · Quality", "4 · Map", "5 · Remediate", "6 · Visualize", "7 · Activate", "8 · Version & Export"])
     with tabs[0]:
         st.subheader("Import diagnostics")
-        st.dataframe(pd.DataFrame([result.get("import_diagnostics", {})]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame([result.get("import_diagnostics", {})]), width="stretch", hide_index=True)
         if result.get("fidelity_report"):
             st.markdown("### Workbook fidelity assessment")
-            st.dataframe(pd.DataFrame([result["fidelity_report"]]), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame([result["fidelity_report"]]), width="stretch", hide_index=True)
         if result.get("scalable_ingestion"):
             st.markdown("### Ingestion scalability")
-            st.dataframe(pd.DataFrame([result["scalable_ingestion"]]), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame([result["scalable_ingestion"]]), width="stretch", hide_index=True)
         if result.get("dataset_registry"):
             st.markdown("### Dataset-first registry")
             st.dataframe(
                 pd.DataFrame(result["dataset_registry"])[
                     [c for c in ["Dataset ID", "Dataset key", "Version", "Source sheet", "Table ID", "Rows", "Columns", "Schema hash", "Content hash", "Semantic coverage %", "Status"] if c in result["dataset_registry"][0]]
                 ],
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
         st.markdown("### What will happen")
@@ -4030,12 +3972,12 @@ def _excel_render_professional(tier: str, username: str) -> None:
         if catalog.empty:
             st.info("No independent table blocks were detected.")
         else:
-            st.dataframe(catalog, use_container_width=True, hide_index=True)
+            st.dataframe(catalog, width="stretch", hide_index=True)
             labels = catalog["Dataset ID"].tolist()
             chosen = st.selectbox("Open table", labels, key="excel_studio_table_choice")
             if chosen in result.get("table_datasets", {}):
-                st.dataframe(result["table_datasets"][chosen].head(1000), use_container_width=True, hide_index=True)
-                if st.button("Make this the active dataset", key="excel_studio_activate_table", use_container_width=True):
+                show_first(result["table_datasets"][chosen], 1000, width="stretch", hide_index=True)
+                if st.button("Make this the active dataset", key="excel_studio_activate_table", width="stretch"):
                     result["active_table_id"] = chosen
                     result["active_table_df"] = result["table_datasets"][chosen].copy(deep=True)
                     st.session_state["excel_studio_result"] = result
@@ -4045,15 +3987,15 @@ def _excel_render_professional(tier: str, username: str) -> None:
         st.subheader("Quality & validation")
         q1, q2 = st.columns(2)
         with q1:
-            st.dataframe(pd.DataFrame(result.get("validation_results", [])), use_container_width=True, hide_index=True)
-            st.dataframe(pd.DataFrame(result.get("missingness_patterns", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("validation_results", [])), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("missingness_patterns", [])), width="stretch", hide_index=True)
         with q2:
-            st.dataframe(pd.DataFrame(result.get("extended_outliers", [])), use_container_width=True, hide_index=True)
-            st.dataframe(pd.DataFrame(result.get("duplicate_intelligence", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("extended_outliers", [])), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("duplicate_intelligence", [])), width="stretch", hide_index=True)
         with st.expander("Source fidelity", expanded=False):
-            st.dataframe(pd.DataFrame(result.get("source_fidelity", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("source_fidelity", [])), width="stretch", hide_index=True)
         with st.expander("Formula lineage", expanded=False):
-            st.dataframe(pd.DataFrame(result.get("formula_dependencies", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("formula_dependencies", [])), width="stretch", hide_index=True)
     with tabs[3]:
         st.subheader("Data Mapper")
         frames = result.get("table_datasets", {}) or cleaned
@@ -4067,12 +4009,11 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 map_df = next(iter(frames.values()))
             mapping_df = pd.DataFrame(_excel_semantic_mapping(map_df))
             if not mapping_df.empty:
-                edited = st.data_editor(mapping_df, use_container_width=True, hide_index=True, key="excel_studio_mapping_editor")
+                edited = st.data_editor(mapping_df, width="stretch", hide_index=True, key="excel_studio_mapping_editor")
                 if st.button("Approve selected mappings", key="excel_studio_approve_mapping", type="primary"):
                     result["semantic_mapping"] = edited.to_dict("records")
                     st.session_state["excel_studio_result"] = result
-                    _excel_persist_result(username, result)
-                    st.success("Mappings saved to the workspace.")
+                    _excel_report_save(_excel_persist_result(username, result), "Mappings approved.")
     with tabs[4]:
         st.subheader("Safe remediation")
         active = result.get("active_table_df")
@@ -4093,7 +4034,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
                     "Missing before": int(active[col].isna().sum()),
                     "Missing after": int(preview[col].isna().sum()),
                 })
-            st.dataframe(pd.DataFrame(before_after_rows), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(before_after_rows), width="stretch", hide_index=True)
             if st.button("Apply remediation", key="excel_studio_apply_remediation", type="primary"):
                 if result.get("active_table_id") and result["active_table_id"] in result.get("table_datasets", {}):
                     result["table_datasets"][result["active_table_id"]] = preview.copy(deep=True)
@@ -4106,10 +4047,10 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 _rebuild_excel_result(result)
                 st.session_state["excel_studio_result"] = result
                 _excel_persist_result(username, result)
-                st.success("Remediation applied and governance metrics refreshed.")
+                shoir_notices.success("Remediation applied and governance metrics refreshed.")
                 st.rerun()
         except Exception as exc:
-            st.error(f"Remediation preview failed safely: {exc}")
+            st.error(f"Remediation preview failed: {exc}")
     with tabs[5]:
         st.subheader("Universal visualization")
         frames = result.get("table_datasets", {}) or cleaned
@@ -4124,7 +4065,7 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 from shoir_universal_engine import guaranteed_figure
                 fig = guaranteed_figure(frame, f"Excel Studio · {choice}")
                 if fig is not None:
-                    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False, "responsive": True})
+                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False, "responsive": True})
             except Exception:
                 pass
             numeric = [str(c) for c in frame.columns if pd.api.types.is_numeric_dtype(frame[c])]
@@ -4132,25 +4073,25 @@ def _excel_render_professional(tier: str, username: str) -> None:
             if numeric:
                 metric = st.selectbox("Metric", numeric, key="excel_studio_chart_metric")
                 chart = px.histogram(frame, x=metric, nbins=30, title=f"{metric} distribution")
-                st.plotly_chart(chart, use_container_width=True, config={"displayModeBar": False, "responsive": True})
+                st.plotly_chart(chart, width="stretch", config={"displayModeBar": False, "responsive": True})
             if categorical and numeric:
                 cat = st.selectbox("Group", categorical, key="excel_studio_chart_group")
                 metric = st.session_state.get("excel_studio_chart_metric", numeric[0])
                 grouped = frame.groupby(cat, dropna=False)[metric].mean().reset_index()
                 chart = px.bar(grouped.head(60), x=cat, y=metric, title=f"{metric} by {cat}")
-                st.plotly_chart(chart, use_container_width=True, config={"displayModeBar": False, "responsive": True})
+                st.plotly_chart(chart, width="stretch", config={"displayModeBar": False, "responsive": True})
     with tabs[6]:
         st.subheader("Activate the cleaned dataset")
         st.write("This hand-off avoids re-uploading the same Excel file into another Shoir-IE module.")
         frames = result.get("table_datasets", {}) or cleaned
         for name in list(frames)[:12]:
-            if st.button(f"Send {name} to Universal Engine / Industrial Workbook", key="excel_studio_activate_" + hashlib.sha1(name.encode()).hexdigest()[:10], use_container_width=True):
+            if st.button(f"Send {name} to Universal Engine / Industrial Workbook", key="excel_studio_activate_" + hashlib.sha1(name.encode()).hexdigest()[:10], width="stretch"):
                 frame = frames[name].copy(deep=True)
                 st.session_state["excel_studio_active_dataset"] = name
                 st.session_state["excel_studio_active_dataset_df"] = frame
-                st.session_state["universal_active_dataset"] = frame
-                st.session_state["industrial_workbook_current_df"] = frame
-                st.session_state["data_platform_latest_df"] = frame
+                # One hand-off for every shared table, so that the source shown with it belongs to it.
+                activate_dataset(st.session_state, frame, source=f"Excel Data Cleaning & Import: {result.get('filename') or 'upload'}",
+                                 sheet=str(name), file_hash=str(result.get("signature") or ""), source_key="excel_studio")
                 result["active_table_id"] = name
                 result["active_table_df"] = frame
                 result["activation_contract"] = {
@@ -4165,17 +4106,17 @@ def _excel_render_professional(tier: str, username: str) -> None:
                 _excel_persist_result(username, result)
                 st.success(f"{name} activated in the workspace.")
         st.subheader("Recommended workflows")
-        st.dataframe(pd.DataFrame(result.get("module_readiness", [])), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(result.get("module_readiness", [])), width="stretch", hide_index=True)
     with tabs[7]:
         st.subheader("Dataset versions")
-        st.dataframe(pd.DataFrame(st.session_state.get("excel_studio_versions", [])), use_container_width=True, hide_index=True)
-        st.download_button("Export lineage JSON", _excel_export_json(result), file_name="shoir_ie_excel_lineage.json", mime="application/json", use_container_width=True)
-        st.download_button("Export clean CSV package", _excel_export_clean_csv(result), file_name="shoir_ie_excel_clean.csv", mime="text/csv", use_container_width=True)
+        st.dataframe(pd.DataFrame(st.session_state.get("excel_studio_versions", [])), width="stretch", hide_index=True)
+        st.download_button("Export lineage JSON", _excel_export_json(result), file_name="shoir_ie_excel_lineage.json", mime="application/json", width="stretch")
+        st.download_button("Export clean CSV package", _excel_export_clean_csv(result), file_name=release_file_name("shoir_ie_excel_clean.csv"), mime="text/csv", width="stretch")
         parquet = _excel_export_parquet(result)
         if parquet:
-            st.download_button("Export Parquet", parquet, file_name="shoir_ie_excel_clean.parquet", mime="application/octet-stream", use_container_width=True)
-        st.download_button("Download Industrial XLSX", result["xlsx"], file_name="shoir_ie_industrial_clean.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary", use_container_width=True)
-        st.download_button("Download Evidence ZIP", result["bundle"], file_name="shoir_ie_excel_evidence.zip", mime="application/zip", use_container_width=True)
+            st.download_button("Export Parquet", parquet, file_name="shoir_ie_excel_clean.parquet", mime="application/octet-stream", width="stretch")
+        st.download_button("Download Industrial XLSX", result["xlsx"], file_name="shoir_ie_industrial_clean.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary", width="stretch")
+        st.download_button("Download Evidence ZIP", result["bundle"], file_name="shoir_ie_excel_evidence.zip", mime="application/zip", width="stretch")
 
 # Final UI binding for the application import surface.
 render_excel_data_cleaning_studio = _excel_render_professional
@@ -4246,7 +4187,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 if not persisted:
                     st.info("Dataset is active in this session. Durable workspace persistence is not currently available.")
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         st.stop()
 
     cleaned = result.get("cleaned_sheets", {})
@@ -4263,6 +4204,13 @@ def _excel_render_v2(tier: str, username: str) -> None:
     cards[4].metric("High priority", high)
     cards[5].metric("Validation fails", len(failures))
 
+    def _apply_series(sheet: str, columns: list[Any], confirmed: bool) -> None:
+        _excel_set_series(result, sheet, columns, confirmed)
+        st.session_state["excel_studio_result"] = result
+        _excel_persist_result(username, result)
+
+    _excel_series_panel(result, _apply_series)
+
     # Always expose verified downloads above the tabbed workflow. This keeps
     # export reachable even when a user never opens the Version & Export tab.
     try:
@@ -4276,7 +4224,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
             file_name=f"shoir_ie_industrial_{export_name}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary",
-            use_container_width=True,
+            width="stretch",
             key="excel_studio_verified_xlsx_top",
         )
         ex2.download_button(
@@ -4284,12 +4232,12 @@ def _excel_render_v2(tier: str, username: str) -> None:
             result["bundle"],
             file_name=f"shoir_ie_industrial_{export_name}_evidence.zip",
             mime="application/zip",
-            use_container_width=True,
+            width="stretch",
             key="excel_studio_verified_bundle_top",
         )
         ex3.caption(f"Verified XLSX: {len(result['xlsx'])/1024:.1f} KB · bundle: {len(result['bundle'])/1024:.1f} KB")
     except Exception as exc:
-        st.error(f"Export preparation failed safely: {type(exc).__name__}: {exc}")
+        st.error(f"Export preparation failed: {exc}")
 
     chosen_key = st.session_state.get("excel_studio_active_dataset")
     if chosen_key not in frames:
@@ -4307,7 +4255,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
 
     with tabs[0]:
         st.subheader("Import diagnostics")
-        st.dataframe(pd.DataFrame([result.get("import_diagnostics", {})]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame([result.get("import_diagnostics", {})]), width="stretch", hide_index=True)
         guard = result.get("ingest_guardrails", {})
         if guard.get("Very large file"):
             st.warning("Very large upload detected. Keep plots bounded and prefer the table preview rather than loading every point into a chart.")
@@ -4315,7 +4263,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
             st.info("Large upload detected. Shoir-IE bounds visualization to sampled observations while preserving the cleaned table.")
         if result.get("source_fidelity"):
             with st.expander("Workbook fidelity / preservation facts"):
-                st.dataframe(pd.DataFrame(result["source_fidelity"]), use_container_width=True, hide_index=True)
+                st.dataframe(pd.DataFrame(result["source_fidelity"]), width="stretch", hide_index=True)
         st.markdown("### Safety model")
         st.success("Source values are preserved in RAW sheets. Statistical outliers are review flags, not automatic deletions.")
         st.caption("XLSM note: macro-bearing sources are inspected with macro awareness, but the governed cleaned export is intentionally a data workbook; verify macro preservation before operational use.")
@@ -4326,14 +4274,14 @@ def _excel_render_v2(tier: str, username: str) -> None:
 
     with tabs[1]:
         st.subheader("Structure discovery")
-        st.dataframe(pd.DataFrame(result.get("table_catalog", [])), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(result.get("table_catalog", [])), width="stretch", hide_index=True)
         st.markdown("### First-class datasets")
         dataset_frame = pd.DataFrame(result.get("dataset_registry", []))
         if not dataset_frame.empty:
-            st.dataframe(dataset_frame, use_container_width=True, hide_index=True)
+            st.dataframe(dataset_frame, width="stretch", hide_index=True)
         if frames:
             chosen = st.selectbox("Preview discovered dataset", list(frames), index=list(frames).index(chosen_key) if chosen_key in frames else 0, key="excel_studio_structure_dataset")
-            st.dataframe(frames[chosen].head(1500), use_container_width=True, hide_index=True)
+            show_first(frames[chosen], 1500, width="stretch", hide_index=True)
             result["active_table_id"] = chosen
             result["active_table_df"] = frames[chosen].copy(deep=True)
             if st.button("Set as active", key="excel_studio_structure_activate", type="primary"):
@@ -4348,17 +4296,19 @@ def _excel_render_v2(tier: str, username: str) -> None:
         ql, qr = st.columns(2)
         with ql:
             st.markdown("#### Validation")
-            st.dataframe(pd.DataFrame(result.get("validation_results", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("validation_results", [])), width="stretch", hide_index=True)
             st.markdown("#### Missingness patterns")
-            st.dataframe(pd.DataFrame(result.get("missingness_patterns", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("missingness_patterns", [])), width="stretch", hide_index=True)
         with qr:
             st.markdown("#### Duplicate intelligence")
-            st.dataframe(pd.DataFrame(result.get("duplicate_intelligence", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("duplicate_intelligence", [])), width="stretch", hide_index=True)
             st.markdown("#### Outlier intelligence")
-            st.dataframe(pd.DataFrame(result.get("extended_outliers", [])), use_container_width=True, hide_index=True)
+            for name, split in (result.get("series_split") or {}).items():
+                st.caption(f"{name}: compared as {split['text']}." + (f" Not checked: {', '.join(map(str, split['unsure']))}." if split["unsure"] else ""))
+            st.dataframe(pd.DataFrame(result.get("extended_outliers", [])), width="stretch", hide_index=True)
         with st.expander("Quality rules", expanded=False):
             rule_frame = pd.DataFrame(result.get("validation_rules", _EXCEL_DEFAULT_RULES))
-            edited_rules = st.data_editor(rule_frame, use_container_width=True, hide_index=True, num_rows="dynamic", key="excel_studio_rules_editor")
+            edited_rules = st.data_editor(rule_frame, width="stretch", hide_index=True, num_rows="dynamic", key="excel_studio_rules_editor")
             if st.button("Save quality rules", key="excel_studio_save_rules"):
                 result["validation_rules"] = edited_rules.to_dict("records")
                 st.session_state["excel_studio_validation_rules"] = result["validation_rules"]
@@ -4366,8 +4316,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 result["lineage_manifest"] = _excel_build_lineage_manifest(result)
                 _rebuild_excel_result(result)
                 st.session_state["excel_studio_result"] = result
-                _excel_persist_result(username, result)
-                st.success("Quality rules saved and re-evaluated.")
+                _excel_report_save(_excel_persist_result(username, result), "Quality rules updated and checked again.")
         with st.expander("Engineering limits", expanded=False):
             if active.empty:
                 st.info("No active numeric dataset.")
@@ -4378,7 +4327,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 for col in numeric_cols:
                     cfg = stored_limits.get(col, {}) if isinstance(stored_limits, dict) else {}
                     limits_rows.append({"Field": col, "Minimum": cfg.get("min"), "Maximum": cfg.get("max")})
-                lim_frame = st.data_editor(pd.DataFrame(limits_rows), use_container_width=True, hide_index=True, key="excel_studio_limits_editor")
+                lim_frame = st.data_editor(pd.DataFrame(limits_rows), width="stretch", hide_index=True, key="excel_studio_limits_editor")
                 if st.button("Save engineering limits", key="excel_studio_save_limits"):
                     new_limits = {}
                     for row in lim_frame.to_dict("records"):
@@ -4392,13 +4341,12 @@ def _excel_render_v2(tier: str, username: str) -> None:
                     result["lineage_manifest"] = _excel_build_lineage_manifest(result)
                     _rebuild_excel_result(result)
                     st.session_state["excel_studio_result"] = result
-                    _excel_persist_result(username, result)
-                    st.success("Engineering limits saved and violations recalculated.")
+                    _excel_report_save(_excel_persist_result(username, result), "Engineering limits updated and violations recalculated.")
         with st.expander("Dataset contracts & activation gates", expanded=True):
             contracts = pd.DataFrame(result.get("dataset_contracts", []))
             st.dataframe(
                 contracts[[c for c in ["Dataset ID", "Dataset key", "Contract version", "Status", "Blocking failures", "Activation policy", "Approved exception"] if c in contracts.columns]],
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
             for contract in result.get("dataset_contracts", []):
@@ -4423,24 +4371,24 @@ def _excel_render_v2(tier: str, username: str) -> None:
                             _rebuild_excel_result(result)
                             st.session_state["excel_studio_result"] = result
                             _excel_persist_result(username, result)
-                            st.success("Contract exception approved and recorded.")
+                            shoir_notices.success("Contract exception approved and recorded.")
                             st.rerun()
                         except Exception as exc:
-                            st.error(f"Contract exception could not be recorded: {type(exc).__name__}: {exc}")
+                            st.error(f"Contract exception could not be recorded: {plain_reason(exc)}")
 
         with st.expander("Security and formula review"):
-            st.dataframe(pd.DataFrame(result.get("security_scan", [])), use_container_width=True, hide_index=True)
-            st.dataframe(pd.DataFrame(result.get("formula_gap_findings", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("security_scan", [])), width="stretch", hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("formula_gap_findings", [])), width="stretch", hide_index=True)
 
     with tabs[3]:
         st.subheader("Data Mapper")
         industrial_semantics = pd.DataFrame(result.get("industrial_semantics", []))
         if not industrial_semantics.empty:
             st.markdown("### Industrial semantic layer")
-            st.dataframe(industrial_semantics, use_container_width=True, hide_index=True)
+            st.dataframe(industrial_semantics, width="stretch", hide_index=True)
         mapping = pd.DataFrame(result.get("semantic_mapping") or _excel_semantic_mapping(active))
         if not mapping.empty:
-            edited = st.data_editor(mapping, use_container_width=True, hide_index=True, key="excel_studio_mapper_editor")
+            edited = st.data_editor(mapping, width="stretch", hide_index=True, key="excel_studio_mapper_editor")
             if st.button("Save approved mapping", key="excel_studio_save_mapping", type="primary"):
                 result["semantic_mapping"] = edited.to_dict("records")
                 result["mapping_version"] = int(result.get("mapping_version", 0)) + 1
@@ -4451,7 +4399,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 st.success("Mapping saved. The active dataset can now be activated without re-uploading.")
         st.markdown("### Unit intelligence")
         unit_frame = pd.DataFrame(result.get("unit_catalog", []))
-        st.dataframe(unit_frame, use_container_width=True, hide_index=True)
+        st.dataframe(unit_frame, width="stretch", hide_index=True)
         if not unit_frame.empty and not active.empty:
             unit_choices = [x for x in unit_frame["Field"].tolist() if x in active.columns]
             if unit_choices:
@@ -4466,7 +4414,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                             converted, changed = _excel_convert_unit_values(active[field], source_unit, target)
                             preview = active.copy(deep=True)
                             preview[field] = converted
-                            st.dataframe(pd.DataFrame({"Before": active[field].head(20), "After": preview[field].head(20)}), use_container_width=True, hide_index=True)
+                            show_first(pd.DataFrame({"Before": active[field], "After": preview[field]}), 20, width="stretch", hide_index=True)
                             if st.button("Apply unit conversion", key="excel_studio_apply_unit", type="primary"):
                                 if chosen_key in result.get("table_datasets", {}):
                                     result["table_datasets"][chosen_key] = preview
@@ -4496,7 +4444,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
             target = "" if field == "All" else field
             preview = _excel_remediation_preview(active, action, target)
             st.write(f"Preview: {len(active):,} → {len(preview):,} rows")
-            st.dataframe(preview.head(250), use_container_width=True, hide_index=True)
+            show_first(preview, 250, width="stretch", hide_index=True)
             approve = st.checkbox("I reviewed the preview and approve this transformation", key="excel_studio_remediation_approval")
             if st.button("Apply approved transformation", key="excel_studio_apply_remediation_v2", type="primary", disabled=not approve):
                 if chosen_key in result.get("table_datasets", {}):
@@ -4514,10 +4462,10 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 _rebuild_excel_result(result)
                 st.session_state["excel_studio_result"] = result
                 _excel_persist_result(username, result)
-                st.success("Transformation applied, logged and re-profiled.")
+                shoir_notices.success("Transformation applied, logged and re-profiled.")
                 st.rerun()
             st.markdown("#### Transformation history")
-            st.dataframe(pd.DataFrame(result.get("remediation_log", [])), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(result.get("remediation_log", [])), width="stretch", hide_index=True)
 
     with tabs[5]:
         st.subheader("Universal visualization")
@@ -4528,7 +4476,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 from shoir_universal_engine import guaranteed_figure
                 fig = guaranteed_figure(active, "Excel Studio · Universal Industrial Visualization")
                 if fig is not None:
-                    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False, "responsive": True})
+                    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False, "responsive": True})
             except Exception as exc:
                 st.caption(f"Universal renderer unavailable; using local bounded charts. {type(exc).__name__}")
             numeric = [str(c) for c in active.columns if pd.api.types.is_numeric_dtype(active[c]) and not pd.api.types.is_bool_dtype(active[c])]
@@ -4536,19 +4484,19 @@ def _excel_render_v2(tier: str, username: str) -> None:
             if numeric:
                 metric = st.selectbox("Metric", numeric, key="excel_studio_visual_metric_v2")
                 hist = px.histogram(active, x=metric, nbins=30, title=f"{metric} distribution")
-                st.plotly_chart(hist, use_container_width=True, config={"displayModeBar": False, "responsive": True})
+                st.plotly_chart(hist, width="stretch", config={"displayModeBar": False, "responsive": True})
                 if categorical:
                     group = st.selectbox("Group", categorical, key="excel_studio_visual_group_v2")
                     grouped = active.groupby(group, dropna=False)[metric].mean().reset_index().head(60)
                     bar = px.bar(grouped, x=group, y=metric, title=f"{metric} by {group}")
-                    st.plotly_chart(bar, use_container_width=True, config={"displayModeBar": False, "responsive": True})
+                    st.plotly_chart(bar, width="stretch", config={"displayModeBar": False, "responsive": True})
             if len(active.columns) >= 2:
                 st.caption("The universal renderer is the guaranteed baseline; additional charts remain data-driven and never invent observations.")
 
     with tabs[6]:
         st.subheader("Activate once, use across Shoir-IE")
         for name in list(frames)[:20]:
-            if st.button(f"Activate {name}", key="excel_studio_activate_final_" + hashlib.sha1(str(name).encode()).hexdigest()[:10], use_container_width=True):
+            if st.button(f"Activate {name}", key="excel_studio_activate_final_" + hashlib.sha1(str(name).encode()).hexdigest()[:10], width="stretch"):
                 gate = result.get("activation_gate_by_dataset", {}).get(str(name), {"allowed": True, "status": "UNCONTRACTED", "reason": ""})
                 if not gate.get("allowed", True):
                     st.error(f"Activation blocked for {name}: {gate.get('reason', 'contract review required.')}")
@@ -4556,9 +4504,9 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 frame = frames[name].copy(deep=True)
                 st.session_state["excel_studio_active_dataset"] = name
                 st.session_state["excel_studio_active_dataset_df"] = frame
-                st.session_state["universal_active_dataset"] = frame
-                st.session_state["industrial_workbook_current_df"] = frame
-                st.session_state["data_platform_latest_df"] = frame
+                # One hand-off for every shared table, so that the source shown with it belongs to it.
+                activate_dataset(st.session_state, frame, source=f"Excel Data Cleaning & Import: {result.get('filename') or 'upload'}",
+                                 sheet=str(name), file_hash=str(result.get("signature") or ""), source_key="excel_studio")
                 st.session_state["excel_studio_result"] = result
                 result["active_table_id"] = name
                 result["active_table_df"] = frame
@@ -4575,7 +4523,7 @@ def _excel_render_v2(tier: str, username: str) -> None:
                 _excel_persist_result(username, result)
                 st.success(f"{name} is now the active Shoir-IE dataset.")
         st.markdown("### Module recommendations")
-        st.dataframe(pd.DataFrame(result.get("module_readiness", [])), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(result.get("module_readiness", [])), width="stretch", hide_index=True)
         st.info("Activation writes common workspace keys used by the Universal Engine, Industrial Workbook and Data Platform so downstream modules can consume the cleaned dataset without another upload.")
 
     with tabs[7]:
@@ -4583,10 +4531,10 @@ def _excel_render_v2(tier: str, username: str) -> None:
         st.markdown("### Durable dataset version manifests")
         durable_versions = pd.DataFrame(result.get("dataset_versions_history", []))
         if not durable_versions.empty:
-            st.dataframe(durable_versions, use_container_width=True, hide_index=True)
+            st.dataframe(durable_versions, width="stretch", hide_index=True)
         st.markdown("### Session schema drift history")
         versions = st.session_state.get("excel_studio_versions", [])
-        st.dataframe(pd.DataFrame(versions), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(versions), width="stretch", hide_index=True)
         if result.get("schema_drift"):
             st.markdown("#### Current vs previous schema")
             drift_rows = []
@@ -4599,17 +4547,17 @@ def _excel_render_v2(tier: str, username: str) -> None:
                     "Type changes": len(info.get("Type changes", [])),
                     "Rename candidates": len(info.get("Renamed field candidates", [])),
                 })
-            st.dataframe(pd.DataFrame(drift_rows), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame(drift_rows), width="stretch", hide_index=True)
         if st.button("Persist current dataset", key="excel_studio_persist_now", type="primary"):
             ok = _excel_persist_result(username, result)
             st.success("Dataset workspace snapshot saved.") if ok else st.warning("Durable persistence is not available; dataset remains active for this session.")
-        st.download_button("Export lineage JSON", _excel_export_json(result), "shoir_ie_excel_lineage.json", "application/json", use_container_width=True)
-        st.download_button("Export clean CSV", _excel_export_clean_csv(result), "shoir_ie_excel_clean.csv", "text/csv", use_container_width=True)
+        st.download_button("Export lineage JSON", _excel_export_json(result), "shoir_ie_excel_lineage.json", "application/json", width="stretch")
+        st.download_button("Export clean CSV", _excel_export_clean_csv(result), release_file_name("shoir_ie_excel_clean.csv"), "text/csv", width="stretch")
         parquet = _excel_export_parquet(result)
         if parquet:
-            st.download_button("Export Parquet", parquet, "shoir_ie_excel_clean.parquet", "application/octet-stream", use_container_width=True)
-        st.download_button("Download Industrial XLSX", result["xlsx"], "shoir_ie_industrial_clean.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary", use_container_width=True)
-        st.download_button("Download Evidence ZIP", result["bundle"], "shoir_ie_excel_evidence.zip", "application/zip", use_container_width=True)
+            st.download_button("Export Parquet", parquet, "shoir_ie_excel_clean.parquet", "application/octet-stream", width="stretch")
+        st.download_button("Download Industrial XLSX", result["xlsx"], "shoir_ie_industrial_clean.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", type="primary", width="stretch")
+        st.download_button("Download Evidence ZIP", result["bundle"], "shoir_ie_excel_evidence.zip", "application/zip", width="stretch")
 
 # Final application surface binding.
 render_excel_data_cleaning_studio = _excel_render_v2
@@ -4641,10 +4589,10 @@ if _excel_foundation_enrich_result is not None:
             return _excel_foundation_scalable_text_reader(raw, filename)
         return _EXCEL_FOUNDATION_BASE_READER(raw, filename)
 
-    def process_uploaded_workbook(raw: bytes, filename: str) -> dict[str, Any]:
-        result = _EXCEL_FOUNDATION_BASE_PROCESS(raw, filename)
+    def process_uploaded_workbook(raw: bytes, filename: str, make_files: bool = True) -> dict[str, Any]:
+        result = _EXCEL_FOUNDATION_BASE_PROCESS(raw, filename, make_files)
         result = _excel_foundation_enrich_result(result, raw, filename)
-        if _excel_foundation_augment_evidence_bundle is not None:
+        if make_files and _excel_foundation_augment_evidence_bundle is not None:
             result["bundle"] = _excel_foundation_augment_evidence_bundle(result, raw, filename)
         return result
 

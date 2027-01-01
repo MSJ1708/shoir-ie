@@ -12,11 +12,17 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any
+from shoir_enterprise_layer import connector_address_is_whole, redact_connector_endpoint
+from shoir_lineage import activate_dataset, table_fingerprint
+from shoir_records import connect_records
 
 import pandas as pd
+from shoir_table_view import show_first
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
+from shoir_safe_export import excel_writer, release_file_name, safe_csv
 
 
 DB_PATH = "enterprise_full_workspace.db"
@@ -36,7 +42,7 @@ def _workspace() -> str:
 
 
 def _db() -> sqlite3.Connection:
-    return sqlite3.connect(DB_PATH, timeout=30)
+    return connect_records(DB_PATH, timeout=30)
 
 
 def _slug(v: str) -> str:
@@ -109,7 +115,8 @@ def _registry_key(kind: str, owner: str, workspace: str) -> str:
     import hashlib
     # Account names use the authentication system's case-insensitive identity;
     # workspace labels are preserved exactly because local storage scopes them case-sensitively.
-    scope = f"{str(owner or '').strip().lower()}::{str(workspace or 'default').strip()}"
+    owner_key = str(owner or "").strip().lower().replace(":", "\0:")  # As in workspace_key.
+    scope = f"{owner_key}::{str(workspace or 'default').strip()}"
     digest = hashlib.sha256(scope.encode("utf-8")).hexdigest()[:24]
     return f"ei_registry_v1_{kind}_{digest}"
 
@@ -193,10 +200,20 @@ def _asset_list(owner: str, workspace: str) -> pd.DataFrame:
     return _registry_frame("assets", owner, workspace)
 
 
+def _whole_id(value: Any) -> int | None:
+    """The stored ID of a work item as a whole number the table can hold, or None (missing, text, fraction, infinite, too large)."""
+    number = pd.to_numeric(value, errors="coerce")
+    if pd.isna(number) or not math.isfinite(number) or number != int(number) or abs(number) >= 2**63:
+        return None
+    return int(number)
+
+
 def _validate_endpoint(endpoint: str) -> tuple[str, str]:
     endpoint = str(endpoint or "").strip()
     if not endpoint:
         return "Configuration needed", "Add an endpoint or connection descriptor."
+    if not connector_address_is_whole(endpoint):
+        return "Review", "The address was kept without its secret or unclear parts. It is a note, not an address that can be used."
     if endpoint.lower().startswith(("postgresql://","postgres://","https://","http://","mqtt://","opc.tcp://")):
         return "Validation-ready", "Address format is structurally recognized. Live connectivity is not claimed until a provisioned connector reports success."
     if endpoint.startswith("/") or endpoint.lower().startswith(("server=","host=","dsn=")):
@@ -204,11 +221,12 @@ def _validate_endpoint(endpoint: str) -> tuple[str, str]:
     return "Review", "Use a recognized URI or server/DSN descriptor."
 
 
-def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str]:
+def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str, dict[str, list[str]]]:
+    """Return the sheets, the file hash, and what cleaning left blank or found repeated in each sheet."""
     raw = upload.getvalue()
     name = str(upload.name)
     try:
-        from shoir_excel_studio import process_uploaded_workbook
+        from shoir_excel_studio import import_notes, process_uploaded_workbook
     except ModuleNotFoundError as exc:
         # Raw-parser compatibility fallback is permitted only if this optional
         # module itself is absent; do not hide its broken dependencies.
@@ -217,7 +235,7 @@ def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str]:
         process_uploaded_workbook = None
 
     if process_uploaded_workbook is not None:
-        result = process_uploaded_workbook(raw, name)
+        result = process_uploaded_workbook(raw, name, make_files=False)
         sheets = result.get("cleaned_sheets") or result.get("raw_sheets") or {}
         frames = {
             str(k): v.copy(deep=True)
@@ -229,32 +247,18 @@ def _import_dataset(upload: Any) -> tuple[dict[str,pd.DataFrame], str]:
                 f"The workbook processor returned no non-empty worksheets for {name!r}. "
                 "Check the file's sheets and headers, then try importing it again."
             )
-        return frames, str(result.get("signature") or "")
+        return frames, str(result.get("signature") or ""), {str(k): import_notes(v) for k, v in (result.get("audits") or {}).items()}
 
     lower=name.lower()
     if lower.endswith(".csv"):
-        return {"Data":pd.read_csv(io.BytesIO(raw))},""
+        return {"Data":pd.read_csv(io.BytesIO(raw))},"",{}
     if lower.endswith(".tsv") or lower.endswith(".txt"):
-        return {"Data":pd.read_csv(io.BytesIO(raw),sep="\t")},""
-    xls=pd.ExcelFile(io.BytesIO(raw))
-    return {str(s):pd.read_excel(io.BytesIO(raw),sheet_name=s) for s in xls.sheet_names},""
-
-
-def _hash_df(df: pd.DataFrame) -> str:
-    import hashlib
-    return hashlib.sha256(df.to_csv(index=False).encode("utf-8",errors="replace")).hexdigest()
+        return {"Data":pd.read_csv(io.BytesIO(raw),sep="\t")},"",{}
+    return {str(s):df for s,df in pd.read_excel(io.BytesIO(raw),sheet_name=None).items()},"",{}
 
 
 def _publish_active(df: pd.DataFrame, filename: str, sheet: str, digest: str = "") -> None:
-    try:
-        from shoir_application_shell import _activate_shared_dataset
-        _activate_shared_dataset(df,filename=filename,sheet=sheet,signature=digest or _hash_df(df))
-    except Exception:
-        st.session_state["universal_active_dataset"]=df.copy(deep=True)
-        st.session_state["industrial_workbook_current_df"]=df.copy(deep=True)
-        st.session_state["shoir_data_status"]="IMPORTED"
-        st.session_state["shoir_data_source"]=f"{filename} · {sheet}"
-        st.session_state["shoir_data_source_key"]="upload"
+    activate_dataset(st.session_state, df, source=filename, sheet=sheet, file_hash=digest)
 
 
 def render_enterprise_integration(tier: str, username: str) -> None:
@@ -307,7 +311,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
     c4.metric("Open work items",int((activity["status"]=="Open").sum()) if not activity.empty else 0)
     c5.metric("Explicit live statuses",int(live_status))
 
-    tabs=st.tabs(["🌐 Integration Map","🔌 Connector Registry","📥 Shared Data","👥 Collaboration","🛡️ Audit & Export"])
+    tabs=st.tabs(["🌐 Integration Map","🔌 Connector Registry","📥 Shared Data","👥 Collaboration","🛡️ Audit & Export","🔁 Record Exchange"])
 
     with tabs[0]:
         st.markdown("### Enterprise integration map")
@@ -331,7 +335,7 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 status=str(row.get("status") or row.get("Status") or "Draft")
                 fig.add_trace(go.Scatter(x=[x],y=[y],mode="markers+text",text=[name],textposition="top center",marker=dict(size=25),name=name,hovertemplate=f"{name}<br>Status: {status}<extra></extra>"))
             fig.update_layout(height=450,title="System-to-workspace topology",xaxis=dict(visible=False),yaxis=dict(visible=False),showlegend=False,margin=dict(l=10,r=10,t=55,b=10),plot_bgcolor="#f8fafc",paper_bgcolor="rgba(0,0,0,0)")
-            st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+            st.plotly_chart(fig,width="stretch",config={"displayModeBar":False})
         else:
              st.markdown("### Start here")
              st.markdown("**Register a system → validate it → publish shared data → coordinate work**")
@@ -342,31 +346,36 @@ def render_enterprise_integration(tier: str, username: str) -> None:
              })
              st.plotly_chart(
                  px.bar(adapter_catalog,x="Adapter",y="Configured",title="Enterprise adapter catalog"),
-                 use_container_width=True,
+                 width="stretch",
                  config={"displayModeBar":False},
              )
              st.info("No external systems are configured yet. The catalog describes adapter types; it does not claim a live connection.")
         if not health.empty:
             st.markdown("#### Adapter availability and health context")
-            st.plotly_chart(px.bar(health,x="Protocol",color="Status",title="Connector coverage"),use_container_width=True,config={"displayModeBar":False})
+            st.plotly_chart(px.bar(health,x="Protocol",color="Status",title="Connector coverage"),width="stretch",config={"displayModeBar":False})
 
     with tabs[1]:
         st.markdown("### Connector registry")
         with st.form("ei_add_connector"):
             a,b,c=st.columns(3)
             with a:
-                cid=st.text_input("Connector ID",value=f"CON-{len(connectors)+1:03d}")
+                taken = {str(item).casefold() for item in connectors["connector_id"]}
+                free = next(name for name in (f"CON-{number:03d}" for number in range(1, len(taken) + 2)) if name.casefold() not in taken)
+                cid=st.text_input("Connector ID",value=free)
                 name=st.text_input("System name",value="MES Production")
             with b:
                 system=st.selectbox("System / protocol",["SAP","Oracle","SQL","REST","MQTT","OPC-UA","WMS","MES","ERP","Other"])
-                endpoint=st.text_input("Endpoint / DSN",placeholder="https://… or host=…")
+                endpoint=st.text_input("Endpoint / DSN",placeholder="https://… or host=…",help="Leave out passwords and tokens. They are removed before the address is stored.")
             with c:
                 notes=st.text_input("Notes",placeholder="Purpose, owner, refresh expectation")
-                save=st.form_submit_button("➕ Register connector",type="primary",use_container_width=True)
-        if save:
+                save=st.form_submit_button("➕ Register connector",type="primary",width="stretch")
+        if save and (cid.strip() or free).casefold() in taken:
+            st.warning(f"There is already a connector {cid.strip()}. Choose another ID, or edit the connector below.")
+        elif save:
+            endpoint=redact_connector_endpoint(endpoint)  # Passwords are never stored.
             status,detail=_validate_endpoint(endpoint)
             now = _now()
-            connector_id = cid.strip() or f"CON-{len(connectors)+1:03d}"
+            connector_id = cid.strip() or free
             connector_row = {
                 "connector_id": connector_id,
                 "name": name.strip() or "Unnamed system",
@@ -378,8 +387,19 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 "updated_at": now,
             }
             with _db() as conn:
+                # The table, not this browser's list, says which IDs are taken: another window of the same account may have added one.
+                conn.execute("BEGIN IMMEDIATE")
+                stored = {str(row[0]).casefold() for row in conn.execute("SELECT connector_id FROM workspace_connectors WHERE owner=? AND workspace=?", (owner, workspace))}
+                if connector_id.casefold() in stored and connector_id == free:  # The suggestion went stale; a typed ID is never changed.
+                    both = stored | taken  # An ID that this window lists is not given away either.
+                    connector_id = next(name for name in (f"CON-{number:03d}" for number in range(1, len(both) + 2)) if name.casefold() not in both)
+                    connector_row["connector_id"] = connector_id
+                if connector_id.casefold() in stored:
+                    conn.rollback()
+                    shoir_notices.warning(f"There is already a connector {connector_id}, added in another window of this account that this window may not show. Choose another ID.")
+                    st.rerun()
                 conn.execute(
-                    "INSERT OR REPLACE INTO workspace_connectors(owner,workspace,connector_id,name,system_type,endpoint,status,last_validated,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO workspace_connectors(owner,workspace,connector_id,name,system_type,endpoint,status,last_validated,notes,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (owner,workspace,connector_id,connector_row["name"],system,endpoint.strip(),status,None,notes.strip(),now),
                 )
                 conn.commit()
@@ -387,13 +407,13 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             updated = pd.concat([updated, pd.DataFrame([connector_row])], ignore_index=True)
             _write_registry_frame("connectors", owner, workspace, updated)
             durable = _persist_owner_workspace(owner)
-            st.success(f"Connector registered · {status}. {detail}")
+            shoir_notices.success(f"Connector {connector_id} registered · {status}. {detail}" + (f" The ID {(cid.strip() or free)} was already taken, so {connector_id} was used." if connector_id != (cid.strip() or free) else ""))
             if not durable:
-                st.warning("The connector was recorded in this session, but durable workspace storage did not confirm the save. Check your managed persistence configuration.")
+                shoir_notices.warning("The connector was recorded in this session, but durable workspace storage did not confirm the save. Check your managed persistence configuration.")
             st.rerun()
 
         if not connectors.empty:
-            st.dataframe(connectors.rename(columns={"connector_id":"ID","name":"System","system_type":"Protocol","endpoint":"Endpoint / DSN","last_validated":"Validated","updated_at":"Updated"}),use_container_width=True,hide_index=True)
+            st.dataframe(connectors.rename(columns={"connector_id":"ID","name":"System","system_type":"Protocol","endpoint":"Endpoint / DSN","last_validated":"Validated","updated_at":"Updated"}),width="stretch",hide_index=True)
             sel=st.selectbox("Select connector",connectors["connector_id"].astype(str).tolist(),key="ei_validate_select")
             selected=connectors[connectors["connector_id"].astype(str)==sel].iloc[0]
             with st.expander("✏️ Edit selected connector",expanded=False):
@@ -407,8 +427,9 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                     with e3:
                         edit_endpoint=st.text_input("Endpoint / DSN",value=str(selected["endpoint"] or ""))
                         edit_notes=st.text_input("Notes",value=str(selected["notes"] or ""))
-                    save_edit=st.form_submit_button("💾 Save connector changes",type="primary",use_container_width=True)
+                    save_edit=st.form_submit_button("💾 Save connector changes",type="primary",width="stretch")
                 if save_edit:
+                    edit_endpoint=redact_connector_endpoint(edit_endpoint)
                     edit_status,detail=_validate_endpoint(edit_endpoint)
                     now = _now()
                     edit_values = {
@@ -429,11 +450,11 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                         updated.loc[mask, field] = value
                     _write_registry_frame("connectors", owner, workspace, updated)
                     durable = _persist_owner_workspace(owner)
-                    st.success(f"Connector updated · {edit_status}. {detail}")
+                    shoir_notices.success(f"Connector updated · {edit_status}. {detail}")
                     if not durable:
-                        st.warning("The update is in the current session, but durable workspace storage did not confirm the save.")
+                        shoir_notices.warning("The update is in the current session, but durable workspace storage did not confirm the save.")
                     st.rerun()
-            if st.button("✓ Validate configuration",type="primary",use_container_width=True,key="ei_validate_btn"):
+            if st.button("✓ Validate configuration",type="primary",width="stretch",key="ei_validate_btn"):
                 status,detail=_validate_endpoint(selected["endpoint"])
                 now = _now()
                 with _db() as conn:
@@ -446,20 +467,20 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 updated.loc[mask, "updated_at"] = now
                 _write_registry_frame("connectors", owner, workspace, updated)
                 durable = _persist_owner_workspace(owner)
-                st.success(f"{status}: {detail}")
+                shoir_notices.success(f"{status}: {detail}")
                 if not durable:
-                    st.warning("The validation result is in the current session, but durable workspace storage did not confirm the save.")
+                    shoir_notices.warning("The validation result is in the current session, but durable workspace storage did not confirm the save.")
                 st.rerun()
-            if st.button("🗑️ Remove connector",use_container_width=True,key="ei_remove_connector"):
+            if st.button("🗑️ Remove connector",width="stretch",key="ei_remove_connector"):
                 with _db() as conn:
                     conn.execute("DELETE FROM workspace_connectors WHERE owner=? AND workspace=? AND connector_id=?",(owner,workspace,sel))
                     conn.commit()
                 updated = connectors[connectors["connector_id"].astype(str) != str(sel)].copy()
                 _write_registry_frame("connectors", owner, workspace, updated)
                 durable = _persist_owner_workspace(owner)
-                st.success("Connector removed.")
+                shoir_notices.success("Connector removed.")
                 if not durable:
-                    st.warning("The removal is in the current session, but durable workspace storage did not confirm the save.")
+                    shoir_notices.warning("The removal is in the current session, but durable workspace storage did not confirm the save.")
                 st.rerun()
         else:
             st.info("No connectors are registered.")
@@ -470,14 +491,15 @@ def render_enterprise_integration(tier: str, username: str) -> None:
         upload=st.file_uploader("📥 Import Excel / CSV / TSV / TXT",type=["xlsx","xlsm","xls","csv","tsv","txt"],key="ei_shared_upload")
         if upload is not None:
             try:
-                frames,digest=_import_dataset(upload)
+                frames,digest,notes=_import_dataset(upload)
                 names=list(frames)
                 sheet=st.selectbox("Imported sheet",names,key="ei_import_sheet")
                 df=frames[sheet]
-                if st.button("🔗 Publish sheet to shared workspace",type="primary",use_container_width=True,key="ei_publish_data"):
+                for line in notes.get(sheet,[]): st.warning(line)
+                if st.button("🔗 Publish sheet to shared workspace",type="primary",width="stretch",key="ei_publish_data"):
                     _publish_active(df,str(upload.name),sheet,digest)
-                    asset_id="DATA-"+_hash_df(df)[:14].upper()
-                    asset_hash = _hash_df(df)
+                    asset_hash = table_fingerprint(df)
+                    asset_id="DATA-"+asset_hash[:14].upper()
                     created_at = _now()
                     asset_row = {
                         "asset_id": asset_id,
@@ -500,12 +522,12 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                     except Exception:
                         pass
                     durable = _persist_owner_workspace(owner)
-                    st.success(f"{upload.name} · {sheet} is now the shared active dataset.")
+                    shoir_notices.success(f"{upload.name} · {sheet} is now the shared active dataset.")
                     if not durable:
-                        st.warning("The dataset is active in this session, but durable workspace storage did not confirm the save.")
+                        shoir_notices.warning("The dataset is active in this session, but durable workspace storage did not confirm the save.")
                     st.rerun()
-                st.dataframe(df.head(18),use_container_width=True,hide_index=True)
-                profile={"rows":len(df),"columns":len(df.columns),"quality_score":0}
+                show_first(df, 18,width="stretch",hide_index=True)
+                profile={"rows":len(df),"columns":len(df.columns),"quality_score":None}
                 try:
                     from shoir_enterprise_services import data_intelligence_profile
                     profile=data_intelligence_profile(df)
@@ -514,12 +536,12 @@ def render_enterprise_integration(tier: str, username: str) -> None:
                 x,y,z=st.columns(3)
                 x.metric("Rows",f"{len(df):,}")
                 y.metric("Columns",f"{len(df.columns):,}")
-                z.metric("Quality",f"{profile['quality_score']:.1f}%")
+                z.metric("Quality","Not available" if profile["quality_score"] is None else f"{profile['quality_score']:.1f}%")
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         if not assets.empty:
             st.markdown("#### Shared asset register")
-            st.dataframe(assets,use_container_width=True,hide_index=True)
+            st.dataframe(assets,width="stretch",hide_index=True)
 
     with tabs[3]:
         st.markdown("### Collaboration board")
@@ -533,8 +555,10 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             with b:
                 assignee=st.text_input("Assignee",placeholder="engineering")
                 reviewer=st.text_input("Reviewer",placeholder="manager")
-                submit=st.form_submit_button("💬 Add work item",type="primary",use_container_width=True)
-        if submit and subject.strip():
+                submit=st.form_submit_button("💬 Add work item",type="primary",width="stretch")
+        if submit and not subject.strip():
+            st.warning("Enter a subject. The work item was not added.")
+        elif submit:
             created_at = _now()
             work_item_id = int(datetime.now(timezone.utc).timestamp() * 1_000_000)
             activity_row = {
@@ -553,30 +577,43 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             updated_activity = pd.concat([pd.DataFrame([activity_row]), activity], ignore_index=True)
             _write_registry_frame("activity", owner, workspace, updated_activity)
             durable = _persist_owner_workspace(owner)
-            st.success("Collaboration item saved to the workspace.")
+            shoir_notices.success("Collaboration item saved to the workspace." if durable else "Collaboration item added.")
             if not durable:
-                st.warning("The item is in the current session, but durable workspace storage did not confirm the save.")
+                shoir_notices.warning("The item is in the current session, but durable workspace storage did not confirm the save.")
             st.rerun()
         if not activity.empty:
-            st.dataframe(activity,use_container_width=True,hide_index=True)
-            open_ids=activity.loc[activity["status"]=="Open","id"].tolist()
-            if open_ids:
-                pick=st.selectbox("Work item to update",open_ids,key="ei_collab_update_select")
+            st.dataframe(activity,width="stretch",hide_index=True)
+            activity=activity.reset_index(drop=True)  # Items are picked by what they are, not by place: older or imported ones may have no ID, or the same one.
+            whole=[_whole_id(value) for value in activity["id"]]  # A plain list: a column would turn whole numbers into decimals next to a missing one.
+            base=pd.Series([str(number) if number is not None else f"{'' if pd.isna(made) else made}|{'' if pd.isna(subject) else subject}" for number,made,subject in zip(whole,activity["created_at"],activity["subject"])],index=activity.index)
+            order=base[::-1].groupby(base[::-1]).cumcount()[::-1]  # 0 for the oldest of items that look the same.
+            token=order.astype(str)+"#"+base  # The count stands apart from the text, so no subject can look like another item's count.
+            open_tokens=token[activity["status"]!="Done"].tolist()
+            if open_tokens:
+                label=activity["subject"].fillna("").astype(str)+" · "+activity["created_at"].fillna("").astype(str)  # A missing value must not become a label that is not text.
+                same=label[::-1].groupby(label[::-1]).cumcount()[::-1]  # Two items with the same subject and time still read differently.
+                names=dict(zip(token,label+same.map(lambda count: "" if count==0 else f" ({count + 1})")))
+                chosen=st.selectbox("Work item to update",open_tokens,format_func=lambda item: names.get(item,item),key="ei_collab_update_select")
+                pick=int(token[token==chosen].index[0])
                 c1,c2=st.columns(2)
                 with c1:
-                    new_status=st.selectbox("Status",["Open","In Review","Blocked","Done"],key="ei_collab_status")
+                    states=["Open","In Review","Blocked","Done"]
+                    present=str(activity.loc[pick,"status"])
+                    new_status=st.selectbox("Status",states,index=states.index(present) if present in states else 0,key=f"_ei_collab_status_{token[pick]}_{present}")
                 with c2:
-                    if st.button("✓ Update status",use_container_width=True,key="ei_collab_update_btn"):
-                        with _db() as conn:
-                            conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,int(pick),owner,workspace))
-                            conn.commit()
+                    if st.button("✓ Update status",width="stretch",key="ei_collab_update_btn"):
+                        stored_id=_whole_id(activity.loc[pick,"id"])
+                        if stored_id is not None:
+                            with _db() as conn:
+                                conn.execute("UPDATE workspace_collaboration SET status=? WHERE id=? AND owner=? AND workspace=?",(new_status,stored_id,owner,workspace))
+                                conn.commit()
                         updated_activity = activity.copy()
-                        updated_activity.loc[updated_activity["id"].astype(str) == str(pick), "status"] = new_status
+                        updated_activity.loc[pick, "status"] = new_status
                         _write_registry_frame("activity", owner, workspace, updated_activity)
                         durable = _persist_owner_workspace(owner)
-                        st.success("Work item updated.")
+                        shoir_notices.success("Work item updated.")
                         if not durable:
-                            st.warning("The status change is in the current session, but durable workspace storage did not confirm the save.")
+                            shoir_notices.warning("The status change is in the current session, but durable workspace storage did not confirm the save.")
                         st.rerun()
         else:
             st.info("No collaboration items yet.")
@@ -592,12 +629,17 @@ def render_enterprise_integration(tier: str, username: str) -> None:
             {"Area":"Collaboration items","Value":len(activity),"State":"Tracked"},
             {"Area":"Live connector claims","Value":int(live_status),"State":"Only explicit statuses"},
         ]
-        st.dataframe(pd.DataFrame(audit_rows),use_container_width=True,hide_index=True)
+        st.dataframe(pd.DataFrame(audit_rows),width="stretch",hide_index=True)
         out=io.BytesIO()
-        with pd.ExcelWriter(out,engine="openpyxl") as writer:
+        with excel_writer(out) as writer:
             connectors.to_excel(writer,index=False,sheet_name="Connectors")
             assets.to_excel(writer,index=False,sheet_name="Shared_Assets")
             activity.to_excel(writer,index=False,sheet_name="Collaboration")
             pd.DataFrame(audit_rows).to_excel(writer,index=False,sheet_name="Audit")
-        st.download_button("📥 Download Enterprise Workspace Pack",data=out.getvalue(),file_name="shoir_ie_enterprise_workspace.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",use_container_width=True,key="ei_export_pack")
-        st.download_button("📄 Download collaboration CSV",data=activity.to_csv(index=False).encode("utf-8"),file_name="enterprise_collaboration.csv",mime="text/csv",use_container_width=True,key="ei_export_collab")
+        st.download_button("📥 Download Enterprise Workspace Pack",data=out.getvalue(),file_name="shoir_ie_enterprise_workspace.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",type="primary",width="stretch",key="ei_export_pack")
+        st.download_button("📄 Download collaboration CSV",data=safe_csv(activity, index=False).encode("utf-8"),file_name=release_file_name("enterprise_collaboration.csv"),mime="text/csv",width="stretch",key="ei_export_collab")
+
+    with tabs[5]:
+        from shoir_record_exchange_view import render_record_exchange
+
+        render_record_exchange(workspace, owner)

@@ -17,6 +17,8 @@ from typing import Any, Mapping
 import numpy as np
 import pandas as pd
 
+from shoir_safe_archive import check_text_table
+
 
 FOUNDATION_VERSION = "2.0"
 
@@ -114,7 +116,7 @@ def classify_field(field: str, series: pd.Series) -> dict[str, Any]:
     is_measure = is_numeric or bool(set(re.findall(r"[a-z]+", str(field).casefold())) & MEASURE_HINTS)
     role = "Key" if is_key else "Time" if is_time else "Measure" if is_measure else "Dimension"
     unit = ""
-    match = re.search(r"[\(\[]\s*([^\)\]]+)\s*[\)\]]", str(field))
+    match = re.search(r"[\(\[]([^\)\]]+)[\)\]]", str(field)[:500])
     if match:
         unit = match.group(1).strip()
     confidence = max(entity_score, 0.9 if is_key and n.endswith("id") else 0.72 if is_measure else 0.60)
@@ -413,6 +415,7 @@ def scalable_text_reader(raw: bytes, filename: str) -> dict[str, pd.DataFrame]:
     # downstream dataframe construction remains predictable.
     chunked = len(raw) >= 8 * 1024 * 1024
     chunk_rows = 100_000
+    check_text_table(text, delimiter)
     rows = csv.reader(io.StringIO(text), delimiter=delimiter)
     chunks: list[list[list[str]]] = []
     current: list[list[str]] = []

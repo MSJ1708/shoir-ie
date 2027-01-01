@@ -29,7 +29,8 @@ REQUEST_TIMEOUT_SECONDS = 25
 EXPIRED_AT = "2000-01-01T00:00:00Z"
 ACTIVE_TIER = "Enterprise Plus Tier ($399)"
 STARTER_TIER = "Starter Tier ($29)"
-RESEARCH_TIER = "Research Pack ($30 add-on)"
+# The smallest plan with the add-on, so that the check also proves that the pack opens nothing else.
+RESEARCH_TIER = "Starter Tier ($29) + Research Pack ($30 add-on)"
 PAYMENT_METHOD = "STC Pay (QR)"
 
 

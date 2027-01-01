@@ -16,20 +16,31 @@ import io
 import json
 import math
 import os
+import random
 import re
 import sqlite3
 import threading
+import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterator, Mapping, Optional, Sequence
 from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
-import requests
+from shoir_safe_archive import SafeZipFile, UnsafeArchive
+from shoir_operations import failure_text
 import streamlit as st
+from shoir_data_dictionary import map_columns
+from shoir_table_checks import different_values, duplicated_rows
+from shoir_records import connect_records, keep_account
+
+import shoir_connector_guard as connector_guard
+from shoir_safe_export import safe_csv
+from shoir_chart_image import chart_png, chart_png_later
 
 try:
     from durable_account_store import _pg_connect, database_url, postgres_backend_configured
@@ -49,7 +60,6 @@ ALLOWED_UPLOAD_EXTENSIONS = {
     ".csv", ".xlsx", ".xlsm", ".json", ".txt", ".md", ".pdf", ".docx", ".pptx"
 }
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-MAX_UNPACKED_ARCHIVE_BYTES = 250 * 1024 * 1024
 
 
 def now_iso() -> str:
@@ -57,7 +67,8 @@ def now_iso() -> str:
 
 
 def workspace_key(username: str, workspace: str = "default") -> str:
-    raw = str(username or "").strip().lower() + "::" + str(workspace or "default").strip().lower()
+    # A colon cannot be in a name. If one ever were, "x::y" with "z" must not meet "x" with "y::z".
+    raw = str(username or "").strip().lower().replace(":", "\0:") + "::" + str(workspace or "default").strip().lower()
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -88,7 +99,7 @@ def _local_connect(db_path: Optional[str] = None):
     # Resolve DEFAULT_DB at call time so tests and local deployments can safely
     # override the enterprise store without relying on a stale default argument.
     target = str(db_path or DEFAULT_DB)
-    conn = sqlite3.connect(target, timeout=30, check_same_thread=False)
+    conn = connect_records(target, timeout=30, check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
@@ -329,7 +340,9 @@ def record_artifact(
     payload: Mapping[str, Any] | Sequence[Any] | str,
     workspace: str = "default",
     artifact_id: Optional[str] = None,
+    read_again: bool = False,
 ) -> str:
+    """Store an artifact. With ``read_again`` unchanged content still gets the present time, so the newest reading is on top."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
     aid = artifact_id or "ART-" + uuid.uuid4().hex[:14].upper()
@@ -346,8 +359,10 @@ def record_artifact(
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (artifact_id) DO UPDATE SET
                       payload_json=EXCLUDED.payload_json,content_hash=EXCLUDED.content_hash,
-                      updated_at=EXCLUDED.updated_at""",
-                    (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp),
+                      updated_at=EXCLUDED.updated_at
+                    WHERE artifacts.workspace_id=EXCLUDED.workspace_id
+                      AND (artifacts.content_hash IS DISTINCT FROM EXCLUDED.content_hash OR %s)""",
+                    (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp, read_again),
                 )
             conn.commit()
     else:
@@ -358,8 +373,9 @@ def record_artifact(
                 VALUES (?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(artifact_id) DO UPDATE SET
                 payload_json=excluded.payload_json,content_hash=excluded.content_hash,
-                updated_at=excluded.updated_at""",
-                (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp),
+                updated_at=excluded.updated_at
+                WHERE workspace_id=excluded.workspace_id AND (content_hash IS NOT excluded.content_hash OR ?)""",
+                (aid, wid, artifact_type, str(name), payload_json, content_hash, username, stamp, stamp, read_again),
             )
             conn.commit()
     return aid
@@ -430,7 +446,7 @@ def upsert_canonical_entity(
 ) -> str:
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
-    safe_secret_ref = str(secret_ref or "")[:300]
+    safe_secret_ref = connector_guard.secret_reference_name(secret_ref)
     eid = canonical_entity_id(username, workspace, entity_type, name, source)
     payload_json, content_hash = _canonical_json(state or {})
     stamp = now_iso()
@@ -548,13 +564,19 @@ def record_canonical_event(
     return event_id
 
 
-def canonical_entities_frame(username: str, workspace: str = "default", entity_type: str = "", limit: int = 2000) -> pd.DataFrame:
+def canonical_entities_frame(username: str, workspace: str = "default", entity_type: str = "", limit: int = 2000, *, include_removed: bool = False, status: str = "") -> pd.DataFrame:
+    """Entities of one workspace. Entries that the user removed keep their record and are left out here."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
     table = "shoir_internal.canonical_entities" if _remote() else "shoir_ent_canonical_entities"
     sql = "SELECT entity_id,workspace_id,entity_type,name,source,status,state_json,content_hash,created_by,created_at,updated_at FROM " + table
     sql += " WHERE workspace_id=" + ("%s" if _remote() else "?")
     params = [wid]
+    if not include_removed:
+        sql += " AND status<>'Removed'"
+    if status:
+        sql += " AND status=" + ("%s" if _remote() else "?")
+        params.append(status)
     if entity_type:
         sql += " AND entity_type=" + ("%s" if _remote() else "?")
         params.append(str(entity_type))
@@ -563,13 +585,14 @@ def canonical_entities_frame(username: str, workspace: str = "default", entity_t
         return pd.read_sql_query(sql, conn, params=params)
 
 
-def canonical_relationships_frame(username: str, workspace: str = "default", limit: int = 5000) -> pd.DataFrame:
+def canonical_relationships_frame(username: str, workspace: str = "default", limit: int = 5000, *, include_removed: bool = False, status: str = "") -> pd.DataFrame:
+    """Links of one workspace, without those that the user removed or whose row is no longer in the table."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
     table = "shoir_internal.canonical_relationships" if _remote() else "shoir_ent_canonical_relationships"
-    sql = "SELECT * FROM " + table + " WHERE workspace_id=" + ("%s" if _remote() else "?") + " ORDER BY updated_at DESC LIMIT " + str(max(1, min(10000, int(limit))))
+    sql = "SELECT * FROM " + table + " WHERE workspace_id=" + ("%s" if _remote() else "?") + " AND status<>'Outdated'" + ("" if include_removed else " AND status<>'Removed'") + ((" AND status=" + ("%s" if _remote() else "?")) if status else "") + " ORDER BY updated_at DESC LIMIT " + str(max(1, min(10000, int(limit))))
     with (_pg_connect() if _remote() else _local_connect()) as conn:
-        return pd.read_sql_query(sql, conn, params=[wid])
+        return pd.read_sql_query(sql, conn, params=[wid, *([status] if status else [])])
 
 
 def canonical_events_frame(username: str, workspace: str = "default", limit: int = 5000) -> pd.DataFrame:
@@ -611,14 +634,72 @@ def canonical_health(username: str, workspace: str = "default") -> dict[str, Any
         "Quality","Maintenance","Energy","Cost","Scenario","Decision","Outcome",
     }])
     return {
-        "status": "Healthy" if manifest["entity_count"] > 0 else "No Data",
+        # This says whether records exist. It says nothing about the condition of the plant.
+        "status": "Records present" if manifest["entity_count"] > 0 else "No Data",
         "coverage": round(observed_types / required * 100.0, 1),
         **manifest,
     }
 
 
+_FAULT_WORDS = frozenset(
+    "critical failed failure failures fail failing fault faults faulted faulty down breakdown broken error errors "
+    "offline alarm alarms emergency unhealthy abnormal inoperable stopped tripped collision attention".split()
+)
+_WARNING_WORDS = frozenset("warning warnings warn degraded review poor overdue marginal maintenance standby idle paused".split())
+_HEALTHY_WORDS = frozenset("healthy normal ok okay good running operating operational optimal stable".split())
+_NEGATIONS = frozenset("no not non without never zero 0".split())
+_STATE_FIELDS = ("status", "state", "condition", "health", "health status", "alarm", "alarm state")
+NO_HEALTH_DATA = "No health data"
+
+
+def recorded_health_state(text: Any, extra_healthy: Sequence[str] = ()) -> Optional[str]:
+    """Read a written state as "Attention", "Review" or "Healthy". Return None when it says nothing about health.
+
+    Whole words are compared, so "abnormal" is not "normal". The worst word wins. "not running"
+    counts as a fault, and "no fault" is left out because it does not say that the item is well.
+    """
+    words = re.findall(r"[a-z]+|\d+", str(text or "").casefold())
+    healthy = _HEALTHY_WORDS | frozenset(extra_healthy)
+    found: set[str] = set()
+    for index, word in enumerate(words):
+        negated = bool(_NEGATIONS & set(words[max(0, index - 2):index])) or words[index + 1:index + 2] == ["free"]
+        if word in healthy:
+            found.add("Attention" if negated else "Healthy")
+        elif word in _FAULT_WORDS and not negated:
+            found.add("Attention")
+        elif word in _WARNING_WORDS and not negated:
+            found.add("Review")
+    return next((level for level in ("Attention", "Review", "Healthy") if level in found), None)
+
+
+def _entity_health_state(record: Mapping[str, Any]) -> Optional[str]:
+    """Worst state that a canonical record states about itself, in its status or its state fields."""
+    texts = [record.get("status"), record.get("state")]
+    payload = record.get("state_json")
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            texts.append(payload)
+    if isinstance(payload, str):
+        texts.append(payload)
+    if isinstance(payload, Mapping):
+        for key, value in payload.items():
+            name = str(key).casefold().replace("_", " ").strip()
+            if name in _STATE_FIELDS and isinstance(value, str):
+                texts.append(value)
+            elif name in {"alarm", "alarm state", "fault"} and value is True:
+                texts.append("alarm")
+    levels = {recorded_health_state(text) for text in texts if isinstance(text, str)}
+    return next((level for level in ("Attention", "Review", "Healthy") if level in levels), None)
+
+
 def build_control_tower_health_from_canonical(username: str, workspace: str = "default") -> pd.DataFrame:
-    """Build the Control Tower from the durable canonical industrial state."""
+    """Build the Control Tower from the state recorded for each item.
+
+    "Health %" is the share of items with a recorded state that are in a healthy one. It is
+    blank when no item states its condition: the absence of an alert is not evidence of health.
+    """
     entities = canonical_entities_frame(username, workspace, limit=5000)
     events = canonical_events_frame(username, workspace, limit=10000)
     domain_types = {
@@ -646,20 +727,34 @@ def build_control_tower_health_from_canonical(username: str, workspace: str = "d
             if not alert_events.empty and related_ids else pd.DataFrame()
         )
         alerts = int(len(domain_events))
+        states = [_entity_health_state(record) for record in subset.to_dict("records")]
+        known = [state for state in states if state]
+        counts = {level: known.count(level) for level in ("Attention", "Review", "Healthy")}
+        score = counts["Healthy"] * 100.0 / len(known) if known else np.nan
         if records == 0:
-            status, score = "No Data", 0.0
-        elif alerts:
-            status, score = "Attention", 35.0
+            status = "No Data"
+        elif alerts or counts["Attention"]:
+            status = "Attention"
+        elif not known:
+            status = NO_HEALTH_DATA
+        elif counts["Review"] or len(known) < records:
+            status = "Review"
         else:
-            status, score = "Healthy", 100.0
+            status = "Healthy"
+        signal = (
+            f"{len(known)} of {records} records state their condition: {counts['Healthy']} healthy, "
+            f"{counts['Review']} to review, {counts['Attention']} in fault."
+            if known else f"{records} records, none states its condition."
+        )
         rows.append({
             "Area": domain,
             "Status": status,
             "Health %": score,
             "Records": records,
             "Alerts": alerts,
+            "Records with a stated condition": len(known),
             "Last Update": str(subset["updated_at"].max()) if not subset.empty else "—",
-            "Signal": "Canonical Digital Thread" if records else "No canonical entity mapped",
+            "Signal": signal if records else "No canonical entity mapped",
         })
     return pd.DataFrame(rows)
 
@@ -868,17 +963,144 @@ def twin_replay(username: str, scenario_name: Optional[str] = None, workspace: s
     return df
 
 
+# The twin state is built from the readings an account stored on the Live Industrial Digital Twin screen. Nothing here reads a
+# sensor, a controller or any other live source.
+TWIN_READINGS_LIMIT = 50_000
+_TWIN_FIXED_COLUMNS = ("Asset", "Source", "Updated At")  # the state table adds the last two to every row it returns
+
+
+def _clean_text(series: pd.Series) -> pd.Series:
+    return series.map(lambda value: "" if value is None or (not isinstance(value, str) and pd.isna(value)) else str(value).strip())
+
+
+def _unused_name(name: str, taken: set[str]) -> str:
+    candidate, number = name, 2
+    while candidate in taken:
+        candidate, number = f"{name} ({number})", number + 1
+    taken.add(candidate)
+    return candidate
+
+
+def twin_state_from_readings(readings: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
+    """The newest reading of each metric for each asset, one row per asset, and how many readings were left out and why.
+
+    ``readings`` has the columns of the stored telemetry: ``id``, ``asset_id``, ``ts``, ``metric`` and ``value``, and may have
+    ``source``. With ``source`` every value comes with its source in a column of its own, and a reading whose source says
+    ``simulated`` or ``sample`` never takes the place of a reading from another source: a sample is shown only where nothing
+    else was stored for that asset and metric, and it is labelled. A reading is
+    used only when it names an asset and a metric, its time is written year-month-day (``2026-01-05 08:00``,
+    ``2026-01-05T08:00:00``, or with an offset such as ``+02:00``) and its value is a finite number. A time without an offset
+    is read as UTC. A time written another way, such as ``05/01/2026``, is left out, because the day and the month cannot be
+    told apart. Of two readings of one asset and metric the later time wins; at the same time the one stored later (the
+    higher ``id``) wins. A metric that an asset never had stays empty: it is not filled with zero. Each value comes with the
+    time of the reading it came from, so an old reading shows its age.
+    """
+    needed = ("id", "asset_id", "ts", "metric", "value")
+    if not isinstance(readings, pd.DataFrame):
+        raise TypeError("Stored readings must be a table.")
+    absent = [name for name in needed if name not in readings.columns]
+    if absent:
+        raise ValueError("Stored readings need the columns " + ", ".join(needed) + "; missing: " + ", ".join(absent) + ".")
+    with_source = "source" in readings.columns
+    frame = readings.loc[:, list(needed) + (["source"] if with_source else [])].copy()
+    frame["source_text"] = _clean_text(frame["source"]) if with_source else ""
+    # A sample reading ranks below every other one, whatever its time (False sorts first, so the last of a group is the winner).
+    frame["not_sample"] = ~frame["source_text"].str.lower().str.contains(r"simulat|sample", regex=True)
+    frame["asset"], frame["metric"], frame["ts_text"] = (_clean_text(frame[name]) for name in ("asset_id", "metric", "ts"))
+    frame["number"] = pd.to_numeric(frame["value"], errors="coerce").astype(float)
+    shaped = frame["ts_text"].str.match(r"\d{4}-\d{2}-\d{2}")
+    frame["when"] = pd.to_datetime(frame["ts_text"].where(shaped, None), errors="coerce", utc=True, format="ISO8601")
+    named = (frame["asset"] != "") & (frame["metric"] != "")
+    timed = named & frame["when"].notna()
+    usable = timed & np.isfinite(frame["number"])
+    left_out = {
+        "no asset or metric": int((~named).sum()),
+        "a time that is not written year-month-day": int((named & ~timed).sum()),
+        "a value that is not a finite number": int((timed & ~usable).sum()),
+    }
+    newest = frame.loc[usable].sort_values(["not_sample", "when", "id"], kind="mergesort").groupby(["asset", "metric"], sort=False).tail(1)
+    metrics = sorted(newest["metric"].unique())
+    taken = set(_TWIN_FIXED_COLUMNS)
+    columns = {
+        metric: (_unused_name(metric, taken), _unused_name(f"{metric} · time", taken))
+        + ((_unused_name(f"{metric} · source", taken),) if with_source else ())
+        for metric in metrics
+    }
+    rows: dict[str, dict[str, Any]] = {}
+    for reading in newest.itertuples(index=False):
+        value_column, time_column, *source_column = columns[reading.metric]
+        row = rows.setdefault(reading.asset, {"Asset": reading.asset})
+        row[value_column] = float(reading.number)
+        row[time_column] = reading.when.strftime("%Y-%m-%d %H:%M:%S UTC")
+        if source_column:
+            row[source_column[0]] = reading.source_text or "not stated"
+    order = ["Asset"] + [name for metric in metrics for name in columns[metric]]
+    return pd.DataFrame([rows[asset] for asset in sorted(rows)], columns=order), left_out
+
+
+def stored_twin_readings(limit: int = TWIN_READINGS_LIMIT) -> pd.DataFrame:
+    """The newest ``limit`` readings the signed-in account stored on the Live Industrial Digital Twin screen, newest first."""
+    connection = _local_connect()
+    try:
+        rows = connection.execute(
+            "SELECT id, asset_id, ts, metric, value, source FROM telemetry_events ORDER BY id DESC LIMIT ?", (max(1, int(limit)),)
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc):
+            raise
+        rows = []  # No reading was ever stored, so the table was never made.
+    finally:
+        connection.close()
+    return pd.DataFrame(rows, columns=["id", "asset_id", "ts", "metric", "value", "source"])
+
+
+def update_twin_state_from_stored_readings(username: str, workspace: str = "default") -> dict[str, Any]:
+    """Build the twin state from the readings this account stored, keep it as the twin state and add a replay snapshot.
+
+    Nothing is written when no stored reading can be used, or when the twin state already holds what the stored readings give,
+    so a snapshot always stands for readings that exist and pressing the button twice does not double the replay list. The
+    check against the twin state looks at the 2,000 most recently updated assets (the most the loader returns); with more
+    assets than that every press adds a snapshot. The assets that are already in the twin state are kept: an asset whose
+    readings are all older than the newest ones read keeps the state it had. The
+    result holds what the screen has to say: ``readings_read``, ``capped`` (older readings were not read), ``readings_used``,
+    ``left_out`` (reason to count, only the reasons that happened), ``assets``, ``unchanged`` and ``snapshot_id`` (``None``
+    when nothing was written).
+    """
+    readings = stored_twin_readings(TWIN_READINGS_LIMIT + 1)
+    capped = len(readings) > TWIN_READINGS_LIMIT
+    readings = readings.head(TWIN_READINGS_LIMIT)
+    state, left_out = twin_state_from_readings(readings)
+    result: dict[str, Any] = {
+        "readings_read": len(readings), "capped": capped, "readings_used": len(readings) - sum(left_out.values()),
+        "left_out": {reason: count for reason, count in left_out.items() if count}, "assets": len(state),
+        "unchanged": False, "snapshot_id": None,
+    }
+    if state.empty:
+        return result
+
+    def present(row: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in row.items() if not (value is None or value is pd.NA or (isinstance(value, float) and math.isnan(value)))}
+
+    records = [present(row) for row in state.to_dict("records")]
+    held = {str(row["Asset"]): present({name: value for name, value in row.items() if name not in ("Source", "Updated At")})
+            for row in load_twin_state(username, workspace, limit=2000).to_dict("records")}
+    if all(held.get(record["Asset"]) == record for record in records):
+        result["unchanged"] = True
+        return result
+    result["snapshot_id"] = save_twin_snapshot(username, records, source="stored readings", scenario_name="Stored readings", workspace=workspace)
+    return result
+
+
 def _status_from_health(status: str, alerts: int = 0, records: int = 0) -> str:
-    s = str(status or "").lower()
-    if alerts > 0 or any(x in s for x in ("critical", "error", "offline", "failed")):
+    stated = recorded_health_state(status)
+    if alerts > 0 or stated == "Attention":
         return "Attention"
-    if "warn" in s or "review" in s:
+    if stated == "Review":
         return "Review"
     if records <= 0:
         return "No Data"
-    if any(x in s for x in ("ready", "online", "connected", "healthy", "operational")):
-        return "Healthy"
-    return "Ready"
+    # "Ready" or "Connected" says that records exist, not that the area is healthy.
+    return stated or NO_HEALTH_DATA
 
 
 def build_control_tower_health(state: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
@@ -903,27 +1125,107 @@ def build_control_tower_health(state: Mapping[str, Mapping[str, Any]]) -> pd.Dat
     return pd.DataFrame(rows)
 
 
+ADDRESS_NOT_KEPT = "(address not kept)"
+ADDRESS_NOT_USABLE = (
+    "The address was kept without its secret or unclear parts, so it cannot be used without you. Enter it and test the connection yourself.")
+ADDRESS_SHORTENED = " (shortened)"  # Follows an address that is not the whole address that was typed.
+_LABEL = r"[^\W_](?:[\w-]{0,62})"
+_HOST = re.compile(rf"(?:\[[0-9a-fA-F:.]{{2,45}}\]|{_LABEL}(?:\.{_LABEL})*\.?)(?::[0-9]{{1,5}})?")
+_PATH = re.compile(r"(?:[\w./~+,'()$:=*!-]|%(?!40|2[fF]|3[fFbB]|23)[0-9a-fA-F]{2}|;(?:v|mo|o)=[\w.]{1,12}(?=[/;]|$))*")
+_USER = re.compile(r"[A-Za-z_][\w.-]{0,30}")
+_NUMBER_SETTINGS = {"$top", "$skip", "limit", "offset", "page", "per_page", "page_size", "pagesize", "port", "sap-client"}
+_WORD_SETTINGS = {
+    "dbname", "database", "initial catalog", "databasename", "driver", "dsn", "sslmode", "encrypt", "application_name", "$select", "$orderby", "$format", "$count",
+    "$expand", "format", "api-version", "sort", "order", "sap-language",
+}
+_USER_SETTINGS = {"user", "username", "user id", "uid"}
+_HOST_SETTINGS = {"host", "hostaddr", "server", "data source", "datasource", "addr", "address"}
+_SECRET_NAME = re.compile(r"pass|pwd|pin|code|key|token|secret|sig|auth|otp|cred|session|sas", re.I)
+
+
+def _kept_setting(name: str, text: str) -> str:
+    """The value of a setting when it cannot be a secret, otherwise "***"."""
+    from urllib.parse import unquote_plus
+
+    name, value = unquote_plus(name).strip().lower(), unquote_plus(text).strip()
+    if name in _NUMBER_SETTINGS:
+        kept = re.fullmatch(r"[0-9]{1,9}", value)
+    elif name in _WORD_SETTINGS:
+        kept = re.fullmatch(r"[\w .,/{}()-]{0,80}", value)
+    elif name in _USER_SETTINGS:
+        kept = _USER.fullmatch(value)
+    elif name in _HOST_SETTINGS:
+        kept = re.fullmatch(rf"(?:tcp:)?{_LABEL}(?:\.{_LABEL})*(?:\\[\w$]{{1,30}})?(?:,[0-9]{{1,5}})?", value)
+    else:  # A plant number or a date, but not a PIN.
+        kept = not _SECRET_NAME.search(name) and re.fullmatch(r"[0-9]{1,6}|[0-9]{4}-[0-9]{2}-[0-9]{2}|true|false", value)
+    return text if kept else "***"
+
+
 def redact_connector_endpoint(endpoint: str) -> str:
-    """Remove embedded credentials/tokens from persisted connector endpoints."""
-    value = str(endpoint or "").strip()
-    if not value:
+    """The address with only the parts that are known not to be a secret. Text that is no plain address is not kept.
+
+    An address that lost a part ends with "(shortened)", so that nobody takes it, or uses it, for the whole address. A secret
+    that is part of the path, as in some webhook addresses, or that looks like a user name cannot be recognised.
+    """
+    value = str(endpoint or "").strip().removesuffix(ADDRESS_SHORTENED)
+    if not value.strip("\"' "):
         return ""
-    try:
-        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-        parts = urlsplit(value)
-        userinfo = ""
-        if parts.username:
-            userinfo = parts.username
-        host = parts.hostname or ""
-        if parts.port:
-            host += ":" + str(parts.port)
-        if userinfo:
-            host = userinfo + "@"+host
-        blocked = {"token","access_token","api_key","apikey","key","password","passwd","secret","client_secret"}
-        query = [(k, "***" if k.lower() in blocked else v) for k, v in parse_qsl(parts.query, keep_blank_values=True)]
-        return urlunsplit((parts.scheme, host, parts.path, urlencode(query, safe="*"), ""))
-    except Exception:
-        return re.sub(r"(?i)(password|token|api[_-]?key|secret)=([^&\s]+)", r"\1=***", value)
+    quoted = re.fullmatch(r"""(["'])(.*)\1""", value, re.S)
+    kept = _kept_address(quoted[2].strip() if quoted else value)
+    whole = kept in (value, ADDRESS_NOT_KEPT) and value == str(endpoint or "").strip()
+    return kept if whole or not value else kept + ADDRESS_SHORTENED
+
+
+def connector_address_is_whole(kept: str) -> bool:
+    """False for an address that lost a part when it was kept. It can lead to another server or page, so it is never used."""
+    text = str(kept or "").strip()
+    return bool(text) and "***" not in text and not text.endswith(ADDRESS_SHORTENED) and text != ADDRESS_NOT_KEPT
+
+
+def _kept_address(value: str) -> str:
+    if not value or re.fullmatch(rf"jdbc:oracle:thin:@(?://)?{_HOST.pattern}(?:[:/][\w.]{{1,40}})?", value, re.I):
+        return value
+    address = re.fullmatch(r"((?:jdbc:)?([a-z][a-z0-9+.-]*)://)([^/?#;]*)([^?#]*)(\?[^#]*)?(#.*)?", value, re.I | re.S)
+    if address:
+        start, scheme, front, path, query, _ = address.groups()
+        login, _, host = front.rpartition("@")
+        # "@" after the server is part of a password with "/" in it, or of a path. The two cannot be told apart.
+        if not _HOST.fullmatch(host) or "@" in path + (query or ""):
+            return ADDRESS_NOT_KEPT
+        name, _, password = login.partition(":")
+        database = scheme.lower().startswith(("postgres", "mysql", "mariadb", "mssql", "sqlserver", "oracle"))
+        # Without a password beside it, and in a web address always, the user name is often itself a token.
+        user = name + "@" if _USER.fullmatch(name) and scheme.lower() not in {"http", "https"} and (password or database) else ""
+        if path.startswith(";"):
+            path = ""
+        elif not _PATH.fullmatch(path):
+            return ADDRESS_NOT_KEPT
+        settings = [_kept_pair(part) for part in (query or "")[1:].split("&") if part]
+        return start + user + host + path + ("?" + "&".join(settings) if settings else "")
+    if "://" in value:
+        return ADDRESS_NOT_KEPT
+    if "=" in value and len(value) > 4000:
+        return ADDRESS_NOT_KEPT
+    if "=" in value:  # A list of settings, such as "host=db user=u password=p" or "Server=db;Pwd=p".
+        if value.count('"') % 2:
+            return ADDRESS_NOT_KEPT
+        if ";" in value:
+            pairs, join = re.findall(r"""([^=;]+)=("(?:[^"]|"")*"|'(?:[^']|'')*'|[^;]*)""", value), ";"
+        else:
+            pairs, join = re.findall(r"""([\w$.-]+)\s*=\s*('(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|[^\s'"]\S*)""", value), " "
+        return join.join(_kept_pair(f"{name.strip()}={text.strip()}") for name, text in pairs) or ADDRESS_NOT_KEPT
+    host, slash, path = value.partition("/")
+    # A token pasted alone looks like the name of a server, so a server needs a port, or a name such as "db.example.com".
+    server = _HOST.fullmatch(host) and (re.search(r":[0-9]{1,5}$", host) or re.fullmatch(r"localhost|[0-9.]{7,15}|(?:[a-z0-9-]{1,30}\.){1,5}[a-z]{2,12}", host))
+    return value if server and _PATH.fullmatch(slash + path) else ADDRESS_NOT_KEPT
+
+
+def _kept_pair(part: str) -> str:
+    name, equals, text = part.partition("=")
+    if not equals or not re.fullmatch(r"[A-Za-z$_](?:[\w. $-]|%24|%5[bBdD]){0,30}", name) or re.search(r"\d{3}", name):
+        return "***"  # "?abc" can be a token, and so can the name in "?abc=1".
+    return f"{name}={_kept_setting(name, text)}"
+
 
 def record_connector_health(
     username: str,
@@ -942,7 +1244,7 @@ def record_connector_health(
     cid = "CONN-" + hashlib.sha256((wid + "|" + name + "|" + system_type + "|" + protocol).encode()).hexdigest()[:14].upper()
     stamp = now_iso()
     safe_endpoint = redact_connector_endpoint(endpoint)
-    safe_secret_ref = str(secret_ref or "")[:300]
+    safe_secret_ref = connector_guard.secret_reference_name(secret_ref)
     params = (
         cid, wid, name, system_type, protocol, safe_endpoint, status, latency_ms,
         detail, stamp, username, safe_secret_ref,
@@ -985,19 +1287,15 @@ def connector_health_frame(username: str, workspace: str = "default") -> pd.Data
 
 
 def check_rest_connector(url: str, token: str = "", timeout: float = 8.0) -> tuple[str, float, str]:
-    target = str(url or "").strip()
-    if not re.match(r"^https?://", target, flags=re.I):
-        return "Configuration Error", 0.0, "Endpoint must use http:// or https://."
     started = datetime.now(timezone.utc)
     try:
-        headers = {"Authorization": "Bearer " + token} if token else {}
-        response = requests.get(target, headers=headers, timeout=max(1.0, float(timeout)))
-        elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        status = "Healthy" if 200 <= response.status_code < 400 else "Attention"
-        return status, round(elapsed, 1), "HTTP " + str(response.status_code)
-    except requests.RequestException as exc:
-        elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        return "Offline", round(elapsed, 1), type(exc).__name__ + ": " + str(exc)[:220]
+        response = connector_guard.guarded_get(url, token=token, timeout=timeout)
+        status, detail = ("Healthy" if 200 <= response.status < 300 else "Attention"), "HTTP " + str(response.status)
+    except connector_guard.ConnectorBlocked as exc:
+        status, detail = "Configuration Error", str(exc)
+    except connector_guard.CONNECTION_ERRORS as exc:
+        status, detail = "Offline", f"The endpoint could not be reached ({type(exc).__name__})."
+    return status, round((datetime.now(timezone.utc) - started).total_seconds() * 1000.0, 1), detail
 
 
 def validate_connector_profile(system_type: str, protocol: str, endpoint: str) -> dict[str, Any]:
@@ -1013,14 +1311,14 @@ def validate_connector_profile(system_type: str, protocol: str, endpoint: str) -
         errors.append("Unsupported protocol profile.")
     elif system in CONNECTOR_SYSTEM_PROTOCOLS and proto not in CONNECTOR_SYSTEM_PROTOCOLS[system]:
         errors.append(f"Protocol {proto} is not executable for system type {system} in the current adapter build.")
-    if proto in {"REST", "ODATA", "HTTPS"} and ep and not re.match(r"^https?://", ep, flags=re.I):
-        errors.append("HTTP-based endpoints must use http:// or https://.")
+    if proto in {"REST", "ODATA", "HTTPS"} and ep and not re.match(r"^https://", ep, flags=re.I):
+        errors.append("HTTP-based endpoints must use https://.")
     if proto == "MQTT" and ep and not re.match(r"^(mqtt|mqtts)://", ep, flags=re.I):
         errors.append("MQTT endpoints should use mqtt:// or mqtts://.")
     if proto == "OPC-UA" and ep and not re.match(r"^opc\.tcp://", ep, flags=re.I):
         errors.append("OPC-UA endpoints should use opc.tcp://.")
-    if proto in {"SQL", "JDBC"} and ep and not re.match(r"^(sqlite:///|postgres(ql)?://)", ep, flags=re.I):
-        errors.append("SQL adapter currently accepts sqlite:/// or PostgreSQL DSNs.")
+    if proto in {"SQL", "JDBC"} and ep and not re.match(r"^postgres(ql)?://", ep, flags=re.I):
+        errors.append("The SQL adapter accepts PostgreSQL DSNs (postgresql://…).")
     return {"valid": not errors, "errors": errors, "system_type": system, "protocol": proto, "adapter": CONNECTOR_PROTOCOLS.get(proto, proto)}
 
 CONNECTOR_SYSTEM_PROTOCOLS = {
@@ -1049,34 +1347,43 @@ CONNECTOR_PROTOCOLS = {
     "OPC-UA": "OPC-UA industrial endpoint",
 }
 
+CONNECTOR_LEVELS = {
+    "C0": "Named only. Nothing was built for it.",
+    "C1": "Written with its safety rules, but never exchanged data in a test.",
+    "C2": "Tested against a stand-in, not against a real provider.",
+    "C3": "Tested in the provider's own test environment.",
+    "C4": "Accepted in a customer's live environment.",
+}
+# The level that the tests in this repository prove for each transport. Raise one only with the evidence named in
+# docs/enterprise/API_ERP_MES_READINESS.md. C0 to C2 are never called connected or ready for production.
+CONNECTOR_EVIDENCE = {"REST": "C2", "ODATA": "C2", "HTTPS": "C2", "SQL": "C2", "JDBC": "C0", "MQTT": "C1", "OPC-UA": "C1"}
+_NAMED_PRODUCTS = {"SAP", "ORACLE", "WMS", "MES", "ERP"}
 
-def resolve_connector_secret(secret_ref: str = "") -> str:
-    """Resolve credentials by reference without ever persisting the secret value."""
-    ref = str(secret_ref or "").strip()
-    if not ref:
-        return ""
-    key = ref[4:] if ref.lower().startswith("env:") else ref
+
+def connector_readiness(system_type: str, protocol: str) -> str:
+    """One plain sentence on how far a connector has been proven."""
+    system, transport = str(system_type).strip().upper(), str(protocol).strip().upper()
+    level = CONNECTOR_EVIDENCE.get(transport, "C0")
+    text = f"{transport} is at level {level}: {CONNECTOR_LEVELS[level][0].lower()}{CONNECTOR_LEVELS[level][1:]}"
+    if system in _NAMED_PRODUCTS:
+        text += f" Nothing here was tested with a real {system} system."
+    return text
+
+
+def _connector_target(protocol: str, endpoint: str) -> tuple[str, int]:
+    """Return the host and port a connector secret would be sent to."""
+    from urllib.parse import urlsplit
+    defaults = {"https": 443, "mqtts": 8883, "mqtt": 1883, "opc.tcp": 4840, "postgresql": 5432, "postgres": 5432}
     try:
-        value = os.environ.get(key)
-        if value:
-            return value
-    except Exception:
-        pass
-    try:
-        import streamlit as st
-        for section in ("connector_secrets", "secrets", "authentication"):
-            try:
-                section_value = st.secrets.get(section, {})
-                if isinstance(section_value, Mapping) and key in section_value:
-                    return str(section_value[key])
-            except Exception:
-                continue
-        try:
-            return str(st.secrets.get(key, ""))
-        except Exception:
-            return ""
-    except Exception:
-        return ""
+        parts = urlsplit(str(endpoint or "").strip())
+        return (parts.hostname or "").lower(), int(parts.port or defaults.get(parts.scheme.lower(), 0))
+    except ValueError:
+        return "", 0
+
+
+def _connector_secret(username: str, protocol: str, endpoint: str, secret_ref: str) -> str:
+    host, port = _connector_target(protocol, endpoint)
+    return connector_guard.resolve_connector_secret(secret_ref, username=username, host=host, port=port)
 
 
 def _record_connector_run(
@@ -1121,49 +1428,42 @@ def _record_connector_run(
     return run_id
 
 
-def connector_run_frame(username: str, workspace: str = "default", limit: int = 200) -> pd.DataFrame:
+def connector_run_frame(username: str, workspace: str = "default", limit: int = 200, connector_id: str = "", operation: str = "") -> pd.DataFrame:
+    """The newest runs, of one connector or of one kind if they are named."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
     table = "shoir_internal.connector_runs" if _remote() else "shoir_ent_connector_runs"
     sql = (
         "SELECT * FROM " + table +
-        (" WHERE workspace_id=%s" if _remote() else " WHERE workspace_id=?") +
+        " WHERE workspace_id=?" + (" AND connector_id=?" if connector_id else "") + (" AND operation=?" if operation else "") +
         " ORDER BY started_at DESC LIMIT " + str(max(1, min(1000, int(limit))))
     )
+    if _remote():
+        sql = sql.replace("?", "%s")
     with (_pg_connect() if _remote() else _local_connect()) as conn:
-        return pd.read_sql_query(sql, conn, params=[wid])
+        return pd.read_sql_query(sql, conn, params=[wid, *(value for value in (connector_id, operation) if value)])
 
 
 def _connector_sql_test(endpoint: str, timeout: float = 8.0) -> tuple[str, float, str, int]:
     started = datetime.now(timezone.utc)
-    target = str(endpoint or "").strip()
-    if target.lower().startswith("sqlite:///"):
-        db_path = target[10:]
+    records = 0
+    try:
+        conn = connector_guard.connect_postgres_read_only(endpoint, timeout=timeout)
         try:
-            with sqlite3.connect(db_path, timeout=max(1.0, float(timeout))) as conn:
-                row = conn.execute("SELECT 1").fetchone()
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Healthy", elapsed, "SQLite connection validated.", int(bool(row))
-        except sqlite3.Error as exc:
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Offline", elapsed, f"{type(exc).__name__}: {str(exc)[:220]}", 0
-    if target.lower().startswith(("postgresql://", "postgres://")):
-        try:
-            import psycopg2
-            conn = psycopg2.connect(target, connect_timeout=max(1, int(timeout)))
-            try:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT 1")
-                    row = cur.fetchone()
-            finally:
-                conn.close()
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Healthy", elapsed, "PostgreSQL connection validated.", int(bool(row))
-        except Exception as exc:
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-            return "Offline", elapsed, f"{type(exc).__name__}: {str(exc)[:220]}", 0
-    elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-    return "Configuration Error", elapsed, "SQL adapter supports sqlite:/// and PostgreSQL DSNs.", 0
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                records = int(bool(cur.fetchone()))
+        finally:
+            conn.close()
+        status, detail = "Healthy", "PostgreSQL connection validated in a read-only session."
+    except connector_guard.ConnectorBlocked as exc:
+        status, detail = "Configuration Error", str(exc)
+    except Exception as exc:
+        reason = _error_text(exc)
+        # A refused password stays refused: it is not "Offline", so it is not tried again at once.
+        status = "Attention" if "refused the user name" in reason else "Offline"
+        detail = f"The database could not be reached or refused the login ({reason})"
+    return status, (datetime.now(timezone.utc) - started).total_seconds() * 1000.0, detail, records
 
 
 def _connector_mqtt_test(endpoint: str, username: str = "", password: str = "", timeout: float = 8.0) -> tuple[str, float, str, int]:
@@ -1178,16 +1478,30 @@ def _connector_mqtt_test(endpoint: str, username: str = "", password: str = "", 
         parsed = urlparse(target if "://" in target else "mqtt://" + target)
         host = parsed.hostname or ""
         port = parsed.port or (8883 if parsed.scheme == "mqtts" else 1883)
-        client = mqtt.Client()
+        if username and parsed.scheme != "mqtts":
+            raise connector_guard.ConnectorBlocked("Use mqtts:// so the credential is sent over TLS.")
+        client = connector_guard.pinned_mqtt_client(host, port, timeout=timeout)
+        if parsed.scheme == "mqtts":
+            client.tls_set()
         if username:
             client.username_pw_set(username, password or None)
         client.connect(host, port, keepalive=max(5, int(timeout)))
+        # connect() only opens the socket; the broker accepts the session in its reply.
+        deadline = started.timestamp() + max(1.0, float(timeout))
+        while not client.is_connected() and datetime.now(timezone.utc).timestamp() < deadline:
+            if client.loop(timeout=0.2) != mqtt.MQTT_ERR_SUCCESS:
+                break
+        accepted = client.is_connected()
         client.disconnect()
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        return "Healthy", elapsed, f"MQTT broker {host}:{port} accepted a connection.", 1
+        if not accepted:
+            return "Attention", elapsed, f"{host}:{port} is reachable but did not accept an MQTT session.", 0
+        return "Healthy", elapsed, f"MQTT broker {host}:{port} accepted a session.", 1
+    except connector_guard.ConnectorBlocked as exc:
+        return "Configuration Error", 0.0, str(exc), 0
     except Exception as exc:
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        return "Offline", elapsed, f"{type(exc).__name__}: {str(exc)[:220]}", 0
+        return "Offline", elapsed, _error_text(exc), 0
 
 
 def _connector_opcua_test(endpoint: str, timeout: float = 8.0) -> tuple[str, float, str, int]:
@@ -1198,13 +1512,14 @@ def _connector_opcua_test(endpoint: str, timeout: float = 8.0) -> tuple[str, flo
         return "Dependency Missing", 0.0, "Install opcua to enable live OPC-UA adapter tests.", 0
     client = None
     try:
-        client = Client(str(endpoint), timeout=max(1.0, float(timeout)))
+        client = Client(connector_guard.pinned_opcua_endpoint(endpoint), timeout=max(1.0, float(timeout)))
         client.connect()
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
         return "Healthy", elapsed, "OPC-UA session handshake validated.", 1
     except Exception as exc:
         elapsed = (datetime.now(timezone.utc) - started).total_seconds() * 1000.0
-        return "Offline", elapsed, f"{type(exc).__name__}: {str(exc)[:220]}", 0
+        reason = _error_text(exc)
+        return ("Attention" if "refused the user name" in reason else "Offline"), elapsed, reason, 0
     finally:
         try:
             if client is not None:
@@ -1247,10 +1562,18 @@ def test_connector_profile(
             "records": 0,
         }
 
-    secret = resolve_connector_secret(secret_ref)
     started = datetime.now(timezone.utc)
     pr = str(protocol).strip().upper()
-    if pr in {"REST", "ODATA", "HTTPS"}:
+    secret, refusal = "", ""
+    try:
+        if not connector_address_is_whole(endpoint):
+            raise connector_guard.ConnectorBlocked(ADDRESS_NOT_USABLE)
+        secret = _connector_secret(username, pr, endpoint, secret_ref)
+    except connector_guard.ConnectorBlocked as exc:
+        refusal = str(exc)
+    if refusal:
+        status, latency, detail, records = "Configuration Error", 0.0, refusal, 0
+    elif pr in {"REST", "ODATA", "HTTPS"}:
         status, latency, detail = check_rest_connector(endpoint, secret, timeout)
         records = 1 if status == "Healthy" else 0
     elif pr in {"SQL", "JDBC"}:
@@ -1283,29 +1606,26 @@ def test_connector_profile(
     }
 
 
+# The role names saved with connector samples, and the dictionary fields behind each. The first field with a match wins.
+_SCHEMA_ROLES = {
+    "asset_id": ("machine",), "product_id": ("sku",), "material_id": ("material", "batch"), "order_id": ("order_id",),
+    "operator_id": ("operator",), "process": ("process",), "quality_metric": ("defect_qty", "quality_result"),
+    "maintenance_metric": ("downtime", "failure", "mtbf", "mttr"), "energy_metric": ("energy", "power"),
+    "cost_metric": ("unit_cost", "cost"), "scenario": ("scenario",),
+}
+
+
 def infer_canonical_schema(frame: pd.DataFrame) -> dict[str, str]:
-    """Map observed source fields to canonical industrial roles without renaming data silently."""
-    if not isinstance(frame, pd.DataFrame):
+    """Map source columns to industrial roles with the shared data dictionary. Nothing is renamed."""
+    if not isinstance(frame, pd.DataFrame) or not len(frame.columns):
         return {}
-    aliases = {
-        "asset_id": ("asset", "asset_id", "machine", "equipment", "workcenter", "work_center", "node"),
-        "product_id": ("product", "product_id", "sku", "part", "item"),
-        "material_id": ("material", "material_id", "component", "raw_material"),
-        "order_id": ("order", "order_id", "work_order", "sales_order", "purchase_order"),
-        "operator_id": ("operator", "employee", "employee_id", "worker", "technician"),
-        "process": ("process", "operation", "activity", "route"),
-        "quality_metric": ("quality", "defect", "scrap", "yield", "inspection"),
-        "maintenance_metric": ("maintenance", "downtime", "mtbf", "mttr", "rul", "failure"),
-        "energy_metric": ("energy", "kwh", "electricity", "power"),
-        "cost_metric": ("cost", "price", "opex", "capex", "expense"),
-        "scenario": ("scenario", "case", "variant", "alternative"),
-    }
+    mapping = map_columns(list(frame.columns)).sort_values("Confidence", ascending=False, kind="stable")
     result = {}
-    for role, terms in aliases.items():
-        for column in frame.columns:
-            lowered = str(column).lower().replace("-", "_").replace(" ", "_")
-            if any(term in lowered for term in terms):
-                result[role] = str(column)
+    for role, fields in _SCHEMA_ROLES.items():
+        for field in fields:
+            found = mapping.loc[mapping["Canonical Field"] == field, "Original Column"]
+            if len(found):
+                result[role] = str(found.iloc[0])
                 break
     return result
 
@@ -1317,6 +1637,465 @@ def _safe_read_sql_query(query: str) -> bool:
     if ";" in normalized.rstrip(";"):
         return False
     return not bool(re.search(r"\b(insert|update|delete|drop|alter|create|truncate|attach|detach|pragma|vacuum|grant|revoke)\b", normalized))
+
+
+_NEXT_PAGE_KEYS = {
+    "odatanextlink", "next", "nextpage", "nextpagetoken", "nextpageurl", "nexttoken", "nextcursor", "nextrecordsurl", "nextlink",
+    "nexturl", "nextoffset", "hasmore", "hasnext", "hasnextpage", "morerecords", "continuationtoken", "more",
+}
+_TOTAL_KEYS = {"odatacount", "count", "total", "totalcount", "totalsize", "totalrecords", "totalresults", "totalelements", "totalitems"}
+_PAGE_COUNT_KEYS = {"totalpages", "pagecount", "numpages", "pages", "lastpage"}
+_BEFORE_KEYS = {"page", "pagenumber", "pageindex", "currentpage", "offset", "skip", "startindex", "startat", "start", "from"}
+_TROUBLE_KEYS = {"totalrecordcountlimitexceeded", "partialresult", "truncated", "istruncated", "error", "errors", "warnings", "partial", "timedout", "incompleteresults"}
+_HARMLESS_KEYS = {
+    "self", "href", "links", "url", "path", "firstpageurl", "lastpageurl", "firsturl", "lasturl", "object", "startcursor", "endcursor", "requestid",
+    "traceid", "correlationid", "timestamp", "servertime", "apiversion",
+}
+_LAST_PAGE_KEYS = {"done", "last", "islast", "islastpage"}
+_WRAPPER_KEYS = _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {
+    "meta", "metadata", "links", "pagination", "paging", "pageinfo", "info", "page", "pages", "totalpages", "pagenumber", "pagesize",
+    "perpage", "limit", "offset", "size", "start", "type", "kind", "etag", "self", "href", "url", "first", "prev", "previous", "cursor",
+    "cursors", "skip", "startindex", "startat", "currentpage", "pagecount", "numpages", "lastpage", "truncated", "istruncated", "crs", "bbox", "status", "success", "ok", "code", "message", "error", "errors", "warnings", "odatacontext", "odatametadata",
+    "numberofelements", "requestid", "timestamp", "version",
+}
+
+
+def _plain_key(key: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+def _whole_number(item: Any) -> int | None:
+    stated = re.fullmatch(r"([0-9]+)(?:\.0+)?", str(item).replace(",", "").strip())
+    return int(stated.group(1)) if stated and not isinstance(item, bool) else None
+
+
+def _page_marks(value: Any, depth: int = 0) -> dict[str, Any]:
+    """What an answer says about its own size, also inside "meta" or "pagination". Records are in lists and not read.
+
+    A field that is not known here makes it unclear: it can say "remaining: 4" in words that nobody foresaw.
+    """
+    marks: dict[str, Any] = {"more": False, "end": False, "unclear": False, "next": False, "before": False, "apart": False, "second": False, "pages": [], "totals": [], "places": []}
+    for key, item in value.items():
+        name, number = "odatacount" if key == "__count" else _plain_key(key), _whole_number(item)
+        note = str(key).lower().startswith(("@", "odata.", "__"))
+        if note and not name.startswith("odata"):
+            name = _plain_key(str(key).rpartition(".")[2])  # "@Microsoft.Dynamics.CRM.morerecords"
+        if name in _NEXT_PAGE_KEYS:
+            marks["more" if item else "end"] = True
+            marks["next"] |= bool(item)
+        elif name in _LAST_PAGE_KEYS and isinstance(item, bool):
+            marks["end" if item else "more"] = True
+            marks["next"] |= not item
+        elif name in _TOTAL_KEYS and item is not None and not isinstance(item, (bool, list)):
+            stated = _whole_number(item.get("value")) if isinstance(item, dict) else number
+            if stated is None:
+                marks["unclear"] = True
+            else:
+                marks["totals"].append((name, stated))
+        elif name in {"last", "lastpageurl"} and isinstance(item, str) and any(value.get(other, item) != item for other in ("first", "first_page_url", "firstPageUrl", "self")):
+            marks["apart"] = True  # There seems to be another page, so this one is not the first or not the last.
+        elif item is None or item in ("", []) or item == {} or name == "jsonapi":  # The last one only names the format.
+            pass
+        elif name in {"previous", "prev", "hasprevious", "hasprev", "hasprevpage", "haspreviouspage", "previouspage", "prevpage", "prevpageurl", "previouspageurl", "prevurl", "previousurl", "prevcursor", "previouscursor", "prevpagetoken"}:
+            marks["before"] |= bool(item)  # Earlier records are missing.
+        elif name in _PAGE_COUNT_KEYS and number is not None:
+            marks["pages"].append(number)
+        elif name in _BEFORE_KEYS and number is not None:
+            marks["before"] |= number > 1
+            marks["places"].append((name, number))
+            # Counted from 0 or 1? "from: 1, to: 5" counts from 1.
+            marks["unclear"] |= number == 1 and name not in {"page", "pagenumber", "currentpage", "startindex"} and not (name == "from" and "to" in value)
+        elif name == "number" and number is not None and {"size", "totalpages"} & {_plain_key(other) for other in value}:
+            marks["before"] |= number > 1
+            marks["second"] |= number == 1  # Spring counts pages from 0, others from 1.
+            marks["places"].append(("pagenumber", number))
+        elif name in {"numberofelements", "to"} and number is not None:
+            marks["totals"].append((name, number))
+        elif isinstance(item, dict):
+            if depth < 5:
+                inner = _page_marks(item, depth + 1)
+                marks = {mark: found + inner[mark] if isinstance(found, list) else found or inner[mark] for mark, found in marks.items()}
+        elif isinstance(item, list):
+            marks["unclear"] |= name in _TROUBLE_KEYS
+            marks["next"] |= any(isinstance(part, dict) and re.search(r"\bnext\b", f"{part.get('rel')} {part.get('relation')}", re.I) for part in item)
+        elif not ((note and "error" not in name and name not in _TROUBLE_KEYS) or name in _HARMLESS_KEYS
+                  or (name in {"first", "last"} and isinstance(item, str)) or (name == "took" and number is not None)
+                  or (name == "number" and number == 0) or (name == "code" and number in (0, 200)) or (name == "message" and str(item).lower() in {"ok", "success"}) or (name in {"success", "ok"} and item is True)
+                  or (name in {"limit", "size", "pagesize", "perpage"} and number is not None)
+                  or (name in {"truncated", "istruncated", "partial", "timedout", "incompleteresults", "error", "errors"} and item is False)
+                  or (name == "status" and str(item).lower() in {"ok", "success", "succeeded", "complete", "completed", "200", "true"})):
+            marks["unclear"] = True
+    return marks
+
+
+def _tells_more_than_pages(name: str, item: Any) -> bool:
+    if item is None or item in ("", []) or item == {} or name in _NEXT_PAGE_KEYS | _TOTAL_KEYS | _LAST_PAGE_KEYS | {"success", "ok", "self", "href", "links"}:
+        return False
+    return not name.startswith("odata") and (any(_page_marks(item)[mark] for mark in ("unclear", "apart")) if isinstance(item, dict) else True)
+
+
+def _record_list(source: dict[str, Any], depth: int = 0) -> tuple[list[Any] | None, list[str]]:
+    """The list that holds the records, or None when the object is itself one record, and the fields beside the list."""
+    odata = any(str(key).startswith(("@odata.", "odata.")) for key in source)
+    others = [str(key) for key in source if _plain_key(key) not in _WRAPPER_KEYS]
+    # Such a field can also belong to a record that holds the list, so it is named, unless it only counts or links the pages.
+    told = [str(key) for key, item in source.items() if _plain_key(key) in _WRAPPER_KEYS and _tells_more_than_pages(_plain_key(key), item)]
+    empty: tuple[list[Any] | None, list[str]] = (None, [])
+    for key in ("d", "data", "results", "value", "_embedded"):
+        rows, beside = source.get(key), [name for name in others if name != key and source[name] != []] + told
+        if isinstance(rows, dict) and depth < 5 and key != "value":
+            rows, inner = _record_list(rows, depth + 1)
+            beside = beside + inner
+        # "value" is a list in OData. Elsewhere it can be one reading of a sensor, so it counts only when it holds records.
+        if isinstance(rows, list) and (key != "value" or odata or (rows and isinstance(rows[0], dict))):
+            if rows:
+                return rows, beside
+            empty = (rows, beside)
+    # Any other name, such as "items", "orders" or "response", counts when the rest of the object only describes the answer.
+    # An order with its lines also holds a list, but it is one record.
+    if empty[0] is None and len(others) == 1:
+        inside = source[others[0]]
+        if isinstance(inside, list) and all(isinstance(row, dict) for row in inside):
+            return inside, told
+        if isinstance(inside, dict) and depth < 5:
+            rows, inner = _record_list(inside, depth + 1)
+            return rows, told + inner
+    return empty
+
+
+def _is_plain_record(payload: dict[str, Any]) -> bool:
+    """One object with values only. Anything nested can be records in a layout that is not known here."""
+    simple = all(not isinstance(item, dict) and not (isinstance(item, list) and any(isinstance(part, (dict, list)) for part in item)) for item in payload.values())
+    return simple and any(_plain_key(key) not in _WRAPPER_KEYS | {"detail", "details", "title", "description", "instance", "reason", "fault", "d", "data", "results", "value", "embedded"} for key in payload)
+
+
+_HARMLESS_QUESTIONS = {"$format", "format", "api-version", "$select", "fields", "$orderby", "sort", "order", "lang", "$expand", "$count"}
+_PAGE_SIZE_QUESTIONS = {"limit", "per_page", "perpage", "page_size", "pagesize", "size", "$maxpagesize"}
+_OF_ONE_PAGE = {"count", "numberofelements", "to"}  # These can count one page or everything.
+
+
+def _asked_for(address: str) -> set[str]:
+    """What the address asks for that can leave records out. "?$top=5" gives five, and no word about the rest."""
+    from urllib.parse import parse_qsl, urlsplit
+
+    return {name.lower() for name, _ in parse_qsl(urlsplit(str(address or "")).query, keep_blank_values=True)} - _HARMLESS_QUESTIONS
+
+
+@dataclass(frozen=True)
+class _Answer:
+    rows: list[Any]
+    beside: list[str]  # Fields of the answer that stand beside the records and are not in them.
+    marks: dict[str, Any]
+    listed: bool = True  # False when the answer is itself one record.
+    odata: bool = False
+    plain: bool = False
+    next_named: bool = False
+    next_address: str = ""
+    last_address: str = ""
+    place: tuple[str, ...] = ()  # Where in the answer the list of records is.
+
+
+def _path_to(source: Any, rows: Any, depth: int = 0) -> tuple[str, ...]:
+    for key, item in source.items():
+        if item is rows:
+            return (str(key),)
+        if isinstance(item, dict) and depth < 6 and (inner := _path_to(item, rows, depth + 1)):
+            return (str(key), *inner)
+    return ()
+
+
+def _joined(address: str, link: str) -> str:
+    """The full address of a link in an answer. Empty when it is not a usable one."""
+    from urllib.parse import urljoin
+
+    try:
+        return urljoin(address, link).partition("#")[0]
+    except ValueError:
+        return ""
+
+
+def _next_addresses(value: Any, depth: int = 0) -> list[str]:
+    """The addresses that an answer names as its next page. A page token is not an address: each service uses it differently."""
+    found: list[str] = []
+    for key, item in value.items():
+        name = _plain_key(key)
+        name = name if name.startswith("odata") else _plain_key(str(key).rpartition(".")[2])
+        if name in {"odatanextlink", "next", "nextpage", "nextpageurl", "nexturl", "nextlink", "nextrecordsurl"}:
+            item = item.get("href") if isinstance(item, dict) else item
+            if isinstance(item, str) and (name == "odatanextlink" or re.match(r"https?://|[/?]", item, re.I)):
+                found.append(item)
+        elif isinstance(item, dict) and depth < 5:
+            found += _next_addresses(item, depth + 1)
+        elif isinstance(item, list) and "link" in name:
+            found += [part["href"] for part in item if isinstance(part, dict) and isinstance(part.get("href"), str)
+                      and re.search(r"\bnext\b", f"{part.get('rel')} {part.get('relation')}", re.I)]
+    return found
+
+
+def _read_answer(payload: Any, link_header: str = "", address: str = "") -> _Answer:
+    """The records in one JSON answer, and what it says about further ones."""
+    header = str(link_header or "")[:8000]
+    linked = bool(re.search(r"rel\s*=\s*[\"']?[^\"';,]*\bnext\b", header, re.I))
+    links, ends = ([match[1] for match in re.finditer(r"<([^<>]*)>([^<]*)", header) if re.search(rf"\brel\s*=\s*(?:\"[^\"]*\b{word}\b[^\"]*\"|'?{word}\b)", match[2], re.I)]
+                   for word in ("next", "last"))
+    if isinstance(payload, list):
+        rows, beside, marks, listed, odata, plain, place = payload, [], _page_marks({}), True, False, False, ()
+    elif isinstance(payload, dict):
+        found, beside = _record_list(payload)
+        described = all(_plain_key(key) in _WRAPPER_KEYS for key in payload)  # {"machine": "M1", "errors": 3} is a record.
+        if payload and not found and (found is not None or described) and any(payload.get(key) for key in ("error", "errors", "Error")):
+            raise ValueError("The endpoint answered with an error message instead of records.")
+        marks, listed = _page_marks(payload), found is not None or not payload
+        rows, beside = ([] if found is None else found, beside) if listed else ([payload], [])
+        place = _path_to(payload, rows)
+        ends += _last_addresses(payload) if listed else []
+        odata = listed and "value" in payload and any(str(key).startswith(("@odata.", "odata.")) for key in payload)
+        plain = not listed and _is_plain_record(payload)
+    else:
+        raise ValueError("Response body is not JSON object/array data.")
+    links = links or (_next_addresses(payload) if listed and isinstance(payload, dict) else [])
+    marks["unclear"] |= len(str(link_header or "")) > len(header)
+    following = {_joined(address, link) for link in links}
+    return _Answer(rows, beside, marks, listed, odata, plain, linked or (listed and marks["next"]), following.pop() if len(following) == 1 else "",
+                   _joined(address, ends[0]) if ends else "", place)
+
+
+def _last_addresses(value: Any, depth: int = 0) -> list[str]:
+    found: list[str] = []
+    for key, item in value.items():
+        name = _plain_key(key)
+        if name in {"last", "lastpageurl", "lasturl", "lastpage"}:
+            item = item.get("href") if isinstance(item, dict) else item
+            found += [item] if isinstance(item, str) and item else []
+        elif isinstance(item, dict) and depth < 5:
+            found += _last_addresses(item, depth + 1)
+        elif isinstance(item, list) and "link" in name:
+            found += [part["href"] for part in item if isinstance(part, dict) and isinstance(part.get("href"), str) and str(part.get("rel")).lower() == "last"]
+    return found
+
+
+def _plain_address(address: str) -> str:
+    from urllib.parse import unquote
+
+    return unquote(address)  # "page[number]" and "page%5Bnumber%5D" are the same.
+
+
+def _pages_follow(answers: list[_Answer]) -> bool:
+    """Whether page numbers and offsets, where the source states them, leave no gap between the pages that were read."""
+    for before, after in zip(answers, answers[1:]):
+        earlier, later = dict(before.marks["places"]), dict(after.marks["places"])
+        for name in earlier.keys() & later.keys():
+            step = 1 if "page" in name else len(before.rows)
+            if later[name] - earlier[name] != step:
+                return False
+    return True
+
+
+def _is_whole(answers: list[_Answer], address: str, received: int, read: set[str]) -> bool | None:
+    """Whether the pages that were read hold every record: yes, no, or None when the source does not say."""
+    first, last, several = answers[0], answers[-1], len(answers) > 1
+    totals = [(name, total, len(answer.rows)) for answer in answers for name, total in answer.marks["totals"]]
+    asked = _asked_for(address)
+    if not first.listed:
+        # One record. Records inside it, or a stated total, can mean a layout that is not known here.
+        return True if not first.next_named and not asked and not totals and first.plain else None
+    pages = {number for answer in answers for number in answer.marks["pages"]}
+    if last.next_named or first.marks["before"] or any(number > len(answers) for number in pages):
+        return False
+    if any(total > received for name, total, _ in totals):
+        return False
+    if first.marks["more"] and not several:
+        return False
+    # A plain "count" can be the size of one page. OData version 4 must send a link when more rows follow, and a source that
+    # linked its pages stops doing so at the last one. A list alone proves nothing: many services cut it without a word.
+    counted = any(name not in _OF_ONE_PAGE and total == received for name, total, _ in totals)
+    counts = [total for name, total, rows in totals if name == "count" and total > rows]
+    counted |= several and len(counts) == len(answers) and set(counts) == {received}  # Larger than each page, so it counts them all.
+    denied = any(name not in _OF_ONE_PAGE and total != received for name, total, _ in totals if several) or any(
+        name == "numberofelements" and total != rows for name, total, rows in totals)
+    unclear = any(answer.marks["unclear"] for answer in answers) or (first.marks["apart"] and not several) or first.marks["second"]
+    if several and (not _pages_follow(answers) or any(answer.last_address and _plain_address(answer.last_address) not in {_plain_address(one) for one in read} for answer in answers)):
+        return None  # A page between them, or the page that the source calls its last, was not read.
+    if asked and not (several and counted and asked <= _PAGE_SIZE_QUESTIONS):
+        return None
+    return True if (last.marks["end"] or counted or last.odata or several) and not denied and not unclear else None
+
+
+MAX_PAGES = 50
+MAX_READ_SECONDS = 60.0
+MAX_READ_BYTES = 25 * 1024 * 1024
+MAX_READ_VALUES = 1_500_000  # Small JSON values need over twenty times the memory of their text.
+MAX_TABLE_CELLS = 5_000_000
+_TRY_AGAIN = {429, 502, 503, 504}
+_wait = time.sleep
+
+
+def _get_page(address: str, token: str, timeout: float, until: float) -> Any:
+    """One page. A read changes nothing at the source, so a passing failure is tried again, at most twice."""
+    for attempt in range(3):
+        left = until - time.monotonic()
+        if left <= 0:
+            raise ValueError(f"the time limit of {MAX_READ_SECONDS:.0f} seconds was reached.")
+        pause = 0.5 * 2 ** attempt + random.random() / 2  # Not all customers at the same moment.
+        try:
+            response = connector_guard.guarded_get(address, token=token, timeout=min(timeout, max(1.0, left)))
+        except connector_guard.CONNECTION_ERRORS:
+            if attempt == 2 or time.monotonic() + pause >= until:
+                raise
+        else:
+            asked = str(getattr(response, "retry_after", "") or "")
+            pause = max(pause, float(asked)) if re.fullmatch(r"[0-9]{1,6}", asked) else pause
+            if response.status not in _TRY_AGAIN or attempt == 2 or pause > 10 or time.monotonic() + pause >= until:
+                return response
+        _wait(pause)
+    raise AssertionError("not reached")
+
+
+def _count_values(body: bytes) -> int:
+    return sum(body.count(mark) for mark in (b",", b"[", b"{"))
+
+
+def _without_texts(body: bytes) -> bytes:
+    """The JSON without its texts. One pass, whatever the answer holds: a search with a pattern can take hours on a text that never ends."""
+    marks = np.frombuffer(body.replace(rb"\\", b"").replace(rb'\"', b""), dtype=np.uint8)
+    inside = np.logical_xor.accumulate(marks == ord('"'))
+    return marks[~inside].tobytes()
+
+
+def _read_pages(address: str, token: str, limit: int, timeout: float) -> tuple[list[_Answer], str, bool, set[str]]:
+    """The answer of a source and the pages after it, why the reading stopped early, and whether the source called an answer a part.
+
+    A page is followed only on the same server and port: the key of the customer is for that server.
+    """
+    until = time.monotonic() + max(MAX_READ_SECONDS, float(timeout))
+    home = connector_guard.parse_https_url(address)[:2]
+    answers: list[_Answer] = []
+    seen: set[str] = set()
+    contents: set[str] = set()
+    current, received, size, values, part = address, 0, 0, 0, False
+    while True:
+        try:
+            response = _get_page(current, token, timeout, until)
+            if not 200 <= response.status < 300:
+                raise ValueError(f"The endpoint returned HTTP {response.status}.")
+            body = getattr(response, "body", b"")
+            more = _count_values(body)
+            if values + more > MAX_READ_VALUES:
+                more = _count_values(_without_texts(body))  # Commas inside texts are no values.
+            values += more
+            if values > MAX_READ_VALUES:
+                raise ValueError("the answer holds too many values. Ask the source for fewer records or fields.")
+            answer = _read_answer(response.json(), getattr(response, "link", ""), current)
+            if answers and (not answer.listed or answer.place != answers[0].place):
+                raise ValueError("it has another layout.")
+        except (ValueError, RecursionError, *connector_guard.CONNECTION_ERRORS) as exc:
+            if not answers:
+                raise
+            reason = str(exc) if isinstance(exc, ValueError) and not isinstance(exc, (json.JSONDecodeError, UnicodeError)) else "the endpoint could not be read."
+            return answers, f"Page {len(answers) + 1} could not be read: {reason[:1].lower()}{reason[1:200]}", part, seen
+        content = hashlib.sha256(_json(answer.rows).encode("utf-8", "replace")).hexdigest()
+        if answers and answer.rows and content in contents:
+            return answers, "The next page was the same as one before.", part, seen
+        contents.add(content)
+        seen.add(current)
+        answers.append(answer)
+        received, size, part = received + len(answer.rows), size + len(getattr(response, "body", b"")), part or response.status == 206
+        if not answer.next_address or received >= limit:
+            return answers, "The sample limit was reached." if answer.next_address and received == limit else "", part, seen
+        current = answer.next_address
+        try:
+            if connector_guard.parse_https_url(current)[:2] != home:
+                raise connector_guard.ConnectorBlocked("another server")
+        except connector_guard.ConnectorBlocked:
+            return answers, "The next page is at another address, so it was not followed.", part, seen
+        if current in seen:
+            return answers, "The next page was the same as one before.", part, seen
+        if len(answers) >= MAX_PAGES:
+            return answers, f"At most {MAX_PAGES} pages are read.", part, seen
+        if size >= MAX_READ_BYTES:
+            return answers, f"At most {MAX_READ_BYTES // 1024 // 1024} MB are read.", part, seen
+
+
+def _field_names(row: dict[str, Any], before: str = "", depth: int = 0) -> Iterator[str]:
+    """The columns that pandas makes of a record: one for each value, also inside other objects."""
+    for key, item in row.items():
+        if isinstance(item, dict) and item and depth < 100:
+            yield from _field_names(item, f"{before}{key}.", depth + 1)
+        else:
+            yield f"{before}{key}"
+
+
+def _on_two_pages(answers: list[_Answer]) -> int:
+    """How many records of a page were already on a page before it."""
+    before: set[int] = set()
+    found = 0
+    for answer in answers:
+        keys = [hash(_json(row)) for row in answer.rows]
+        found += sum(1 for key in keys if key in before)
+        before.update(keys)
+    return found
+
+
+def _read_records(address: str, token: str, limit: int, timeout: float) -> tuple[pd.DataFrame, str, bool]:
+    """The records of a REST source up to ``limit``, what to tell about them, and whether they are all of its records."""
+    answers, stopped, part, read = _read_pages(address, token, limit, timeout)
+    rows = [row if isinstance(row, dict) else {"value": row} for answer in answers for row in answer.rows]
+    whole = _is_whole(answers, address, len(rows), read)
+    if part and whole:
+        whole = None  # The server calls its own answer a part.
+    fields: set[str] = set()
+    for row in rows[:limit]:
+        fields.update(_field_names(row))
+        if len(fields) * min(limit, len(rows)) > MAX_TABLE_CELLS:
+            raise ValueError("The records have too many different fields for one table. Lower the sample limit, or ask the source for fewer fields.")
+    frame = pd.json_normalize(rows[:limit])
+    detail = f"Fetched {len(frame):,} record(s) from the REST endpoint" + (f", from {len(answers)} pages." if len(answers) > 1 else ".")
+    if len(rows) > limit:
+        detail += f" The answer held {len(rows):,}; the rest was left out because of the sample limit."
+    if whole is False:
+        detail += " The source has more pages. Only the first " + (f"{len(answers)} pages were read." if len(answers) > 1 else "page was read.")
+    elif whole is None:
+        detail += " The source does not say whether these are all its records."
+    detail += f" {stopped}" if stopped else ""
+    stated = [total for name, total in answers[-1].marks["totals"] if name not in _OF_ONE_PAGE]
+    if answers[0].listed and stated and stated[-1] != len(rows):
+        detail += f" The source states {stated[-1]:,} records in all, and {len(rows):,} were received."
+    twice = _on_two_pages(answers) if len(answers) > 1 else 0
+    if twice:
+        whole = None
+        detail += f" {twice:,} record(s) stand on more than one page in the same form. They were kept. If the data changed while it was read, others can be missing."
+    beside = list(dict.fromkeys(name for answer in answers for name in answer.beside))
+    if beside:
+        detail += f" These fields of the answer are not in the table: {', '.join(beside[:8])}{' and more' if len(beside) > 8 else ''}."
+    return frame, detail, len(rows) <= limit and whole is True and not stopped
+
+
+_DRIVER_ERRORS = (
+    (r"statement timeout", "The query took too long. Read fewer rows or ask for a smaller table."),
+    (r"canceling statement", "The query was stopped on the server."),
+    (r"too many (?:connections|clients)", "The server has no free connection. Try again later."),
+    (r"out of memory", "The server ran out of memory for this query."),
+    (r"(?:function|operator) .*does not exist", "The query uses a function, or compares two kinds of values, that the server does not know."),
+    (r"translate host name|name or service not known|nodename nor servname|getaddrinfo|name resolution|resolve (?:the )?host", "The name of the server was not found."),
+    (r"password authentication|authentication failed|not authori[sz]ed|bad user ?name|access denied|login failed|no password supplied|role .* does not exist|no pg_hba\.conf entry"
+     r"|not permitted to log ?in|tenant or user not found|BadUserAccessDenied|BadIdentityToken",
+     "The server refused the user name or the password."),
+    (r"database .* does not exist", "The server has no database of that name."),
+    (r"certificate|ssl|tls", "The secure connection failed. Check the certificate settings of the server."),
+    (r"timed? ?out|connection refused|unreachable|no route", "The server did not answer. Check the address, the port and the firewall."),
+    (r"permission denied", "The user of this connection may not read this table."),
+    (r"syntax error", "The server did not understand the query. Check how it is written."),
+)
+
+
+def _error_text(exc: Exception) -> str:
+    """What went wrong, in fixed words. The text of a driver can repeat a part of the address, with the password in it."""
+    text = str(exc)[:2000]
+    missing = re.search(r"\b(column|relation|table|schema) (?:\"([^\"@:/]{1,60})\"|([^\W\d][\w.]{0,60})) does not exist", text)
+    if missing:
+        return f"{type(exc).__name__}: There is no {'table' if missing[1] == 'relation' else missing[1]} \"{missing[2] or missing[3]}\"."
+    return f"{type(exc).__name__}: " + next(
+        (words for pattern, words in _DRIVER_ERRORS if re.search(pattern, text, re.I)), "No more is shown, because the error text can hold a part of the address.")
 
 
 def fetch_connector_sample(
@@ -1334,54 +2113,38 @@ def fetch_connector_sample(
     limit = max(1, min(10000, int(limit)))
     started = datetime.now(timezone.utc)
     proto = str(protocol or "").strip().upper()
-    secret = resolve_connector_secret(secret_ref)
     frame = pd.DataFrame()
     detail = ""
     status = "Configuration Error"
+    complete = False
     if proto in {"REST", "ODATA", "HTTPS"}:
         try:
-            response = requests.get(str(endpoint).strip(), headers={"Authorization":"Bearer "+secret} if secret else {}, timeout=max(1.0, float(timeout)))
-            response.raise_for_status()
-            payload = response.json()
-            if isinstance(payload, list):
-                frame = pd.json_normalize(payload).head(limit)
-            elif isinstance(payload, dict):
-                rows = payload.get("data") if isinstance(payload.get("data"), list) else payload.get("results")
-                if isinstance(rows, list):
-                    frame = pd.json_normalize(rows).head(limit)
-                else:
-                    frame = pd.DataFrame([payload]).head(limit)
-            else:
-                raise ValueError("Response body is not JSON object/array data.")
+            frame, detail, complete = _read_records(endpoint, _connector_secret(username, proto, endpoint, secret_ref), limit, timeout)
             status = "Healthy"
-            detail = f"Fetched {len(frame):,} record(s) from the REST endpoint."
         except Exception as exc:
-            detail = f"{type(exc).__name__}: {str(exc)[:300]}"
-            status = "Offline" if isinstance(exc, requests.RequestException) else "Read Error"
+            detail = str(exc)[:300] if isinstance(exc, ValueError) else f"The endpoint could not be read ({type(exc).__name__})."
+            status = "Offline" if isinstance(exc, connector_guard.CONNECTION_ERRORS) else "Read Error"
     elif proto in {"SQL", "JDBC"}:
         if not _safe_read_sql_query(query):
             detail = "Only a single read-only SELECT/WITH query is allowed for connector samples."
         else:
-            bounded_query = "SELECT * FROM (" + str(query).strip().rstrip(";") + f") AS shoir_sample LIMIT {limit}"
+            bounded_query = "SELECT * FROM (" + str(query).strip().rstrip(";") + f") AS shoir_sample LIMIT {limit + 1}"
             try:
-                target = str(endpoint).strip()
-                if target.lower().startswith("sqlite:///"):
-                    db_path = target[10:]
-                    with sqlite3.connect(db_path, timeout=max(1.0, float(timeout))) as conn:
-                        frame = pd.read_sql_query(bounded_query, conn)
-                elif target.lower().startswith(("postgresql://", "postgres://")):
-                    import psycopg2
-                    conn = psycopg2.connect(target, connect_timeout=max(1, int(timeout)))
-                    try:
-                        frame = pd.read_sql_query(bounded_query, conn)
-                    finally:
-                        conn.close()
-                else:
-                    raise ValueError("SQL sample adapter supports sqlite:/// and PostgreSQL DSNs.")
+                conn = connector_guard.connect_postgres_read_only(endpoint, timeout=timeout)
+                try:
+                    with conn.cursor() as cur:
+                        cur.execute(bounded_query)
+                        frame = pd.DataFrame(cur.fetchall(), columns=[item[0] for item in cur.description])
+                finally:
+                    conn.close()
                 status = "Healthy"
+                complete = len(frame) <= limit
+                frame = frame.head(limit)
                 detail = f"Fetched {len(frame):,} record(s) from the SQL source."
+                if not complete:
+                    detail += " The source has more rows. They were left out because of the sample limit."
             except Exception as exc:
-                detail = f"{type(exc).__name__}: {str(exc)[:300]}"
+                detail = _error_text(exc)
                 status = "Read Error"
     else:
         detail = "Sample reads are currently supported for REST/ODATA/HTTPS and SQL/JDBC adapters."
@@ -1389,13 +2152,15 @@ def fetch_connector_sample(
     mapping = infer_canonical_schema(frame)
     artifact_id = ""
     if status == "Healthy" and not frame.empty:
-        artifact_id = persist_dataframe_artifact(username, "Industrial Connectivity Hub", "connector_sample_"+connector_id, frame, workspace, limit)
-        record_artifact(username, "connector_schema_mapping", connector_id, {"connector_id":connector_id, "mapping":mapping, "columns":[str(x) for x in frame.columns], "artifact_id":artifact_id}, workspace)
+        artifact_id = persist_dataframe_artifact(username, "Industrial Connectivity Hub", "connector_sample_"+connector_id, frame, workspace, limit, once=True)
+        layout = {"connector_id":connector_id, "mapping":mapping, "columns":[str(x) for x in frame.columns], "artifact_id":artifact_id, "complete":complete}
+        record_artifact(username, "connector_schema_mapping", connector_id, layout, workspace, _content_id(username, workspace, "mapping", layout), True)
     _record_connector_run(username, connector_id, "sample_read", status, (finished-started).total_seconds()*1000.0, detail, len(frame), started, finished, workspace)
     return {
         "status": status,
         "detail": detail,
         "records": int(len(frame)),
+        "complete": complete,
         "artifact_id": artifact_id,
         "schema_mapping": mapping,
         "frame": frame,
@@ -1411,6 +2176,10 @@ def schedule_connector_sync(
     """Persist connector synchronization cadence; execution is handled by the job backend."""
     ensure_enterprise_schema()
     wid = workspace_key(username, workspace)
+    known = connector_health_frame(username, workspace)
+    if enabled and not known.empty and not all(
+            map(connector_address_is_whole, known.loc[known["connector_id"].astype(str) == str(connector_id), "endpoint"].astype(str))):
+        raise ValueError("This connection cannot run on a schedule. " + ADDRESS_NOT_USABLE)
     schedule_id = "CSCH-" + uuid.uuid4().hex[:12].upper()
     interval = max(1, int(interval_minutes))
     now = datetime.now(timezone.utc)
@@ -1483,13 +2252,33 @@ def _update_connector_schedule_after_run(
             conn.commit()
 
 
+def _minutes_until_next_check(username: str, connector_id: str, workspace: str, interval: int) -> int:
+    """The planned interval, or for a source that keeps failing the time it has failed so far, at most a day.
+
+    Only checks of the connection count. A sample can also fail because of its own query.
+    Each wait doubles the time of failure, so a broken source is asked less and less often. One good answer ends this.
+    """
+    runs = connector_run_frame(username, workspace, 1000, connector_id, "test")
+    times = pd.to_datetime(runs["started_at"], errors="coerce", utc=True) if len(runs) else pd.Series(dtype="datetime64[ns, UTC]")
+    good = times[runs["status"].astype(str).eq("Healthy")] if len(runs) else times
+    failing = times[times > good.max()] if good.notna().any() else times
+    if not failing.notna().any():
+        return interval
+    failed_for = (datetime.now(timezone.utc) - failing.min()).total_seconds() / 60
+    return max(interval, int(min(failed_for, 24 * 60)))
+
+
 def run_due_connector_syncs(
     username: str,
     workspace: str = "default",
     max_attempts: int = 3,
     require_approval: bool = True,
 ) -> pd.DataFrame:
-    """Execute due connector health checks with bounded retry and no secret persistence."""
+    """Check the connectors that are due. No secret is stored.
+
+    Only a failure that can pass by itself is tried again, after a pause. A refused password or address is not: repeated
+    sign-ins can lock the account at the source.
+    """
     if require_approval:
         enforce_action_gate(username, "connector_sync", workspace, require_approval=True)
     schedules = connector_schedule_frame(username, workspace)
@@ -1526,10 +2315,15 @@ def run_due_connector_syncs(
             )
             status = str(result.get("status","Review"))
             detail = str(result.get("detail",""))
-            if status == "Healthy":
+            if status != "Offline" and detail not in {"HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504"}:
                 break
+            if attempt < max(1, int(max_attempts)):
+                _wait(0.5 * 2 ** (attempt - 1) + random.random() / 2)
         interval = int(row.get("interval_minutes", 60) or 60)
-        _update_connector_schedule_after_run(str(row["schedule_id"]), username, status, workspace, interval)
+        wait = interval if status == "Healthy" else _minutes_until_next_check(username, connector_id, workspace, interval)
+        if wait > interval:
+            detail += f" The source keeps failing, so its check is due again after {wait} minutes in place of {interval}."
+        _update_connector_schedule_after_run(str(row["schedule_id"]), username, status, workspace, wait)
         record_canonical_event(
             username, "connector_sync",
             {"schedule_id":str(row["schedule_id"]),"connector_id":connector_id,"status":status,"attempts":attempts,"detail":detail[:300]},
@@ -1632,7 +2426,7 @@ def _run_job_worker(username: str, job_id: str, task: Callable[[], Any], workspa
 def submit_background_job(username: str, module: str, job_type: str, payload: Mapping[str, Any], task: Callable[[], Any], workspace: str = "default") -> str:
     jid = create_job_record(username, module, job_type, payload, workspace)
     with _FUTURES_LOCK:
-        _FUTURES[jid] = _EXECUTOR.submit(_run_job_worker, username, jid, task, workspace)
+        _FUTURES[jid] = _EXECUTOR.submit(keep_account(_run_job_worker), username, jid, task, workspace)
     return jid
 
 
@@ -1754,15 +2548,14 @@ def inspect_upload(filename: str, data: bytes, content_type: str = "") -> dict[s
         reasons.append("PDF signature is invalid.")
     if ext in {".xlsx", ".xlsm", ".docx", ".pptx"}:
         try:
-            with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                total = sum(max(0, int(i.file_size)) for i in zf.infolist())
-                if total > MAX_UNPACKED_ARCHIVE_BYTES:
-                    reasons.append("Archive expands beyond the configured unpacked-size limit.")
+            with SafeZipFile(io.BytesIO(data)) as zf:
                 for item in zf.infolist():
                     member = item.filename.replace("\\", "/")
                     if member.startswith("/") or "../" in member.split("/"):
                         reasons.append("Archive contains unsafe member path.")
                         break
+        except UnsafeArchive as exc:
+            reasons.append(str(exc))
         except zipfile.BadZipFile:
             reasons.append("Office container is not a valid ZIP package.")
     safe = not reasons
@@ -2083,22 +2876,21 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Data Intelligence expects a pandas DataFrame.")
     rows, cols = df.shape
-    numeric = [str(c) for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
+    numeric = [str(c) for i, c in enumerate(df.columns) if pd.api.types.is_numeric_dtype(df.iloc[:, i])]
     date_like: list[str] = []
     ids: list[str] = []
     units: dict[str, str] = {}
     missing = int(df.isna().sum().sum()) if rows else 0
-    duplicate_rows = int(df.duplicated().sum()) if rows else 0
+    duplicate_rows = int(duplicated_rows(df).sum()) if rows else 0
     duplicate_columns = int(len(df.columns) - len(set(map(str, df.columns))))
-    outliers: dict[str, int] = {}
 
-    for column in df.columns:
+    for position, column in enumerate(df.columns):
         name = str(column)
         lname = name.lower()
-        unit_match = re.search(r"(?:^|[ _])(?:unit|units)\s*[:=]\s*([^,]+)$|\(([^()]+)\)$", name)
+        unit_match = re.search(r"(?:^|[ _])(?:unit|units)\s*[:=]\s*([^,]+)$|\(([^()]+)\)$", name[-200:])
         if unit_match:
             units[name] = str(unit_match.group(1) or unit_match.group(2) or "").strip()
-        series = df[column]
+        series = df.iloc[:, position]
         if pd.api.types.is_datetime64_any_dtype(series):
             date_like.append(name)
         elif series.dtype == object:
@@ -2108,16 +2900,12 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
                 if float(parsed.notna().mean()) >= 0.8:
                     date_like.append(name)
         if rows:
-            uniqueness = float(series.nunique(dropna=True)) / max(1, int(series.notna().sum()))
+            uniqueness = float(different_values(series)) / max(1, int(series.notna().sum()))
             if uniqueness >= 0.98 and ("id" in lname or "code" in lname or "sku" in lname or "key" in lname):
                 ids.append(name)
-        if pd.api.types.is_numeric_dtype(series):
-            x = pd.to_numeric(series, errors="coerce").dropna()
-            if len(x) >= 8:
-                q1, q3 = x.quantile([0.25, 0.75]); iqr = q3 - q1
-                if float(iqr) > 0:
-                    mask = (x < q1 - 1.5 * iqr) | (x > q3 + 1.5 * iqr)
-                    outliers[name] = int(mask.sum())
+    from shoir_series_identity import fenced_outliers
+
+    outliers, unknown_series = fenced_outliers(df)
 
     missing_pct = (missing / max(1, rows * max(1, cols))) * 100
     duplicate_pct = (duplicate_rows / max(1, rows)) * 100
@@ -2143,7 +2931,7 @@ def profile_data_intelligence(df: pd.DataFrame, reference: Optional[pd.DataFrame
         "date_like_columns": date_like, "id_columns": ids, "units": units,
         "missing_cells": missing, "missing_pct": round(missing_pct, 3),
         "duplicate_rows": duplicate_rows, "duplicate_row_pct": round(duplicate_pct, 3),
-        "duplicate_columns": duplicate_columns, "outlier_counts": outliers,
+        "duplicate_columns": duplicate_columns, "outlier_counts": outliers, "outliers_not_checked": unknown_series,
         "drift_psi": {k: round(v, 6) for k, v in drift.items()},
         "data_quality_score": round(score, 1),
     }
@@ -2212,13 +3000,13 @@ def build_research_paper_bundle(
         for label, frame in tables:
             csv_name = safe_module + "_" + re.sub(r"[^A-Za-z0-9]+", "_", str(label)).strip("_").lower() + ".csv"
             data = frame.copy() if isinstance(frame, pd.DataFrame) else pd.DataFrame()
-            zf.writestr(csv_name, data.to_csv(index=False).encode("utf-8"))
+            zf.writestr(csv_name, safe_csv(data, index=False).encode("utf-8"))
             latex.append(r"\subsection*{" + str(label).replace("&", r"\&") + r"}")
             latex.append(r"Source table: \texttt{" + csv_name.replace("_", r"\_") + r"}\\")
             latex.append("Rows: " + str(len(data)) + r"\\")
         for idx, (label, fig) in enumerate(figures, 1):
             try:
-                png = fig.to_image(format="png", width=1400, height=800, scale=2)
+                png = chart_png(fig, width=1400, height=800, scale=2)
                 fname = safe_module + "_figure_" + str(idx) + ".png"
                 zf.writestr(fname, png)
                 figure_names.append(fname)
@@ -2262,18 +3050,33 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
     )
     module = str(module)
 
-    # Digital Twin: augment the existing twin with durable state, replay and what-if.
+    # Digital Twin: the state this account stored, with replay and what-if. Nothing here is a live feed.
     if module in {"Live Industrial Digital Twin", "Digital Twin & Discrete-Event Simulation", "Predictive Maintenance Digital Twin", "Industrial Simulation Lab"}:
-        st.markdown("### 🌐 Connected Digital Twin")
+        st.markdown("### 🗂️ Stored twin state")
+        st.caption("No live source is connected. The twin state is the newest stored reading of each metric for each asset, and it changes only when you press the button.")
+        if st.button("🔄 Update twin state from stored readings", key="ent_twin_sync"):
+            update = update_twin_state_from_stored_readings(username, workspace)
+            if update["snapshot_id"]:
+                st.success(f"Twin state updated: {update['assets']:,} asset(s) from {update['readings_used']:,} stored reading(s). Snapshot {update['snapshot_id']} was added to the replay list.")
+            elif update["unchanged"]:
+                st.info(f"The twin state already matches the {update['readings_used']:,} usable stored reading(s). No snapshot was added.")
+            elif not update["readings_read"]:
+                st.warning("Nothing was updated: no readings are stored yet.")
+            else:
+                st.warning("Nothing was updated: none of the stored readings could be used.")
+            if update["left_out"]:
+                reasons = "; ".join(f"{count:,} with {reason}" for reason, count in update["left_out"].items())
+                st.warning(f"Not used: {reasons}. A time is read when it is written year-month-day, for example 2026-01-05 08:00; a time without an offset is read as UTC.")
+            if update["capped"]:
+                st.info(f"Only the {TWIN_READINGS_LIMIT:,} most recently stored readings were read. An asset whose readings are all older keeps the state it already had; an asset with some newer readings is rebuilt from those only.")
         twin = load_twin_state(username, workspace)
+        if len(twin) >= 500:
+            st.caption("The table shows the 500 most recently updated assets.")
         if twin.empty:
-            st.info("No live Digital Twin state is currently connected to this workspace. Import telemetry or synchronize a real source to activate the twin view.")
-        t1,t2,t3,t4 = st.tabs(["Live State","What-if","Scenario Replay","Scenarios"])
+            st.info("No twin state is stored yet. Readings are stored on the Live Industrial Digital Twin screen (Enterprise Plus); then press the button above.")
+        t1,t2,t3,t4 = st.tabs(["Stored State","What-if","Scenario Replay","Scenarios"])
         with t1:
-            st.dataframe(twin, use_container_width=True, hide_index=True)
-            if st.button("🔄 Synchronize current state", key="ent_twin_sync"):
-                sid=save_twin_snapshot(username,twin.to_dict("records"),source="module_state",scenario_name="Live",workspace=workspace)
-                st.success(f"Twin snapshot synchronized: {sid}")
+            st.dataframe(twin, width="stretch", hide_index=True)
         with t2:
             numeric=[c for c in twin.columns if pd.api.types.is_numeric_dtype(twin[c])]
             if numeric:
@@ -2284,21 +3087,27 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
                         changes[c]=st.number_input(f"Δ {c}",value=0.0,key=f"ent_twin_delta_{i}")
                 if st.button("🧪 Run what-if",key="ent_twin_whatif"):
                     scenario,audit=twin_what_if(twin,changes)
-                    st.dataframe(scenario,use_container_width=True,hide_index=True)
-                    if not audit.empty: st.dataframe(audit,use_container_width=True,hide_index=True)
+                    st.dataframe(scenario,width="stretch",hide_index=True)
+                    if not audit.empty: st.dataframe(audit,width="stretch",hide_index=True)
                     record_artifact(username,"digital_twin_what_if",module,{"changes":changes,"audit":audit.to_dict("records")},workspace)
+            else:
+                st.info("The what-if changes stored numeric readings, and none are in the twin state yet. Update the twin state first.")
         with t3:
             replay=twin_replay(username,workspace=workspace)
-            st.dataframe(replay,use_container_width=True,hide_index=True)
+            if replay.empty:
+                st.info("No snapshot has been added yet. One is added each time the twin state is updated.")
+            else:
+                st.caption("Each row is a snapshot added when the twin state was updated. The scenario name is a label, not a feed.")
+                st.dataframe(replay,width="stretch",hide_index=True)
         with t4:
             scenario_name=st.text_input("Scenario name","Capacity Shock",key="ent_twin_scenario_name")
             params=st.text_area("Scenario parameters JSON",'{"capacity_delta":-10}',key="ent_twin_scenario_params")
             if st.button("💾 Save twin scenario",key="ent_twin_save_scenario"):
                 try:
-                    save_twin_scenario(username,scenario_name,json.loads(params),parent_name="Live",workspace=workspace)
+                    save_twin_scenario(username,scenario_name,json.loads(params),parent_name="Stored readings",workspace=workspace)
                     st.success("Scenario saved.")
                 except Exception as exc: st.error(f"Scenario could not be saved: {exc}")
-            st.dataframe(list_twin_scenarios(username,workspace),use_container_width=True,hide_index=True)
+            st.dataframe(list_twin_scenarios(username,workspace),width="stretch",hide_index=True)
 
     # Control Tower: consume existing module/session state instead of duplicating it.
     if module in {"Industrial Control Center","Control Tower","Industrial Operating System"}:
@@ -2315,14 +3124,14 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
             "Carbon":{"records":len(st.session_state.get("sustain_df",[])) if isinstance(st.session_state.get("sustain_df"),pd.DataFrame) else 0,"status":"Ready","kpi":"Carbon"},
         }
         health=build_control_tower_health(state)
-        st.dataframe(health,use_container_width=True,hide_index=True)
-        st.plotly_chart(px.bar(health,x="Area",y="Records",color="Health",title="Unified industrial health map"),use_container_width=True)
+        st.dataframe(health,width="stretch",hide_index=True)
+        st.plotly_chart(px.bar(health,x="Area",y="Records",color="Health",title="Unified industrial health map"),width="stretch")
 
     # Connectivity: replace simulated success with explicit health state.
     if module == "Industrial Connectivity Hub":
         st.markdown("### 🔌 Connector Health & Governance")
         ch=connector_health_frame(username,workspace)
-        st.dataframe(ch,use_container_width=True,hide_index=True)
+        st.dataframe(ch,width="stretch",hide_index=True)
         st.caption("Credentials are never persisted by this surface.")
         record_artifact(username,"connector_catalog",module,{"supported_systems":["SAP","Oracle","WMS","MES","ERP","SQL","REST","MQTT","OPC-UA"]},workspace)
 
@@ -2353,14 +3162,14 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
                     add_collaboration_item(username,"comment",body,subject,assignee,reviewer,workspace=workspace)
                     st.success("Collaboration item saved.")
         with c2:
-            st.dataframe(collaboration_frame(username,workspace),use_container_width=True,hide_index=True)
+            st.dataframe(collaboration_frame(username,workspace),width="stretch",hide_index=True)
 
     # Knowledge layer: organizational context for Copilot and engineering modules.
     if module in {"AI Copilot","Advanced Engineering Copilot","Engineering Decision Center","Global Project & Digital Thread"}:
         st.markdown("### 📚 Engineering Knowledge Layer")
         query=st.text_input("Search SOPs, standards, manuals and engineering notes",key="ent_knowledge_query")
         if query.strip():
-            st.dataframe(search_knowledge(username,query,workspace),use_container_width=True,hide_index=True)
+            st.dataframe(search_knowledge(username,query,workspace),width="stretch",hide_index=True)
         with st.expander("Add knowledge source"):
             name=st.text_input("Document name",key="ent_knowledge_name")
             content=st.text_area("Text / extracted content",key="ent_knowledge_content")
@@ -2377,11 +3186,15 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
             st.markdown("### 🔍 Data Intelligence")
             reference=st.session_state.get("data_intelligence_reference")
             report=profile_data_intelligence(df,reference if isinstance(reference,pd.DataFrame) else None)
+            if report["outliers_not_checked"]:
+                from shoir_series_identity import not_checked_text
+
+                st.warning(not_checked_text(report["outliers_not_checked"]))
             a,b,c,d=st.columns(4)
             a.metric("Quality score",f'{report["data_quality_score"]:.1f}')
             b.metric("Missing cells",f'{report["missing_cells"]:,}')
             c.metric("Duplicates",f'{report["duplicate_rows"]:,}')
-            d.metric("Outlier cells",f'{sum(report["outlier_counts"].values()):,}')
+            d.metric("Outlier cells",f'{sum(report["outlier_counts"].values()):,}' if report["outlier_counts"] else "n/a")
             st.json({"IDs":report["id_columns"],"Dates":report["date_like_columns"],"Units":report["units"],"Drift PSI":report["drift_psi"]})
 
     # Jobs: expose durable job history wherever long-running engineering work is managed.
@@ -2389,7 +3202,7 @@ def _render_enterprise_integration_surface_base(module: str, username: str, tier
         jobs=list_jobs(username,workspace)
         if not jobs.empty:
             with st.expander("🕐 Background Jobs & History",expanded=False):
-                st.dataframe(jobs,use_container_width=True,hide_index=True)
+                st.dataframe(jobs,width="stretch",hide_index=True)
 
     # Research Studio: preserve the existing Research Workspace and add reproducible paper packaging.
     if module in {"Experiment Lab","Statistical Hypothesis Testing","Literature & Citation Matrix","LaTeX Document Formatter"}:
@@ -2411,8 +3224,9 @@ _BASE_CONTROL_TOWER_HEALTH = build_control_tower_health
 
 def build_control_tower_health(state: Mapping[str, Mapping[str, Any]]) -> pd.DataFrame:
     df = _BASE_CONTROL_TOWER_HEALTH(state)
-    score_map = {"Healthy": 100, "Ready": 85, "Review": 65, "Attention": 35, "No Data": 0}
-    df.insert(len(df.columns), "Health Score", df["Health"].map(score_map).fillna(50).astype(float))
+    # An area with no data or no stated condition has no score, so it stays blank.
+    score_map = {"Healthy": 100, "Review": 65, "Attention": 35}
+    df.insert(len(df.columns), "Health Score", df["Health"].map(score_map).astype(float))
     return df
 
 # ---------------------------------------------------------------------------
@@ -2522,7 +3336,7 @@ def submit_background_job(
     jid = create_job_record(username, module, job_type, payload, workspace)
     with _FUTURES_LOCK:
         _JOB_TASKS[jid] = task
-        _FUTURES[jid] = _EXECUTOR.submit(_run_job_worker_v2, username, jid, task, workspace)
+        _FUTURES[jid] = _EXECUTOR.submit(keep_account(_run_job_worker_v2), username, jid, task, workspace)
     return jid
 
 
@@ -2593,7 +3407,7 @@ def request_job_action(
     sql = f"UPDATE {table} SET status={placeholder},progress=0,message={placeholder},attempts=attempts+1,cancel_requested={placeholder},pause_requested={placeholder},updated_at={placeholder} WHERE {where}"
     execute(sql, ["Queued", "Retry requested.", False, False, job_id, wid])
     with _FUTURES_LOCK:
-        _FUTURES[job_id] = _EXECUTOR.submit(_run_job_worker_v2, username, job_id, task, workspace)
+        _FUTURES[job_id] = _EXECUTOR.submit(keep_account(_run_job_worker_v2), username, job_id, task, workspace)
     return True
 
 
@@ -2757,7 +3571,7 @@ def build_enterprise_visual_frames(module: str, username: str, workspace: str = 
         if m in {"Live Industrial Digital Twin", "Digital Twin & Discrete-Event Simulation", "Predictive Maintenance Digital Twin", "Industrial Simulation Lab"}:
             twin = load_twin_state(username, workspace)
             if not twin.empty:
-                frames.append(("Digital Twin Live State", twin))
+                frames.append(("Digital Twin Stored State", twin))
             replay = twin_replay(username, workspace=workspace, limit=200)
             if not replay.empty:
                 frames.append(("Digital Twin Replay", replay))
@@ -2798,7 +3612,7 @@ def build_enterprise_visual_frames(module: str, username: str, workspace: str = 
                     {"Metric":"Data Quality Score","Value":report["data_quality_score"]},
                     {"Metric":"Missing %","Value":report["missing_pct"]},
                     {"Metric":"Duplicate Rows","Value":report["duplicate_rows"]},
-                    {"Metric":"Outlier Cells","Value":sum(report["outlier_counts"].values())},
+                    {"Metric":"Outlier Cells","Value":sum(report["outlier_counts"].values()) if report["outlier_counts"] else None},
                     {"Metric":"Duplicate Columns","Value":report["duplicate_columns"]},
                 ])
                 frames.append(("Data Intelligence Profile", quality))
@@ -2871,7 +3685,7 @@ def _render_enterprise_visual_evidence(module: str, username: str, workspace: st
                 continue
             st.markdown(f"#### {label}")
             for title, fig in suite:
-                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": True, "displaylogo": False, "responsive": True})
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": True, "displaylogo": False, "responsive": True})
                 try:
                     fp = figure_hash(fig)
                     record_artifact(
@@ -2880,13 +3694,17 @@ def _render_enterprise_visual_evidence(module: str, username: str, workspace: st
                         title,
                         {"module": module, "dataset": label, "figure_hash": fp, "figure_json_sha256": fp},
                         workspace,
+                        # The same figure is one record, however often the page is drawn.
+                        artifact_id="FIG-" + hashlib.sha256("|".join(
+                            (workspace_key(username, workspace), module, label, title, fp)).encode()).hexdigest()[:20].upper(),
                     )
                 except Exception:
                     pass
                 try:
                     st.download_button(
                         "📥 Download exact figure · PNG",
-                        data=fig.to_image(format="png", width=1600, height=900, scale=2),
+                        # Drawn when it is clicked: each image starts a browser and takes seconds.
+                        data=chart_png_later(fig, width=1600, height=900, scale=2),
                         file_name=re.sub(r"[^A-Za-z0-9]+","_",title).strip("_").lower()+".png",
                         mime="image/png",
                         key="ent_fig_png_"+hashlib.sha1((module+"|"+label+"|"+title).encode()).hexdigest()[:12],
@@ -2923,14 +3741,19 @@ def render_enterprise_integration_surface(module: str, username: str, tier: str)
             "remaining enterprise capabilities are still available."
         )
         with st.expander("Enterprise layer diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Enterprise layer", exc))
 
     try:
         _render_enterprise_visual_evidence(str(module), str(username or "unknown"), workspace)
     except Exception as exc:
         st.info("Enterprise evidence graphs are temporarily unavailable; native results remain available.")
         with st.expander("Evidence graph diagnostic", expanded=False):
-            st.code(f"{type(exc).__name__}: {exc}")
+            st.code(failure_text("Evidence graph", exc))
+
+
+def _content_id(username: str, workspace: str, name: str, payload: Any) -> str:
+    """The same content in the same workspace has the same number, so reading a source twice does not store it twice."""
+    return "ART-" + hashlib.sha256(_json([workspace_key(username, workspace), name, payload]).encode("utf-8")).hexdigest()[:20].upper()
 
 
 def persist_dataframe_artifact(
@@ -2940,8 +3763,9 @@ def persist_dataframe_artifact(
     frame: pd.DataFrame,
     workspace: str = "default",
     max_rows: int = 10000,
+    once: bool = False,
 ) -> str:
-    """Persist a bounded dataframe snapshot as a governed artifact."""
+    """Persist a bounded dataframe snapshot as a governed artifact. With ``once`` the same content is kept one time."""
     if not isinstance(frame, pd.DataFrame):
         raise TypeError("frame must be a pandas DataFrame")
     bounded = frame.head(max(1, min(10000, int(max_rows)))).copy()
@@ -2951,7 +3775,7 @@ def persist_dataframe_artifact(
         "rows": bounded.to_dict("records"),
         "row_count": int(len(bounded)),
     }
-    return record_artifact(username, "dataset_snapshot", name, payload, workspace)
+    return record_artifact(username, "dataset_snapshot", name, payload, workspace, _content_id(username, workspace, name, payload) if once else None, once)
 
 
 def data_intelligence_frame(report: Mapping[str, Any]) -> pd.DataFrame:
@@ -2961,7 +3785,7 @@ def data_intelligence_frame(report: Mapping[str, Any]) -> pd.DataFrame:
         {"Metric": "Missing %", "Value": float(report.get("missing_pct", 0.0))},
         {"Metric": "Duplicate Row %", "Value": float(report.get("duplicate_row_pct", 0.0))},
         {"Metric": "Duplicate Columns", "Value": float(report.get("duplicate_columns", 0))},
-        {"Metric": "Outlier Cells", "Value": float(sum(report.get("outlier_counts", {}).values()))},
+        {"Metric": "Outlier Cells", "Value": float(sum(report["outlier_counts"].values())) if report.get("outlier_counts") else None},
     ]
     for col, drift in dict(report.get("drift_psi", {})).items():
         rows.append({"Metric": f"Drift PSI · {col}", "Value": float(drift)})

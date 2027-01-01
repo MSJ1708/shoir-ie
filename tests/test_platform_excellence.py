@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 
 from industrial_platform_excellence import (
-    canonical_tier, tier_allows, deep_data_quality, validate_schema, validate_units,
+    tier_allows, deep_data_quality, validate_schema, validate_units,
     referential_integrity, constrained_schedule, control_chart, proportion_chart,
     capability_extended, gage_rr_extended, doe_2level_effects, reliability_summary,
     simulation_statistics, warmup_diagnostic, bbox_collision_check, flow_distance,
@@ -12,12 +12,9 @@ from industrial_platform_excellence import (
 )
 
 def test_tiers_and_matrix():
-    assert canonical_tier("Starter Tier") == "Starter"
-    assert canonical_tier("Professional Tier ($129)") == "Professional"
-    assert canonical_tier("Enterprise Plus Tier ($399)") == "Enterprise Plus"
     assert tier_allows("Enterprise Plus Tier", "Enterprise")
     assert not tier_allows("Research Pack", "Enterprise Plus")  # Research Pack is an add-on, not Enterprise Plus.
-    assert tier_allows("Research Pack", "Enterprise")
+    assert not tier_allows("Research Pack", "Enterprise")
     assert tier_allows("Research Pack", "Research")
     assert not tier_allows("Enterprise Plus", "Research")
     assert not tier_allows("Starter", "Enterprise")
@@ -52,8 +49,9 @@ def test_schedule_and_quality():
     assert "OutOfControl" in spc.columns
     cap=capability_extended([9.9,10.0,10.1,10.05,9.95],9,11,10)
     assert cap["Cpk"]>0
-    rr=gage_rr_extended(pd.DataFrame({"Part":[1,1,2,2],"Operator":["A","B","A","B"],"Measurement":[10,10.1,11,10.9]}))
-    assert rr["%GRR"]>=0
+    rr=gage_rr_extended(pd.DataFrame({"Part":[1,1,1,1,2,2,2,2],"Operator":["A","A","B","B"]*2,"Measurement":[9.8,9.9,10.0,10.1,11.8,11.9,12.0,12.1]}))
+    # Repeatability 0.005, operator 0.02, part 2.0 (variances), worked by hand.
+    assert abs(rr["%GRR"]-100*(0.025/2.025)**0.5)<1e-6
 
 def test_experiments_layout_and_risk():
     doe=doe_2level_effects(pd.DataFrame({"A":[-1,-1,1,1],"B":[-1,1,-1,1],"Response":[10,12,14,16]}),"Response",["A","B"])

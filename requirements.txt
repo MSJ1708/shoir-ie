@@ -1,21 +1,28 @@
-streamlit
+# Streamlit removes deprecated options in minor releases, so it is held to the tested minor (D-06, V11A-12.35).
+streamlit>=1.69,<1.70
 pulp[cbc]==3.3.2
-folium
-streamlit-folium
-pandas
-numpy
-plotly
-Pillow
-scipy
-openpyxl
-xlsxwriter
-reportlab
-python-pptx
-scikit-learn
-requests
-kaleido>=1.0.0
-playwright
+folium<2
+streamlit-folium<0.30
+# Every package has an upper bound at the next major version, from the versions in requirements-tested.txt (owner
+# decision D-06, option B). A bound is not a pin: minor releases still move. Exact pins wait for the live Python version.
+# shoir_safe_archive.py uses inner parts of pandas and openpyxl. Run the tests before raising these two.
+pandas<3.2
+numpy<3
+# shoir_safe_export.py and tests/test_safe_table_display.py import pyarrow directly. Streamlit installs it as well; this line names the direct use.
+pyarrow<27
+plotly<8
+Pillow<14
+scipy<2
+openpyxl>=3.1,<3.2
+xlsxwriter<4
+reportlab<6
+python-pptx<2
+scikit-learn<2
+requests<3
+kaleido>=1.0.0,<2
+playwright<2
 pytest>=9.0.3,<10
+hypothesis>=6,<7
 psycopg2-binary>=2.9,<3
 
 paho-mqtt>=2,<3

@@ -7,11 +7,14 @@ the universal visualization contract into one engineering workflow.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+
+from shoir_data_dictionary import map_columns
 
 
 WORKFLOW_STAGES = (
@@ -53,29 +56,12 @@ CANONICAL_ENTITIES = (
     "Decision", "Outcome",
 )
 
-CANONICAL_ALIASES = {
-    "Asset": ("asset", "machine", "equipment", "workcenter", "line"),
-    "Process": ("process", "operation", "step", "route"),
-    "Product": ("product", "sku", "part", "item"),
-    "Material": ("material", "component", "raw material"),
-    "Order": ("order", "work order", "job", "sales order"),
-    "Workforce": ("operator", "employee", "labor", "labour", "staff", "workforce"),
-    "Quality": ("quality", "defect", "scrap", "yield", "cpk", "ppk"),
-    "Maintenance": ("maintenance", "failure", "downtime", "mtbf", "mttr"),
-    "Energy": ("energy", "power", "kwh", "mwh", "electric"),
-    "Cost": ("cost", "price", "capex", "opex", "revenue"),
-    "Risk": ("risk", "severity", "occurrence", "detection", "safety"),
-    "Scenario": ("scenario", "alternative", "option"),
-    "Decision": ("decision", "approval", "recommendation"),
-    "Outcome": ("outcome", "actual", "verified", "savings"),
-}
-
 def digital_thread_contract(df: pd.DataFrame | None) -> pd.DataFrame:
     columns = [str(c) for c in df.columns] if isinstance(df, pd.DataFrame) else []
+    entities = map_columns(columns)["Entity"].tolist()
     rows = []
     for entity in CANONICAL_ENTITIES:
-        aliases = CANONICAL_ALIASES[entity]
-        detected = [c for c in columns if any(alias in c.lower() for alias in aliases)]
+        detected = [column for column, found in zip(columns, entities) if found == entity]
         rows.append({
             "Entity": entity,
             "Detected Fields": ", ".join(detected),
@@ -169,14 +155,14 @@ METHOD_LIBRARY = [
     ("Facility Layout", "Facilities", "industrial_platform", "workflow"),
     ("RULA / REBA", "Ergonomics", "industrial_platform", "workflow"),
     ("NIOSH Lifting", "Ergonomics", "industrial_platform", "workflow"),
-    ("Anthropometrics", "Ergonomics", "industrial_platform", "workflow"),
+    ("Anthropometrics", "Ergonomics", "-", "not available"),
     # Economics / sustainability / safety
     ("CPM / PERT", "Project Engineering", "industrial_platform", "workflow"),
     ("Gantt", "Project Engineering", "industrial_platform", "native"),
     ("Earned Value", "Project Engineering", "industrial_platform", "workflow"),
     ("NPV / IRR / ROI", "Engineering Economics", "industrial_platform", "native"),
     ("Life-cycle Cost", "Engineering Economics", "industrial_platform", "workflow"),
-    ("Make / Buy", "Engineering Economics", "shoir_engineering_os", "workflow"),
+    ("Make / Buy", "Engineering Economics", "-", "not available"),
     ("Carbon Accounting", "Sustainability", "industrial_platform", "native"),
     ("Life-cycle Assessment", "Sustainability", "industrial_platform", "native"),
     ("FMEA Risk Layer", "Safety & Risk", "industrial_platform", "native"),
@@ -295,7 +281,7 @@ def scenario_tradeoff_matrix(
     if not scenario_col:
         raise KeyError("A Scenario/Alternative/Option column is required.")
     numeric = _numeric_columns(df)
-    chosen = [str(c) for c in (metrics or numeric) if str(c) in numeric]
+    chosen = [str(c) for c in (metrics or numeric) if str(c) in numeric and str(c) != str(scenario_col)]
     if not chosen:
         raise ValueError("At least one numeric scenario metric is required.")
     work = df[[scenario_col, *chosen]].copy()
@@ -429,7 +415,7 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
     profile = st.selectbox("Industry profile", list(INDUSTRY_PROFILES), key="ieos_profile")
     persona = st.selectbox("View", list(PERSONA_VIEWS), key="ieos_persona")
     c1, c2, c3 = st.columns(3)
-    c1.metric("Methods", f"{len(METHOD_LIBRARY):,}")
+    c1.metric("Methods", f"{sum(row[3] != 'not available' for row in METHOD_LIBRARY):,}")
     c2.metric("Resource fields", f"{len(RESOURCE_FAMILIES):,}")
     c3.metric("Current table", f"{len(frame):,} × {len(frame.columns):,}")
 
@@ -440,7 +426,7 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
         if prompt.strip():
             plan = classify_industrial_problem(prompt, module)
             st.write(f"**Intent:** {plan['intent']}")
-            st.dataframe(pd.DataFrame({"Candidate method": plan["methods"]}), use_container_width=True, hide_index=True)
+            st.dataframe(pd.DataFrame({"Candidate method": plan["methods"]}), width="stretch", hide_index=True)
             st.info("Recommended workflow: " + " → ".join(plan["workflow"]))
             st.caption("Candidate routing only; calculation and execution remain with the selected governed engines.")
             if st.button("Record problem-solving plan", key="ieos_record_plan"):
@@ -449,12 +435,12 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
                     record_action("problem_solver_plan", {"module": module, "intent": plan["intent"], "methods": plan["methods"], "profile": profile, "persona": persona}, username)
                     st.success("Plan recorded in the Industrial Black Box.")
                 except Exception as exc:
-                    st.warning(f"Plan record unavailable: {type(exc).__name__}: {exc}")
+                    st.warning(f"Plan record unavailable: {plain_reason(exc)}")
 
     with tabs[1]:
         st.markdown("#### People + machines + materials + time + space + energy + cost + carbon")
         resource_df, gaps = resource_efficiency_analysis(frame)
-        st.dataframe(resource_df, use_container_width=True, hide_index=True)
+        st.dataframe(resource_df, width="stretch", hide_index=True)
         if gaps:
             st.caption("Evidence gaps: " + ", ".join(gaps))
         coverage = resource_df[["Resource Family", "Observations"]].copy()
@@ -465,29 +451,31 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
             max_figures=1,
         )
         for title, fig in suite:
-            st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False, "responsive": True})
+            st.plotly_chart(fig, width="stretch", config={"displayModeBar": False, "responsive": True})
         st.caption("Resource statistics remain field-specific; the chart shows evidence coverage rather than comparing incompatible units.")
 
     with tabs[2]:
         if frame.empty:
             st.info("Load or produce a scenario table first.")
         else:
+            named = [str(c) for c in frame.columns if str(c).lower() in {"scenario", "alternative", "option"}]
             scenario_col = st.selectbox(
-                "Scenario field",
-                [str(c) for c in frame.columns if str(c).lower() in {"scenario", "alternative", "option"}] or list(map(str, frame.columns)),
-                key="ieos_scenario_col",
+                "Column that names the scenario", named or list(map(str, frame.columns)),
+                index=0 if named else None, placeholder="Choose a column", key="ieos_scenario_col",
             )
-            metrics = [c for c in _numeric_columns(frame)]
+            metrics = [c for c in _numeric_columns(frame) if c != scenario_col]
             chosen = st.multiselect("Metrics", metrics, default=metrics[:3], key="ieos_scenario_metrics")
-            if chosen:
+            if scenario_col is None:
+                st.info("No column in this table is named Scenario, Alternative or Option. Choose the one that tells the alternatives apart.")
+            elif chosen:
                 try:
                     comparison = scenario_tradeoff_matrix(frame, scenario_col, chosen)
-                    st.dataframe(comparison, use_container_width=True, hide_index=True)
+                    st.dataframe(comparison, width="stretch", hide_index=True)
                     suite = ensure_visualization_suite(comparison, context=f"{module} · Scenario trade-offs", max_figures=2)
                     for title, fig in suite:
-                        st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+                        st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
                 except Exception as exc:
-                    st.warning(f"Scenario comparison unavailable: {type(exc).__name__}: {exc}")
+                    st.warning(f"Scenario comparison unavailable: {plain_reason(exc)}")
         st.markdown("#### Expected vs actual verification")
         expected_text = st.text_area("Expected KPIs (one per line: KPI=value)", key="ieos_expected")
         actual_text = st.text_area("Actual KPIs (one per line: KPI=value)", key="ieos_actual")
@@ -504,10 +492,10 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
                 return out
             table = verification_table(parse_lines(expected_text), parse_lines(actual_text))
             st.session_state["unified_verification_df"] = table
-            st.dataframe(table, use_container_width=True, hide_index=True)
+            st.dataframe(table, width="stretch", hide_index=True)
             suite = ensure_visualization_suite(table, context=f"{module} · Verification", max_figures=1)
             for title, fig in suite:
-                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
     with tabs[3]:
         search = st.text_input("Find an IE method", key="ieos_method_search")
@@ -516,23 +504,22 @@ def render_operating_system_layer(module: str, username: str = "unknown") -> Non
             terms = [x for x in str(search).lower().split() if x]
             mask = methods.apply(lambda row: all(any(t in str(v).lower() for v in row) for t in terms), axis=1)
             methods = methods.loc[mask]
-        st.dataframe(methods, use_container_width=True, hide_index=True)
-        st.caption("Coverage distinguishes native engines from workflow adapters; no unimplemented method is presented as a completed solver.")
+        st.dataframe(methods, width="stretch", hide_index=True)
+        st.caption("Native and linked methods calculate. Workflow means that this list has no link to a calculation; a module may still have one. Not available has no tool yet.")
 
     with tabs[4]:
         thread = digital_thread_contract(frame)
-        st.dataframe(thread, use_container_width=True, hide_index=True)
+        st.dataframe(thread, width="stretch", hide_index=True)
         st.caption("Canonical objects reuse the existing Digital Thread authority; this layer only maps evidence into the shared contract.")
 
     with tabs[5]:
         contract = operating_system_contract(module, frame, session_state=st.session_state)
-        st.dataframe(contract, use_container_width=True, hide_index=True)
+        st.dataframe(contract, width="stretch", hide_index=True)
         st.caption("Profile: " + profile + " · Persona: " + persona + " · Actor: " + str(username))
 
 __all__ = [
     "WORKFLOW_STAGES",
     "CANONICAL_ENTITIES",
-    "CANONICAL_ALIASES",
     "INDUSTRY_PROFILES",
     "PERSONA_VIEWS",
     "RESOURCE_FAMILIES",

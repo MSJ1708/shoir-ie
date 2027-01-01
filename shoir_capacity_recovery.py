@@ -6,6 +6,7 @@ to zero or clipped.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import hashlib
 import json
 import math
@@ -13,6 +14,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
+
+from shoir_safe_export import excel_writer
+from shoir_table_editor import keeping_editor
 
 FORMULA_VERSION = "capacity-recovery/1.0.0"
 REQUIRED_COLUMNS = ("Line", "PlannedMin", "DowntimeMin", "IdealCycleSec", "TotalCount", "GoodCount")
@@ -293,11 +297,7 @@ def build_capacity_recovery_excel(
 
     buffer = io.BytesIO()
     # Prevent CSV-supplied labels from being interpreted as formulas or URLs by Excel.
-    with pd.ExcelWriter(
-        buffer,
-        engine="xlsxwriter",
-        engine_kwargs={"options": {"strings_to_formulas": False, "strings_to_urls": False}},
-    ) as writer:
+    with excel_writer(buffer) as writer:
         line_metrics.to_excel(writer, sheet_name="Baseline Metrics", index=False)
         recovery_scenario.to_excel(writer, sheet_name="Recovery Scenario", index=False)
         pd.DataFrame([{
@@ -373,16 +373,16 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
                 st.session_state["capacity_recovery_line_metrics"] = pd.DataFrame()
                 st.session_state["capacity_recovery_scenario"] = pd.DataFrame()
         except Exception as exc:
-            st.error(f"CSV import failed. The existing study data was not replaced. Details: {type(exc).__name__}: {exc}")
+            st.error(f"CSV import failed. The existing study data was not replaced. Details: {plain_reason(exc)}")
     if "capacity_recovery_events" not in st.session_state:
         st.session_state["capacity_recovery_events"] = demo.copy(deep=True)
         st.session_state["capacity_recovery_source_name"] = "synthetic-demo.csv"
         st.session_state["capacity_recovery_source_type"] = "synthetic demonstration data"
 
-    edited = st.data_editor(
+    edited = keeping_editor(
         st.session_state["capacity_recovery_events"],
         num_rows="dynamic",
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
         key="capacity_recovery_events_editor",
     )
@@ -401,7 +401,7 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
     run_clicked = st.button(
         "Run / refresh capacity analysis",
         type="primary",
-        use_container_width=True,
+        width="stretch",
         key="capacity_recovery_analyze",
         help="Upload runs the first analysis automatically. Use this button after editing the table or scenario assumptions.",
     )
@@ -486,11 +486,11 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
         "Constraint signal is a screening hint based on lowest OEE only. Confirm a true flow bottleneck "
         "using comparable products, routing, throughput, queues/WIP, and process constraints."
     )
-    st.dataframe(metrics, use_container_width=True, hide_index=True)
+    st.dataframe(metrics, width="stretch", hide_index=True)
     st.plotly_chart(
         px.bar(metrics, x="Line", y="OEEPct", title="Calculated OEE by line",
                labels={"OEEPct": "OEE (%)", "Line": "Production line"}),
-        use_container_width=True,
+        width="stretch",
     )
     if (metrics["OEEPct"] > 100).any():
         st.warning("At least one OEE result exceeds 100%. Check ideal-cycle units and source data; the engine has not silently capped the result.")
@@ -499,12 +499,12 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
 
     st.subheader(f"What-if: recover {reduction_pct}% of observed downtime")
     st.caption("Simulated estimates assume observed row-level performance and quality remain unchanged during recovered time.")
-    st.dataframe(scenario, use_container_width=True, hide_index=True)
+    st.dataframe(scenario, width="stretch", hide_index=True)
     st.plotly_chart(
         px.bar(scenario, x="Line", y="EstimatedAdditionalGoodUnits",
                title="Estimated additional good units under the scenario",
                labels={"EstimatedAdditionalGoodUnits": "Estimated units", "Line": "Production line"}),
-        use_container_width=True,
+        width="stretch",
     )
 
     evidence = result["evidence"]
@@ -525,8 +525,8 @@ def render_capacity_recovery(tier: str = "Starter", username: str = "unknown") -
             data=export_bytes,
             file_name="shoir_ie_capacity_recovery_study.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
             key="capacity_recovery_download",
         )
     except Exception as exc:
-        st.error(f"Excel export could not be generated. Results remain visible. Details: {type(exc).__name__}: {exc}")
+        st.error(f"Excel export could not be generated. Results remain visible. Details: {plain_reason(exc)}")

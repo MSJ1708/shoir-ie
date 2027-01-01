@@ -13,6 +13,7 @@ optimization, forecasting and reporting layers.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
 import ast
 import base64
 import hashlib
@@ -25,11 +26,20 @@ import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Sequence
+from decimal import ROUND_HALF_UP, Decimal
+from functools import lru_cache
+from typing import Any, Callable, Mapping, MutableMapping, Sequence
 
 import numpy as np
 import pandas as pd
 import plotly.express as px
+from shoir_table_checks import duplicated_rows
+from shoir_app_calculations import oee_from_rates
+from shoir_records import connect_records
+from shoir_safe_export import excel_writer, safe_csv
+from shoir_table_editor import keeping_editor
+import shoir_notices
+from shoir_lineage import activate_dataset, table_fingerprint
 
 DB_PATH = "enterprise_full_workspace.db"
 WORKBOOK_STATE_KEY = "industrial_workbook"
@@ -142,7 +152,7 @@ def _flatten(values: Any) -> list[Any]:
 def _numeric(values: Any) -> list[float]:
     result = []
     for item in _flatten(values):
-        if isinstance(item, (bool, np.bool_)): continue
+        if isinstance(item, (bool, np.bool_, _BlankCell)): continue
         try: number = float(item)
         except (TypeError, ValueError): continue
         if math.isfinite(number): result.append(number)
@@ -155,10 +165,80 @@ def _excel_aggregate(name: str, values: Any) -> float:
     if name == "MIN": return float(min(nums)) if nums else math.nan
     if name == "MAX": return float(max(nums)) if nums else math.nan
     if name == "COUNT": return float(len(nums))
-    if name == "COUNTA": return float(sum(x not in (None, "") for x in _flatten(values)))
+    if name == "COUNTA": return float(sum(x not in (None, "") and not isinstance(x, _BlankCell) for x in _flatten(values)))
     raise ValueError(name)
 
+class _BlankCell(float):
+    """A single empty cell. It still adds as 0, as in Excel, but an engineering function refuses it."""
+
+    def __new__(cls) -> "_BlankCell":
+        return super().__new__(cls, 0.0)
+
+
+def _blank_input_check(name: str, args: list[Any], free_from: int = 0) -> None:
+    """Refuse a function that was given an empty cell as an input. Arguments before free_from are the only ones checked."""
+    for position, value in enumerate(args[:free_from] if free_from else args, start=1):
+        if isinstance(value, _BlankCell):
+            raise ValueError(f"{name} input {position} is an empty cell. Enter a value; an empty cell is not read as 0 here.")
+
+
+class CircularReference(ValueError):
+    """A formula that needs its own result. As in Excel, IFERROR does not hide it."""
+
+
+class FormulaTooDeep(CircularReference):
+    """A formula with too many calculations inside each other. IFERROR does not hide it, or a right value would become the fallback."""
+
+
+class _Needed(BaseException):
+    """Stops the calculation of a formula until another cell is known. It is no error, so nothing may catch it as one."""
+
+    def __init__(self, cell: tuple[str, str]) -> None:
+        self.cell = cell
+
+
+_LONGEST_FORMULA = 8_192  # Characters, as in Excel.
+_LONGEST_TEXT = 32_767  # Characters in one cell, as in Excel.
+
+
+def _arithmetic(operator: ast.operator, left: Any, right: Any) -> Any:
+    """One calculation of a formula. 9^99999999 as a whole number would keep the app busy for all customers, so large results are decimals."""
+    # A number from a table has 64 bits and would turn over to a wrong one without a word.
+    left, right = (value.item() if isinstance(value, np.generic) else value for value in (left, right))
+    if isinstance(operator, ast.Add):
+        result = left + right
+        if isinstance(result, (str, list, tuple)) and len(result) > _LONGEST_TEXT:
+            raise ValueError("The text is longer than a cell can hold.")
+        return result
+    if isinstance(operator, ast.Sub): return left - right
+    if isinstance(operator, ast.Div): return left / right
+    if any(isinstance(value, (str, bytes, list, tuple)) for value in (left, right)):
+        raise ValueError("This calculation needs numbers, not text.")
+    whole = [isinstance(value, int) for value in (left, right)]
+    if isinstance(operator, ast.Mod): return left % right
+    if isinstance(operator, ast.Mult):
+        result = float(left) * float(right) if all(whole) and left.bit_length() + right.bit_length() > 1_000 else left * right
+        if isinstance(result, float) and math.isinf(result) and all(math.isfinite(value) for value in (left, right)):
+            raise ValueError("The result is too large.")
+        return result
+    if all(whole) and (right < 0 or left.bit_length() * right > 1_000):
+        left = float(left)
+    result = left ** right
+    if isinstance(result, complex):
+        raise ValueError("This power has no real result.")
+    return result
+
+
+def _excel_round(value: Any, places: Any = 0) -> float:
+    """ROUND as Excel does it: a half goes away from zero (2.5 gives 3, -2.5 gives -3)."""
+    number, digits = float(value), int(places)
+    if not math.isfinite(number): raise ValueError("ROUND does not accept NaN or infinite values.")
+    return float(Decimal(f"{number:.15g}").quantize(Decimal(1).scaleb(-digits), ROUND_HALF_UP))
+
+
 def _formula_number(value: Any, name: str) -> float:
+    if isinstance(value, _BlankCell):
+        raise ValueError(f"{name} is an empty cell. Enter a value; an empty cell is not read as 0 here.")
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -168,9 +248,17 @@ def _formula_number(value: Any, name: str) -> float:
     return number
 
 
-def _formula_fraction(value: Any) -> float:
-    number = _formula_number(value, "Percentage")
-    return number / 100.0 if abs(number) > 1.0 else number
+def oee_fraction(availability: float, performance: float, quality: float) -> float:
+    """OEE as a fraction, from three fractions or three percentages; a mixture is refused.
+
+    Performance can exceed 100% when the ideal cycle time is set too slow, so it is read
+    as a fraction up to 2 (200%). Zero reads the same either way.
+    """
+    if availability <= 1 and quality <= 1 and performance <= 2 and min(availability, performance, quality) >= 0:
+        return oee_from_rates(availability * 100, performance * 100, quality * 100) / 100
+    if all(v == 0 or 1 < v <= 100 for v in (availability, quality)) and (performance == 0 or performance > 2):
+        return oee_from_rates(availability, performance, quality) / 100
+    raise ValueError("OEE needs all three values as fractions (0.90) or all three as percentages (90). Availability and quality cannot exceed 100%.")
 
 
 def _engineering_formula(name: str, args: list[Any]) -> Any:
@@ -180,7 +268,7 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
 
     if name == "OEE":
         if len(args) != 3: raise ValueError("OEE requires Availability, Performance and Quality.")
-        return _formula_fraction(args[0]) * _formula_fraction(args[1]) * _formula_fraction(args[2])
+        return oee_fraction(*[_formula_number(x, "OEE") for x in args])
     if name == "TAKT_TIME":
         if len(args) != 2: raise ValueError("TAKT_TIME requires available time and demand.")
         demand = _formula_number(args[1], "Demand")
@@ -193,6 +281,7 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
         if len(args) != 4: raise ValueError("CPK requires mean, standard deviation, LSL and USL.")
         mean, sigma, lsl, usl = [_formula_number(x, "Cpk input") for x in args]
         if sigma <= 0: raise ValueError("CPK standard deviation must be greater than zero.")
+        if lsl >= usl: raise ValueError("CPK needs the lower limit below the upper limit.")
         return min((usl - mean) / (3.0 * sigma), (mean - lsl) / (3.0 * sigma))
     if name == "EOQ":
         if len(args) != 3: raise ValueError("EOQ requires annual demand, ordering cost and holding cost.")
@@ -213,27 +302,32 @@ def _engineering_formula(name: str, args: list[Any]) -> Any:
     if name == "NPV":
         if len(args) < 2: raise ValueError("NPV requires discount rate and at least one cash-flow.")
         rate = _formula_number(args[0], "Discount rate")
-        cashflows = nums(args[1:])
+        # Text is refused: skipping it would move every later cash flow one period earlier.
+        cashflows = [0.0 if x in (None, "") or isinstance(x, _BlankCell) else _formula_number(x, "NPV cash flow") for x in _flatten(args[1:])]
         if rate <= -1.0: raise ValueError("NPV discount rate must be greater than -100%.")
-        return sum(cf / ((1.0 + rate) ** period) for period, cf in enumerate(cashflows))
+        # Excel convention: the first value falls at the end of period 1.
+        return sum(cf / ((1.0 + rate) ** period) for period, cf in enumerate(cashflows, start=1))
     if name == "CAPEX_NPV":
         if len(args) < 3: raise ValueError("CAPEX_NPV requires capex, discount rate and cash-flow values.")
         capex = _formula_number(args[0], "CAPEX")
+        if capex < 0: raise ValueError("CAPEX_NPV takes the investment as a positive amount paid now.")
         result = _engineering_formula("NPV", args[1:])
         return result - capex
     if name == "FORECAST_DEMAND":
         if not args: raise ValueError("FORECAST_DEMAND requires historical demand values.")
         periods = 1
         history_args = list(args)
-        if len(history_args) >= 2:
-            tail = history_args[-1]
-            try:
-                tail_n = _formula_number(tail, "Forecast periods")
-                if float(tail_n).is_integer() and 1 <= tail_n <= 24:
-                    periods = int(tail_n)
-                    history_args = history_args[:-1]
-            except ValueError:
-                pass
+        ranges = [isinstance(x, (list, tuple)) for x in args]
+        if len(args) == 2 and ranges == [True, False]:
+            # Only a single value after a range is a horizon; a list of single values is all history.
+            tail_n = _formula_number(args[1], "FORECAST_DEMAND periods")
+            if not tail_n.is_integer() or not 1 <= tail_n <= 24:
+                raise ValueError("FORECAST_DEMAND periods must be a whole number from 1 to 24.")
+            periods, history_args = int(tail_n), history_args[:1]
+        elif any(ranges) and not all(ranges):
+            raise ValueError("FORECAST_DEMAND takes the history as one range, then the number of periods.")
+        if any(x is None or x == "" for x in _flatten(history_args)):
+            raise ValueError("FORECAST_DEMAND needs a value for every period. Enter 0 where there was no demand.")
         history = nums(history_args)
         if len(history) < 2: raise ValueError("FORECAST_DEMAND needs at least two historical observations.")
         x = np.arange(1, len(history) + 1, dtype=float)
@@ -253,6 +347,45 @@ _ALLOWED_FUNCS = {"ABS","AVERAGE","COUNT","COUNTA","IF","IFERROR","MAX","MIN",
                   "CO2E","CONVERT","NPV","CAPEX_NPV","FORECAST_DEMAND","CAPACITY_GAP","MTBF","MTTR","UTILIZATION","FPY",
                   "DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
 
+class _ExcelPowers(ast.NodeTransformer):
+    """Read powers as Excel does: -2^2 is 4 and 2^3^2 is 64. Brackets still decide."""
+
+    def __init__(self, source: str) -> None:
+        self._source = source.encode("utf-8")
+
+    def _bracketed(self, start: int, node: ast.expr) -> bool:
+        return b"(" in self._source[start:node.col_offset]
+
+    def _is_open_power(self, start: int, node: ast.expr) -> bool:
+        return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow) and not self._bracketed(start, node)
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.AST:
+        start, operand = node.col_offset, node.operand
+        self.generic_visit(node)
+        if isinstance(node.op, ast.USub) and self._is_open_power(start, operand):
+            power = node.operand
+            chain = [power]
+            while isinstance(chain[-1].left, ast.BinOp) and getattr(chain[-1].left, "_open", False):
+                chain.append(chain[-1].left)
+            chain[-1].left = ast.copy_location(ast.UnaryOp(op=ast.USub(), operand=chain[-1].left), node)
+            return ast.copy_location(power, node)
+        return node
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.AST:
+        joined = isinstance(node.op, ast.Pow) and node.left.end_col_offset is not None
+        start = node.left.end_col_offset if joined else 0
+        self.generic_visit(node)
+        if joined and self._is_open_power(start, node.right):
+            # a ^ (b ^ c ...) without brackets: hang the first base on the innermost left end.
+            top = innermost = node.right
+            while isinstance(innermost.left, ast.BinOp) and getattr(innermost.left, "_open", False):
+                innermost = innermost.left
+            innermost.left = ast.copy_location(ast.BinOp(left=node.left, op=ast.Pow(), right=innermost.left), node)
+            innermost.left._open = True
+            return ast.copy_location(top, node)
+        return node
+
+
 class SafeFormulaEngine:
     def __init__(
         self,
@@ -267,16 +400,101 @@ class SafeFormulaEngine:
             for k, v in (variables or {}).items()
             if str(k).strip()
         }
-        self._stack: set[tuple[str, str]] = set()
+        self._parsed: dict[str, ast.expr] = {}
+        # Results of formula cells. Without them A3=A2+A2, A2=A1+A1 and so on doubles the work with every row.
+        self._known: dict[tuple[str, str], tuple[Any, Exception | None]] = {}
+        self._places: dict[str, dict[tuple[int, int], str]] = {}  # Row and column of each formula cell of a sheet.
+        self._columns: dict[tuple[str, int], list[Any]] = {}
+        self._open: dict[tuple[str, int, int, int, int], list[Any]] = {}  # Ranges that wait for one of their cells.
+        self._lists: dict[tuple[str, int, int, int, int], list[Any]] = {}
+        self._kept = 0
+        # What is already calculated of the formula at work, by the place in its tree. A formula that starts again goes on from there.
+        self._done: dict[int, Any] = {}
         self._current_sheet = ""
 
     def evaluate(self, expression: str, sheet: str) -> Any:
-        raw = str(expression or "").strip()
-        if not raw: return ""
+        if not str(expression or "").strip(): return ""
+        return self._settled(lambda: self._value(expression, sheet))
+
+    def value_of(self, node: ast.AST, sheet: str) -> Any:
+        """The value of one part of a formula."""
+        return self._settled(lambda: self._eval_node(node, sheet))
+
+    def _value(self, expression: str, sheet: str) -> Any:
+        try:
+            value = self._eval_node(self.parse(expression), sheet)
+        except RecursionError:
+            raise FormulaTooDeep("The formula has too many calculations inside each other.") from None
+        # A list inside a list could double with every row until the memory is full.
+        if isinstance(value, (list, tuple)) and (len(value) > 1_000 or any(isinstance(x, (list, tuple)) for x in value)
+                                                 or sum(len(x) for x in value if isinstance(x, str)) > _LONGEST_TEXT):
+            raise ValueError("The result is a table and does not fit in one cell. Use a function such as SUM.")
+        return list(value) if isinstance(value, list) else value
+
+    def _settled(self, calculate: Any) -> Any:
+        """Calculate. Each time another cell turns out to be needed, that cell comes first and the calculation starts again.
+
+        So cells are never calculated inside each other: a chain can be of any length, the order in which formulas were
+        entered does not matter, and a branch of IF that is not used is not calculated.
+        """
+        done: dict[int, Any] = {}
+        while True:
+            self._done = done
+            try:
+                return calculate()
+            except _Needed as stop:
+                cell = stop.cell
+            self._solve(cell)
+
+    def _solve(self, first: tuple[str, str]) -> None:
+        order, waiting = [first], {first}
+        done: dict[tuple[str, str], dict[int, Any]] = {}
+        while order:
+            cell = order[-1]
+            outcome: tuple[Any, Exception | None]
+            self._done = done.setdefault(cell, {})
+            try:
+                outcome = (self._value(self.formulas[cell[0]][cell[1]], cell[0]), None)
+            except _Needed as stop:
+                if stop.cell not in waiting:
+                    order.append(stop.cell)
+                    waiting.add(stop.cell)
+                    continue
+                outcome = (None, CircularReference(f"Circular formula reference detected at {stop.cell[0]}!{stop.cell[1]}"))
+            except Exception as exc:
+                outcome = (None, exc)
+            self._known[cell] = outcome
+            waiting.discard(order.pop())
+            del done[cell]
+
+    def _result(self, cell: tuple[str, str]) -> Any:
+        if cell not in self._known:
+            raise _Needed(cell)
+        value, error = self._known[cell]
+        if error is not None:
+            raise error.with_traceback(None)
+        return value
+
+    def _formula_cells(self, sheet: str) -> dict[tuple[int, int], str]:
+        if sheet not in self._places:
+            entries = self.formulas.get(sheet, {})
+            named = [str(ref) for ref, formula in entries.items() if re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,8}", str(ref)) and str(formula or "").strip().startswith("=")]
+            self._places[sheet] = dict(sorted((_cell_parts(ref)[::-1], ref) for ref in named))
+        return self._places[sheet]
+
+    def parse(self, expression: str) -> ast.expr:
+        if expression not in self._parsed:
+            if len(str(expression)) > _LONGEST_FORMULA:
+                raise ValueError(f"The formula is longer than {_LONGEST_FORMULA:,} characters.")
+            self._parsed[expression] = self._parse(expression)
+        return self._parsed[expression]
+
+    def _parse(self, expression: str) -> ast.expr:
+        raw = str(expression).strip()
         if raw.startswith("="): raw = raw[1:].strip()
-        raw = raw.replace("^", "**").replace("<>", "!=").replace(";", ",")
-        tree = ast.parse(self._replace_refs(raw), mode="eval")
-        return self._eval_node(tree.body, sheet)
+        raw = " ".join(raw.replace("^", "**").replace("<>", "!=").replace(";", ",").splitlines())
+        source = self._replace_refs(raw)
+        return _ExcelPowers(source).visit(ast.parse(source, mode="eval")).body
 
     def _replace_refs(self, expression: str) -> str:
         placeholders: dict[str, str] = {}
@@ -304,27 +522,21 @@ class SafeFormulaEngine:
                              lambda m: save(f"_RANGE(None,{(m.group(1)+m.group(2)+':'+m.group(3)+m.group(4))!r})"), expression)
         expression = re.sub(r"(?<![A-Za-z0-9_])\$?([A-Za-z]{1,3})\$?(\d+)",
                              lambda m: save(f"_CELL(None,{(m.group(1)+m.group(2))!r})"), expression)
-        for token, replacement in placeholders.items(): expression = expression.replace(token, replacement)
-        return expression
+        return re.sub(r"__REF_[0-9]{1,9}__", lambda m: placeholders.get(m[0], m[0]), expression)
 
-    def _cell(self, sheet: str | None, ref: str) -> Any:
+    def _cell(self, sheet: str | None, ref: str, blank: Any = 0) -> Any:
+        """Value of one cell. As in Excel, a blank reads as 0 on its own and is skipped inside a range."""
         target = str(sheet or self._current_sheet)
-        key = (target, ref.upper())
-        if key in self._stack: raise ValueError(f"Circular formula reference detected at {target}!{ref}")
         if target not in self.workbook: raise KeyError(f"Unknown worksheet: {target}")
         df = self.workbook[target]
         col, row = _cell_parts(ref)
         if not (0 <= row < len(df) and 0 <= col < len(df.columns)): return 0
-        formula = str(self.formulas.get(target, {}).get(ref.upper(), "") or "").strip()
-        if formula.startswith("="):
-            self._stack.add(key)
-            try:
-                self._current_sheet = target
-                return self.evaluate(formula, target)
-            finally:
-                self._stack.discard(key)
+        if (row, col) in self._formula_cells(target):
+            return self._result((target, ref.upper()))
         value = df.iloc[row, col]
-        return 0 if pd.isna(value) else value
+        if pd.isna(value):
+            return _BlankCell() if blank == 0 else blank
+        return value
 
     def _range(self, sheet: str | None, ref_range: str) -> list[Any]:
         target = str(sheet or self._current_sheet)
@@ -332,10 +544,43 @@ class SafeFormulaEngine:
         c1, r1 = _cell_parts(start); c2, r2 = _cell_parts(end)
         df = self.workbook.get(target)
         if df is None: raise KeyError(f"Unknown worksheet: {target}")
-        return [self._cell(target, f"{_excel_col(col)}{row + 1}")
-                for row in range(min(r1, r2), max(r1, r2)+1)
-                for col in range(min(c1, c2), max(c1, c2)+1)
-                if 0 <= row < len(df) and 0 <= col < len(df.columns)]
+        rows = range(max(0, min(r1, r2)), min(len(df), max(r1, r2) + 1))
+        columns = range(max(0, min(c1, c2)), min(len(df.columns), max(c1, c2) + 1))
+        area = (target, rows.start, rows.stop, columns.start, columns.stop)
+        if area in self._lists:
+            return self._lists[area]
+        places = self._formula_cells(target)
+        if len(rows) * len(columns) < len(places):
+            inside = (places[row, col] for row in rows for col in columns if (row, col) in places)
+        else:
+            inside = (ref for (row, col), ref in places.items() if row in rows and col in columns)
+        # Where the search stopped is kept, so a range that waits for many cells is not searched from its start each time.
+        search = self._open.setdefault(area, [inside, None])
+        while (ref := search[1] or next(search[0], None)) is not None:
+            search[1] = ref
+            self._result((target, ref))
+            search[1] = None
+        del self._open[area]
+        plain = [self._column(target, df, col) for col in columns]
+        values = [self._known[target, places[row, col]][0] if (row, col) in places else plain[place][row]
+                  for row in rows for place, col in enumerate(columns)]
+        if self._kept + len(values) <= 1_000_000:
+            self._kept += len(values)
+            self._lists[area] = values
+        return values
+
+    def _arguments(self, node: ast.Call, sheet: str) -> list[Any]:
+        """The values of all arguments. Those that are known stay known while the formula waits for the next one."""
+        values = self._done.setdefault(-id(node), [])
+        for argument in node.args[len(values):]:
+            values.append(self._eval_node(argument, sheet))
+        return list(values)
+
+    def _column(self, sheet: str, df: pd.DataFrame, col: int) -> list[Any]:
+        """The values of a column. As in Excel, a blank is skipped inside a range, so it is None here."""
+        if (sheet, col) not in self._columns:
+            self._columns[sheet, col] = [None if pd.isna(value) is True else value for value in df.iloc[:, col].tolist()]
+        return self._columns[sheet, col]
 
     def _eval_node(self, node: ast.AST, sheet: str) -> Any:
         self._current_sheet = sheet
@@ -347,8 +592,7 @@ class SafeFormulaEngine:
             return +value if isinstance(node.op, ast.UAdd) else -value if isinstance(node.op, ast.USub) else not bool(value)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow)):
             left, right = self._eval_node(node.left, sheet), self._eval_node(node.right, sheet)
-            return {ast.Add: lambda:left+right, ast.Sub:lambda:left-right, ast.Mult:lambda:left*right,
-                    ast.Div:lambda:left/right, ast.Mod:lambda:left%right, ast.Pow:lambda:left**right}[type(node.op)]()
+            return _arithmetic(node.op, left, right)
         if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
             if isinstance(node.op, ast.And):
                 value = True
@@ -385,43 +629,57 @@ class SafeFormulaEngine:
                 return self.variables[target]
             raise ValueError(f"Unknown name in formula: {node.id}")
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name): raise ValueError("Only named functions are allowed.")
-            name = node.func.id.upper()
-            if name == "_CELL":
-                s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
-                return self._cell(None if s is None or s == "None" else str(s), ref)
-            if name == "_RANGE":
-                s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
-                return self._range(None if s is None or s == "None" else str(s), ref)
-            if name not in _ALLOWED_FUNCS: raise ValueError(f"Function is not allowed: {name}")
-            shared_names = {"OEE","TAKTTIME","LITTLELAW","PPK","EOQ","SAFETYSTOCK","CO2E","CONVERT","MTBF","MTTR","UTILIZATION","FPY","DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
-            if name == "CPK" and len(node.args) == 3:
-                shared_names.add("CPK")
-            if name in shared_names:
-                args = [self._eval_node(x, sheet) for x in node.args]
-                from shoir_adoption_engine import evaluate_engineering_function
-                return evaluate_engineering_function(name, args)
-            if name in {"OEE","TAKT_TIME","LITTLE_LAW","CPK","EOQ","SERVICE_LEVEL","CO2E","CONVERT","NPV","CAPEX_NPV","FORECAST_DEMAND","CAPACITY_GAP"}:
-                args = [self._eval_node(x, sheet) for x in node.args]
-                return _engineering_formula(name, args)
-            if name == "IF":
-                if len(node.args) < 2: raise ValueError("IF requires a condition and true value.")
-                condition = self._eval_node(node.args[0], sheet)
-                return self._eval_node(node.args[1] if bool(condition) else (node.args[2] if len(node.args)>2 else ast.Constant(value=False)), sheet)
-            if name == "IFERROR":
-                if len(node.args) < 2: raise ValueError("IFERROR requires a value and fallback.")
-                try: return self._eval_node(node.args[0], sheet)
-                except Exception: return self._eval_node(node.args[1], sheet)
-            args = [self._eval_node(x, sheet) for x in node.args]
-            if name in {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}: return _excel_aggregate(name, args)
-            if name == "ABS": return abs(float(args[0]))
-            if name == "SQRT": return math.sqrt(float(args[0]))
-            if name == "POWER": return float(args[0]) ** float(args[1])
-            if name == "ROUND": return round(float(args[0]), int(args[1]) if len(args)>1 else 0)
-            if name == "MOD": return float(args[0]) % float(args[1])
-            if name == "NOT": return not bool(args[0])
-            if name == "AND": return all(bool(x) for x in args)
-            if name == "OR": return any(bool(x) for x in args)
+            if id(node) not in self._done:
+                self._done[id(node)] = self._call(node, sheet)
+                # The parts are not needed once the whole is known. They can be long lists.
+                self._done.pop(-id(node), None)
+                for part in node.args:
+                    self._done.pop(id(part), None)
+            return self._done[id(node)]
+        raise ValueError(f"Unsupported formula expression: {ast.dump(node, include_attributes=False)}")
+
+    def _call(self, node: ast.Call, sheet: str) -> Any:
+        if not isinstance(node.func, ast.Name): raise ValueError("Only named functions are allowed.")
+        name = node.func.id.upper()
+        if name == "_CELL":
+            s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
+            return self._cell(None if s is None or s == "None" else str(s), ref)
+        if name == "_RANGE":
+            s = self._eval_node(node.args[0], sheet); ref = str(self._eval_node(node.args[1], sheet))
+            return self._range(None if s is None or s == "None" else str(s), ref)
+        if name not in _ALLOWED_FUNCS: raise ValueError(f"Function is not allowed: {name}")
+        shared_names = {"TAKTTIME","LITTLELAW","PPK","EOQ","SAFETYSTOCK","CO2E","CONVERT","MTBF","MTTR","UTILIZATION","FPY","DPMO","PERCENTCHANGE","CAPACITY","YIELD"}
+        if name == "CPK" and len(node.args) == 3:
+            shared_names.add("CPK")
+        if name in shared_names:
+            args = self._arguments(node, sheet)
+            _blank_input_check(name, args)
+            from shoir_adoption_engine import evaluate_engineering_function
+            return evaluate_engineering_function(name, args)
+        if name in {"OEE","TAKT_TIME","LITTLE_LAW","CPK","EOQ","SERVICE_LEVEL","CO2E","CONVERT","NPV","CAPEX_NPV","FORECAST_DEMAND","CAPACITY_GAP"}:
+            args = self._arguments(node, sheet)
+            # NPV: only the rate must be filled; an empty cash-flow cell is a period with no cash flow.
+            _blank_input_check(name, args, free_from={"NPV": 1, "CAPEX_NPV": 2}.get(name, 0))
+            return _engineering_formula(name, args)
+        if name == "IF":
+            if len(node.args) < 2: raise ValueError("IF requires a condition and true value.")
+            condition = self._eval_node(node.args[0], sheet)
+            return self._eval_node(node.args[1] if bool(condition) else (node.args[2] if len(node.args)>2 else ast.Constant(value=False)), sheet)
+        if name == "IFERROR":
+            if len(node.args) < 2: raise ValueError("IFERROR requires a value and fallback.")
+            try: return self._eval_node(node.args[0], sheet)
+            except (CircularReference, RecursionError): raise
+            except Exception: return self._eval_node(node.args[1], sheet)
+        args = self._arguments(node, sheet)
+        if name in {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}: return _excel_aggregate(name, args)
+        if name == "ABS": return abs(float(args[0]))
+        if name == "SQRT": return math.sqrt(float(args[0]))
+        if name == "POWER": return float(args[0]) ** float(args[1])
+        if name == "ROUND": return _excel_round(args[0], args[1] if len(args)>1 else 0)
+        if name == "MOD": return float(args[0]) % float(args[1])
+        if name == "NOT": return not bool(args[0])
+        if name == "AND": return all(bool(x) for x in args)
+        if name == "OR": return any(bool(x) for x in args)
         raise ValueError(f"Unsupported formula expression: {ast.dump(node, include_attributes=False)}")
 
 def evaluate_workbook_formulas(
@@ -449,30 +707,14 @@ def evaluate_workbook_formulas(
     return result, pd.DataFrame(audit)
 
 def infer_semantic_roles(df: pd.DataFrame) -> pd.DataFrame:
-    try:
-        from shoir_digital_thread import CANONICAL_FIELD_ALIASES
-    except Exception:
-        CANONICAL_FIELD_ALIASES = {
-            "Asset":("asset","machine","equipment"),"Process":("process","operation"),
-            "Product":("product","sku","part"),"Material":("material","component"),
-            "Order":("order","work_order"),"Workforce":("operator","employee","worker"),
-            "Quality":("quality","defect","scrap"),"Maintenance":("maintenance","failure","downtime"),
-            "Energy":("energy","kwh","power"),"Cost":("cost","price","opex","capex"),
-            "Scenario":("scenario","variant","alternative"),"Decision":("decision","recommendation"),
-            "Outcome":("outcome","actual","result"),
-        }
+    """A proposal for each column: what it is about, in the words of the Digital Thread. No match is "Dataset" with 0."""
+    from shoir_digital_thread import thread_type
     rows=[]
     for column in df.columns:
-        name=str(column).lower().replace("_"," ").replace("-"," ")
-        candidates=[]
-        for canonical,aliases in CANONICAL_FIELD_ALIASES.items():
-            score=sum(2 if str(alias).replace("_"," ").lower()==name else 1 for alias in aliases if str(alias).replace("_"," ").lower() in name)
-            if score: candidates.append((score,canonical))
-        candidates.sort(key=lambda x:(-x[0],x[1]))
-        rows.append({"Column":str(column),"Suggested Role":candidates[0][1] if candidates else "Dataset",
-                     "Confidence":min(1.0,candidates[0][0]/2.0) if candidates else 0.25,
+        role,sure=thread_type(column)
+        rows.append({"Column":str(column),"Suggested Role":role or "Dataset","Confidence":sure,
                      "Unit Hints":", ".join(infer_units(str(column)))})
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows,columns=["Column","Suggested Role","Confidence","Unit Hints"])
 
 def semantic_relationships(mapping_df: pd.DataFrame, sheet: str) -> pd.DataFrame:
     if mapping_df.empty: return pd.DataFrame(columns=["Source","Source Type","Relation","Target","Target Type"])
@@ -485,7 +727,7 @@ def validate_workbook(workbook: Mapping[str,pd.DataFrame]) -> dict[str,Any]:
     for name,df in workbook.items():
         if not isinstance(df,pd.DataFrame):
             sheets.append({"Sheet":name,"Status":"Error","Rows":0,"Columns":0,"Missing":0,"Duplicates":0}); continue
-        missing=int(df.isna().sum().sum()); dup_rows=int(df.duplicated().sum()) if len(df) else 0
+        missing=int(df.isna().sum().sum()); dup_rows=int(duplicated_rows(df).sum()) if len(df) else 0
         dup_cols=int(df.columns.duplicated().sum()); total_rows+=len(df); total_cells+=int(df.size)
         missing_cells+=missing; duplicate_columns+=dup_cols; duplicate_rows+=dup_rows
         sheets.append({"Sheet":str(name),"Status":"Ready" if len(df) else "Empty","Rows":int(len(df)),
@@ -560,7 +802,7 @@ def apply_query_pipeline(df:pd.DataFrame, steps:Sequence[Mapping[str,Any]])->pd.
             elif op==">=": mask=left>=rhs
             elif op=="<": mask=left<rhs
             elif op=="<=": mask=left<=rhs
-            elif op=="contains": mask=left.astype("string").str.contains(str(rhs),case=False,na=False)
+            elif op=="contains": mask=left.astype("string").str.contains(str(rhs),case=False,na=False,regex=False)
             else: raise ValueError(f"Unsupported filter operator: {op}")
             work=work.loc[mask].copy()
         elif kind=="groupby":
@@ -602,7 +844,7 @@ def _evaluate_row_expression(expression:str,row:Mapping[str,Any])->Any:
             value=walk(node.operand); return +value if isinstance(node.op,ast.UAdd) else -value if isinstance(node.op,ast.USub) else not bool(value)
         if isinstance(node,ast.BinOp) and isinstance(node.op,(ast.Add,ast.Sub,ast.Mult,ast.Div,ast.Mod,ast.Pow)):
             a,b=walk(node.left),walk(node.right)
-            return {ast.Add:lambda:a+b,ast.Sub:lambda:a-b,ast.Mult:lambda:a*b,ast.Div:lambda:a/b,ast.Mod:lambda:a%b,ast.Pow:lambda:a**b}[type(node.op)]()
+            return _arithmetic(node.op,a,b)
         if isinstance(node,ast.Compare):
             a=walk(node.left)
             for op,comp in zip(node.ops,node.comparators):
@@ -624,7 +866,7 @@ def _evaluate_row_expression(expression:str,row:Mapping[str,Any])->Any:
             if name=="ABS": return abs(float(args[0]))
             if name=="SQRT": return math.sqrt(float(args[0]))
             if name=="POWER": return float(args[0])**float(args[1])
-            if name=="ROUND": return round(float(args[0]),int(args[1]) if len(args)>1 else 0)
+            if name=="ROUND": return _excel_round(args[0], args[1] if len(args)>1 else 0)
             if name=="MIN": return min(_numeric(args)) if _numeric(args) else math.nan
             if name=="MAX": return max(_numeric(args)) if _numeric(args) else math.nan
             if name=="SUM": return sum(_numeric(args))
@@ -712,8 +954,86 @@ def _starter_templates()->dict[str,dict[str,Any]]:
                          "data":pd.DataFrame({"Run":[1,2,3,4],"Condition":["Baseline","A","B","A+B"],"Response":[0.12,0.14,0.18,0.21],"Replicate":[1,1,1,1]})},
     }
 
+STARTER_WORKBOOK_SOURCE = "Industrial Workbook starter rows"
+
+
+def starter_rows() -> pd.DataFrame:
+    """The four invented rows that a new workbook shows."""
+    return pd.DataFrame({"Item": ["A", "B", "C", "D"], "Quantity": [10, 14, 8, 16], "Unit Cost": [12.5, 9.5, 14.0, 11.0],
+                         "Total Cost": [125.0, 133.0, 112.0, 176.0]})
+
+
+@lru_cache(maxsize=1)
+def _built_in_tables() -> tuple[tuple[str, pd.DataFrame], ...]:
+    """The tables that come with the workbook, each with the name to record for it. They are read and never changed."""
+    return ((STARTER_WORKBOOK_SOURCE, starter_rows()),
+            *((f"Industrial Workbook template: {name}", template["data"]) for name, template in _starter_templates().items()))
+
+
+def built_in_source(table: Any) -> str | None:
+    """The name to record for a sheet that holds only invented rows of the workbook (starter rows or a template), or None."""
+    if not isinstance(table, pd.DataFrame):
+        return None
+    for source, rows in _built_in_tables():
+        # Shape and columns first: a customer's large table is not turned into lists to compare it with a few rows.
+        if table.shape == rows.shape and list(table.columns) == list(rows.columns) and table.to_dict("list") == rows.to_dict("list"):
+            return source
+    return None
+
+
+def built_in_rows(table: Any) -> int:
+    """How many rows of a sheet are still example rows of the workbook, whatever was sorted, deleted or added around them."""
+    if not isinstance(table, pd.DataFrame):
+        return 0
+    def plain(name: Any) -> str:  # "Unit Cost", "unit_cost" and "UnitCost" name one column.
+        return "".join(ch for ch in str(name).casefold() if ch.isalnum())
+
+    held: dict[str, Any] = {}
+    for name in table.columns:
+        held.setdefault(plain(name), name)
+    table = table.loc[:, ~table.columns.duplicated()]
+    found: set[int] = set()
+    for _, rows in _built_in_tables():
+        columns = [held.get(plain(name)) for name in rows.columns]
+        if None in columns or len(set(columns)) != len(columns):
+            continue
+        examples = set(rows.itertuples(index=False, name=None))
+        for position, row in enumerate(table[columns].itertuples(index=False, name=None)):
+            try:
+                if row in examples:
+                    found.add(position)
+            except TypeError:  # A cell that holds a list is nobody's example row.
+                continue
+    return len(found)
+
+
+def example_rows_note(table: Any) -> str:
+    """What to say beside a sheet that still holds example rows, or an empty text."""
+    count = built_in_rows(table)
+    return f"{count} example row(s) of the workbook are in this sheet. Their numbers are invented." if count else ""
+
+
+_FILE_OF_WORKBOOK = "_shoir_workbook_file"
+
+
+def remember_workbook_file(state: MutableMapping[str, Any], name: str, file_hash: str, sheets: Mapping[str, pd.DataFrame]) -> None:
+    """Record which file the sheets of the workbook came from, and how each of them looked then."""
+    state[_FILE_OF_WORKBOOK] = (name, file_hash, {str(sheet): table_fingerprint(table) for sheet, table in sheets.items()})
+
+
+def workbook_file_of(state: Mapping[str, Any], sheet: str, table: pd.DataFrame) -> tuple[str, str]:
+    """The name and hash of the file behind a sheet. A sheet that no longer holds what the file gave names no file.
+
+    A template, a saved workbook, an earlier version, undo or an edit can put other rows under the same sheet name.
+    """
+    name, file_hash, marks = state.get(_FILE_OF_WORKBOOK) or ("", "", {})
+    if sheet in marks and marks[sheet] == table_fingerprint(table):
+        return name, file_hash
+    return "Industrial Workbook", ""
+
+
 def ensure_workbook_db(path:str=DB_PATH)->None:
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS industrial_workbooks(
             workbook_id TEXT PRIMARY KEY,workspace TEXT NOT NULL,owner TEXT NOT NULL,name TEXT NOT NULL,
             payload_b64 TEXT NOT NULL,formulas_json TEXT NOT NULL,semantic_map_json TEXT,
@@ -752,42 +1072,147 @@ def ensure_workbook_db(path:str=DB_PATH)->None:
             owner TEXT NOT NULL,sheet_name TEXT,cell_ref TEXT,comment TEXT NOT NULL,created_at TEXT NOT NULL)""")
         conn.commit()
 
+# Formulas in the exported workbook. Title, row count and column names stand above the data there.
+_EXPORT_DATA_ROW = 3
+_EXCEL_OPERATORS = {ast.Add:"+",ast.Sub:"-",ast.Mult:"*",ast.Div:"/",ast.Pow:"^",ast.UAdd:"+",ast.USub:"-",
+                    ast.Eq:"=",ast.NotEq:"<>",ast.Lt:"<",ast.LtE:"<=",ast.Gt:">",ast.GtE:">="}
+_EXCEL_AGGREGATES = {"SUM","AVERAGE","MIN","MAX","COUNT","COUNTA"}
+_EXCEL_LOGIC = {"IF":(2,3),"IFERROR":(2,2),"NOT":(1,1),"AND":(1,255),"OR":(1,255)}
+_EXCEL_MATHS = {"ABS":(1,1),"SQRT":(1,1),"POWER":(2,2),"ROUND":(2,2),"MOD":(2,2)}
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _excel_formula(formula: str, sheet: str, engine: SafeFormulaEngine, sheet_names: Mapping[str, str], variable_cells: Mapping[str, str]) -> str:
+    """The Excel text of a workbook formula. Raises ValueError where Excel would not give the same result.
+
+    Excel counts the rows above the data and the workbook does not, so every reference moves down.
+    The text is built from the parsed formula: only what is listed here can reach the file.
+    """
+    def cells(target: str | None, ref: str) -> list[Any]:
+        name = sheet if target is None else target
+        (c1, r1), (c2, r2) = _cell_parts(ref.split(":")[0]), _cell_parts(ref.split(":")[-1])
+        block = engine.workbook[name].iloc[min(r1,r2):max(r1,r2)+1, min(c1,c2):max(c1,c2)+1]
+        return block.to_numpy(dtype=object).ravel().tolist()
+
+    def address(target: str | None, ref: str) -> str:
+        prefix = "" if target is None else "'" + sheet_names[target].replace("'", "''") + "'!"
+        parts = [_cell_parts(part) for part in ref.split(":")]
+        if not all(0 <= row < 1_048_576 - _EXPORT_DATA_ROW and col < 16_384 for col, row in parts):
+            raise ValueError("a reference is outside an Excel sheet")
+        return prefix + ":".join(f"{_excel_col(col)}{row + 1 + _EXPORT_DATA_ROW}" for col, row in parts)
+
+    def reference(node: ast.AST) -> tuple[str | None, str] | None:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"_CELL","_RANGE"}:
+            return node.args[0].value, node.args[1].value
+        return None
+
+    def aggregate_argument(node: ast.AST) -> str:
+        found = reference(node)
+        if found:
+            # The workbook counts an empty cell as 0 and a number typed as text as a number. Excel skips both.
+            values = cells(*found)
+            if not all(_is_number(value) for value in values) or (not values and ":" not in found[1]):
+                raise ValueError("a cell in the range is empty or text")
+            return address(*found)
+        logic = isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.upper() in _EXCEL_LOGIC
+        if logic or isinstance(node, ast.Compare) or (isinstance(node, ast.Constant) and not _is_number(node.value)):
+            raise ValueError("Excel totals this argument in another way")
+        return text(node)
+
+    def text(node: ast.AST) -> str:
+        found = reference(node)
+        if found:
+            if ":" in found[1]: raise ValueError("a range is used outside a total")
+            if not all(_is_number(value) or pd.isna(value) for value in cells(*found)): raise ValueError("it calculates with a cell that is not a number")
+            return address(*found)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, bool): return str(node.value).upper()
+            if _is_number(node.value): return repr(node.value)
+            if isinstance(node.value, str) and len(node.value) <= 255: return '"' + node.value.replace('"', '""') + '"'
+        if isinstance(node, ast.Name):
+            if node.id.upper() == "PI": return "PI()"
+            name = node.id if node.id in engine.variables else next((k for k in engine.variables if k.upper() == node.id.upper()), None)
+            if name is None or not _is_number(engine.variables[name]): raise ValueError(f"{node.id} is not a number")
+            return variable_cells[name]
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.Not): return f"NOT({text(node.operand)})"
+            return f"({_EXCEL_OPERATORS[type(node.op)]}{text(node.operand)})"
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Mod): return f"MOD({text(node.left)},{text(node.right)})"
+            return f"({text(node.left)}{_EXCEL_OPERATORS[type(node.op)]}{text(node.right)})"
+        if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _EXCEL_OPERATORS:
+            return f"({text(node.left)}{_EXCEL_OPERATORS[type(node.ops[0])]}{text(node.comparators[0])})"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
+            name = node.func.id.upper()
+            if name in _EXCEL_AGGREGATES and node.args:
+                return f"{name}({','.join(aggregate_argument(arg) for arg in node.args)})"
+            least, most = {**_EXCEL_LOGIC, **_EXCEL_MATHS}.get(name, (0, -1))
+            if least <= len(node.args) <= most:
+                if name == "ROUND": same_rounding(*node.args)
+                return f"{name}({','.join(text(arg) for arg in node.args)})"
+            raise ValueError(f"{name} is a workbook function that Excel does not have" if name in _ALLOWED_FUNCS else f"{name} is not allowed")
+        raise ValueError("Excel has no equal for a part of it")
+
+    def same_rounding(number: ast.AST, digits: ast.AST) -> None:
+        value, places = float(engine.value_of(number, sheet)), int(engine.value_of(digits, sheet))
+        excel = Decimal(f"{value:.15g}").quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+        if float(excel) != _excel_round(value, places): raise ValueError("Excel and the workbook round this differently")
+
+    body = engine.parse(formula)
+    found = reference(body)
+    written = address(*found) if found and ":" not in found[1] else text(body)
+    if len(written) > 8000: raise ValueError("it is too long for Excel")
+    return "=" + written
+
+
+def _write_workbook_formulas(ws: Any, sheet: str, entries: Mapping[str, str], engine: SafeFormulaEngine,
+                             sheet_names: Mapping[str, str], variable_cells: Mapping[str, str]) -> dict[str, str]:
+    """Write the formulas that the user registered as Excel formulas. Return what happened to each cell."""
+    frame, outcome = engine.workbook[sheet], {}
+    for ref, formula in entries.items():
+        try:
+            col, row = _cell_parts(ref)
+            if not (0 <= row < len(frame) and col < len(frame.columns)): raise ValueError("the cell is outside the sheet")
+            engine._current_sheet = sheet
+            value = engine.evaluate(formula, sheet)
+            if not (_is_number(value) or isinstance(value, (str, bool, np.bool_))): raise ValueError("the result is not a number or text")
+            written = _excel_formula(formula, sheet, engine, sheet_names, variable_cells)
+            ws.write_formula(row + _EXPORT_DATA_ROW, col, written, None, value.item() if isinstance(value, np.generic) else value)
+            outcome[ref] = f"Formula in {_excel_col(col)}{row + 1 + _EXPORT_DATA_ROW}"
+        except Exception as exc:
+            outcome[ref] = f"Value only: {exc}"
+    return outcome
+
+
 def _serialize_workbook(
     workbook:Mapping[str,pd.DataFrame],
     formulas:Mapping[str,Mapping[str,str]]|None=None,
     semantic_map:Mapping[str,Any]|None=None,
     variables:Mapping[str,Any]|None=None,
 )->bytes:
-    """Create a presentation-ready, auditable XLSX without losing workbook data."""
+    """Create a presentation-ready, auditable XLSX without losing workbook data.
+
+    Cells in ``formulas`` are Excel formulas in the file. All other text stays text, whatever it starts with.
+    """
     formulas=formulas or {}
     semantic_map=semantic_map or {}
     variables=variables or {}
     payload=io.BytesIO()
-    with pd.ExcelWriter(payload,engine="xlsxwriter") as writer:
+    with excel_writer(payload) as writer:
         book=writer.book
         title_fmt=book.add_format({"bold":True,"font_size":16,"font_color":"1E3A8A"})
         meta_fmt=book.add_format({"italic":True,"font_color":"64748B"})
         header_fmt=book.add_format({"bold":True,"bg_color":"1E3A8A","font_color":"white","border":1})
-        used=set()
-        for raw_sheet,df in workbook.items():
+        used=set(); sheet_names={}; engine=SafeFormulaEngine(workbook,formulas,variables); formula_outcome={}
+        for raw_sheet in workbook:
             sheet=re.sub(r"[:\\/?*\[\]]+","",str(raw_sheet)).strip()[:31] or "Sheet1"
             base=sheet; idx=2
             while sheet in used:
                 suffix=f" ({idx})"; sheet=(base[:31-len(suffix)]+suffix)[:31]; idx+=1
-            used.add(sheet)
-            safe=df.copy(deep=True)
-            safe.to_excel(writer,index=False,sheet_name=sheet,startrow=2)
-            ws=writer.sheets[sheet]
-            ws.write(0,0,str(raw_sheet),title_fmt)
-            ws.write(1,0,f"{len(safe):,} rows × {len(safe.columns):,} columns",meta_fmt)
-            for j,col in enumerate(safe.columns):
-                ws.write(2,j,str(col),header_fmt)
-                series=safe.iloc[:,j] if len(safe) else pd.Series(dtype=object)
-                width=min(36,max(10,max([len(str(col))]+[len(str(v)) for v in series.head(200).tolist()])+2))
-                ws.set_column(j,j,width)
-            if len(safe.columns) and len(safe):
-                ws.autofilter(2,0,2+len(safe),len(safe.columns)-1)
-            ws.freeze_panes(3,0)
+            used.add(sheet); sheet_names[raw_sheet]=sheet
 
         def system_sheet(preferred: str) -> str:
             base=re.sub(r"[:\\/?*\[\]]+","",preferred)[:31] or "SYSTEM"
@@ -797,7 +1222,26 @@ def _serialize_workbook(
             used.add(name)
             return name
 
-        guide_name=system_sheet("WORKBOOK GUIDE")
+        guide_name,formula_name,semantic_name,variable_name=[system_sheet(n) for n in ("WORKBOOK GUIDE","FORMULA REGISTER","SEMANTIC MAP","VARIABLES")]
+        variable_cells={str(name).strip():f"'{variable_name}'!$B${row}" for row,name in enumerate(variables,2)}
+        for raw_sheet,df in workbook.items():
+            sheet=sheet_names[raw_sheet]
+            safe=df.copy(deep=True)
+            safe.to_excel(writer,index=False,sheet_name=sheet,startrow=2)
+            ws=writer.sheets[sheet]
+            ws.write(0,0,str(raw_sheet),title_fmt)
+            note=example_rows_note(safe)
+            ws.write(1,0,f"{len(safe):,} rows × {len(safe.columns):,} columns"+(f" · {note}" if note else ""),meta_fmt)
+            for j,col in enumerate(safe.columns):
+                ws.write(2,j,str(col),header_fmt)
+                series=safe.iloc[:,j] if len(safe) else pd.Series(dtype=object)
+                width=min(36,max(10,max([len(str(col))]+[len(str(v)) for v in series.head(200).tolist()])+2))
+                ws.set_column(j,j,width)
+            if len(safe.columns) and len(safe):
+                ws.autofilter(2,0,2+len(safe),len(safe.columns)-1)
+            ws.freeze_panes(3,0)
+            formula_outcome[raw_sheet]=_write_workbook_formulas(ws,raw_sheet,formulas.get(raw_sheet,{}),engine,sheet_names,variable_cells)
+
         guide=book.add_worksheet(guide_name)
         guide.write(0,0,"Shoir-IE Industrial Workbook",title_fmt)
         guide.write(2,0,"Purpose",header_fmt); guide.write(2,1,"Editable workbook with formulas, repeatable query pipelines, semantic mapping and governed persistence.")
@@ -807,17 +1251,15 @@ def _serialize_workbook(
         guide.write(6,0,"Semantic mappings",header_fmt); guide.write(6,1,sum(len(v) for v in semantic_map.values() if isinstance(v,dict)))
         guide.set_column(0,0,22); guide.set_column(1,1,72)
 
-        formula_name=system_sheet("FORMULA REGISTER")
-        formula_rows=[{"Sheet":sh,"Cell":cell,"Formula":formula} for sh,entries in formulas.items() for cell,formula in entries.items()]
-        pd.DataFrame(formula_rows or [{"Sheet":"","Cell":"","Formula":""}]).to_excel(writer,index=False,sheet_name=formula_name)
+        formula_rows=[{"Sheet":sh,"Cell":cell,"Formula":formula,"In this file":formula_outcome.get(sh,{}).get(cell,"Value only: the sheet does not exist")}
+                      for sh,entries in formulas.items() for cell,formula in entries.items()]
+        pd.DataFrame(formula_rows or [{"Sheet":"","Cell":"","Formula":"","In this file":""}]).to_excel(writer,index=False,sheet_name=formula_name)
         writer.sheets[formula_name].freeze_panes(1,0)
 
-        semantic_name=system_sheet("SEMANTIC MAP")
         semantic_rows=[{"Sheet":sh,"Column":col,"Role":role} for sh,entries in semantic_map.items() for col,role in (entries.items() if isinstance(entries,dict) else [])]
         pd.DataFrame(semantic_rows or [{"Sheet":"","Column":"","Role":""}]).to_excel(writer,index=False,sheet_name=semantic_name)
         writer.sheets[semantic_name].freeze_panes(1,0)
 
-        variable_name=system_sheet("VARIABLES")
         variable_rows=[{"Name":name,"Value":v.get("value",v) if isinstance(v,dict) else v,"Unit":v.get("unit","") if isinstance(v,dict) else "","Description":v.get("description","") if isinstance(v,dict) else ""} for name,v in variables.items()]
         pd.DataFrame(variable_rows or [{"Name":"","Value":"","Unit":"","Description":""}]).to_excel(writer,index=False,sheet_name=variable_name)
         writer.sheets[variable_name].freeze_panes(1,0)
@@ -839,10 +1281,11 @@ def _build_workbook_evidence_bundle(
             "generated_utc":_now(),"health":validation["health"],"sheets":validation["sheets"],
             "rows":validation["rows"],"cells":validation["cells"],"missing_cells":validation["missing_cells"],
             "duplicate_rows":validation["duplicate_rows"],"duplicate_columns":validation["duplicate_columns"],
+            "example_rows_with_invented_numbers":{str(name):built_in_rows(table) for name,table in workbook.items() if built_in_rows(table)},
         },indent=2,default=str))
-        archive.writestr("formula_register.csv",pd.DataFrame([
+        archive.writestr("formula_register.csv",safe_csv(pd.DataFrame([
             {"Sheet":sh,"Cell":cell,"Formula":formula} for sh,entries in formulas.items() for cell,formula in entries.items()
-        ]).to_csv(index=False))
+        ]), index=False))
         archive.writestr("semantic_map.json",json.dumps(semantic_map,indent=2,default=str))
         archive.writestr("variables.json",json.dumps(variables,indent=2,default=str))
     return bundle.getvalue()
@@ -851,7 +1294,7 @@ def _build_workbook_evidence_bundle(
 def _serialize_persistence_workbook(workbook:Mapping[str,pd.DataFrame])->bytes:
     """Stable internal format for DB persistence; do not couple it to presentation exports."""
     payload=io.BytesIO()
-    with pd.ExcelWriter(payload,engine="xlsxwriter") as writer:
+    with excel_writer(payload) as writer:
         used=set()
         for raw_sheet,df in workbook.items():
             sheet=re.sub(r"[:\\/?*\[\]]+","",str(raw_sheet)).strip()[:31] or "Sheet1"
@@ -884,7 +1327,7 @@ def save_workbook(workbook:Mapping[str,pd.DataFrame],formulas:Mapping[str,Mappin
     formula_json=json.dumps({str(k):dict(v) for k,v in formulas.items()},default=str,sort_keys=True)
     semantic_json=json.dumps(dict(semantic_map or {}),default=str,sort_keys=True)
     variables_json=json.dumps(dict(variables),default=str,sort_keys=True)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         # Workbook IDs are global primary keys; do not let a stale/session-supplied
         # ID transfer an existing workbook across owners or workspaces.
         existing_identity=conn.execute(
@@ -960,7 +1403,7 @@ def save_workbook(workbook:Mapping[str,pd.DataFrame],formulas:Mapping[str,Mappin
 
 def list_workbook_versions(workbook_id:str|None=None,path:str=DB_PATH)->pd.DataFrame:
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         if workbook_id:
             return pd.read_sql(
                 """SELECT version_id AS ID,version_no AS Version,COALESCE(label,'Autosave') AS Label,
@@ -991,7 +1434,7 @@ def load_workbook_version(
     returns workbook, formulas, semantic map and variables.
     """
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         if version_no is None:
             row=conn.execute(
                 """SELECT payload_b64,formulas_json,semantic_map_json,COALESCE(variables_json,'{}')
@@ -1019,7 +1462,7 @@ def load_workbook_version(
 
 def load_workbook_version_variables(workbook_id:str,version_no:int,path:str=DB_PATH)->dict[str,Any]:
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         row=conn.execute(
             """SELECT COALESCE(variables_json,'{}') FROM industrial_workbook_versions
                WHERE workbook_id=? AND workspace=? AND owner=? AND version_no=?""",
@@ -1031,7 +1474,7 @@ def load_workbook_version_variables(workbook_id:str,version_no:int,path:str=DB_P
 def save_workbook_comment(workbook_id:str,sheet_name:str,cell_ref:str,comment:str,path:str=DB_PATH)->int:
     if not str(comment).strip(): raise ValueError("Comment text is required.")
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         workbook_exists=conn.execute(
             "SELECT 1 FROM industrial_workbooks WHERE workbook_id=? AND workspace=? AND owner=?",
             (workbook_id,_workspace(),_actor()),
@@ -1047,7 +1490,7 @@ def save_workbook_comment(workbook_id:str,sheet_name:str,cell_ref:str,comment:st
 
 def list_workbook_comments(workbook_id:str,path:str=DB_PATH)->pd.DataFrame:
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         return pd.read_sql(
             "SELECT comment_id AS ID,sheet_name AS Sheet,cell_ref AS Cell,comment AS Comment,owner AS Author,created_at AS Created "
             "FROM industrial_workbook_comments WHERE workbook_id=? AND workspace=? AND owner=? ORDER BY comment_id DESC",
@@ -1056,7 +1499,7 @@ def list_workbook_comments(workbook_id:str,path:str=DB_PATH)->pd.DataFrame:
 
 def load_workbook(workbook_id:str,path:str=DB_PATH)->tuple[dict[str,pd.DataFrame],dict[str,dict[str,str]],dict[str,Any]]:
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         row=conn.execute(
             "SELECT payload_b64,formulas_json,semantic_map_json FROM industrial_workbooks WHERE workbook_id=? AND workspace=? AND owner=?",
             (workbook_id,_workspace(),_actor())).fetchone()
@@ -1065,7 +1508,7 @@ def load_workbook(workbook_id:str,path:str=DB_PATH)->tuple[dict[str,pd.DataFrame
 
 def list_saved_workbooks(path:str=DB_PATH)->pd.DataFrame:
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         return pd.read_sql(
             "SELECT workbook_id AS ID,name AS Name,owner AS Owner,updated_at AS Updated,sha256 AS SHA256 "
             "FROM industrial_workbooks WHERE workspace=? AND owner=? ORDER BY updated_at DESC",
@@ -1074,7 +1517,7 @@ def list_saved_workbooks(path:str=DB_PATH)->pd.DataFrame:
 
 def load_workbook_variables(workbook_id:str,path:str=DB_PATH)->dict[str,Any]:
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         row=conn.execute(
             "SELECT COALESCE(variables_json,'{}') FROM industrial_workbooks WHERE workbook_id=? AND workspace=? AND owner=?",
             (workbook_id,_workspace(),_actor())).fetchone()
@@ -1083,7 +1526,7 @@ def load_workbook_variables(workbook_id:str,path:str=DB_PATH)->dict[str,Any]:
 
 def save_template(name:str,category:str,description:str,workbook:Mapping[str,pd.DataFrame],path:str=DB_PATH)->str:
     ensure_workbook_db(path); payload=_serialize_workbook(workbook); tid="TPL-"+uuid.uuid4().hex[:10].upper()
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         conn.execute("INSERT INTO industrial_workbook_templates(template_id,workspace,owner,name,category,description,payload_b64,builtin,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                      (tid,_workspace(),_actor(),str(name)[:160],str(category)[:80],str(description)[:500],
                       base64.b64encode(payload).decode("ascii"),0,_now(),_now())); conn.commit()
@@ -1092,7 +1535,7 @@ def save_template(name:str,category:str,description:str,workbook:Mapping[str,pd.
 def list_templates(path:str=DB_PATH)->pd.DataFrame:
     ensure_workbook_db(path)
     built=[{"ID":"builtin:"+_slug(n),"Name":n,"Category":d["category"],"Description":d["description"],"Source":"Shoir-IE built-in"} for n,d in _starter_templates().items()]
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         try:
             custom=pd.read_sql("SELECT template_id AS ID,name AS Name,category AS Category,description AS Description,'Workspace library' AS Source FROM industrial_workbook_templates WHERE workspace=? AND owner=? ORDER BY updated_at DESC",
                                conn,params=(_workspace(),_actor()))
@@ -1108,21 +1551,21 @@ def load_template(template_id:str,path:str=DB_PATH)->tuple[str,dict[str,pd.DataF
             if _slug(name)==target: return name,{"Sheet1":data["data"].copy(deep=True)}
         raise KeyError("Built-in template not found.")
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         row=conn.execute("SELECT name,payload_b64 FROM industrial_workbook_templates WHERE template_id=? AND workspace=? AND owner=?",(template_id,_workspace(),_actor())).fetchone()
     if not row: raise KeyError("Template not found.")
     return str(row[0]),_deserialize_workbook(base64.b64decode(row[1]))
 
 def save_query_pipeline(name:str,source_sheet:str,steps:Sequence[Mapping[str,Any]],path:str=DB_PATH)->str:
     ensure_workbook_db(path); pid="Q-"+uuid.uuid4().hex[:10].upper()
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         conn.execute("INSERT INTO industrial_workbook_queries(pipeline_id,workspace,owner,name,source_sheet,steps_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                      (pid,_workspace(),_actor(),str(name)[:160],str(source_sheet)[:160],json.dumps(list(steps),default=str),_now(),_now())); conn.commit()
     return pid
 
 def list_query_pipelines(path:str=DB_PATH)->pd.DataFrame:
     ensure_workbook_db(path)
-    with sqlite3.connect(path,timeout=30) as conn:
+    with connect_records(path,timeout=30) as conn:
         return pd.read_sql("SELECT pipeline_id AS ID,name AS Name,source_sheet AS Source,updated_at AS Updated FROM industrial_workbook_queries WHERE workspace=? AND owner=? ORDER BY updated_at DESC",
                            conn,params=(_workspace(),_actor()))
 
@@ -1154,8 +1597,10 @@ def instant_runtime_profile(df:pd.DataFrame)->dict[str,Any]:
             "execution_note":"Use vectorized pandas operations and query pipelines for large tables; keep cell-level formula editing for interactive workbooks."}
 
 def _copilot_edit(prompt:str,workbook:dict[str,pd.DataFrame],sheet:str)->tuple[dict[str,pd.DataFrame],str]:
-    text=str(prompt or "").strip()
+    text=str(prompt or "")[:1001].strip()
     if not text: raise ValueError("Describe the workbook edit.")
+    if len(str(prompt))>1000: raise ValueError("Describe the edit in at most 1,000 characters.")
+    if re.search(r"\s{12}",text): raise ValueError("The text has a very long gap. Remove the extra spaces.")  # It would keep the patterns below busy.
     df=workbook[sheet].copy(deep=True)
     patterns=[
         (r"rename\s+(?:column\s+)?['\"]?([^'\"]+?)['\"]?\s+(?:to|as)\s+['\"]?([^'\"]+)['\"]?$","rename"),
@@ -1190,7 +1635,7 @@ def _copilot_edit(prompt:str,workbook:dict[str,pd.DataFrame],sheet:str)->tuple[d
 def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     import streamlit as st
     ensure_workbook_db()
-    st.session_state.setdefault(WORKBOOK_STATE_KEY,{"Sheet1":pd.DataFrame({"Item":["A","B","C","D"],"Quantity":[10,14,8,16],"Unit Cost":[12.5,9.5,14.0,11.0],"Total Cost":[125.0,133.0,112.0,176.0]})})
+    st.session_state.setdefault(WORKBOOK_STATE_KEY,{"Sheet1":starter_rows()})
     st.session_state.setdefault(FORMULA_STATE_KEY,{"Sheet1":{}})
     st.session_state.setdefault("industrial_workbook_id",None)
     st.session_state.setdefault("industrial_workbook_undo",[])
@@ -1219,43 +1664,44 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
         key="industrial_workbook_upload_v2",
         help="Imports are passed through the governed Excel Intelligence cleaning + structure pipeline before entering the workbook."
     )
-    if c2.button("➕ Sheet",use_container_width=True):
+    if c2.button("➕ Sheet",width="stretch"):
         name=f"Sheet{len(wb)+1}"; wb[name]=pd.DataFrame({"Value":[None]}); formulas[name]={}; st.rerun()
-    if c3.button("↶ Undo",disabled=not st.session_state["industrial_workbook_undo"],use_container_width=True):
+    if c3.button("↶ Undo",disabled=not st.session_state["industrial_workbook_undo"],width="stretch"):
         snap=st.session_state["industrial_workbook_undo"].pop(); st.session_state["industrial_workbook_redo"].append({k:v.copy(deep=True) for k,v in wb.items()})
         wb.clear(); wb.update({k:v.copy(deep=True) for k,v in snap.items()}); st.rerun()
-    if c4.button("↷ Redo",disabled=not st.session_state["industrial_workbook_redo"],use_container_width=True):
+    if c4.button("↷ Redo",disabled=not st.session_state["industrial_workbook_redo"],width="stretch"):
         snap=st.session_state["industrial_workbook_redo"].pop(); st.session_state["industrial_workbook_undo"].append({k:v.copy(deep=True) for k,v in wb.items()})
         wb.clear(); wb.update({k:v.copy(deep=True) for k,v in snap.items()}); st.rerun()
-    if c5.button("💾 Save",type="primary",use_container_width=True):
+    if c5.button("💾 Save",type="primary",width="stretch"):
         try:
             wid=save_workbook(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),f"Shoir-IE Workbook · {current_sheet}",st.session_state.get("industrial_workbook_id"),variables=variables)
             st.session_state["industrial_workbook_id"]=wid; st.success(f"Saved workbook {wid}.")
-        except Exception as exc: st.error(f"Workbook save failed safely: {exc}")
+        except Exception as exc: st.error(f"Workbook save failed: {exc}")
     saved=list_saved_workbooks()
-    if c6.button("📂 Load saved",use_container_width=True): st.session_state["industrial_workbook_show_saved"]=True
+    if c6.button("📂 Load saved",width="stretch"): st.session_state["industrial_workbook_show_saved"]=True
 
     if uploaded is not None:
         try:
             upload_sig = hashlib.sha256(uploaded.getvalue()).hexdigest()
             if upload_sig != st.session_state.get("industrial_workbook_last_upload_signature"):
-                from shoir_excel_studio import process_uploaded_workbook
-                processed=process_uploaded_workbook(uploaded.getvalue(),uploaded.name)
+                from shoir_excel_studio import import_notes, process_uploaded_workbook
+                processed=process_uploaded_workbook(uploaded.getvalue(),uploaded.name,make_files=False)
                 loaded=processed.get("cleaned_sheets") or processed.get("raw_sheets") or {}
                 if not loaded:
                     raise ValueError("The imported file contained no usable tables.")
                 st.session_state["industrial_workbook_undo"].append({k: v.copy(deep=True) for k,v in wb.items()})
                 st.session_state["industrial_workbook_undo"]=st.session_state["industrial_workbook_undo"][-20:]
                 wb.clear(); wb.update({k: v.copy(deep=True) for k,v in loaded.items()})
+                first_sheet=next((name for name,frame in wb.items() if not frame.empty),next(iter(wb)))
+                remember_workbook_file(st.session_state,str(uploaded.name),upload_sig,wb)
+                activate_dataset(st.session_state,wb[first_sheet],source=str(uploaded.name),sheet=str(first_sheet),file_hash=upload_sig,source_key="upload")
                 st.session_state[FORMULA_STATE_KEY]={k:{} for k in wb}
                 st.session_state["industrial_workbook_redo"].clear()
                 st.session_state["industrial_workbook_last_upload_signature"]=upload_sig
-                st.success(
-                    f"Imported and governed {len(loaded):,} sheet(s) from {uploaded.name}. "
-                    "Headers, nulls, duplicates and structure were processed before workbook editing."
-                )
+                st.session_state["industrial_workbook_import_notes"]=[f"{sheet}: {line}" for sheet,steps in (processed.get("audits") or {}).items() for line in import_notes(steps)]
                 st.rerun()
-        except Exception as exc: st.error(f"Excel import failed safely: {exc}")
+        except Exception as exc: st.error(f"Excel import failed: {exc}")
+        for line in st.session_state.get("industrial_workbook_import_notes") or []: st.warning(line)
 
     if st.session_state.pop("industrial_workbook_show_saved",False):
         st.markdown("### Saved workbooks in this workspace")
@@ -1265,12 +1711,14 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             if st.button("Open saved workbook",type="primary",key="industrial_workbook_open_saved"):
                 try:
                     loaded_wb,loaded_formulas,semantic=load_workbook(choice); loaded_variables=load_workbook_variables(choice); st.session_state[WORKBOOK_STATE_KEY]=loaded_wb; st.session_state[FORMULA_STATE_KEY]=loaded_formulas
-                    st.session_state["industrial_workbook_semantic_map"]=semantic; st.session_state["industrial_workbook_variables"]=loaded_variables; st.session_state["industrial_workbook_id"]=choice; st.success("Workbook loaded."); st.rerun()
-                except Exception as exc: st.error(f"Workbook load failed safely: {exc}")
+                    st.session_state["industrial_workbook_semantic_map"]=semantic; st.session_state["industrial_workbook_variables"]=loaded_variables; st.session_state["industrial_workbook_id"]=choice; shoir_notices.success("Workbook loaded."); st.rerun()
+                except Exception as exc: st.error(f"Workbook load failed: {exc}")
 
     wb=st.session_state[WORKBOOK_STATE_KEY]; formulas=st.session_state[FORMULA_STATE_KEY]
     current_sheet=st.selectbox("Active sheet",list(wb.keys()),index=min(list(wb.keys()).index(current_sheet),len(wb)-1),key="industrial_workbook_active_sheet")
     current=wb[current_sheet]
+    if note:=example_rows_note(current):
+        st.warning(f"Sample data: {note} Replace them before you use a result.")
     workbook_health=validate_workbook(wb)
     formula_count=sum(len(v) for v in formulas.values())
     semantic_count=sum(len(v) for v in st.session_state.get("industrial_workbook_semantic_map",{}).values() if isinstance(v,dict))
@@ -1278,31 +1726,40 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     k1.metric("Sheets",f"{len(wb):,}"); k2.metric("Rows",f"{workbook_health['rows']:,}"); k3.metric("Data health",f"{workbook_health['health']:.1f}%")
     k4.metric("Formula cells",f"{formula_count:,}"); k5.metric("Semantic mappings",f"{semantic_count:,}")
     a1,a2,a3,a4=st.columns(4)
-    if a1.button("✅ Validate & recalculate",type="primary",use_container_width=True,key="iw_validate_recalculate"):
+    if a1.button("✅ Validate & recalculate",type="primary",width="stretch",key="iw_validate_recalculate"):
         try:
             recalculated,audit=evaluate_workbook_formulas(wb,formulas,variables=variables)
             st.session_state[WORKBOOK_STATE_KEY]=recalculated
             st.session_state["industrial_workbook_formula_audit_df"]=audit
-            st.success("Workbook recalculated and validation refreshed.")
+            shoir_notices.success("Workbook recalculated and validation refreshed.")
             st.rerun()
         except Exception as exc:
-            st.error(f"Workbook recalculation failed safely: {type(exc).__name__}: {exc}")
-    if a2.button("💾 Save checkpoint",use_container_width=True,key="iw_save_checkpoint"):
+            st.error(f"Workbook recalculation failed: {exc}")
+    if a2.button("💾 Save checkpoint",width="stretch",key="iw_save_checkpoint"):
         try:
             wid=save_workbook(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),f"Shoir-IE Workbook · {current_sheet}",st.session_state.get("industrial_workbook_id"),variables=variables,version_label="Checkpoint")
             st.session_state["industrial_workbook_id"]=wid
             st.success(f"Checkpoint saved · {wid}")
         except Exception as exc:
-            st.error(f"Checkpoint failed safely: {exc}")
+            st.error(f"Checkpoint failed: {exc}")
     verified_xlsx=_serialize_workbook(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),variables)
     verified_bundle=_build_workbook_evidence_bundle(wb,formulas,st.session_state.get("industrial_workbook_semantic_map",{}),variables)
-    a3.download_button("📥 Verified Excel",verified_xlsx,file_name=f"shoir_ie_{_slug(current_sheet)}_workbook.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",use_container_width=True,key="iw_verified_xlsx")
-    a4.download_button("📦 Evidence ZIP",verified_bundle,file_name=f"shoir_ie_{_slug(current_sheet)}_evidence.zip",mime="application/zip",use_container_width=True,key="iw_verified_zip")
+    a3.download_button("📥 Verified Excel",verified_xlsx,file_name=f"shoir_ie_{_slug(current_sheet)}_workbook.xlsx",mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",width="stretch",key="iw_verified_xlsx")
+    a4.download_button("📦 Evidence ZIP",verified_bundle,file_name=f"shoir_ie_{_slug(current_sheet)}_evidence.zip",mime="application/zip",width="stretch",key="iw_verified_zip")
+    if len(wb)>1:
+        with st.expander("🔗 Links between sheets"):
+            st.caption("Compares the sheets that name the same machines, products, orders, suppliers, customers, sites, materials or persons. Each pair is compared both ways: a machine on the orders that is missing on the machine list is worth a look, a machine without an order may be normal. The columns are recognised by their names, and nothing is changed. Press the button again after a change.")
+            if st.button("Compare the sheets",key="iw_compare_sheets"):
+                from shoir_data_dictionary import links_between
+                links,left_out=links_between(wb)
+                if len(links): st.dataframe(links,width="stretch",hide_index=True)
+                else: st.info("No two sheets could be compared.")
+                if left_out: st.text("Not compared:\n"+"\n".join(left_out[:20]))
     tabs=st.tabs(["📊 Workbook","⚡ Instant Analyze","🔧 Query Studio","🧰 Templates","🧬 Semantic Thread","🤖 Copilot Edit","🎓 Learn & Extend"])
 
     with tabs[0]:
         st.caption(f"{current_sheet} · {len(current):,} rows × {len(current.columns):,} columns")
-        edited=st.data_editor(current,num_rows="dynamic",use_container_width=True,hide_index=True,key=f"industrial_workbook_editor_{_slug(current_sheet)}")
+        edited=keeping_editor(current,num_rows="dynamic",width="stretch",hide_index=True,key=f"industrial_workbook_editor_{_slug(current_sheet)}")
         if not edited.equals(current):
             st.session_state["industrial_workbook_undo"].append({k:v.copy(deep=True) for k,v in wb.items()}); st.session_state["industrial_workbook_redo"].clear(); wb[current_sheet]=edited.copy(deep=True)
         f1,f2,f3=st.columns([1,4,1]); formula_cell=f1.text_input("Cell",value="E2",key="industrial_workbook_formula_cell")
@@ -1312,10 +1769,10 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 _cell_parts(formula_cell); formulas.setdefault(current_sheet,{})[formula_cell.upper()]=formula_value
                 recalculated,audit=evaluate_workbook_formulas(wb,formulas,variables=variables); st.session_state[WORKBOOK_STATE_KEY]=recalculated; wb=recalculated
                 st.session_state["industrial_workbook_formula_audit_df"]=audit; st.success(f"Formula applied to {current_sheet}!{formula_cell.upper()}.")
-            except Exception as exc: st.error(f"Formula error safely contained: {type(exc).__name__}: {exc}")
+            except Exception as exc: st.error(f"Formula error: {plain_reason(exc)}")
         if formulas.get(current_sheet):
             with st.expander("Formula register"):
-                st.dataframe(pd.DataFrame([{"Cell":c,"Formula":v} for c,v in formulas[current_sheet].items()]),use_container_width=True,hide_index=True)
+                st.dataframe(pd.DataFrame([{"Cell":c,"Formula":v} for c,v in formulas[current_sheet].items()]),width="stretch",hide_index=True)
         with st.expander("💬 Cell comments & version history", expanded=False):
             cc1,cc2,cc3=st.columns([1,1,2])
             comment_cell=cc1.text_input("Cell", value="A2", key="iw_comment_cell")
@@ -1336,10 +1793,10 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 versions=list_workbook_versions(wid)
                 if not comments.empty:
                     st.markdown("#### Comments")
-                    st.dataframe(comments,use_container_width=True,hide_index=True)
+                    st.dataframe(comments,width="stretch",hide_index=True)
                 if not versions.empty:
                     st.markdown("#### Version history")
-                    st.dataframe(versions,use_container_width=True,hide_index=True)
+                    st.dataframe(versions,width="stretch",hide_index=True)
                     version_options=[int(v) for v in versions["Version"].tolist()]
                     selected_version=st.selectbox("Version to restore",version_options,key="iw_version_restore_select")
                     if st.button("↩ Restore selected version as new current version",key="iw_restore_version"):
@@ -1359,25 +1816,25 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                                 variables=restored_variables,
                                 version_label=f"Restored from v{selected_version}",
                             )
-                            st.success(f"Version {selected_version} restored as the new current workbook state.")
+                            shoir_notices.success(f"Version {selected_version} restored as the new current workbook state.")
                             st.rerun()
                         except Exception as exc:
-                            st.warning(f"Version restore failed safely: {exc}")
+                            st.warning(f"Version restore failed: {exc}")
                 st.markdown("#### Scenario branch")
                 branch_name=st.text_input("Branch name",placeholder="e.g. Demand +5%",key="iw_branch_name")
                 if st.button("🌿 Create scenario branch",key="iw_branch_create"):
                     try:
                         from shoir_adoption_engine import create_scenario_branch
                         branch_id=create_scenario_branch(st.session_state["industrial_workbook_id"],branch_name)
-                        st.success(f"Scenario branch created: {branch_id}")
+                        shoir_notices.success(f"Scenario branch created: {branch_id}")
                         st.rerun()
                     except Exception as exc:
-                        st.error(f"Scenario branch could not be created: {type(exc).__name__}: {exc}")
+                        st.error(f"Scenario branch could not be created: {plain_reason(exc)}")
         u1,u2,u3,u4=st.columns(4); value=u1.number_input("Convert value",value=1.0,key="iw_unit_value"); fr=u2.text_input("From unit",value="min",key="iw_unit_from"); to=u3.text_input("To unit",value="h",key="iw_unit_to")
         if u4.button("Convert",key="iw_convert_unit"):
             try: st.metric("Converted",f"{convert_units(value,fr,to):,.6g} {to}")
             except Exception as exc: st.warning(f"Unit conversion not available: {exc}")
-        if not st.session_state["industrial_workbook_formula_audit_df"].empty: st.dataframe(st.session_state["industrial_workbook_formula_audit_df"],use_container_width=True,hide_index=True)
+        if not st.session_state["industrial_workbook_formula_audit_df"].empty: st.dataframe(st.session_state["industrial_workbook_formula_audit_df"],width="stretch",hide_index=True)
         with st.expander("📐 Named engineering variables", expanded=False):
             variable_editor=st.data_editor(
                 pd.DataFrame([
@@ -1390,7 +1847,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                     for k,v in variables.items()
                 ]),
                 num_rows="dynamic",
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
                 key="iw_variables_editor",
             )
@@ -1418,9 +1875,9 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     with tabs[1]:
         profile=instant_analyze(current); health=validate_workbook({current_sheet:current}); runtime=instant_runtime_profile(current)
         a1,a2,a3,a4=st.columns(4); a1.metric("Rows",f"{len(current):,}"); a2.metric("Columns",f"{len(current.columns):,}"); a3.metric("Data health",f"{health['health']:.1f}%"); a4.metric("Execution mode",runtime["mode"])
-        st.dataframe(profile["profile"],use_container_width=True,hide_index=True); st.markdown("#### What to analyze next")
+        st.dataframe(profile["profile"],width="stretch",hide_index=True); st.markdown("#### What to analyze next")
         for item in profile["recommendations"]: st.write("✓ "+item)
-        if profile["figure"] is not None: st.plotly_chart(profile["figure"],use_container_width=True,config={"displayModeBar":False})
+        if profile["figure"] is not None: st.plotly_chart(profile["figure"],width="stretch",config={"displayModeBar":False})
         numeric_cols=[str(col) for col in current.columns if pd.api.types.is_numeric_dtype(current[col])]
         if numeric_cols:
             with st.expander("🎨 Conditional formatting", expanded=False):
@@ -1432,10 +1889,10 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 high=high_col.number_input("Upper threshold",value=100.0,key=f"iw_cf_high_{_slug(current_sheet)}") if high_enabled else None
                 try:
                     from shoir_adoption_engine import conditional_format_dataframe
-                    st.dataframe(conditional_format_dataframe(current,cf_col,low,high),use_container_width=True,hide_index=True)
+                    st.dataframe(conditional_format_dataframe(current,cf_col,low,high),width="stretch",hide_index=True)
                     st.caption("Formatting is a presentation layer; source values remain unchanged.")
                 except Exception as exc:
-                    st.warning(f"Conditional formatting preview unavailable: {type(exc).__name__}: {exc}")
+                    st.warning(f"Conditional formatting preview unavailable: {plain_reason(exc)}")
         st.session_state["industrial_workbook_analysis_df"]=profile["profile"]
 
     with tabs[2]:
@@ -1469,30 +1926,30 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
         if b2.button("▶ Run pipeline",key="iw_query_run"):
             try:
                 result=apply_query_pipeline(current,st.session_state["industrial_workbook_query_steps"]); st.session_state["industrial_workbook_query_result_df"]=result; st.success(f"Pipeline produced {len(result):,} row(s) × {len(result.columns):,} column(s).")
-            except Exception as exc: st.error(f"Pipeline execution failed safely: {exc}")
+            except Exception as exc: st.error(f"Pipeline execution failed: {exc}")
         if b3.button("🧹 Clear steps",key="iw_query_clear"): st.session_state["industrial_workbook_query_steps"]=[]; st.session_state["industrial_workbook_query_result_df"]=pd.DataFrame()
-        if st.session_state["industrial_workbook_query_steps"]: st.dataframe(pd.DataFrame(st.session_state["industrial_workbook_query_steps"]),use_container_width=True,hide_index=True)
+        if st.session_state["industrial_workbook_query_steps"]: st.dataframe(pd.DataFrame(st.session_state["industrial_workbook_query_steps"]),width="stretch",hide_index=True)
         result=st.session_state["industrial_workbook_query_result_df"]
         if not result.empty:
-            st.dataframe(result,use_container_width=True,hide_index=True)
+            st.dataframe(result,width="stretch",hide_index=True)
             nums=[c for c in result.columns if pd.api.types.is_numeric_dtype(result[c])]
-            if nums: st.plotly_chart(px.histogram(result,x=nums[0],title=f"Query Result · {nums[0]}"),use_container_width=True,config={"displayModeBar":False})
+            if nums: st.plotly_chart(px.histogram(result,x=nums[0],title=f"Query Result · {nums[0]}"),width="stretch",config={"displayModeBar":False})
             qa,qb,qc=st.columns(3)
-            if qa.button("↪ Apply result to current sheet",type="primary",use_container_width=True,key="iw_query_apply_result"):
+            if qa.button("↪ Apply result to current sheet",type="primary",width="stretch",key="iw_query_apply_result"):
                 prior={k:v.copy(deep=True) for k,v in wb.items()}
                 st.session_state["industrial_workbook_undo"].append(prior)
                 st.session_state["industrial_workbook_redo"].clear()
                 wb[current_sheet]=result.copy(deep=True)
                 st.session_state[WORKBOOK_STATE_KEY]=wb
-                st.success(f"Applied pipeline result to {current_sheet}."); st.rerun()
-            if qb.button("➕ Add result as new sheet",use_container_width=True,key="iw_query_add_sheet"):
+                shoir_notices.success(f"Applied pipeline result to {current_sheet}."); st.rerun()
+            if qb.button("➕ Add result as new sheet",width="stretch",key="iw_query_add_sheet"):
                 prior={k:v.copy(deep=True) for k,v in wb.items()}
                 st.session_state["industrial_workbook_undo"].append(prior)
                 st.session_state["industrial_workbook_redo"].clear()
                 name=f"Query Result {len(wb)+1}"
                 wb[name]=result.copy(deep=True); formulas[name]={}
                 st.session_state[WORKBOOK_STATE_KEY]=wb
-                st.success(f"Created {name}."); st.rerun()
+                shoir_notices.success(f"Created {name}."); st.rerun()
             if qc.button("💾 Save pipeline",key="iw_query_save"):
                 try: pid=save_query_pipeline("Industrial Query Pipeline",current_sheet,st.session_state["industrial_workbook_query_steps"]); st.success(f"Saved pipeline {pid}.")
                 except Exception as exc: st.error(f"Pipeline save failed: {exc}")
@@ -1505,7 +1962,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             if st.button("Use template in current workbook",type="primary",key="iw_template_use"):
                 try:
                     name,template_wb=load_template(choice); st.session_state["industrial_workbook_undo"].append({k:v.copy(deep=True) for k,v in wb.items()})
-                    st.session_state[WORKBOOK_STATE_KEY]=template_wb; st.session_state[FORMULA_STATE_KEY]={k:{} for k in template_wb}; st.success(f"Loaded {name}."); st.rerun()
+                    st.session_state[WORKBOOK_STATE_KEY]=template_wb; st.session_state[FORMULA_STATE_KEY]={k:{} for k in template_wb}; shoir_notices.success(f"Loaded {name}."); st.rerun()
                 except Exception as exc: st.error(f"Template load failed: {exc}")
         st.markdown("#### Publish a reusable workspace template"); p1,p2=st.columns(2); template_name=p1.text_input("Template name",key="iw_template_name"); template_category=p2.text_input("Category",value="Engineering",key="iw_template_category")
         desc=st.text_input("Description",key="iw_template_desc")
@@ -1520,7 +1977,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
         st.markdown("### Industrial Semantic / Ontology Layer")
         st.caption("This reuses the Digital Thread vocabulary; it does not create a second ontology.")
         inferred=infer_semantic_roles(current)
-        st.dataframe(inferred,use_container_width=True,hide_index=True)
+        st.dataframe(inferred,width="stretch",hide_index=True)
         overrides=st.session_state.get("industrial_workbook_semantic_map",{}).get(current_sheet,{})
         selected_roles={}
         for col in current.columns:
@@ -1545,11 +2002,11 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 st.warning(f"Semantic mapping saved locally; Digital Thread synchronization needs attention: {exc}")
         semantic_df=st.session_state.get("industrial_workbook_semantic_map_df",pd.DataFrame())
         if isinstance(semantic_df,pd.DataFrame) and not semantic_df.empty:
-            st.dataframe(semantic_df,use_container_width=True,hide_index=True)
+            st.dataframe(semantic_df,width="stretch",hide_index=True)
             rel=semantic_relationships(semantic_df.rename(columns={"Role":"Suggested Role"}),current_sheet)
             if not rel.empty:
                 st.markdown("#### Traceability relationships")
-                st.dataframe(rel,use_container_width=True,hide_index=True)
+                st.dataframe(rel,width="stretch",hide_index=True)
 
     with tabs[5]:
         st.markdown("### Copilot direct editing")
@@ -1563,7 +2020,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
                 st.session_state["industrial_workbook_undo"]=st.session_state["industrial_workbook_undo"][-20:]
                 st.session_state["industrial_workbook_redo"].clear()
                 st.session_state[WORKBOOK_STATE_KEY]=updated
-                st.success(message)
+                shoir_notices.success(message)
                 st.rerun()
             except Exception as exc:
                 st.error(f"Copilot edit was not applied: {exc}")
@@ -1584,7 +2041,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             {"Topic":"Industrial Pivot","What to do":"Summarize plant, line, machine, product or order measures using a multi-dimensional pivot view."},
             {"Topic":"Shoir Script","What to do":"Use deterministic workbook automation from Industrial Home; executable Python is not accepted."},
             {"Topic":"Trust & Explain","What to do":"Use the dependency graph and Explain This Number workflow to trace formulas and assumptions."},
-        ]),use_container_width=True,hide_index=True)
+        ]),width="stretch",hide_index=True)
         st.markdown("### Formula reference")
         st.dataframe(pd.DataFrame([
             {"Function":"SUM","Example":"=SUM(D2:D10)","Purpose":"Total"},
@@ -1594,23 +2051,23 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             {"Function":"ABS","Example":"=ABS(B2)","Purpose":"Absolute value"},
             {"Function":"SQRT","Example":"=SQRT(B2)","Purpose":"Square root"},
             {"Function":"POWER","Example":"=POWER(B2,2)","Purpose":"Exponentiation"},
-            {"Function":"OEE","Example":"=OEE(B2,C2,D2)","Purpose":"Availability × Performance × Quality"},
+            {"Function":"OEE","Example":"=OEE(B2,C2,D2)","Purpose":"Availability × Performance × Quality, as a fraction. Enter all three as fractions or all three as percentages"},
             {"Function":"TAKT_TIME","Example":"=TAKT_TIME(B2,C2)","Purpose":"Available time ÷ demand"},
             {"Function":"LITTLE_LAW","Example":"=LITTLE_LAW(B2,C2)","Purpose":"Flow rate × flow time"},
-            {"Function":"CPK","Example":"=CPK(B2,C2,D2,E2)","Purpose":"Process capability"},
+            {"Function":"CPK","Example":"=CPK(B2,C2,D2,E2)","Purpose":"Capability from mean, standard deviation, LSL and USL. Use the within-subgroup standard deviation; the overall one gives Ppk"},
             {"Function":"EOQ","Example":"=EOQ(B2,C2,D2)","Purpose":"Economic order quantity"},
             {"Function":"SERVICE_LEVEL","Example":"=SERVICE_LEVEL(B2,C2)","Purpose":"On-time ÷ total"},
             {"Function":"CO2E","Example":"=CO2E(B2,C2)","Purpose":"Activity × emission factor"},
             {"Function":"CONVERT","Example":'=CONVERT(B2,"min","h")',"Purpose":"Dimension-checked unit conversion"},
-            {"Function":"NPV","Example":"=NPV(B2,C2:C6)","Purpose":"Discounted cash-flow value"},
-            {"Function":"CAPEX_NPV","Example":"=CAPEX_NPV(B2,C2,C3:C7)","Purpose":"NPV minus upfront CAPEX"},
-            {"Function":"FORECAST_DEMAND","Example":"=FORECAST_DEMAND(B2:B13,1)","Purpose":"Deterministic trend forecast"},
+            {"Function":"NPV","Example":"=NPV(B2,C2:C6)","Purpose":"Present value, as in Excel: the first cash flow is one period from now. Add an amount paid today separately"},
+            {"Function":"CAPEX_NPV","Example":"=CAPEX_NPV(B2,C2,C3:C7)","Purpose":"NPV of the later cash flows minus the CAPEX paid today"},
+            {"Function":"FORECAST_DEMAND","Example":"=FORECAST_DEMAND(B2:B13,1)","Purpose":"Straight-line trend forecast. The second value is the number of periods ahead (1 to 24)"},
             {"Function":"CAPACITY_GAP","Example":"=CAPACITY_GAP(B2,C2)","Purpose":"Capacity minus demand"},
-        ]),use_container_width=True,hide_index=True)
+        ]),width="stretch",hide_index=True)
         try:
             from shoir_adoption_engine import formula_library_frame
             st.markdown("### Shared industrial formula library")
-            st.dataframe(formula_library_frame(),use_container_width=True,hide_index=True)
+            st.dataframe(formula_library_frame(),width="stretch",hide_index=True)
         except Exception as exc:
             st.caption(f"Engineering formula library metadata unavailable: {type(exc).__name__}: {exc}")
         st.markdown("### Safe automation reference")
@@ -1621,7 +2078,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
             {"Name":x.name,"Version":x.version,"Category":x.category,"Description":x.description,"Executable":bool(x.transform)}
             for x in exts
         ]) if exts else pd.DataFrame([{"Name":"No extensions installed","Executable":False}]),
-        use_container_width=True,hide_index=True)
+        width="stretch",hide_index=True)
         st.markdown("### Excel interoperability & product shell")
         st.write("Import/export uses the existing Shoir-IE Excel pipeline. The responsive workbook UI is browser-first, and the companion Office add-in scaffold in excel_addin/ can connect to a configured Shoir-IE API host.")
         st.caption("Large-data mode is explicit: interactive cell editing remains in-memory, while vectorized and chunked CSV primitives provide a path for larger datasets without changing the workbook contract.")
@@ -1629,7 +2086,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
     st.session_state["industrial_workbook_current_df"]=wb[current_sheet].copy(deep=True)
     st.session_state["industrial_workbook_query_result_df"]=st.session_state.get("industrial_workbook_query_result_df",pd.DataFrame())
     with st.expander("🔎 Workbook health & readiness",expanded=False):
-        st.dataframe(workbook_health["sheet_summary"],use_container_width=True,hide_index=True)
+        st.dataframe(workbook_health["sheet_summary"],width="stretch",hide_index=True)
         if workbook_health["health"] < 90:
             st.warning("Review missing or duplicate data before using this workbook as decision evidence.")
         else:
@@ -1639,7 +2096,7 @@ def render_industrial_workbook(tier:str="Starter",username:str="unknown")->None:
         st.download_button("⬇️ Export current workbook (.xlsx)",data=export_payload,
                            file_name=f"{_slug('Shoir-IE-' + current_sheet)}.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                           use_container_width=True,key="industrial_workbook_export_xlsx")
+                           width="stretch",key="industrial_workbook_export_xlsx")
     except Exception as exc:
         st.warning(f"Workbook export is temporarily unavailable: {exc}")
     try:

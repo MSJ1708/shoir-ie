@@ -11,15 +11,16 @@ def test_tier_order_and_research_are_distinct():
     assert normalize_tier("Enterprise Plus Tier") == "Enterprise Plus"
     assert normalize_tier("Research Pack ($30 add-on)") == "Research Pack"
     assert tier_allows("Starter", "Starter")
-    assert tier_allows("Research Pack", "Enterprise")
+    assert not tier_allows("Research Pack", "Enterprise")
     assert tier_allows("Research Pack", "Research Pack")
     assert not tier_allows("Research Pack", "Enterprise Plus")
     assert not tier_allows("Enterprise Plus", "Research Pack")
 
 
 def test_platform_tier_gate_matches_shared_research_add_on_policy():
-    # Research Pack inherits the Enterprise base but not Enterprise Plus.
-    assert platform_tier_allows("Research Pack ($30 add-on)", "Enterprise")
+    # The Research Pack opens research tools. Everything else comes from the base plan.
+    assert not platform_tier_allows("Research Pack ($30 add-on)", "Enterprise")
+    assert platform_tier_allows("Enterprise Tier ($199) + Research Pack ($30 add-on)", "Enterprise")
     assert platform_tier_allows("Research Pack ($30 add-on)", "Research Pack")
     assert not platform_tier_allows("Research Pack ($30 add-on)", "Enterprise Plus")
     assert platform_tier_allows("Enterprise Plus Tier ($399)", "Enterprise Plus")
@@ -67,7 +68,8 @@ def test_copilot_blocks_package_gated_actions():
     assert gate is not None and gate["required_tier"] == "Enterprise"
     research_gate = copilot_gate("run hypothesis testing", "Enterprise Tier")
     assert research_gate is not None and research_gate["required_tier"] == "Research Pack"
-    assert copilot_gate("run Monte Carlo simulation", "Research Pack") is None
+    assert copilot_gate("run Monte Carlo simulation", "Research Pack")["required_tier"] == "Enterprise"
+    assert copilot_gate("run Monte Carlo simulation", "Enterprise + Research Pack") is None
     assert copilot_gate("what is ANOVA?", "Starter Tier") is None
 
 
@@ -100,8 +102,9 @@ def test_copilot_gates_added_focused_methods_at_their_target_tier():
             assert gate is None, prompt
         else:
             assert gate is not None and gate["required_tier"] == required_tier, prompt
-        # Research Pack inherits ordinary tiers through Enterprise.
-        assert copilot_gate(prompt, "Research Pack") is None, prompt
+        # The Research Pack does not stand in for the base plan.
+        assert (copilot_gate(prompt, "Research Pack") is None) == (required_tier == "Starter"), prompt
+        assert copilot_gate(prompt, "Professional + Research Pack") is None, prompt
 
 
 def test_module_entitlement_audit_reports_unmapped_catalog_items():

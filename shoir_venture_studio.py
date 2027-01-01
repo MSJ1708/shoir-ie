@@ -16,15 +16,21 @@ import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from shoir_lineage import activate_dataset
+from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
+from shoir_table_view import show_first
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import shoir_notices
 
 from industrial_experience import ensure_experience_db
 from shoir_value_evidence import render_value_evidence_engine
+from shoir_safe_export import safe_csv
+from shoir_first_steps import steps_done
 
 DB_PATH = "enterprise_full_workspace.db"
 PILOT_STAGES = ["Discovery", "Baseline", "Pilot Setup", "Deployment", "Measurement", "Customer Feedback", "Decision"]
@@ -152,7 +158,7 @@ def _hash(value: str) -> str:
 
 def _db() -> sqlite3.Connection:
     ensure_experience_db()
-    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn = connect_records(DB_PATH, timeout=30)
     for statement in SCHEMA.split(";\n"):
         if statement.strip():
             conn.execute(statement)
@@ -259,32 +265,56 @@ def value_calculation(row: pd.Series | dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def quality_evidence_calculation(row: pd.Series | dict[str, Any]) -> dict[str, float]:
+def _shown(value: Any, pattern: str = "{:,.2f}") -> str:
+    """Format a figure, or say n/a when it is not known."""
+    number = _optional_float(value)
+    return "n/a" if number is None or not np.isfinite(number) else pattern.format(number)
+
+
+def quality_evidence_calculation(row: pd.Series | dict[str, Any]) -> dict[str, Any]:
+    """Detection rate = true errors that were detected / all true errors found by the full check.
+
+    This is recall. It says nothing about false alarms, because the number of wrongly
+    flagged issues is not recorded. A figure that cannot be worked out is NaN.
+    """
     d = row.to_dict() if isinstance(row, pd.Series) else dict(row)
     detected_raw = _optional_float(d.get("issues_detected", d.get("Issues detected")))
     confirmed_raw = _optional_float(d.get("issues_confirmed", d.get("Issues confirmed")))
     baseline = _optional_float(d.get("baseline_rework_hours", d.get("Baseline rework hours")))
     post = _optional_float(d.get("post_rework_hours", d.get("Post rework hours")))
-    detected = max(0.0, detected_raw if detected_raw is not None else 0.0)
-    confirmed = max(0.0, confirmed_raw if confirmed_raw is not None else 0.0)
-    rate = (detected / confirmed * 100.0) if confirmed > 0 else 0.0
-    avoided = (baseline - post) if baseline is not None and post is not None else 0.0
+    rate, note = np.nan, ""
+    if detected_raw is None or confirmed_raw is None:
+        note = "Enter both issue counts to get a detection rate."
+    elif detected_raw < 0 or confirmed_raw < 0:
+        note = "Issue counts cannot be negative."
+    elif confirmed_raw == 0:
+        note = "The full check found no true errors, so there is no detection rate."
+    elif detected_raw > confirmed_raw:
+        note = "More true errors were detected than exist in total. Check both counts."
+    else:
+        rate = detected_raw / confirmed_raw * 100.0
+    avoided = (baseline - post) if baseline is not None and post is not None else np.nan
     return {
         "error_detection_rate_percent": rate,
+        "error_detection_note": note,
         "rework_avoided_hours": avoided,
     }
 
 
 def value_summary(values: pd.DataFrame) -> dict[str, Any]:
-    """Summarize measured value and block silent aggregation of mixed currencies."""
+    """Summarize measured value and block silent aggregation of mixed currencies.
+
+    ROI and payback are NaN when they cannot be worked out. ROI needs a priced benefit in one
+    currency and a cost above zero. Payback also needs a benefit above zero.
+    """
     empty = {
         "measured_rows": 0.0,
         "priced_rows": 0.0,
         "annualized_benefit": 0.0,
         "implementation_cost": 0.0,
         "net_value": 0.0,
-        "roi_percent": 0.0,
-        "payback_months": 0.0,
+        "roi_percent": np.nan,
+        "payback_months": np.nan,
         "currency": "",
         "mixed_currency": 0.0,
         "currency_missing": 0.0,
@@ -316,8 +346,9 @@ def value_summary(values: pd.DataFrame) -> dict[str, Any]:
     benefit = 0.0 if mixed_currency else float(priced["economic_value"].sum())
     implementation = float(valid["implementation_cost"].max()) if not valid.empty else 0.0
     net = benefit - implementation
-    roi = (net / implementation * 100.0) if implementation > 0 and benefit != 0 and not mixed_currency else 0.0
-    payback = (implementation / (benefit / 12.0)) if benefit > 0 and implementation > 0 and not mixed_currency else 0.0
+    known = implementation > 0 and not priced.empty and not mixed_currency
+    roi = (net / implementation * 100.0) if known else np.nan
+    payback = (implementation / (benefit / 12.0)) if known and benefit > 0 else np.nan
     currency = "MIXED" if mixed_currency else (currencies[0] if currencies else "")
 
     return {
@@ -349,7 +380,7 @@ def _show_fig(fig: go.Figure, height: int = 320, title: str = "") -> None:
         fig.update_layout(title=dict(text=html.escape(title), x=0.0, xanchor="left"))
     st.plotly_chart(
         _style_fig(fig, height),
-        use_container_width=True,
+        width="stretch",
         config={"displaylogo": False, "responsive": True},
     )
 
@@ -515,7 +546,7 @@ def _render_overview(owner: str) -> None:
         actions.append({"Record": str(row.get("Record", "")), "Next action": str(row.get("NextAction", ""))})
     if actions:
         st.markdown("#### Next-action queue")
-        st.dataframe(pd.DataFrame(actions), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(actions), width="stretch", hide_index=True)
     else:
         st.info("No next actions are recorded yet. Add a customer or pilot follow-up to make the operating queue actionable.")
 
@@ -525,7 +556,7 @@ def _render_customer(owner: str) -> None:
     st.caption("Customer records capture the problem, workaround, process burden, buying path, objections, requested features, pilot status and source metadata.")
     df = _customer_df(owner)
     if not df.empty:
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
         c1, c2 = st.columns(2)
         pain_plot = df[["target_customer", "pain_severity"]].copy()
         pain_plot["target_customer"] = pain_plot["target_customer"].fillna("Unnamed").astype(str)
@@ -568,7 +599,7 @@ def _render_customer(owner: str) -> None:
         q4, q5 = st.columns(2)
         source_ref = q4.text_input("Source / interview reference", value=str(existing.get("source_ref", "")))
         source_date = q5.text_input("Source date", value=str(existing.get("source_date", "")))
-        submitted = st.form_submit_button("💾 Save customer evidence", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("💾 Save customer evidence", type="primary", width="stretch")
     if submitted:
         stamp, customer_id = _now(), str(existing.get("customer_id") or _id("CUS"))
         with _db() as conn:
@@ -589,7 +620,7 @@ def _render_customer(owner: str) -> None:
             conn.commit()
         track_event(owner, "customer_saved", "Customer & Stakeholder Hub")
         _maybe_first_result(owner)
-        st.success(f"Customer evidence saved · {customer_id}")
+        shoir_notices.success(f"Customer evidence saved · {customer_id}")
         st.rerun()
 
 
@@ -598,7 +629,7 @@ def _render_pilots(owner: str) -> None:
     st.caption("Discovery → Baseline → Pilot Setup → Deployment → Measurement → Customer Feedback → Decision")
     df = _pilot_df(owner)
     if not df.empty:
-        st.dataframe(df, use_container_width=True, hide_index=True)
+        st.dataframe(df, width="stretch", hide_index=True)
         stage_counts = df["stage"].value_counts().reindex(PILOT_STAGES).fillna(0).reset_index()
         stage_counts.columns = ["Stage", "Pilots"]
         _show_fig(px.bar(stage_counts, x="Stage", y="Pilots", text="Pilots"), 300, "Pilot funnel by stage")
@@ -632,7 +663,7 @@ def _render_pilots(owner: str) -> None:
         start = d1.text_input("Start date", value=str(existing.get("start_date", "")))
         target = d2.text_input("Target date", value=str(existing.get("target_date", "")))
         next_action = d3.text_input("Next action", value=str(existing.get("next_action", "")))
-        submitted = st.form_submit_button("💾 Save pilot", type="primary", use_container_width=True)
+        submitted = st.form_submit_button("💾 Save pilot", type="primary", width="stretch")
     if submitted:
         customer_id = "" if customer_label.startswith("➕") else customer_label.split(" · ", 1)[0]
         stamp, pilot_id = _now(), str(existing.get("pilot_id") or _id("PIL"))
@@ -654,7 +685,7 @@ def _render_pilots(owner: str) -> None:
             conn.commit()
         track_event(owner, "pilot_saved", "Pilot Manager")
         _maybe_first_result(owner)
-        st.success(f"Pilot saved · {pilot_id}")
+        shoir_notices.success(f"Pilot saved · {pilot_id}")
         st.rerun()
     if selected and not selected.startswith("➕"):
         idx = PILOT_STAGES.index(str(existing.get("stage"))) if str(existing.get("stage")) in PILOT_STAGES else 0
@@ -670,7 +701,7 @@ def _render_hypothesis_evidence(owner: str) -> None:
     hyp = _query("SELECT hypothesis_id,statement,metric,baseline,experiment,result,decision,status,confidence,source_ref,updated_at FROM venture_hypotheses WHERE owner=? ORDER BY updated_at DESC", (owner,))
     ev = _query("SELECT evidence_id,title,evidence_type,source,source_date,confidence,linked_object_type,linked_object_id,artifact_url,checksum,created_at FROM venture_evidence WHERE owner=? ORDER BY created_at DESC", (owner,))
     if not hyp.empty:
-        st.dataframe(hyp, use_container_width=True, hide_index=True)
+        st.dataframe(hyp, width="stretch", hide_index=True)
         status_counts = hyp["status"].value_counts().reset_index()
         status_counts.columns = ["Status", "Hypotheses"]
         _show_fig(px.bar(status_counts, x="Status", y="Hypotheses", text="Hypotheses"), 280, "Hypothesis status")
@@ -690,7 +721,7 @@ def _render_hypothesis_evidence(owner: str) -> None:
             status=st.selectbox("Status",["Proposed","Testing","Supported","Rejected","Inconclusive"])
             confidence=st.selectbox("Confidence",CONFIDENCE,index=1)
             source_ref=st.text_input("Source reference")
-            submit_h=st.form_submit_button("💾 Save hypothesis",type="primary",use_container_width=True)
+            submit_h=st.form_submit_button("💾 Save hypothesis",type="primary",width="stretch")
         if submit_h:
             if not statement.strip() or not metric.strip():
                 st.error("Hypothesis and metric are required.")
@@ -701,7 +732,7 @@ def _render_hypothesis_evidence(owner: str) -> None:
                     conn.commit()
                 track_event(owner,"hypothesis_saved","Hypothesis & Evidence")
                 _maybe_first_result(owner)
-                st.success(f"Hypothesis saved · {hid}")
+                shoir_notices.success(f"Hypothesis saved · {hid}")
                 st.rerun()
     with h2:
         with st.form("venture_evidence_form"):
@@ -715,7 +746,7 @@ def _render_hypothesis_evidence(owner: str) -> None:
             link_id=st.text_input("Linked object ID")
             artifact_url=st.text_input("Artifact / URL")
             content=st.text_area("Evidence note / excerpt",height=90)
-            submit_e=st.form_submit_button("🔐 Preserve evidence record",type="primary",use_container_width=True)
+            submit_e=st.form_submit_button("🔐 Preserve evidence record",type="primary",width="stretch")
         if submit_e:
             if not title.strip() or not source.strip():
                 st.error("Evidence title and source are required.")
@@ -726,13 +757,13 @@ def _render_hypothesis_evidence(owner: str) -> None:
                     conn.commit()
                 track_event(owner,"evidence_saved","Evidence Vault")
                 _maybe_first_result(owner)
-                st.success(f"Evidence preserved · {eid}")
+                shoir_notices.success(f"Evidence preserved · {eid}")
                 st.rerun()
     if not hyp.empty:
         claimed=int((hyp["source_ref"].fillna("").astype(str).str.strip()!="").sum())
         st.metric("Hypotheses with a source reference",f"{claimed}/{len(hyp)}")
     if not ev.empty:
-        st.dataframe(ev,use_container_width=True,hide_index=True)
+        st.dataframe(ev,width="stretch",hide_index=True)
 
 
 def _default_value_table() -> pd.DataFrame:
@@ -771,7 +802,7 @@ def _render_value_evidence(owner: str) -> None:
                   post_value AS Post,frequency_per_year AS 'Frequency / year',unit_value AS 'Unit value',
                   currency AS Currency,source_ref AS 'Source ref',source_date AS 'Source date',confidence AS Confidence,notes AS Notes
            FROM venture_value_measurements WHERE owner=? AND pilot_id=? ORDER BY rowid""",(owner,pilot_id))
-    edited=st.data_editor(existing if not existing.empty else _default_value_table(),num_rows="dynamic",use_container_width=True,hide_index=True,key="venture_value_editor_" + (pilot_id or "workspace"))
+    edited=st.data_editor(existing if not existing.empty else _default_value_table(),num_rows="dynamic",width="stretch",hide_index=True,key="venture_value_editor_" + (pilot_id or "workspace"))
     implementation_cost=st.number_input("Implementation cost for this value set",min_value=0.0,value=0.0,step=100.0,key="venture_value_implementation_cost_" + (pilot_id or "workspace"))
     preview=[]
     for _,row in edited.iterrows():
@@ -780,7 +811,7 @@ def _render_value_evidence(owner: str) -> None:
     preview_df = pd.DataFrame(preview)
     if not preview_df.empty:
         st.markdown("#### Calculated impact")
-        st.dataframe(preview_df,use_container_width=True,hide_index=True)
+        st.dataframe(preview_df,width="stretch",hide_index=True)
         chartable = preview_df[preview_df["Metric"].astype(str).str.strip()!=""].copy()
         if not chartable.empty:
             _show_fig(px.bar(chartable, x="Economic value", y="Metric", orientation="h", text_auto=".2f"), 340, "Annualized economic value by metric")
@@ -797,9 +828,13 @@ def _render_value_evidence(owner: str) -> None:
             c5.metric("Payback", "N/A")
         else:
             currency_label = s["currency"] or "currency"
-            c3.metric(f"Annualized benefit · {currency_label}", f"{s['annualized_benefit']:,.2f}")
-            c4.metric("Pilot ROI", f"{s['roi_percent']:,.1f}%" if s["implementation_cost"] > 0 and s["annualized_benefit"] != 0 else "N/A")
-            c5.metric("Payback", f"{s['payback_months']:,.1f} months" if s["payback_months"] else "N/A")
+            c3.metric(f"Annualized benefit · {currency_label}", _shown(s["annualized_benefit"]) if s["priced_rows"] else "n/a")
+            c4.metric("Pilot ROI", _shown(s["roi_percent"], "{:,.1f}%"))
+            c5.metric("Payback", _shown(s["payback_months"], "{:,.1f} months"))
+            if not s["priced_rows"]:
+                st.caption("Enter a baseline, a post value and a unit value to get a benefit.")
+            elif s["implementation_cost"] <= 0:
+                st.caption("Enter the implementation cost to get ROI and payback.")
         valid_plot=norm.copy()
         valid_plot["baseline_value"]=pd.to_numeric(valid_plot["baseline_value"],errors="coerce")
         valid_plot["post_value"]=pd.to_numeric(valid_plot["post_value"],errors="coerce")
@@ -808,10 +843,10 @@ def _render_value_evidence(owner: str) -> None:
             melted=valid_plot[["Metric","baseline_value","post_value"]].melt(id_vars="Metric",var_name="Stage",value_name="Value")
             melted["Stage"]=melted["Stage"].map({"baseline_value":"Baseline","post_value":"Post"})
             _show_fig(px.bar(melted,x="Metric",y="Value",color="Stage",barmode="group"),360,"Baseline vs post-deployment")
-        if s["implementation_cost"] > 0:
+        if s["implementation_cost"] > 0 and s["priced_rows"] and not s["mixed_currency"]:
             wf=go.Figure(go.Waterfall(orientation="h",measure=["relative","total"],y=["Measured annualized benefit","Net value"],x=[s["annualized_benefit"],s["net_value"]],text=[f"{s['annualized_benefit']:,.0f}",f"{s['net_value']:,.0f}"],textposition="outside"))
             _show_fig(wf,300,"Value bridge")
-    if st.button("💾 Save value evidence set",type="primary",use_container_width=True,key="venture_value_save"):
+    if st.button("💾 Save value evidence set",type="primary",width="stretch",key="venture_value_save"):
         with _db() as conn:
             conn.execute("DELETE FROM venture_value_measurements WHERE owner=? AND pilot_id=?",(owner,pilot_id))
             skipped=0
@@ -836,8 +871,8 @@ def _render_value_evidence(owner: str) -> None:
         _maybe_first_result(owner)
         msg="Customer-specific value evidence saved."
         if skipped: msg += f" {skipped} incomplete rows were not stored because baseline/post and source reference are required."
-        st.success(msg); st.rerun()
-    st.markdown('<div class="venture-note">ROI = (verified annualized economic benefit − implementation cost) / implementation cost. Payback uses the same measured annualized benefit. Mixed currencies are blocked. Replace every input with pilot data before presenting ROI.</div>',unsafe_allow_html=True)
+        shoir_notices.success(msg); st.rerun()
+    st.markdown('<div class="venture-note">ROI = (measured annualized economic benefit − implementation cost) / implementation cost. Payback uses the same measured annualized benefit. Mixed currencies are blocked. Replace every input with pilot data before presenting ROI.</div>',unsafe_allow_html=True)
 
 
     st.markdown("#### 🧪 Error detection & rework evidence")
@@ -846,28 +881,31 @@ def _render_value_evidence(owner: str) -> None:
         qrow=quality.iloc[0]
         qcalc=quality_evidence_calculation(qrow)
         qc1,qc2=st.columns(2)
-        qc1.metric("Error Detection Rate",f"{qcalc['error_detection_rate_percent']:.1f}%" if qrow['issues_confirmed'] else "N/A")
-        qc2.metric("Rework avoided",f"{qcalc['rework_avoided_hours']:.1f} h" if pd.notna(qrow['baseline_rework_hours']) and pd.notna(qrow['post_rework_hours']) else "N/A")
-        qplot=pd.DataFrame({"Measure":["Issues detected","Issues confirmed"],"Value":[qrow['issues_detected'] or 0,qrow['issues_confirmed'] or 0]})
-        _show_fig(px.bar(qplot,x="Measure",y="Value",text="Value"),280,"Data-quality issues detected vs ground truth")
+        qc1.metric("Error detection rate",_shown(qcalc["error_detection_rate_percent"],"{:.1f}%"))
+        qc2.metric("Rework avoided",_shown(qcalc["rework_avoided_hours"],"{:.1f} h"))
+        if qcalc["error_detection_note"]: st.warning(qcalc["error_detection_note"])
+        st.caption("Detection rate = true errors detected / all true errors. It does not count false alarms.")
+        qplot=pd.DataFrame({"Measure":["True errors detected","All true errors"],"Value":[qrow['issues_detected'],qrow['issues_confirmed']]})
+        if qplot["Value"].notna().all(): _show_fig(px.bar(qplot,x="Measure",y="Value",text="Value"),280,"True errors detected and all true errors")
         rqplot=pd.DataFrame({"Stage":["Baseline","Post"],"Hours":[qrow['baseline_rework_hours'],qrow['post_rework_hours']]})
         if rqplot['Hours'].notna().all(): _show_fig(px.bar(rqplot,x="Stage",y="Hours",text="Hours"),280,"Rework hours before vs after")
     else:
         st.info("Enter confirmed issue counts and rework hours to activate the controlled quality-value metrics.")
     with st.form("venture_quality_metrics_form"):
         q1,q2,q3=st.columns(3)
-        issues_detected=q1.number_input("Confirmed issues detected",min_value=0.0,value=float(quality.iloc[0]['issues_detected']) if not quality.empty and pd.notna(quality.iloc[0]['issues_detected']) else 0.0,step=1.0)
-        issues_confirmed=q2.number_input("Issues confirmed in ground truth",min_value=0.0,value=float(quality.iloc[0]['issues_confirmed']) if not quality.empty and pd.notna(quality.iloc[0]['issues_confirmed']) else 0.0,step=1.0)
-        baseline_rework=q3.number_input("Baseline rework hours",min_value=0.0,value=float(quality.iloc[0]['baseline_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['baseline_rework_hours']) else 0.0,step=0.5)
-        post_rework=st.number_input("Post-deployment rework hours",min_value=0.0,value=float(quality.iloc[0]['post_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['post_rework_hours']) else 0.0,step=0.5)
+        issues_detected=q1.number_input("True errors detected by the tool",min_value=0.0,value=float(quality.iloc[0]['issues_detected']) if not quality.empty and pd.notna(quality.iloc[0]['issues_detected']) else None,step=1.0,help="Count only detections that a person confirmed as real errors.")
+        issues_confirmed=q2.number_input("All true errors found by a full check",min_value=0.0,value=float(quality.iloc[0]['issues_confirmed']) if not quality.empty and pd.notna(quality.iloc[0]['issues_confirmed']) else None,step=1.0,help="Every real error in the same data, including the ones that the tool missed.")
+        baseline_rework=q3.number_input("Baseline rework hours",min_value=0.0,value=float(quality.iloc[0]['baseline_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['baseline_rework_hours']) else None,step=0.5)
+        post_rework=st.number_input("Post-deployment rework hours",min_value=0.0,value=float(quality.iloc[0]['post_rework_hours']) if not quality.empty and pd.notna(quality.iloc[0]['post_rework_hours']) else None,step=0.5)
         qref,qdate,qconf=st.columns(3)
         q_source=qref.text_input("Quality evidence source reference",value=str(quality.iloc[0]['source_ref']) if not quality.empty else "")
         q_date=qdate.text_input("Quality evidence source date",value=str(quality.iloc[0]['source_date']) if not quality.empty else "")
         q_conf=qconf.selectbox("Quality evidence confidence",CONFIDENCE,index=CONFIDENCE.index(str(quality.iloc[0]['confidence'])) if not quality.empty and str(quality.iloc[0]['confidence']) in CONFIDENCE else 1)
         q_notes=st.text_area("Quality evidence notes",value=str(quality.iloc[0]['notes']) if not quality.empty else "",height=60)
-        qsave=st.form_submit_button("💾 Save quality evidence",type="primary",use_container_width=True)
+        qsave=st.form_submit_button("💾 Save quality evidence",type="primary",width="stretch")
     if qsave:
         if not q_source.strip(): st.error("A source reference is required for quality evidence.")
+        elif issues_detected is not None and issues_confirmed is not None and issues_detected>issues_confirmed: st.error("More true errors were detected than exist in total. Check both counts. Nothing was saved.")
         else:
             stamp=_now()
             with _db() as conn:
@@ -875,7 +913,7 @@ def _render_value_evidence(owner: str) -> None:
                 conn.execute("INSERT INTO venture_quality_metrics VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",(_id("QLT"),owner,pilot_id,issues_detected,issues_confirmed,baseline_rework,post_rework,q_source[:300],q_date[:32],q_conf,q_notes[:1200],stamp,stamp))
                 conn.commit()
             track_event(owner,"quality_evidence_saved","Value Evidence Center",details={"pilot_id":pilot_id})
-            st.success("Error-detection and rework evidence saved.")
+            shoir_notices.success("Error-detection and rework evidence saved.")
             st.rerun()
 
 def _artifact_df(owner: str) -> pd.DataFrame:
@@ -929,11 +967,11 @@ def _room_export(owner:str)->bytes:
     manifest={"generated_at":_now(),"owner":owner,"evidence_policy":"Keep source/date/confidence metadata attached; DEMO data is synthetic.","artifact_categories":ARTIFACT_CATEGORIES}
     buf=io.BytesIO()
     with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as z:
-        for name,frame in frames.items(): z.writestr(name,frame.to_csv(index=False).encode("utf-8"))
+        for name,frame in frames.items(): z.writestr(name,safe_csv(frame, index=False).encode("utf-8"))
         detailed=_query("SELECT artifact_id,category,title,content,source_url,source_date,confidence,version,checksum,updated_at FROM venture_artifacts WHERE owner=? ORDER BY category,title",(owner,))
         versions=_query("SELECT * FROM venture_artifact_versions WHERE artifact_id IN (SELECT artifact_id FROM venture_artifacts WHERE owner=?) ORDER BY artifact_id,version",(owner,))
         z.writestr("artifact_content.json",json.dumps(detailed.to_dict("records"),indent=2,default=str).encode("utf-8"))
-        z.writestr("artifact_versions.csv",versions.to_csv(index=False).encode("utf-8"))
+        z.writestr("artifact_versions.csv",safe_csv(versions, index=False).encode("utf-8"))
         z.writestr("manifest.json",json.dumps(manifest,indent=2).encode("utf-8"))
     return buf.getvalue()
 
@@ -979,7 +1017,7 @@ def _render_evidence_vault(owner: str) -> None:
     if filtered.empty:
         st.warning("No evidence matches the current filters.")
         return
-    st.dataframe(filtered,use_container_width=True,hide_index=True)
+    st.dataframe(filtered,width="stretch",hide_index=True)
 
     counts = filtered["evidence_type"].value_counts().reset_index()
     counts.columns = ["Evidence type","Records"]
@@ -999,7 +1037,7 @@ def _render_data_room(owner:str)->None:
     st.markdown("### 🗄️ Investor Data Room")
     st.caption("Product → Problem → Market → Customer Evidence → Pilots → ROI → Traction → Roadmap → Security → Financial Model")
     artifacts=_artifact_df(owner)
-    if not artifacts.empty: st.dataframe(artifacts,use_container_width=True,hide_index=True)
+    if not artifacts.empty: st.dataframe(artifacts,width="stretch",hide_index=True)
     a,b=st.columns([1.2,2])
     with a:
         with st.form("venture_artifact_form"):
@@ -1009,11 +1047,11 @@ def _render_data_room(owner:str)->None:
             source_url=st.text_input("Source URL / evidence link")
             source_date=st.text_input("Source date")
             confidence=st.selectbox("Confidence",CONFIDENCE,index=1)
-            submit=st.form_submit_button("💾 Save controlled artifact",type="primary",use_container_width=True)
+            submit=st.form_submit_button("💾 Save controlled artifact",type="primary",width="stretch")
     with b:
         st.markdown("#### Room completeness")
         room=pd.DataFrame([{"Category":cat,"Artifacts":int((artifacts["category"]==cat).sum()) if not artifacts.empty else 0,"Status":"Recorded" if not artifacts.empty and (artifacts["category"]==cat).any() else "Missing"} for cat in ARTIFACT_CATEGORIES])
-        st.dataframe(room,use_container_width=True,hide_index=True)
+        st.dataframe(room,width="stretch",hide_index=True)
         room_plot=room.copy()
         room_plot["RecordedFlag"]=room_plot["Status"].map({"Recorded":1,"Missing":0})
         _show_fig(px.bar(room_plot,x="Category",y="RecordedFlag",text="Status"),320,"Investor room completeness")
@@ -1026,14 +1064,14 @@ def _render_data_room(owner:str)->None:
             aid=save_artifact(owner,category,title,content,source_url,source_date,confidence)
             track_event(owner,"artifact_saved",category)
             _maybe_first_result(owner)
-            st.success(f"Artifact saved · {aid}"); st.rerun()
+            shoir_notices.success(f"Artifact saved · {aid}"); st.rerun()
     if not artifacts.empty:
         selected_artifact=st.selectbox("Artifact version history",["None"]+list(artifacts["artifact_id"].astype(str)),key="venture_artifact_history")
         if selected_artifact!="None":
             versions=artifact_version_history(owner, selected_artifact)
             if versions.empty: st.caption("Version 1 · initial artifact, or no history visible for this account")
-            else: st.dataframe(versions,use_container_width=True,hide_index=True)
-    st.download_button("📦 Download Investor Data Room package",_room_export(owner),file_name="shoir_ie_investor_data_room.zip",mime="application/zip",type="primary",use_container_width=True,key="venture_room_export")
+            else: st.dataframe(versions,width="stretch",hide_index=True)
+    st.download_button("📦 Download Investor Data Room package",_room_export(owner),file_name="shoir_ie_investor_data_room.zip",mime="application/zip",type="primary",width="stretch",key="venture_room_export")
 
 
 def _render_pilot_comparison(owner: str) -> None:
@@ -1050,7 +1088,7 @@ def _render_pilot_comparison(owner: str) -> None:
         summary=value_summary(values)
         ev_count=int(_scalar("SELECT COUNT(*) FROM venture_evidence WHERE owner=? AND linked_object_type='Pilot' AND linked_object_id=?",(owner,pilot_id)))
         qdf=_query("SELECT * FROM venture_quality_metrics WHERE owner=? AND pilot_id=? ORDER BY updated_at DESC LIMIT 1",(owner,pilot_id))
-        qcalc=quality_evidence_calculation(qdf.iloc[0]) if not qdf.empty else {"error_detection_rate_percent":0.0,"rework_avoided_hours":0.0}
+        qcalc=quality_evidence_calculation(qdf.iloc[0]) if not qdf.empty else {"error_detection_rate_percent":np.nan,"rework_avoided_hours":np.nan}
         rows.append({
             "Pilot":str(pilot.get("title") or pilot_id),
             "Stage":str(pilot.get("stage") or ""),
@@ -1058,16 +1096,16 @@ def _render_pilot_comparison(owner: str) -> None:
             "Evidence":ev_count,
             "Measured rows":summary["measured_rows"],
             "Priced rows":summary["priced_rows"],
-            "Annualized benefit":summary["annualized_benefit"],
+            "Annualized benefit":summary["annualized_benefit"] if summary["priced_rows"] and not summary["mixed_currency"] else np.nan,
             "Currency":summary["currency"] if not summary["mixed_currency"] else "MIXED",
-            "ROI %":summary["roi_percent"] if not summary["mixed_currency"] else np.nan,
-            "Error detection %":qcalc["error_detection_rate_percent"] if not qdf.empty else np.nan,
-            "Rework avoided h":qcalc["rework_avoided_hours"] if not qdf.empty else np.nan,
+            "ROI %":summary["roi_percent"],
+            "Error detection %":qcalc["error_detection_rate_percent"],
+            "Rework avoided h":qcalc["rework_avoided_hours"],
         })
     frame=pd.DataFrame(rows)
-    st.dataframe(frame,use_container_width=True,hide_index=True)
+    st.dataframe(frame,width="stretch",hide_index=True)
     c1,c2=st.columns(2)
-    priced=frame[frame["Annualized benefit"]!=0].copy()
+    priced=frame[frame["Annualized benefit"].fillna(0)!=0].copy()
     with c1:
         if not priced.empty:
             _show_fig(px.bar(priced,x="Annualized benefit",y="Pilot",orientation="h",text="Annualized benefit"),320,"Measured annualized benefit by pilot")
@@ -1084,8 +1122,7 @@ def _render_readiness(owner:str)->None:
     evidence=_query("SELECT * FROM venture_evidence WHERE owner=? ORDER BY created_at DESC",(owner,))
     artifacts=_artifact_df(owner)
     pricing=_query("SELECT * FROM venture_business_model WHERE owner=?",(owner,))
-    active_df=st.session_state.get("universal_active_dataset")
-    data_ready=isinstance(active_df,pd.DataFrame) and not active_df.empty
+    data_ready=steps_done(st.session_state)["Import your own table"]
     customer_problem=not customers.empty and customers["problem_statement"].fillna("").astype(str).str.strip().ne("").any()
     customer_interview=not customers.empty and customers["interview_notes"].fillna("").astype(str).str.strip().ne("").any()
     icp=not customers.empty and customers["target_customer"].fillna("").astype(str).str.strip().ne("") .any()
@@ -1121,7 +1158,7 @@ def _render_readiness(owner:str)->None:
     c1.metric("Readiness areas supported",f"{int(frame['Supported'].sum())}/{len(frame)}")
     c2.metric("Evidence coverage",f"{support_pct:.0f}%")
     c3.metric("Repeatable pilots",f"{int(pilots['status'].isin(['Complete','Converted']).sum()) if not pilots.empty else 0}")
-    st.dataframe(frame[["Readiness area","Status","Evidence condition"]],use_container_width=True,hide_index=True)
+    st.dataframe(frame[["Readiness area","Status","Evidence condition"]],width="stretch",hide_index=True)
     plot=frame.copy(); plot["Coverage"]=plot["Supported"].astype(int)*100
     _show_fig(px.bar(plot.sort_values("Coverage"),x="Coverage",y="Readiness area",orientation="h",text="Status",range_x=[0,100]),430,"Evidence-based readiness coverage")
     gaps=frame.loc[~frame["Supported"],"Readiness area"].tolist()
@@ -1180,7 +1217,7 @@ def _demo_report(data:dict[str,Any])->bytes:
         "## Industrial question","Can a connected workflow reduce planning and analysis friction while preserving a reproducible evidence trail?","",
         "## Evidence chain","Raw Excel → Data Quality → Industrial Workbook → Facility / Flow → Engineering Analysis → Scenario Comparison → Decision → Value → Executive output","",
         "## Data quality",f"- Source rows: {q['rows']}",f"- Missing cells detected: {q['missing_cells']}",f"- Duplicate rows detected: {q['duplicate_rows']}","",
-        "## Scenario comparison",data["scenarios"].to_csv(index=False),"",
+        "## Scenario comparison",safe_csv(data["scenarios"], index=False),"",
         "## Illustrative value calculation",
         f"- Baseline effort: {r['Baseline hours / study']:.1f} h/study",
         f"- Shoir-IE effort: {r['Shoir-IE hours / study']:.1f} h/study",
@@ -1206,38 +1243,34 @@ def _render_demo(owner:str)->None:
     timebox, title, narrative = DEMO_STORY[step_index]
     st.progress((step_index + 1) / len(DEMO_STORY))
     st.info(f"**{timebox} · {title}**\n\n{narrative}")
-    if st.button("🚀 Load deterministic demo into Shoir-IE", type="primary", use_container_width=True, key="venture_demo_load"):
-        st.session_state["universal_active_dataset"] = data["clean"].copy()
-        st.session_state["industrial_workbook_current_df"] = data["clean"].copy()
+    if st.button("🚀 Load deterministic demo into Shoir-IE", type="primary", width="stretch", key="venture_demo_load"):
+        activate_dataset(st.session_state, data["clean"], source="Deterministic Venture Demo · seed 2026", status="DEMO", source_key="demo", version="demo-2026")
         st.session_state["copilot_workbook"] = {
             "DEMO_RAW": data["raw"].copy(),
             "DEMO_CLEAN": data["clean"].copy(),
             "DEMO_FLOW": data["flow"].copy(),
             "DEMO_SCENARIOS": data["scenarios"].copy(),
         }
-        st.session_state["shoir_data_status"] = "DEMO"
-        st.session_state["shoir_data_source"] = "Deterministic Venture Demo · seed 2026"
-        st.session_state["shoir_data_version"] = "demo-2026"
         track_event(owner, "demo_loaded", "End-to-End Demo Mode", details={"seed": 2026, "rows": int(len(data["clean"]))})
         st.success("Deterministic demo is loaded into the shared Shoir-IE workspace. Open Industrial Workbook next to continue the story.")
     tabs=st.tabs(["Raw Excel","Data Quality","Industrial Workbook","Facility / Flow","Engineering","Scenario","ROI / Report"])
-    with tabs[0]: st.dataframe(data["raw"],use_container_width=True,hide_index=True)
+    with tabs[0]: st.dataframe(data["raw"],width="stretch",hide_index=True)
     with tabs[1]:
         q=data["quality"]; c=st.columns(3); c[0].metric("Rows",q["rows"]); c[1].metric("Missing cells",q["missing_cells"]); c[2].metric("Duplicate rows",q["duplicate_rows"])
-        st.dataframe(data["clean"],use_container_width=True,hide_index=True); st.success("Synthetic clean/activated dataset prepared.")
+        st.dataframe(data["clean"],width="stretch",hide_index=True); st.success("Synthetic clean/activated dataset prepared.")
     with tabs[2]:
         st.markdown("**Inputs | Data | Calculations | KPIs | Simulation | Optimization | Scenarios | Decisions | Dashboard**")
-        st.dataframe(data["clean"].head(12),use_container_width=True,hide_index=True)
+        show_first(data["clean"], 12,width="stretch",hide_index=True)
     with tabs[3]:
-        st.dataframe(data["flow"],use_container_width=True,hide_index=True)
+        st.dataframe(data["flow"],width="stretch",hide_index=True)
         sankey=go.Figure(go.Sankey(node=dict(label=["Receiving","Machining","Assembly","Pack"]),link=dict(source=[0,1,2],target=[1,2,3],value=data["flow"]["Flow units / day"].tolist())))
         _show_fig(sankey,330,"Synthetic material-flow path")
         st.caption("DEMO flow only · this is not a customer facility map.")
     with tabs[4]:
         st.write("Focused question: how does a facility/flow alternative change throughput, travel distance and planning effort?")
-        st.dataframe(data["scenarios"].iloc[[0,2]],use_container_width=True,hide_index=True)
+        st.dataframe(data["scenarios"].iloc[[0,2]],width="stretch",hide_index=True)
     with tabs[5]:
-        st.dataframe(data["scenarios"],use_container_width=True,hide_index=True)
+        st.dataframe(data["scenarios"],width="stretch",hide_index=True)
         melted=data["scenarios"].melt(id_vars="Scenario",var_name="KPI",value_name="Value")
         _show_fig(px.bar(melted,x="Scenario",y="Value",color="KPI",barmode="group"),360,"Scenario stress test")
         deltas=data["scenarios"].copy()
@@ -1249,11 +1282,16 @@ def _render_demo(owner:str)->None:
             st.session_state["venture_demo_scenario_recorded"]=True
     with tabs[6]:
         r=data["roi"]; c=st.columns(4)
-        c[0].metric("Hours saved / study",f"{r['Hours saved / study']:.1f}")
-        c[1].metric("Capacity released",f"{r['Capacity released / year']:.0f} h/year")
+        c[0].metric("Hours saved / study (demo)",f"{r['Hours saved / study']:.1f} h")
+        c[1].metric("Capacity released (demo)",f"{r['Capacity released / year']:.0f} h/year")
         c[2].metric("Illustrative value",f"USD {r['Illustrative capacity value / year']:,.0f}/yr")
         c[3].metric("Mode","DEMO")
-        if st.download_button("📄 Export deterministic executive demo report",_demo_report(data),file_name="shoir_ie_executive_demo_report.md",mime="text/markdown",type="primary",use_container_width=True,key="venture_demo_report"):
+        st.caption(
+            f"Demonstration values, not measurements: {r['Baseline hours / study']:.0f} h per study before, {r['Shoir-IE hours / study']:.0f} h after, "
+            f"{r['Studies / year']:.0f} studies a year at USD {r['Loaded labor cost / hour']:.0f} an hour. They were typed into the demo and are not "
+            "Shoir-IE results. Your own figures belong in the Value Evidence Engine tab."
+        )
+        if st.download_button("📄 Export deterministic executive demo report",_demo_report(data),file_name="shoir_ie_executive_demo_report.md",mime="text/markdown",type="primary",width="stretch",key="venture_demo_report"):
             track_event(owner,"report_exported","End-to-End Demo Mode")
 
 
@@ -1261,20 +1299,20 @@ def _render_market(owner:str)->None:
     st.markdown("### 🌐 Market & Competitive Intelligence")
     st.caption("Build a sourced map of competitors, substitutes, spreadsheet alternatives, build-vs-buy choices and pricing signals.")
     df=_query("SELECT claim_id,competitor_or_alternative,claim_type,claim,source_url,source_date,confidence,notes,updated_at FROM venture_market_claims WHERE owner=? ORDER BY updated_at DESC",(owner,))
-    if not df.empty: st.dataframe(df,use_container_width=True,hide_index=True)
+    if not df.empty: st.dataframe(df,width="stretch",hide_index=True)
     with st.form("venture_market_form"):
         competitor=st.text_input("Competitor / alternative")
         claim_type=st.selectbox("Type",["Competitor","Substitute workflow","Spreadsheet","Build vs Buy","Pricing signal","Market evidence","Customer alternative"])
         claim=st.text_area("Documented claim"); source_url=st.text_input("Source URL"); source_date=st.text_input("Source date")
         confidence=st.selectbox("Confidence",CONFIDENCE,index=1); notes=st.text_area("Notes / caveat")
-        submitted=st.form_submit_button("💾 Save market evidence",type="primary",use_container_width=True)
+        submitted=st.form_submit_button("💾 Save market evidence",type="primary",width="stretch")
     if submitted:
         if not claim.strip(): st.error("A documented claim is required.")
         else:
             cid=_id("MKT")
             with _db() as conn:
                 conn.execute("INSERT INTO venture_market_claims VALUES(?,?,?,?,?,?,?,?,?,?,?)",(cid,owner,competitor,claim_type,claim[:1200],source_url[:1000],source_date[:32],confidence,notes[:1200],_now(),_now())); conn.commit()
-            track_event(owner,"market_claim_saved","Market & Competitive Intelligence"); _maybe_first_result(owner); st.success(f"Market evidence saved · {cid}"); st.rerun()
+            track_event(owner,"market_claim_saved","Market & Competitive Intelligence"); _maybe_first_result(owner); shoir_notices.success(f"Market evidence saved · {cid}"); st.rerun()
 
 
 def _render_case_study(owner:str)->None:
@@ -1294,7 +1332,7 @@ def _render_case_study(owner:str)->None:
         ("Measured value present",summary["measured_rows"] > 0),
         ("Economic value basis present",summary["priced_rows"] > 0),
     ]
-    check_df=pd.DataFrame(checks,columns=["Requirement","Pass"]); check_df["Pass"]=check_df["Pass"].map(lambda x:"✓ PASS" if x else "⚠ MISSING"); st.dataframe(check_df,use_container_width=True,hide_index=True)
+    check_df=pd.DataFrame(checks,columns=["Requirement","Pass"]); check_df["Pass"]=check_df["Pass"].map(lambda x:"✓ PASS" if x else "⚠ MISSING"); st.dataframe(check_df,width="stretch",hide_index=True)
     evidence_conf=evidence["confidence"].value_counts().reset_index() if not evidence.empty else pd.DataFrame()
     if not evidence_conf.empty:
         evidence_conf.columns=["Confidence","Evidence"]
@@ -1310,6 +1348,7 @@ def _render_case_study(owner:str)->None:
     customer=_customer_record(owner,str(pilot.get("customer_id","")))
     quote=st.text_area("Customer quote / approval text (optional; enter only approved wording)")
     title=st.text_input("Case study title",value=f"{pilot.get('title','Industrial Pilot')} · Proof of Value")
+    benefit_known=bool(summary["priced_rows"]) and not summary["mixed_currency"]
     content=f"""# {title}
 
 ## Customer / context
@@ -1333,11 +1372,11 @@ def _render_case_study(owner:str)->None:
 {pilot.get('customer_feedback','')}
 
 ## Value evidence
-- Annualized measured economic benefit: {summary.get('annualized_benefit',0):,.2f}
-- Implementation cost: {summary.get('implementation_cost',0):,.2f}
-- Net value: {summary.get('net_value',0):,.2f}
-- ROI: {summary.get('roi_percent',0):,.1f}%
-- Payback: {summary.get('payback_months',0):,.1f} months
+- Annualized measured economic benefit: {_shown(summary["annualized_benefit"]) if benefit_known else "n/a"}
+- Implementation cost: {_shown(summary["implementation_cost"])}
+- Net value: {_shown(summary["net_value"]) if benefit_known else "n/a"}
+- ROI: {_shown(summary["roi_percent"], "{:,.1f}%")}
+- Payback: {_shown(summary["payback_months"], "{:,.1f} months")}
 
 ## Approved customer wording
 {quote}
@@ -1345,7 +1384,7 @@ def _render_case_study(owner:str)->None:
 ## Evidence rule
 Generated only after baseline, evidence and measured value records are preserved in Shoir-IE.
 """
-    if st.button("✅ Generate proof package",type="primary",use_container_width=True,key="venture_case_generate"):
+    if st.button("✅ Generate proof package",type="primary",width="stretch",key="venture_case_generate"):
         cid=_id("CASE")
         with _db() as conn:
             conn.execute("INSERT INTO venture_case_studies VALUES(?,?,?,?,?,?,?)",(cid,owner,selected,title[:180],content,0,_now())); conn.commit()
@@ -1353,7 +1392,7 @@ Generated only after baseline, evidence and measured value records are preserved
         track_event(owner,"case_study_generated","Case Study Studio",details={"case_id":cid,"artifact_id":artifact_id,"pilot_id":selected})
         _maybe_first_result(owner)
         st.success(f"Case study package prepared · {cid} · Investor Room artifact {artifact_id}")
-    st.download_button("📄 Download case study draft",content.encode("utf-8"),file_name="shoir_ie_case_study.md",mime="text/markdown",use_container_width=True,key="venture_case_download")
+    st.download_button("📄 Download case study draft",content.encode("utf-8"),file_name="shoir_ie_case_study.md",mime="text/markdown",width="stretch",key="venture_case_download")
 
 
 def _render_business_model(owner:str)->None:
@@ -1361,7 +1400,7 @@ def _render_business_model(owner:str)->None:
     st.caption("Pricing is stored as a hypothesis with evidence requirements; it is not treated as willingness-to-pay proof.")
     df=_query("SELECT offering,target_segment,billing_model,price,currency,sales_motion,evidence_required,notes,updated_at FROM venture_business_model WHERE owner=? ORDER BY offering",(owner,))
     if not df.empty:
-        st.dataframe(df,use_container_width=True,hide_index=True)
+        st.dataframe(df,width="stretch",hide_index=True)
         price_plot=df[["offering","price","currency"]].copy()
         price_plot["price"]=pd.to_numeric(price_plot["price"],errors="coerce").fillna(0)
         _show_fig(px.bar(price_plot,x="offering",y="price",text="price",facet_col="currency"),320,"Pricing hypotheses")
@@ -1370,7 +1409,7 @@ def _render_business_model(owner:str)->None:
         billing=st.selectbox("Billing model",["Pilot","Monthly SaaS","Annual SaaS","Enterprise","Professional Services","University / Research"])
         price=st.number_input("Price hypothesis",min_value=0.0,value=0.0,step=100.0); currency=st.selectbox("Currency",["SAR","USD","EUR"])
         motion=st.text_input("Sales motion",value="Pilot → Platform"); evidence_required=st.text_input("Evidence needed to validate pricing"); notes=st.text_area("Notes")
-        submit=st.form_submit_button("💾 Save pricing hypothesis",type="primary",use_container_width=True)
+        submit=st.form_submit_button("💾 Save pricing hypothesis",type="primary",width="stretch")
     if submit:
         if not offering.strip(): st.error("Offering is required.")
         else:

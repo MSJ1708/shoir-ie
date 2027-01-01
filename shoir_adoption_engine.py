@@ -9,6 +9,9 @@ decision -> implementation -> outcome.
 """
 from __future__ import annotations
 
+from shoir_plain_errors import plain_reason
+from shoir_table_checks import refuse_large_pivot
+from shoir_table_view import show_first
 import ast
 import hashlib
 import io
@@ -18,6 +21,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
+from shoir_records import connect_records
 
 import numpy as np
 import pandas as pd
@@ -33,7 +37,7 @@ FORMULA_LIBRARY: dict[str, dict[str, str]] = {
         "signature": "OEE(Availability, Performance, Quality)",
         "purpose": "Overall equipment effectiveness as the product of the three ratios.",
         "example": "=OEE(0.92,0.95,0.99)",
-        "notes": "Inputs may be decimals or percentages; percentage-like values above 1 are normalized to ratios.",
+        "notes": "Enter all three as fractions or all three as percentages. A mixture is refused.",
     },
     "TAKTTIME": {
         "signature": "TAKTTIME(AvailableTime, Demand)",
@@ -49,9 +53,9 @@ FORMULA_LIBRARY: dict[str, dict[str, str]] = {
     },
     "CPK": {
         "signature": "CPK(Measurements, LSL, USL)",
-        "purpose": "Process capability index using sample standard deviation.",
+        "purpose": "Process capability index from short-term variation: average moving range / 1.128.",
         "example": "=CPK(A2:A101,9.5,10.5)",
-        "notes": "A measurement range is accepted by the workbook formula engine.",
+        "notes": "Enter single measurements in time order. Check first that the process is stable.",
     },
     "PPK": {
         "signature": "PPK(Measurements, LSL, USL)",
@@ -155,11 +159,6 @@ def _numeric(values: Any) -> list[float]:
     return [value] if math.isfinite(value) else []
 
 
-def _ratio(value: Any) -> float:
-    number = float(value)
-    return number / 100.0 if abs(number) > 1.0 else number
-
-
 def evaluate_engineering_function(name: str, args: Sequence[Any]) -> Any:
     """Evaluate a named industrial function with explicit argument checks."""
     key = str(name).strip().upper()
@@ -168,7 +167,9 @@ def evaluate_engineering_function(name: str, args: Sequence[Any]) -> Any:
     if key == "OEE":
         if len(a) != 3:
             raise ValueError("OEE requires Availability, Performance and Quality.")
-        return _ratio(a[0]) * _ratio(a[1]) * _ratio(a[2])
+        from shoir_industrial_workbook import oee_fraction
+
+        return oee_fraction(*map(float, a))
 
     if key == "TAKTTIME":
         if len(a) != 2:
@@ -192,7 +193,10 @@ def evaluate_engineering_function(name: str, args: Sequence[Any]) -> Any:
         lsl, usl = float(a[1]), float(a[2])
         if usl <= lsl:
             raise ValueError("USL must be greater than LSL.")
-        sigma = float(np.std(np.asarray(values, dtype=float), ddof=1))
+        if key == "CPK":
+            sigma = float(np.mean(np.abs(np.diff(values)))) / 1.128  # d2 for moving ranges of two readings
+        else:
+            sigma = float(np.std(np.asarray(values, dtype=float), ddof=1))
         if sigma <= 0:
             raise ValueError(f"{key} cannot be calculated when measurement variation is zero.")
         mean = float(np.mean(values))
@@ -318,6 +322,7 @@ def industrial_pivot(
     agg = str(aggfunc).lower().strip()
     if agg not in funcs:
         raise ValueError(f"Unsupported pivot aggregation: {aggfunc}. Choose from {sorted(funcs)}.")
+    refuse_large_pivot(work, [*index_cols, *(col_cols or [])], len(value_cols))
     result = pd.pivot_table(
         work,
         index=index_cols,
@@ -474,7 +479,7 @@ def run_shoir_script(
 def extract_formula_dependencies(formula: str, sheet: str) -> list[dict[str, str]]:
     raw = str(formula or "").strip()
     dependencies: list[dict[str, str]] = []
-    for match in re.finditer(r"'([^']+)'!\$?([A-Za-z]{1,3})\$?(\d+)|([A-Za-z_][A-Za-z0-9_]*)!\$?([A-Za-z]{1,3})\$?(\d+)|(?<![A-Za-z0-9_])\$?([A-Za-z]{1,3})\$?(\d+)", raw):
+    for match in re.finditer(r"'([^']+)'!\$?([A-Za-z]{1,3})\$?(\d+)|(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)!\$?([A-Za-z]{1,3})\$?(\d+)|(?<![A-Za-z0-9_])\$?([A-Za-z]{1,3})\$?(\d+)", raw):
         target_sheet = match.group(1) or match.group(4) or sheet
         column = match.group(2) or match.group(5) or match.group(7)
         row = match.group(3) or match.group(6) or match.group(8)
@@ -677,7 +682,7 @@ def create_scenario_branch(
         variables=variables,
         version_label=f"Scenario branch · {name}",
     )
-    with sqlite3.connect(path, timeout=30) as conn:
+    with connect_records(path, timeout=30) as conn:
         conn.execute(
             "INSERT INTO industrial_workbook_audit(workbook_id,workspace,owner,action,details,created_at) VALUES(?,?,?,?,?,?)",
             (
@@ -696,7 +701,7 @@ def create_scenario_branch(
 def product_home_snapshot(username: str, workspace: str = "default", db_path: str = "enterprise_full_workspace.db") -> dict[str, Any]:
     """Collect adoption metrics without exposing credentials or secret values."""
     counts = {"workbooks": 0, "decisions": 0, "studies": 0, "templates": 0}
-    with sqlite3.connect(db_path, timeout=10) as conn:
+    with connect_records(db_path, timeout=10) as conn:
         queries = [
             ("workbooks", "SELECT COUNT(*) FROM industrial_workbooks WHERE workspace=?"),
             ("templates", "SELECT COUNT(*) FROM industrial_workbook_templates WHERE workspace=?"),
@@ -729,7 +734,7 @@ def action_center_snapshot(
     if readiness is not None:
         try:
             if float(readiness) < 100:
-                rows.append({"Priority": "Review", "Type": "Data", "Item": f"Data readiness is {float(readiness):.1f}%; review failed checks before decision use.", "Source": "Unified Study Center"})
+                rows.append({"Priority": "Review", "Type": "Data", "Item": f"{float(readiness):.0f}% of the data checks passed. Look at the failed ones before you use the data for a decision.", "Source": "Unified Study Center"})
         except (TypeError, ValueError):
             pass
 
@@ -746,7 +751,7 @@ def action_center_snapshot(
             rows.append({"Priority": "Action", "Type": "Job", "Item": f"{len(pending):,} job record(s) need attention.", "Source": "Jobs System"})
 
     try:
-        with sqlite3.connect(db_path, timeout=10) as conn:
+        with connect_records(db_path, timeout=10) as conn:
             decisions = conn.execute(
                 "SELECT decision_id,title,status FROM experience_decisions WHERE owner=? AND status IN ('Draft','Review','Proposed','Validated') ORDER BY updated_at DESC LIMIT 20",
                 (username,),
@@ -800,7 +805,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
     top[3].metric("Templates", f"{product['templates'] + len(_starter_templates()):,}")
     top[4].metric("Current table", f"{len(data):,} × {len(data.columns):,}")
 
-    if st.button("Open Industrial Workbook", type="primary", use_container_width=True, key="adoption_open_workbook"):
+    if st.button("Open Industrial Workbook", type="primary", width="stretch", key="adoption_open_workbook"):
         st.session_state["_shoir_requested_module"] = "Industrial Workbook"
         st.session_state["shoir_shell_section"] = "WORKBENCH"
         st.rerun()
@@ -812,13 +817,13 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
     with st.container(border=True):
         st.markdown("### Quick actions")
         q1, q2, q3 = st.columns(3)
-        if q1.button("⚡ Quick Analyze", use_container_width=True, key="adoption_quick_action"):
+        if q1.button("⚡ Quick Analyze", width="stretch", key="adoption_quick_action"):
             st.session_state["adoption_tab_request"] = "Quick Analyze"
             st.rerun()
-        if q2.button("📊 Industrial Pivot", use_container_width=True, key="adoption_pivot_action"):
+        if q2.button("📊 Industrial Pivot", width="stretch", key="adoption_pivot_action"):
             st.session_state["adoption_tab_request"] = "Industrial Pivot"
             st.rerun()
-        if q3.button("🤖 Automate", use_container_width=True, key="adoption_automate_action"):
+        if q3.button("🤖 Automate", width="stretch", key="adoption_automate_action"):
             st.session_state["adoption_tab_request"] = "Automate"
             st.rerun()
 
@@ -857,14 +862,14 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
                     source = pd.read_csv(io.BytesIO(raw))
                 st.session_state["adoption_quick_analyze_source"] = source
             except Exception as exc:
-                st.error(f"Import failed safely: {type(exc).__name__}: {exc}")
+                st.error(f"Import failed: {exc}")
         source = st.session_state.get("adoption_quick_analyze_source", source)
         analysis = instant_analyze(source)
-        st.dataframe(analysis["profile"], use_container_width=True, hide_index=True)
+        st.dataframe(analysis["profile"], width="stretch", hide_index=True)
         for item in analysis["recommendations"]:
             st.write("✓ " + item)
         if analysis.get("figure") is not None:
-            st.plotly_chart(analysis["figure"], use_container_width=True, config={"displayModeBar": False})
+            st.plotly_chart(analysis["figure"], width="stretch", config={"displayModeBar": False})
         runtime = choose_runtime(len(source), len(source.columns))
         st.caption(f"Runtime path: **{runtime['selected_runtime']}**")
 
@@ -876,21 +881,21 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
             col = st.selectbox("Columns", ["(none)"] + cols, key="adoption_pivot_columns")
             vals = st.selectbox("Values", cols, key="adoption_pivot_values")
             agg = st.selectbox("Aggregation", ["sum", "mean", "median", "min", "max", "count"], key="adoption_pivot_agg")
-            if st.button("Build Pivot", type="primary", use_container_width=True, key="adoption_pivot_run"):
+            if st.button("Build Pivot", type="primary", width="stretch", key="adoption_pivot_run"):
                 try:
                     result = industrial_pivot(data, idx or [cols[0]], None if col == "(none)" else col, vals, agg)
                     st.session_state["adoption_pivot_result"] = result
                 except Exception as exc:
-                    st.error(f"Pivot failed safely: {type(exc).__name__}: {exc}")
+                    st.error(f"Pivot failed: {exc}")
         pivot_result = st.session_state.get("adoption_pivot_result", pd.DataFrame())
         if isinstance(pivot_result, pd.DataFrame) and not pivot_result.empty:
-            st.dataframe(pivot_result, use_container_width=True, hide_index=True)
+            st.dataframe(pivot_result, width="stretch", hide_index=True)
             numeric = [c for c in pivot_result.columns if pd.api.types.is_numeric_dtype(pivot_result[c])]
             categorical = [c for c in pivot_result.columns if c not in numeric]
             if numeric:
                 import plotly.express as px
                 fig = px.bar(pivot_result, x=categorical[0] if categorical else pivot_result.index, y=numeric[0], title="Industrial Pivot result")
-                st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+                st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
     with automation_tab:
         st.markdown("### Shoir Script")
@@ -901,7 +906,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
             height=150,
             key="adoption_script",
         )
-        if st.button("▶ Run automation", type="primary", use_container_width=True, key="adoption_script_run"):
+        if st.button("▶ Run automation", type="primary", width="stretch", key="adoption_script_run"):
             try:
                 from shoir_industrial_workbook import WORKBOOK_STATE_KEY, FORMULA_STATE_KEY
                 wb = st.session_state.get(WORKBOOK_STATE_KEY, {"Sheet1": data})
@@ -918,9 +923,9 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
                 st.session_state["adoption_script_outputs"] = result["outputs"]
                 st.success(f"Automation completed · {len(result['outputs']):,} command(s).")
             except Exception as exc:
-                st.error(f"Automation stopped safely: {type(exc).__name__}: {exc}")
+                st.error(f"Automation stopped: {plain_reason(exc)}")
         if st.session_state.get("adoption_script_outputs"):
-            st.dataframe(pd.json_normalize(st.session_state["adoption_script_outputs"]), use_container_width=True, hide_index=True)
+            st.dataframe(pd.json_normalize(st.session_state["adoption_script_outputs"]), width="stretch", hide_index=True)
 
     with trust_tab:
         st.markdown("### Trust & Explain")
@@ -929,7 +934,7 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
         semantic = st.session_state.get("industrial_workbook_semantic_map", {})
         node_df, edge_df = build_dependency_graph(workbook, formulas, semantic)
         st.markdown("#### Dependency graph")
-        st.dataframe(edge_df.head(500), use_container_width=True, hide_index=True)
+        show_first(edge_df, 500, width="stretch", hide_index=True)
         st.caption(f"{len(node_df):,} dependency nodes · {len(edge_df):,} relationships")
         st.markdown("#### Explain this number")
         sheet = st.selectbox("Sheet", list(workbook), key="adoption_explain_sheet")
@@ -939,21 +944,21 @@ def render_adoption_center(username: str, tier: str, initial_tab: str = "Home") 
                 explanation = explain_number(workbook, formulas, sheet, cell, semantic)
                 st.json(explanation)
             except Exception as exc:
-                st.warning(f"Number explanation unavailable: {type(exc).__name__}: {exc}")
+                st.warning(f"Number explanation unavailable: {plain_reason(exc)}")
         st.markdown("#### Action center")
         actions = action_center_snapshot(username, st.session_state)
         if actions.empty:
             st.success("No outstanding action is visible from the current workspace state.")
         else:
-            st.dataframe(actions, use_container_width=True, hide_index=True)
+            st.dataframe(actions, width="stretch", hide_index=True)
         st.markdown("#### Runtime")
-        st.dataframe(runtime_capability_report(), use_container_width=True, hide_index=True)
+        st.dataframe(runtime_capability_report(), width="stretch", hide_index=True)
 
     with learn_tab:
         st.markdown("### Industrial Academy")
-        st.dataframe(pd.DataFrame(ACADEMY_COURSES, columns=["Course", "Outcome"]), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(ACADEMY_COURSES, columns=["Course", "Outcome"]), width="stretch", hide_index=True)
         st.markdown("### Formula library")
-        st.dataframe(formula_library_frame(), use_container_width=True, hide_index=True)
+        st.dataframe(formula_library_frame(), width="stretch", hide_index=True)
         st.markdown("### Template ecosystem")
-        st.dataframe(list_templates(), use_container_width=True, hide_index=True)
+        st.dataframe(list_templates(), width="stretch", hide_index=True)
         st.caption("Community and public marketplace publication should be enabled through explicit workspace publication controls; the local library remains workspace-scoped.")

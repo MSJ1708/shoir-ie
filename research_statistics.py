@@ -13,6 +13,7 @@ from typing import Iterable, Optional, Sequence
 import numpy as np
 import pandas as pd
 from scipy import stats
+from shoir_numbers import UNCLEAR, comma_notes, comma_styles, negligible, plain_numbers, short
 
 
 _HEADER_KEYWORDS = {
@@ -90,20 +91,20 @@ def normalize_column_names(columns: Iterable[object]) -> list[str]:
 def coerce_numeric_columns(df: pd.DataFrame, threshold: float = 0.85) -> pd.DataFrame:
     """Convert mostly-numeric object columns to numeric while preserving labels."""
     out = df.copy()
-    for col in out.columns:
+    if not out.columns.is_unique:
+        out.columns = normalize_column_names(out.columns)
+    bare = out.map(lambda v: v.replace("%", "").strip() if isinstance(v, str) else v)
+    styles, blanked = comma_styles(bare), []
+    for position, col in enumerate(out.columns):
         if pd.api.types.is_numeric_dtype(out[col]):
             continue
         s = out[col]
         nonblank = s.notna() & s.astype(str).str.strip().ne("")
         if nonblank.sum() == 0:
             continue
-        cleaned = (
-            s.astype(str)
-            .str.strip()
-            .str.replace(",", "", regex=False)
-            .str.replace("%", "", regex=False)
-        )
-        converted = pd.to_numeric(cleaned, errors="coerce")
+        if styles[position] == UNCLEAR:
+            continue
+        converted = pd.to_numeric(plain_numbers(bare.iloc[:, position], styles[position]), errors="coerce")
         ratio = converted[nonblank].notna().mean()
         if ratio >= threshold:
             # Keep percentages as proportions when every non-null value looks like a %.
@@ -112,6 +113,11 @@ def coerce_numeric_columns(df: pd.DataFrame, threshold: float = 0.85) -> pd.Data
             if percent_like:
                 converted = converted / 100.0
             out[col] = converted
+            lost = s[nonblank & converted.isna()]
+            if len(lost):
+                blanked.append(f"{col}: {len(lost)} entr{'y' if len(lost) == 1 else 'ies'} could not be read as numbers and were left blank: "
+                               + ", ".join(f"'{str(v)[:40]}'" for v in lost.head(5)) + ".")
+    out.attrs["comma_notes"] = comma_notes(bare, styles, out) + blanked
     return out
 
 
@@ -203,11 +209,115 @@ def groupable_columns(df: pd.DataFrame, max_unique: int = 30) -> list[str]:
 
 
 def groups_from_column(df: pd.DataFrame, group_col: str) -> pd.Series:
-    """Create a stable categorical representation of a group column."""
+    """Create a stable categorical representation of a group column. Different numbers never get the same name."""
     s = df[group_col]
-    if pd.api.types.is_numeric_dtype(s):
-        return s.map(lambda x: f"{x:g}" if pd.notna(x) else np.nan)
-    return s.astype("string").str.strip()
+    if pd.api.types.is_numeric_dtype(s) and not pd.api.types.is_bool_dtype(s):
+        return s.map(lambda x: np.nan if pd.isna(x) else str(int(x)) if float(x).is_integer() else repr(float(x)))
+    return s.astype("string").str.strip().replace("", pd.NA)
+
+
+def split_groups(df: pd.DataFrame, group_col: str, value_col: str) -> tuple[dict[str, np.ndarray], list[str]]:
+    """The numbers of every group with two or more of them, and the names of the groups that have fewer."""
+    names, values = groups_from_column(df, group_col), pd.to_numeric(df[value_col], errors="coerce")
+    values = values.where(np.isfinite(values.astype(float)))
+    usable, left_out = {}, []
+    for name in sorted(names.dropna().unique().tolist(), key=str):
+        numbers = values[(names == name).fillna(False)].dropna().to_numpy(dtype=float)
+        if len(numbers) >= 2:
+            usable[str(name)] = numbers
+        else:
+            left_out.append(f"{name} ({len(numbers)} value{'' if len(numbers) == 1 else 's'})")
+    if len(usable) < 2:
+        raise ValueError("At least two groups with two or more numbers are needed." + (f" Too few numbers: {', '.join(left_out[:10])}." if left_out else ""))
+    return usable, left_out
+
+
+def finite_numbers(values: pd.Series) -> np.ndarray:
+    """The usable numbers of a column. Blanks, words and infinity are left out."""
+    numbers = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float)
+    return numbers[np.isfinite(numbers)]
+
+
+def rows_not_used(df: pd.DataFrame, number_cols: Sequence[str], name_cols: Sequence[str] = ()) -> int:
+    """How many rows hold something in the chosen columns and still lack a usable number or a group name."""
+    chosen = df[list(dict.fromkeys([*number_cols, *name_cols]))]
+    filled = chosen.notna() & chosen.astype("string").apply(lambda column: column.str.strip()).ne("").fillna(False)
+    usable = pd.Series(True, index=df.index)
+    for col in number_cols:
+        usable &= np.isfinite(pd.to_numeric(df[col], errors="coerce").astype(float))
+    for col in name_cols:
+        usable &= filled[col]
+    return int((filled.any(axis=1) & ~usable).sum())
+
+
+def _t_test(differences: np.ndarray, sizes: Sequence[float], alternative: str) -> dict[str, float]:
+    spread = float(np.std(differences, ddof=1))
+    if negligible(spread, sizes):
+        raise ValueError("no spread")
+    found = stats.ttest_1samp(differences, 0.0, alternative=alternative)
+    return {"statistic": float(found.statistic), "p_value": float(found.pvalue), "df": len(differences) - 1, "effect": float(differences.mean() / spread)}
+
+
+def one_sample_t_test(values: Sequence[float], mean: float, alternative: str = "two-sided") -> dict[str, float]:
+    """Student's t-test of the mean against a fixed value. The effect is Cohen's d."""
+    x = np.asarray(values, dtype=float)
+    if len(x) < 2:
+        raise ValueError("At least two valid observations are required.")
+    try:
+        return _t_test(x - float(mean), [*x, float(mean)], alternative)
+    except ValueError as exc:
+        raise ValueError("All values are the same, or differ only by rounding, so the test cannot be calculated.") from exc
+
+
+def paired_t_test(first: Sequence[float], second: Sequence[float], alternative: str = "two-sided") -> dict[str, float]:
+    """Student's t-test of the differences first minus second. The effect is Cohen's d of the differences."""
+    x, y = np.asarray(first, dtype=float), np.asarray(second, dtype=float)
+    if len(x) != len(y) or len(x) < 2:
+        raise ValueError("At least two matched observations are required.")
+    try:
+        return _t_test(x - y, [*x, *y], alternative)
+    except ValueError as exc:
+        if negligible(abs(float((x - y).mean())), [*x, *y]):
+            raise ValueError("The paired differences are all exactly zero. The t-statistic is not estimable because the paired-difference variance is zero.") from exc
+        raise ValueError("The paired differences have zero variance, so the t-statistic is not estimable.") from exc
+
+
+def rank_test(groups: Sequence[Sequence[float]], alternative: str = "two-sided", *, kruskal: bool = False) -> dict[str, float]:
+    """Mann-Whitney U for two groups, or Kruskal-Wallis H for two and more."""
+    arrays = [np.asarray(group, dtype=float) for group in groups]
+    everything = np.concatenate(arrays)
+    if negligible(float(np.ptp(everything)), everything):
+        raise ValueError("All values are the same, or differ only by rounding, so the test cannot be calculated.")
+    # 0.1 + 0.2 and 0.3 are the same measurement. Compared to the last digit, one of them would get the higher rank.
+    arrays = [np.array([short(value) for value in values]) for values in arrays]
+    found = stats.kruskal(*arrays) if kruskal else stats.mannwhitneyu(*arrays, alternative=alternative)
+    return {"statistic": float(found.statistic), "p_value": float(found.pvalue)}
+
+
+def levene_test(groups: Sequence[Sequence[float]]) -> dict[str, float]:
+    """Levene's test with the median (Brown-Forsythe): do the groups spread equally?"""
+    arrays = [np.asarray(group, dtype=float) for group in groups]
+    distances = [np.abs(values - np.median(values)) for values in arrays]
+    within = np.concatenate([values - values.mean() for values in distances])
+    if negligible(float(np.sqrt((within ** 2).mean())), np.concatenate(arrays)):
+        raise ValueError(
+            "In every group all values lie equally far from the median, so the test cannot be calculated. "
+            "With two values in a group this is always so. Use groups with three or more different values."
+        )
+    found = stats.levene(*arrays, center="median")
+    return {"statistic": float(found.statistic), "p_value": float(found.pvalue), "df": len(arrays) - 1}
+
+
+def chi_square_independence(df: pd.DataFrame, first: str, second: str) -> dict[str, float]:
+    """Chi-square test on the counts of two columns. Names that differ only in outer blanks are one name."""
+    table = pd.crosstab(groups_from_column(df, first), groups_from_column(df, second))
+    if min(table.shape) < 2:
+        raise ValueError("Each of the two columns needs at least two different names in the rows that are filled in both.")
+    found = stats.chi2_contingency(table)
+    return {
+        "statistic": float(found[0]), "p_value": float(found[1]), "df": int(found[2]), "n": int(table.to_numpy().sum()),
+        "low_expected": int((found[3] < 5).sum()), "cells": int(table.size),
+    }
 
 
 def paired_from_long(
@@ -218,14 +328,22 @@ def paired_from_long(
     condition_1: str,
     condition_2: str,
 ) -> pd.DataFrame:
-    """Pivot long-format paired data into matched numeric columns."""
+    """Pivot long-format paired data into matched numeric columns.
+
+    ``attrs["without_partner"]`` holds how many usable rows have no row of the other condition with the same ID.
+    """
     work = df[[pair_col, condition_col, outcome_col]].copy()
     work[outcome_col] = pd.to_numeric(work[outcome_col], errors="coerce")
     work = work.dropna(subset=[pair_col, condition_col, outcome_col])
-    work[condition_col] = work[condition_col].astype(str).str.strip()
-    work = work[work[condition_col].isin([condition_1, condition_2])]
+    work = work[np.isfinite(work[outcome_col].astype(float))]
+    work[condition_col] = groups_from_column(work, condition_col)
+    work = work[work[condition_col].isin([condition_1, condition_2]) & groups_from_column(work, pair_col).notna()]
+    if not pd.api.types.is_numeric_dtype(work[pair_col]):
+        work[pair_col] = groups_from_column(work, pair_col).astype(object)
+    nothing = pd.DataFrame(columns=[condition_1, condition_2])
+    nothing.attrs["without_partner"] = len(work)
     if work.empty:
-        return pd.DataFrame(columns=[condition_1, condition_2])
+        return nothing
 
     # Repeated measurements within a pair/condition are reduced to their mean.
     pivot = work.pivot_table(
@@ -235,8 +353,9 @@ def paired_from_long(
         aggfunc="mean",
     )
     if condition_1 not in pivot.columns or condition_2 not in pivot.columns:
-        return pd.DataFrame(columns=[condition_1, condition_2])
+        return nothing
     pivot = pivot[[condition_1, condition_2]].dropna()
+    pivot.attrs["without_partner"] = int((~work[pair_col].isin(pivot.index)).sum())
     return pivot
 
 

@@ -224,7 +224,9 @@ The Workbench exposes each focused method through its existing tool directory an
 
 ### Matrix disposition after this change
 
-The two registry/matrix sources now record **0 FOUNDATION_ONLY**, **98 IMPLEMENTED_NEEDS_VALIDATION**, **2 EXTERNAL_CONFIGURATION_REQUIRED**, and **0 VERIFIED_WORKING**. This means eight new deterministic engines plus the T039 lifecycle completion have moved out of foundation-only; it does not mean 98 tools are production verified.
+The registry and the matrix record **92 IMPLEMENTED_NEEDS_VALIDATION**, **6 FOUNDATION_ONLY**, **2 EXTERNAL_CONFIGURATION_REQUIRED** and **0 VERIFIED_WORKING**.
+
+An audit in December 2026 opened every tool in the app. Six tools that were listed as implemented have no screen that does the job, so they are now marked FOUNDATION_ONLY: T001 Personalized Engineering Home, T008 Formula and Assumption Inspector, T012 Multi-Sheet Workbook Mapper, T057 Workforce and Shift Planner, T064 Vehicle Routing Optimizer and T093 Cross-Module Workflow Builder. The matrix says what is missing for each one. "Implemented" means that a tested calculation or action exists. It does not mean that the tool has been validated in a customer's plant.
 
 The external status remains correct for T096/T098. The generic REST adapter is code-complete only for mocked paths: no approved live endpoint/token, native vendor adapter, or real data read has been verified. T098 remains a configuration-readiness checker: no enterprise OIDC login flow, provider-evidenced MFA enforcement, or verified durable security-audit sink is established. Those controls require the chosen provider/service configuration and authorized staging acceptance. See [Remaining Tools Configuration Setup](release/REMAINING_TOOLS_CONFIG_SETUP.md).
 
