@@ -576,3 +576,11 @@ already there. A merge into `main` must not change who may use live tables.
 | `durable_account_store.py` closes the tables it has just created. Older tables are closed only with `SHOIR_LOCK_DIRECT_TABLES=1` or `lock_tables = true` | `tests/test_direct_postgres_tables.py` on a local PostgreSQL 16, with and without the switch |
 | The blank studio labels its own example rows as sample data, also unchanged rows that an earlier release saved without a source | `tests/test_first_steps.py`, which failed before the change |
 | A change to `tests/conftest.py`, `tests/disposable_postgres.py` or `tests/migration_replay.py` now starts the PostgreSQL jobs | the workflow files |
+
+## The full suite outgrew the GitHub time limit (2027-01-01)
+
+Two jobs with a 15 minute limit were cancelled after 30 % of the tests, which ran on one process.
+
+| Change | Verification |
+|---|---|
+| The four workflows that run the whole suite run it in parallel with `pytest-xdist` 3.9.0, as `requirements-tested.txt` pins it. The two 15 minute limits are 30. No test is skipped | local full suite on 7ca9d175 with four processes: 6,378 passed, 61 skipped, 0 failed in 12 minutes |

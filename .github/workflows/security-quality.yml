@@ -14,7 +14,7 @@ permissions:
 jobs:
   security-quality:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       PYTHONPATH: .
     steps:
@@ -27,13 +27,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pip-audit ruff==0.17.8
+          pip install pip-audit ruff==0.17.8 pytest-xdist==3.9.0
       - name: Compile
         run: python -m compileall -q .
       - name: Undefined names
         run: ruff check .
       - name: Regression tests
-        run: python -m pytest -q tests
+        run: python -m pytest -q tests -n auto --dist worksteal
       - name: Dependency audit
         run: pip-audit -r requirements.txt
       - name: Secret-pattern guard
