@@ -778,6 +778,25 @@ def test_template_rows_that_the_earlier_release_put_under_a_file_name_are_sample
     assert unified.own_inputs(state)[0].empty
 
 
+@pytest.mark.parametrize("file_hash", ["a" * 64, ""], ids=["with a file hash", "without one"])
+def test_an_earlier_record_with_example_rows_keeps_the_name_of_its_file(file_hash):
+    state = as_the_earlier_release_saved_it(template().sort_values("DailyDemand").reset_index(drop=True),
+                                            shoir_data_source="orders.csv · Sheet1", shoir_data_hash=file_hash)
+    unified.adopt_saved_provenance(state)
+    assert state["shoir_data_status"] == "DEMO"
+    assert "orders.csv" in state["shoir_data_source"] and "example rows" in state["shoir_data_source"]
+    assert state["unified_source"] == state["shoir_data_source"]
+
+
+def test_a_mark_left_behind_by_a_rollback_does_not_cover_a_later_record():
+    state: dict = {}
+    activate_dataset(state, pd.DataFrame({"SKU": ["MINE"]}), source="mine.csv", file_hash="b" * 64)
+    # An earlier release, run again after a rollback, keeps the mark it does not know and records another table.
+    state.update(as_the_earlier_release_saved_it(template().sort_values("DailyDemand").reset_index(drop=True),
+                                                 shoir_data_version="import 2027-01-01 10:00:00 UTC"))
+    assert unified.own_inputs(state)[0].empty
+
+
 def test_a_file_of_the_user_that_holds_an_example_row_stays_theirs_after_a_study_is_opened(edge):
     at = workspace(sign_in("tenant-a"))
     at.button(key="ui_save_study").click().run()

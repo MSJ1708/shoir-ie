@@ -64,13 +64,14 @@ def activate_dataset(
     for key in SHARED_TABLE_KEYS:
         state[key] = active
     state["shoir_data_status"] = status
-    # Says that this record was made with the sample check. A workspace of an earlier release has no such mark.
-    state["shoir_data_checked"] = True
     state["shoir_data_source_key"] = source_key
     state["shoir_data_source"] = f"{source} · {sheet}" if sheet else str(source)
     state["shoir_data_hash"] = str(file_hash or "")
     state["shoir_data_version"] = version or str(file_hash or "")[:12] or datetime.now(timezone.utc).strftime("import %Y-%m-%d %H:%M:%S UTC")
     state["shoir_active_workbook_sheet"] = str(sheet)
+    # Marks the record as written by this release: the caller gives a file of the user, or says DEMO. A record of an earlier
+    # release has no mark and is checked for example rows. The mark holds the version, so it does not cover a later record.
+    state["shoir_data_checked"] = state["shoir_data_version"]
     # The study workspace reads the same table, so it gets the same name and the same answer to "is this the user's data?".
     state["unified_source"] = state["shoir_data_source"]
     state["unified_is_sample"] = status in ("DEMO", "SIMULATED")

@@ -9,6 +9,7 @@ from streamlit.testing.v1 import AppTest
 
 import durable_account_store
 from fake_edge import FakeEdge
+from shoir_industrial_workbook import _starter_templates
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -163,6 +164,22 @@ def test_a_blank_studio_keeps_the_label_of_the_sample():
     assert SAMPLE_WARNING in [w.value for w in at.warning]
 
 
+def test_a_blank_studio_says_that_template_rows_are_sample_data():
+    from shoir_first_steps import SAMPLE_WARNING
+
+    def page():
+        from industrial_experience import render_blank_module_studio
+        render_blank_module_studio("Any tool", "Enterprise Plus Tier", "tester")
+
+    at = AppTest.from_function(page, default_timeout=60)
+    rows = _starter_templates()["OEE Starter"]["data"]
+    at.session_state["universal_active_dataset"] = rows
+    at.session_state["shoir_data_status"] = "DEMO"
+    at.session_state["shoir_data_source"] = "Industrial Workbook template: OEE Starter"
+    at.run()
+    assert SAMPLE_WARNING in [w.value for w in at.warning]
+
+
 def test_the_sample_is_not_copied_into_a_tools_own_tables():
     from shoir_first_steps import SAMPLE_SOURCE, sample_table
     from shoir_module_parity import _store_copy, parity_keys
@@ -176,7 +193,7 @@ def test_the_sample_is_not_copied_into_a_tools_own_tables():
     from industrial_platform import MODULE_TABLE_KEYS
     target = MODULE_TABLE_KEYS[module][0]
     own = pd.DataFrame({"Demand": [1.0, 2.0]})
-    for source, table, blocked in ((f"Shared Data Hub · {SAMPLE_SOURCE}", own, True), ("mine.csv", sample_table(), True), ("mine.csv", own, False)):
+    for source, table, blocked in ((f"Shared Data Hub · {SAMPLE_SOURCE}", own, True), ("mine.csv", sample_table(), True), ("Shared Data Hub", _starter_templates()["OEE Starter"]["data"], True), ("mine.csv", own, False)):
         at = AppTest.from_function(page, default_timeout=60)
         state = {}
         import streamlit as st

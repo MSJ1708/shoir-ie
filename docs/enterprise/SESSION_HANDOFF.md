@@ -1,6 +1,13 @@
 # Session handoff
 
-## Checkpoint 2026-12-31 (after 2cd1d005; second and third review of the study screens). Read this first
+## Checkpoint 2027-01-01 (review fixes, then the owner asked for a merge into main). Read this first
+
+- **Owner's request, 2027-01-01.** "finish the work and merge it into the main". This covers the push, a pull request and the merge into `main`. It does not cover deploying the account function, applying a migration, or changing secrets, data or repository settings.
+- **Done.** Review findings on `d1f044d7` fixed (V11-125, V11-127); review-only index script for the six foreign keys the staging advisor names.
+- **Not live after the merge.** The account function and the migrations. See `RELEASE_READINESS_REPORT.md`, section B.
+- **Open.** The items in section H of the readiness report, and the owner's decisions.
+
+## Checkpoint 2026-12-31 (after 2cd1d005; second and third review of the study screens)
 
 - **Done since `0c8badb4`.** Uploads are recorded before the page is drawn (`e1ebde66`), a broken register field is fixed (`d654a96c`), a typed scenario table is not called simulated (`2cd1d005`). The findings of a second internal review and three problems that a browser run found are fixed in the commit after `2cd1d005` (V11-109 to V11-118; table in `RELEASE_AND_CHANGE_LOG.md`).
 - **Third review.** A third internal agent review, of the working tree with those fixes, returned "changes required". It ran nothing. Its findings are fixed in the same commit (V11-119 to V11-122 and corrections to V11-109, V11-111, V11-112, V11-114) and have **not** been re-reviewed.

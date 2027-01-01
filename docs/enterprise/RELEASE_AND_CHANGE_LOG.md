@@ -525,3 +525,33 @@ The re-check of `201455e0` returned "approve with notes" (read only, no test run
 next commit, which **no review has seen**: template rows that an earlier commit put under a file name are sample data, and a
 file of the user that holds an example row is no longer relabelled after a study is opened (V11-125). The current code now
 marks each dataset record it makes; a record without the mark is checked for example rows.
+
+## Review of c738a114 and d1f044d7 (2027-01-01; nothing pushed, deployed or applied)
+
+An internal agent returned "approve with notes" for `d1f044d7`. It read the code and ran nothing. This also corrects the
+paragraph above, which said no review had seen `c738a114`, and narrows what it said about relabelling: that holds for
+records written by the current code.
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** A file in a workspace saved by an earlier commit that still holds an example row keeps its file name in the sample-data label, so the customer can load it again (V11-125) | `tests/test_study_and_dataset_provenance.py` (failed before the change) |
+| The mark on a dataset record holds the record's version, so a mark left behind after a rollback does not cover a later record (V11-125) | the same file (failed before the change) |
+| The code comment no longer says the record went through the example-row check | none (comment) |
+
+The reviewer did not open seven places that publish a dataset and asked for them to be checked. They were read here: the
+module import, module file loading, the two Excel studio hand-offs, the safe Excel studio and the enterprise publish step
+all publish a file the customer uploaded. The two others mark their table as demo data or as contract-checked records.
+
+A second look at this fix returned "approve with notes" (read only) and found one older, major defect, fixed with it:
+
+| Change | Verification |
+|---|---|
+| **Customer-visible.** A module copy of shared template, starter or demo rows is labelled sample data in the panel and in its export, and cannot be applied to the tool's own input tables (V11-127) | `tests/test_module_parity.py`, `tests/test_first_steps.py` (failed before the change) |
+| **Customer-visible.** The fallback module screen warns that template or demo rows are sample data (V11-127) | `tests/test_first_steps.py` (failed before the change) |
+| **Customer-visible.** The file name is also kept for an older record that has no file hash (V11-125) | `tests/test_study_and_dataset_provenance.py` |
+
+Two limits of V11-125 are now written down: uploaded files are not checked for example rows, and a mark does not notice
+rows that an older release puts under the same file version after a rollback.
+
+**Still true:** such an older record loses the file's hash and is not exported as the customer's data until the file is
+loaded again.

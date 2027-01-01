@@ -1,4 +1,5 @@
 import io
+import json
 import zipfile
 
 import pytest
@@ -163,3 +164,22 @@ def test_a_file_named_like_the_data_hub_is_not_replaced_by_the_hub():
     parity._store_copy(keys, own, "Shared Data Hub")
     assert parity._newer_source("Quality Engineering & Reliability", keys)[0]["Hours"].tolist() == [9]
     st.session_state.clear()
+
+
+@pytest.mark.parametrize("label", ["new copy", "copy saved by an earlier release"])
+def test_a_module_export_of_built_in_template_rows_says_they_are_sample_data(monkeypatch, label):
+    from shoir_first_steps import SAMPLE_SOURCE
+    from shoir_industrial_workbook import _starter_templates
+    from shoir_lineage import activate_dataset
+    import shoir_module_parity as parity
+
+    state = _state(monkeypatch)
+    rows = _starter_templates()["OEE Starter"]["data"]
+    activate_dataset(state, rows, source="Industrial Workbook template: OEE Starter", status="DEMO", source_key="sample")
+    if label != "new copy":
+        parity._store_copy(parity_keys(SHADOW), rows, "Shared Data Hub")
+    data = _open_module(state)
+    archive = _build_export_zip(SHADOW, data, validate_module_dataframe(data), summarize_module_dataframe(data), b"", None)
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        source = json.loads(zf.read("manifest.json"))["table_source"]["source"]
+    assert SAMPLE_SOURCE in source and "OEE Starter" in source

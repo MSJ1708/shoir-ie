@@ -56,7 +56,7 @@ from industrial_experience import (
 from shoir_lineage import activate_dataset, release, table_fingerprint
 from shoir_safe_export import release_file_name, safe_csv
 from shoir_chart_image import chart_html
-from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING, is_sample, shared_table_source
+from shoir_first_steps import SAMPLE_SOURCE, SAMPLE_WARNING, is_invented, shared_table_source
 from shoir_table_editor import has_typed_changes, keeping_editor
 
 LARGE_TABLE_ROWS = 50_000
@@ -351,7 +351,7 @@ def _newer_source(module: str, keys: dict[str, str]) -> tuple[pd.DataFrame, str,
     source = str(meta.get("source", "")) if isinstance(meta, dict) else ""
     if not isinstance(data, pd.DataFrame) or data.empty or not isinstance(original, pd.DataFrame):
         return None
-    if source in (_FROM_HUB, f"{_FROM_HUB} · {SAMPLE_SOURCE}"):
+    if source == _FROM_HUB or source.startswith(f"{_FROM_HUB} · {SAMPLE_SOURCE}"):
         source_key, now = "universal_active_dataset", _hub_table()
         name, sheet = shared_table_source(st.session_state, _FROM_HUB), str(st.session_state.get("shoir_active_workbook_sheet", ""))
     elif source.startswith(_FROM_MODULE):
@@ -360,7 +360,7 @@ def _newer_source(module: str, keys: dict[str, str]) -> tuple[pd.DataFrame, str,
         name, sheet = f"{_FROM_MODULE}{found[0]}" if found else source, ""
     else:
         return None
-    if source_key not in st.session_state or (now is not None and now.equals(original)):
+    if source_key not in st.session_state or (now is not None and now.equals(original) and name == source):
         return None
     if _has_typed_changes(module) or not data.equals(original):
         return None
@@ -719,7 +719,7 @@ def _render_prepare(module: str, keys: dict[str, str]) -> None:
     source = meta.get("source", "No source recorded") if isinstance(meta, dict) else "No source recorded"
     sheet = meta.get("source_sheet", "") if isinstance(meta, dict) else ""
     st.caption(f"Source: {source}{(' · ' + sheet) if sheet else ''} · Changes are captured by the workspace autosave.")
-    if SAMPLE_SOURCE in str(source) or is_sample(df):
+    if SAMPLE_SOURCE in str(source) or is_invented(df):
         st.warning(SAMPLE_WARNING)
 
 
@@ -743,7 +743,7 @@ def _render_results(module: str, keys: dict[str, str]) -> None:
     if native_targets and not df.empty:
         st.markdown("### 🔄 Native Module Input Bridge")
         st.caption("Apply the validated parity dataset to compatible native module inputs. This is schema-aware and never overwrites unrelated tables.")
-        invented = SAMPLE_SOURCE in str((st.session_state.get(keys["meta"]) or {}).get("source", "")) or is_sample(df)
+        invented = SAMPLE_SOURCE in str((st.session_state.get(keys["meta"]) or {}).get("source", "")) or is_invented(df)
         if invented:
             st.caption("Sample data stays here, because the tool's own tables cannot show that its numbers are invented.")
         if st.button("🔗 Apply parity data to compatible native inputs", disabled=invented, width="stretch", key=f"module_parity_apply_native_{token}"):

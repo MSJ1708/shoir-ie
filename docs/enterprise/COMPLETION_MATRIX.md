@@ -7,7 +7,7 @@ copied columns are out of date.
 
 ## Reconciled totals
 
-- Defects: 315 rows, 315 unique IDs.
+- Defects: 316 rows, 316 unique IDs.
 - Requirements: 329 rows, 329 unique IDs.
 - Each row has exactly one status. The counts below add up to the row totals.
 
@@ -22,9 +22,9 @@ copied columns are out of date.
 | INDEPENDENTLY_VALIDATED | 2 |
 | ISSUE_IDENTIFIED | 2 |
 | OPEN | 1 |
-| TEST_PASSED | 282 |
+| TEST_PASSED | 283 |
 
-Total: 315
+Total: 316
 
 ### Requirements by register status
 

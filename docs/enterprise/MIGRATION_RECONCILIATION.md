@@ -30,3 +30,10 @@ of this branch's `20261018204857` (R2-43). Review-only fix: `proposed_migrations
 - A request inserted already marked Approved skips the consent check. Only `service_role` can insert one.
 
 **Decision needed:** with D-02 and dossier section 12, which line is the source of truth. Until then apply nothing.
+
+## Indexes the staging performance advisor asks for (read 2027-01-01)
+
+Six foreign keys of the organisation tables have no covering index (information level). A review-only script and its
+rollback are in `proposed_migrations/REVIEW_ONLY_foreign_key_indexes*.sql`. Both ran on a local PostgreSQL 16 with empty
+stand-in tables: six indexes made, a second run changed nothing, the rollback removed all six. Neither ran on staging.
+The 24 indexes it calls unused stay: staging has too little traffic to judge that.

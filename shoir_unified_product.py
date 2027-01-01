@@ -297,7 +297,8 @@ def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
     opened, also after they were sorted or given a column. Its workspaces have no ``unified_is_sample``.
     """
     data, shared = state.get("unified_data"), state.get("universal_active_dataset")
-    unchecked = not state.get("shoir_data_checked")  # ``activate_dataset`` sets the mark, and nothing removes it.
+    mark = state.get("shoir_data_checked")  # Set by ``activate_dataset`` to the version of the record it wrote.
+    unchecked = not mark or mark != state.get("shoir_data_version")
 
     def examples(table: Any) -> str | None:
         """The name for a table that is built-in, or that was recorded without the check and still holds example rows."""
@@ -307,19 +308,23 @@ def adopt_saved_provenance(state: MutableMapping[str, Any]) -> None:
             return "Industrial Workbook sheet with example rows"
         return None
 
+    relabelled = ""
     built_in = examples(shared)
     if built_in and state.get("shoir_data_status") not in ("DEMO", "SIMULATED"):
         file_hash = str(state.get("shoir_data_hash") or "")
+        recorded = str(state.get("shoir_data_source") or "")
+        if recorded and not built_in_source(shared) and not recorded.startswith("Industrial Workbook"):
+            built_in = f"{built_in} ({recorded})"  # A file of the user: the label says which one to load again.
         if file_hash and state.get("shoir_data_version") == file_hash[:12]:
             state["shoir_data_version"] = ""
         state["shoir_data_status"] = "DEMO"
-        state["shoir_data_source"] = built_in
+        state["shoir_data_source"] = relabelled = built_in
         state["shoir_data_source_key"] = "sample"
         state["shoir_data_hash"] = ""
     built_in = examples(data) or _supplied_source(data)
     if built_in:
         if not state.get("unified_is_sample"):
-            state["unified_source"] = built_in
+            state["unified_source"] = relabelled if relabelled and data.equals(shared) else built_in
             state["unified_is_sample"] = True
         return
     source = state.get("shoir_data_source")

@@ -31,14 +31,19 @@ def is_sample(table: Any) -> bool:
     return isinstance(table, pd.DataFrame) and table.reset_index(drop=True).equals(sample_table())
 
 
-def _invented(table: Any) -> bool:
+def is_invented(table: Any) -> bool:
     """Whether this is the sample or the built-in rows of the workbook (starter rows or a template), unchanged."""
     return is_sample(table) or built_in_source(table) is not None
 
 
 def shared_table_source(state: Mapping[str, Any], name: str) -> str:
-    """The name of the shared table for a copy of it. A copy of the sample says so."""
-    return f"{name} · {SAMPLE_SOURCE}" if state.get("shoir_data_source") == SAMPLE_SOURCE else name
+    """The name of the shared table for a copy of it. A copy of sample data says so, and which rows they are."""
+    source = str(state.get("shoir_data_source") or "")
+    if source == SAMPLE_SOURCE:
+        return f"{name} · {SAMPLE_SOURCE}"
+    if state.get("shoir_data_status") in ("DEMO", "SIMULATED"):  # Template and starter rows of the workbook, and demos.
+        return f"{name} · {SAMPLE_SOURCE} · {source}"
+    return name
 
 
 def _held(state: Mapping[str, Any]) -> dict[str, pd.DataFrame]:
@@ -49,7 +54,7 @@ def _remove_sample() -> None:
     """Take the sample out of the shared tables. A table that is not known to be the sample stays, and the user is told."""
     held = _held(st.session_state)
     shared = held.pop(SHARED_TABLE_KEYS[0], None)  # Its source is recorded as the sample, so it goes also when it was changed.
-    kept = {key: table for key, table in held.items() if not _invented(table) and (shared is None or not table.equals(shared))}
+    kept = {key: table for key, table in held.items() if not is_invented(table) and (shared is None or not table.equals(shared))}
     workspace_record = {key: st.session_state[key] for key in ("unified_source", "unified_is_sample") if key in st.session_state}
     activate_dataset(st.session_state, pd.DataFrame(), source="", status="")
     for key, table in kept.items():
